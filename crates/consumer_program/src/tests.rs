@@ -2,6 +2,8 @@
 //! Consumer handler tests, NFT-program style, and the T10 agreement test against the shared
 //! vector file.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use borsh::BorshSerialize;
 use lee_core::account::ActorState;
@@ -15,9 +17,13 @@ fn me(account: AccountId) -> Actor {
     Actor::new(account, CONSUMER)
 }
 
-fn input(receiver: Actor, from: Option<Actor>, is_authorized: bool, pre: &ConsumerState, message: Vec<u8>) -> ReceiveInput {
+fn input(receiver: Actor, from: Option<Actor>, authorized: bool, pre: &ConsumerState, message: Vec<u8>) -> ReceiveInput {
     let pre_bytes = if *pre == ConsumerState::default() { Vec::new() } else { encode(pre) };
-    ReceiveInput { receiver, from, is_authorized, pre_state: ActorState::from(pre_bytes), message }
+    let mut grants = BTreeSet::new();
+    if authorized {
+        grants.insert(receiver);
+    }
+    ReceiveInput { receiver, from, grants, pre_state: ActorState::from(pre_bytes), message }
 }
 
 fn msg(m: &impl BorshSerialize) -> Vec<u8> {
@@ -48,9 +54,13 @@ fn panic_text(f: impl FnOnce() -> Response + std::panic::UnwindSafe) -> String {
 
 #[test]
 fn act_reads_the_slot_from_the_pinned_gate() {
-    let response = handle_message(&input(me(A), None, true, &ConsumerState::default(), msg(&ConsumerMessage::Act { slot: SLOT })));
-    let expected = Response::set_state(encode(&pending(0))).send_sync(slot_actor(&SLOT), &GateMessage::ReadState);
+    let i = input(me(A), None, true, &ConsumerState::default(), msg(&ConsumerMessage::Act { slot: SLOT }));
+    let response = handle_message(&i);
+    let mut read_slot = SyncMessage::new(slot_actor(&SLOT), &GateMessage::ReadState);
+    read_slot.grants.insert(me(A));
+    let expected = Response::set_state(encode(&pending(0))).send(read_slot);
     assert_eq!(response, expected);
+    assert!(response.sync_messages[0].grants.contains(&me(A)));
     assert_eq!(slot_actor(&SLOT).program_account_id, GATE);
 }
 

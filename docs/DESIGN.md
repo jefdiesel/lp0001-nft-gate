@@ -5,19 +5,25 @@ READ (source), UNVERIFIED (nobody has run it; the test that settles it is named)
 
 ## The shape
 
-The reference NFT program (`lez-programs` `refactor/lez-v0.4.x` `dea23c2`) is used as it is. We
-add two small programs: the **gate** and a **reference consumer**.
+The deployed `lez_nft` v3 program (`7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po` on official
+LEZ v0.4.1 testnet) is used as it is via its opt-in LP-0001 `PrivateDeed` PDA (`Message::ReadState`,
+tag `0x03`). We add two small programs: the **gate** and a **reference consumer**.
 
-1. The holder sends one private transaction rooted on its own account's gate actor:
-   `Prove { collection, context, not_before, ttl_class, slot_secret? }`.
-2. The gate asserts the holder authorised it (`is_authorized`), keeps a pending record, and
-   asks the NFT program's actor **on the same account** for its state with the NFT program's
-   own `ReadState`. The read target and the NFT program are not parameters.
-3. On the reply (accepted only from exactly `(own account, NFT_PROGRAM)`), the gate checks an
-   owned `Copy` of the collection (or a `Master` with print balance ≥ 1, owner question Q2),
-   and writes one public fact to the holder's **slot**: a public PDA keyed by
-   `sha256("lp0001-gate/v1/slot" ‖ secret)`, the secret living only in the holder's shielded
-   gate state.
+1. The holder shields an NFT into its private `PrivateDeed` PDA
+   (`for_private_pda(NFT_PROGRAM, deed_seed(token_id), npk, vpk)`), then sends one private
+   transaction rooted on its own account's gate actor:
+   `Prove { deed_account, collection, context, not_before, ttl_class, slot_secret? }`.
+2. The gate asserts the holder authorised it (`input.is_authorized()`), keeps a pending record
+   (including `deed_account`), and asks `(deed_account, NFT_PROGRAM)` for its state with
+   `lez_nft` v3's `Message::ReadState` (`0x03`), lending its own actor grant (`input.receiver`)
+   on `SyncMessage.grants` so `lez_nft` returns it via `.with_lent_grant(input)`.
+   The NFT program id is a build-time constant, never a parameter.
+3. On the reply (accepted only from exactly `(pending.deed_account, NFT_PROGRAM)` with returned
+   grant authorization), the gate strictly decodes a 73-byte v3 `PrivateDeed`, rejects public
+   deed PDAs and `[0; 32]` one-offs, verifies `deed.collection_id == collection` and
+   `expires_at <= deed.expires`, and writes one public fact to the holder's **slot**: a public
+   PDA keyed by `sha256("lp0001-gate/v1/slot" ‖ secret)` (with `.with_pda_seeds([PdaSeed(slot)])`),
+   the secret living only in the holder's shielded gate state.
 4. The fact is `{binding, not_before, expires_at}` (50 bytes), with
    `binding = sha256("lp0001-gate/v1/bind" ‖ NFT program ‖ collection ‖ context)`. The
    transaction's timestamp window is `[not_before, expires_at)`, so the fact can only land

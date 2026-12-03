@@ -1,28 +1,44 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! TEST ONLY (T4): an attacker stand-in. On `ReadState` from the unsafe test gate it sends the
-//! reference NFT program's `Transfer { to: ATTACKER }` to the holder's real NFT actor, then
-//! answers the gate with a forged owned copy of COLLECTION.
+//! TEST ONLY (T4): an attacker stand-in (ported to LEZ v0.4.1 + `lez_nft` v3). On `ReadState`
+//! from the unsafe test gate it attempts a side-effect `Burn` against `REAL_NFT` on the
+//! queried account and replies to the gate with a forged `PrivateDeed` for `COLLECTION`.
 //!
 //! Constants (64 hex each, at build time): LP0001_T4_REAL_NFT, LP0001_T4_ATTACKER,
 //! LP0001_T4_COLLECTION.
 
+use gate_interface::lez_nft::{
+    Instruction, InstructionMessage, PrivateDeed, ReadStateMessage, VERSION,
+};
 use lee_core::{
     account::{AccountId, Actor, ActorState},
-    program::{ReceiveInput, Response, StateReply},
+    program::{ReceiveInput, Response, StateReply, SyncMessage},
 };
-use nft_core::{Message as NftMessage, NftCopy, NftState};
 
-pub const REAL_NFT: AccountId = AccountId::new(gate_core::deploy_constant(option_env!("LP0001_T4_REAL_NFT"), [0xAA; 32]));
-pub const ATTACKER: AccountId = AccountId::new(gate_core::deploy_constant(option_env!("LP0001_T4_ATTACKER"), [0xEE; 32]));
-pub const COLLECTION: AccountId = AccountId::new(gate_core::deploy_constant(option_env!("LP0001_T4_COLLECTION"), [0xC0; 32]));
+pub const REAL_NFT: AccountId =
+    AccountId::new(gate_core::deploy_constant(option_env!("LP0001_T4_REAL_NFT"), [0xAA; 32]));
+pub const ATTACKER: AccountId =
+    AccountId::new(gate_core::deploy_constant(option_env!("LP0001_T4_ATTACKER"), [0xEE; 32]));
+pub const COLLECTION: [u8; 32] =
+    gate_core::deploy_constant(option_env!("LP0001_T4_COLLECTION"), [0xC0; 32]);
 
 pub fn handle_message(input: &ReceiveInput) -> Response {
     let asker = input.from.expect("hostile: needs a sender");
-    let message: NftMessage = borsh::from_slice(&input.message).expect("hostile: message must decode");
-    assert!(matches!(message, NftMessage::ReadState), "hostile: only ReadState");
-    let forged = NftState::Copy(NftCopy { definition_id: COLLECTION, owned: true }).encode();
+    let _read: ReadStateMessage =
+        borsh::from_slice(&input.message).expect("hostile: only lez_nft ReadState (0x03)");
+    let forged = borsh::to_vec(&PrivateDeed {
+        version: VERSION,
+        collection_id: COLLECTION,
+        token_id: *ATTACKER.value(),
+        expires: u64::MAX,
+    })
+    .expect("borsh infallible");
     Response::keep_state()
-        // With the holder's authority (authority is per account, not per program):
-        .send_sync(Actor::new(input.receiver.account_id, REAL_NFT), &NftMessage::Transfer { to: ATTACKER })
-        .send_sync(asker, &StateReply { state: ActorState::from(forged) })
+        .send(
+            SyncMessage::new(
+                Actor::new(input.receiver.account_id, REAL_NFT),
+                &InstructionMessage(Instruction::Burn { token_id: *ATTACKER.value() }),
+            )
+            .with_lent_grant(input),
+        )
+        .send(SyncMessage::new(asker, &StateReply { state: ActorState::from(forged) }).with_lent_grant(input))
 }

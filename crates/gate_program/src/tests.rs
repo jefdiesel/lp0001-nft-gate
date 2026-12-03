@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Handler tests in the NFT program's style: one hand-built `ReceiveInput` per case, compared
-//! against the exact expected `Response`. Conversations are in `tests/conversation.rs`.
+//! Handler tests for LEZ v0.4.1 + `lez_nft` v3 `PrivateDeed`: one hand-built `ReceiveInput`
+//! per case, compared against the exact expected `Response`. Conversations are in
+//! `tests/conversation.rs`.
+
+use std::collections::BTreeSet;
 
 use super::*;
 use borsh::{BorshDeserialize, BorshSerialize};
+use gate_interface::lez_nft::{PrivateDeed, ReadStateMessage, VERSION as LEZ_NFT_VERSION};
 use lee_core::account::ActorState;
-use nft_core::{NftCopy, NftMaster};
 
 const GATE: AccountId = AccountId::new([0x6A; 32]);
 const OTHER_PROGRAM: AccountId = AccountId::new([0xBB; 32]);
 const HOLDER: AccountId = AccountId::new([4; 32]);
+const DEED_PDA: AccountId = AccountId::new([0xDD; 32]);
 const OTHER_ACCOUNT: AccountId = AccountId::new([5; 32]);
-const COLLECTION: AccountId = AccountId::new([1; 32]);
-const OTHER_COLLECTION: AccountId = AccountId::new([2; 32]);
+const COLLECTION: [u8; 32] = [1; 32];
+const OTHER_COLLECTION: [u8; 32] = [2; 32];
+const TOKEN_ID: [u8; 32] = [0x77; 32];
 const SECRET: [u8; 32] = [0x5E; 32];
 const CONTEXT: [u8; 32] = [0xC7; 32];
 const NB: u64 = 1_763_500_200_000;
@@ -21,8 +26,24 @@ fn gate(account: AccountId) -> Actor {
     Actor::new(account, GATE)
 }
 
-fn input(receiver: Actor, from: Option<Actor>, is_authorized: bool, pre: &[u8], message: Vec<u8>) -> ReceiveInput {
-    ReceiveInput { receiver, from, is_authorized, pre_state: ActorState::from(pre.to_vec()), message }
+fn input(
+    receiver: Actor,
+    from: Option<Actor>,
+    authorized: bool,
+    pre: &[u8],
+    message: Vec<u8>,
+) -> ReceiveInput {
+    let mut grants = BTreeSet::new();
+    if authorized {
+        grants.insert(receiver);
+    }
+    ReceiveInput {
+        receiver,
+        from,
+        grants,
+        pre_state: ActorState::from(pre.to_vec()),
+        message,
+    }
 }
 
 fn msg(m: &impl BorshSerialize) -> Vec<u8> {
@@ -30,18 +51,30 @@ fn msg(m: &impl BorshSerialize) -> Vec<u8> {
 }
 
 fn prove(secret: Option<[u8; 32]>, not_before: u64, ttl_class: u8) -> Vec<u8> {
-    msg(&GateMessage::Prove { collection: COLLECTION, context: CONTEXT, not_before, ttl_class, slot_secret: secret })
+    msg(&GateMessage::Prove {
+        deed_account: DEED_PDA,
+        collection: COLLECTION,
+        context: CONTEXT,
+        not_before,
+        ttl_class,
+        slot_secret: secret,
+    })
 }
 
 fn expected_binding() -> [u8; 32] {
-    gate_core::binding::<RiscZeroSha>(NFT_PROGRAM.value(), COLLECTION.value(), &CONTEXT)
+    gate_core::binding::<RiscZeroSha>(NFT_PROGRAM.value(), &COLLECTION, &CONTEXT)
 }
 
 fn pending_holder(ttl_class: u8) -> Vec<u8> {
+    pending_holder_at(DEED_PDA, ttl_class)
+}
+
+fn pending_holder_at(deed_account: AccountId, ttl_class: u8) -> Vec<u8> {
     encode(&GateState::Holder {
         secret: SECRET,
         pending: Some(Pending {
-            collection: *COLLECTION.value(),
+            deed_account: *deed_account.value(),
+            collection: COLLECTION,
             binding: expected_binding(),
             not_before: NB,
             expires_at: NB + gate_core::TTL_MS[usize::from(ttl_class)],
@@ -53,20 +86,23 @@ fn idle_holder() -> Vec<u8> {
     encode(&GateState::Holder { secret: SECRET, pending: None })
 }
 
-fn reply_of(state: Option<&NftState>) -> Vec<u8> {
-    msg(&StateReply { state: ActorState::from(state.map(NftState::encode).unwrap_or_default()) })
+fn deed(collection_id: [u8; 32], expires: u64) -> PrivateDeed {
+    PrivateDeed { version: LEZ_NFT_VERSION, collection_id, token_id: TOKEN_ID, expires }
 }
 
-fn nft_reply_input(state: Option<&NftState>, authorized: bool) -> ReceiveInput {
-    input(gate(HOLDER), Some(Actor::new(HOLDER, NFT_PROGRAM)), authorized, &pending_holder(0), reply_of(state))
+fn reply_of(state: Option<&PrivateDeed>) -> Vec<u8> {
+    let bytes = state.map(|d| borsh::to_vec(d).unwrap()).unwrap_or_default();
+    msg(&StateReply { state: ActorState::from(bytes) })
 }
 
-fn copy(definition: AccountId, owned: bool) -> NftState {
-    NftState::Copy(NftCopy { definition_id: definition, owned })
-}
-
-fn master(definition: AccountId, print_balance: u128) -> NftState {
-    NftState::Master(NftMaster { definition_id: definition, print_balance })
+fn nft_reply_input(state: Option<&PrivateDeed>, authorized: bool) -> ReceiveInput {
+    input(
+        gate(HOLDER),
+        Some(Actor::new(DEED_PDA, NFT_PROGRAM)),
+        authorized,
+        &pending_holder(0),
+        reply_of(state),
+    )
 }
 
 fn the_slot() -> [u8; 32] {
@@ -78,35 +114,46 @@ fn the_pda() -> AccountId {
 }
 
 fn the_fact(ttl_class: u8) -> Fact {
-    Fact { binding: expected_binding(), not_before: NB, expires_at: NB + gate_core::TTL_MS[usize::from(ttl_class)] }
+    Fact {
+        binding: expected_binding(),
+        not_before: NB,
+        expires_at: NB + gate_core::TTL_MS[usize::from(ttl_class)],
+    }
 }
 
 // ----- 1. root -----
 
 #[test]
-fn a_first_proof_keeps_the_secret_reads_the_own_nft_actor_and_bounds_the_window() {
-    let response = handle_message(&input(gate(HOLDER), None, true, &[], prove(Some(SECRET), NB, 0)));
+fn a_first_proof_keeps_the_secret_reads_the_deed_pda_and_bounds_the_window() {
+    let i = input(gate(HOLDER), None, true, &[], prove(Some(SECRET), NB, 0));
+    let response = handle_message(&i);
+    let mut read_deed = SyncMessage::new(Actor::new(DEED_PDA, NFT_PROGRAM), &ReadStateMessage);
+    read_deed.grants.insert(gate(HOLDER));
     let expected = Response::set_state(pending_holder(0))
-        .send_sync(Actor::new(HOLDER, NFT_PROGRAM), &NftMessage::ReadState)
+        .send(read_deed)
         .try_timestamp_window(NB..NB + 3_600_000)
         .unwrap();
     assert_eq!(response, expected);
+    assert!(response.sync_messages[0].grants.contains(&gate(HOLDER)));
 }
 
 #[test]
 fn a_later_proof_reuses_the_stored_secret() {
-    let response = handle_message(&input(gate(HOLDER), None, true, &idle_holder(), prove(None, NB, 2)));
+    let i = input(gate(HOLDER), None, true, &idle_holder(), prove(None, NB, 2));
+    let response = handle_message(&i);
+    let mut read_deed = SyncMessage::new(Actor::new(DEED_PDA, NFT_PROGRAM), &ReadStateMessage);
+    read_deed.grants.insert(gate(HOLDER));
     let expected = Response::set_state(pending_holder(2))
-        .send_sync(Actor::new(HOLDER, NFT_PROGRAM), &NftMessage::ReadState)
+        .send(read_deed)
         .try_timestamp_window(NB..NB + 86_400_000)
         .unwrap();
     assert_eq!(response, expected);
+    assert!(response.sync_messages[0].grants.contains(&gate(HOLDER)));
 }
 
 #[test]
 #[should_panic(expected = "gate: root not authorized")]
 fn an_unauthorized_root_is_refused() {
-    // T3's rule: an nsk-only witness gives is_authorized == false at the root.
     let _ = handle_message(&input(gate(HOLDER), None, false, &[], prove(Some(SECRET), NB, 0)));
 }
 
@@ -165,6 +212,7 @@ fn read_state_is_refused_as_a_root() {
 fn the_real_gate_refuses_test_prove() {
     let m = GateMessage::TestProve {
         nft_program: OTHER_PROGRAM,
+        deed_account: DEED_PDA,
         collection: COLLECTION,
         context: CONTEXT,
         not_before: NB,
@@ -183,20 +231,21 @@ fn garbage_at_the_root_is_refused() {
 // ----- 3. the NFT reply -----
 
 #[test]
-fn an_owned_copy_publishes_the_fact_to_the_slot() {
-    let response = handle_message(&nft_reply_input(Some(&copy(COLLECTION, true)), true));
-    let expected = Response::set_state(idle_holder()).send_sync(
-        Actor::new(the_pda(), GATE),
-        &GateInternal::Publish { slot: the_slot(), fact: FactFields::from(the_fact(0)) },
+fn a_valid_private_deed_publishes_the_fact_to_the_slot_with_pda_seed() {
+    let response = handle_message(&nft_reply_input(Some(&deed(COLLECTION, u64::MAX)), true));
+    let expected = Response::set_state(idle_holder()).send(
+        SyncMessage::new(
+            Actor::new(the_pda(), GATE),
+            &GateInternal::Publish { slot: the_slot(), fact: FactFields::from(the_fact(0)) },
+        )
+        .with_pda_seeds([PdaSeed::new(the_slot())]),
     );
     assert_eq!(response, expected);
 }
 
 #[test]
-fn a_master_counts_as_holding() {
-    // OWNER DECISION Q2, default: yes.
-    assert!(gate_core::MASTER_COUNTS);
-    let response = handle_message(&nft_reply_input(Some(&master(COLLECTION, 1)), true));
+fn an_expiring_deed_covering_the_full_fact_window_is_accepted() {
+    let response = handle_message(&nft_reply_input(Some(&deed(COLLECTION, NB + 3_600_000)), true));
     assert_eq!(response.post_state, Some(ActorState::from(idle_holder())));
     assert_eq!(response.sync_messages.len(), 1);
 }
@@ -204,10 +253,10 @@ fn a_master_counts_as_holding() {
 #[test]
 #[should_panic(expected = "gate: reply not authorized")]
 fn an_unauthorized_reply_is_refused() {
-    let _ = handle_message(&nft_reply_input(Some(&copy(COLLECTION, true)), false));
+    let _ = handle_message(&nft_reply_input(Some(&deed(COLLECTION, u64::MAX)), false));
 }
 
-fn not_a_member(state: Option<&NftState>) {
+fn not_a_member(state: Option<&PrivateDeed>) {
     let r = std::panic::catch_unwind(|| handle_message(&nft_reply_input(state, true)));
     let err = r.expect_err("must refuse");
     let text = err
@@ -220,27 +269,56 @@ fn not_a_member(state: Option<&NftState>) {
 
 #[test]
 fn every_non_holding_is_not_a_member() {
-    not_a_member(Some(&copy(COLLECTION, false)));
-    not_a_member(Some(&copy(OTHER_COLLECTION, true)));
-    not_a_member(Some(&master(COLLECTION, 0)));
-    not_a_member(Some(&master(OTHER_COLLECTION, 5)));
-    not_a_member(Some(&NftState::Definition(nft_core::NftDefinition {
-        name: "C".to_owned(),
-        printable_supply: 3,
-        metadata: nft_core::NftMetadata {
-            standard: nft_core::MetadataStandard::Simple,
-            uri: String::new(),
-            creators: String::new(),
-        },
-    })));
+    // Empty (unshielded) deed PDA
     not_a_member(None);
+    // Wrong collection
+    not_a_member(Some(&deed(OTHER_COLLECTION, u64::MAX)));
+    // Ungrouped one-off sentinel collection ([0; 32])
+    not_a_member(Some(&deed([0; 32], u64::MAX)));
+    // Deed expires before the proof's expires_at
+    not_a_member(Some(&deed(COLLECTION, NB + 3_600_000 - 1)));
+    // Deed already expired
+    not_a_member(Some(&deed(COLLECTION, NB - 1)));
+    // Wrong PrivateDeed version
+    not_a_member(Some(&PrivateDeed {
+        version: 2,
+        collection_id: COLLECTION,
+        token_id: TOKEN_ID,
+        expires: u64::MAX,
+    }));
+}
+
+#[test]
+fn public_deed_pda_target_is_refused_as_not_a_member() {
+    let public_deed = public_deed_address::<RiscZeroSha>(&NFT_PROGRAM, &TOKEN_ID);
+    let i = input(
+        gate(HOLDER),
+        Some(Actor::new(public_deed, NFT_PROGRAM)),
+        true,
+        &pending_holder_at(public_deed, 0),
+        reply_of(Some(&deed(COLLECTION, u64::MAX))),
+    );
+    let r = std::panic::catch_unwind(|| handle_message(&i));
+    let err = r.expect_err("must refuse public deed PDA");
+    let text = err
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default();
+    assert!(text.contains("gate: NOT_A_MEMBER"), "{text}");
 }
 
 #[test]
 fn undecodable_nft_state_is_not_a_member_not_a_decode_panic() {
-    let message = msg(&StateReply { state: ActorState::from(vec![2, 1, 2, 3]) });
+    let message = msg(&StateReply { state: ActorState::from(vec![3, 1, 2, 3]) });
     let r = std::panic::catch_unwind(|| {
-        handle_message(&input(gate(HOLDER), Some(Actor::new(HOLDER, NFT_PROGRAM)), true, &pending_holder(0), message))
+        handle_message(&input(
+            gate(HOLDER),
+            Some(Actor::new(DEED_PDA, NFT_PROGRAM)),
+            true,
+            &pending_holder(0),
+            message,
+        ))
     });
     let err = r.expect_err("must refuse");
     let text = err
@@ -254,14 +332,12 @@ fn undecodable_nft_state_is_not_a_member_not_a_decode_panic() {
 #[test]
 #[should_panic(expected = "gate: message must decode")]
 fn a_look_alike_nft_program_reply_is_not_taken_as_the_reply() {
-    // (holder, OTHER_PROGRAM) answering "owned": the reply is not from (own account,
-    // NFT_PROGRAM), so it falls to case 4, where it is no gate message.
     let _ = handle_message(&input(
         gate(HOLDER),
-        Some(Actor::new(HOLDER, OTHER_PROGRAM)),
+        Some(Actor::new(DEED_PDA, OTHER_PROGRAM)),
         true,
         &pending_holder(0),
-        reply_of(Some(&copy(COLLECTION, true))),
+        reply_of(Some(&deed(COLLECTION, u64::MAX))),
     ));
 }
 
@@ -273,7 +349,7 @@ fn the_nft_program_on_another_account_is_not_the_reply() {
         Some(Actor::new(OTHER_ACCOUNT, NFT_PROGRAM)),
         true,
         &pending_holder(0),
-        reply_of(Some(&copy(COLLECTION, true))),
+        reply_of(Some(&deed(COLLECTION, u64::MAX))),
     ));
 }
 
@@ -318,12 +394,17 @@ fn publish_onto_a_holder_is_refused() {
 // ----- 4. other programs -----
 
 #[test]
-fn read_state_of_a_fact_replies_to_the_reader() {
+fn read_state_of_a_fact_replies_to_the_reader_with_lent_grant() {
     let fact = encode(&GateState::Fact(the_fact(0)));
     let reader = Actor::new(OTHER_ACCOUNT, OTHER_PROGRAM);
-    let i = input(gate(the_pda()), Some(reader), true, &fact, msg(&GateMessage::ReadState));
+    let mut i = input(gate(the_pda()), Some(reader), false, &fact, msg(&GateMessage::ReadState));
+    i.grants.insert(reader);
     let response = handle_message(&i);
-    assert_eq!(response, Response::keep_state().send_sync(reader, &StateReply::from(&i)));
+    assert_eq!(
+        response,
+        Response::keep_state().send(SyncMessage::new(reader, &StateReply::from(&i)).with_lent_grant(&i))
+    );
+    assert!(response.sync_messages[0].grants.contains(&reader));
 }
 
 #[test]
@@ -331,7 +412,11 @@ fn read_state_of_an_empty_slot_replies_empty() {
     let reader = Actor::new(OTHER_ACCOUNT, OTHER_PROGRAM);
     let i = input(gate(the_pda()), Some(reader), false, &[], msg(&GateMessage::ReadState));
     let response = handle_message(&i);
-    assert_eq!(response, Response::keep_state().send_sync(reader, &StateReply { state: ActorState::empty() }));
+    assert_eq!(
+        response,
+        Response::keep_state()
+            .send(SyncMessage::new(reader, &StateReply { state: ActorState::empty() }).with_lent_grant(&i))
+    );
 }
 
 #[test]
@@ -360,7 +445,8 @@ enum BorshGateState {
 
 #[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug)]
 struct BorshPending {
-    collection: AccountId,
+    deed_account: AccountId,
+    collection: [u8; 32],
     binding: [u8; 32],
     not_before: u64,
     expires_at: u64,
@@ -378,6 +464,7 @@ fn hand_encoding_is_borsh() {
         version: 1,
         secret: SECRET,
         pending: Some(BorshPending {
+            deed_account: DEED_PDA,
             collection: COLLECTION,
             binding: expected_binding(),
             not_before: NB,
@@ -405,9 +492,9 @@ fn risc0_sha_is_sha256() {
 }
 
 #[test]
-fn nft_read_state_message_is_the_reference_encoding() {
-    // The gate sends the reference program's own `Message::ReadState` (tag 5).
-    assert_eq!(borsh::to_vec(&NftMessage::ReadState).unwrap(), vec![5]);
+fn nft_read_state_message_is_the_lez_nft_v3_encoding() {
+    // lez_nft v3 Message::ReadState is variant index 3 (0x03).
+    assert_eq!(borsh::to_vec(&ReadStateMessage).unwrap(), vec![3]);
 }
 
 #[test]

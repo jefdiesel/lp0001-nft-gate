@@ -278,7 +278,7 @@ fn holder_states_round_trip_and_are_never_facts() {
         let pending = if r.below(2) == 0 {
             None
         } else {
-            Some(Pending { collection: r.b32(), binding: r.b32(), not_before: r.next(), expires_at: r.next() })
+            Some(Pending { deed_account: r.b32(), collection: r.b32(), binding: r.b32(), not_before: r.next(), expires_at: r.next() })
         };
         let s = GateState::Holder { secret, pending };
         let mut buf = [0_u8; HOLDER_LEN_PENDING];

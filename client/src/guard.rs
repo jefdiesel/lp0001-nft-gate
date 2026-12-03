@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The fail-closed outcome check's hook (spec §4.4 item 6).
 //!
-//! The stock wallet crate (LEZ v0.4.0-rc3) proves and sends in one call: `send_proven` runs
-//! `lee::execute_and_prove` and then `send_transaction` with no step between
-//! (`lez/wallet/src/lib.rs:1814-1900`); its only hook, `tx_pre_check`, sees the pre-states
-//! (`:1649`). But `WalletCore` is generic over its sequencer client
-//! (`WalletSequencerClient`, `:302-366`). So this client wraps the real one, and its
-//! `send_transaction` runs the outcome check on the proven transaction itself and refuses to
-//! forward it. The check therefore runs after proving and before sending: it never stops the
-//! 10 minutes of proving, but nothing unexpected ever reaches the sequencer.
+//! The stock wallet crate (LEZ v0.4.1) proves and sends in one call: `send_proven` runs
+//! `lee::execute_and_prove` and then `send_transaction` with no step between; its only hook,
+//! `tx_pre_check`, sees the pre-states. Because `WalletCore` is generic over its sequencer
+//! client (`WalletSequencerClient`), this client wraps the real one, and its `send_transaction`
+//! runs the outcome check on the proven transaction itself and refuses to forward it.
+//!
+//! Compile-verification note: when building against LEZ v0.4.1, verify whether
+//! `wallet::WalletSequencerClient` added forwarding methods (such as `get_zone_id` or
+//! `get_transaction_receipt`) and forward them to `self.inner`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

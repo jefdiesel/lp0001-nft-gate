@@ -1,0 +1,15 @@
+{
+  "name": "local",
+  "about": "Local standalone LEZ v0.4.1 sequencer for development and T01-T15 tests. Loopback RPC only; zone_id, channel_id and program IDs come from the local chain and deployment config.",
+  "lez_version": "0.4.1",
+  "rpc": "http://127.0.0.1:3310",
+  "loopback_only": true,
+  "zone_id": "",
+  "channel_id": "",
+  "programs": {
+    "nft": "",
+    "gate": "",
+    "gate_image_id": "",
+    "consumer": ""
+  }
+}

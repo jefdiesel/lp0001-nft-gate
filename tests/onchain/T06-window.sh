@@ -7,8 +7,12 @@
 # Records which layer refused (a) and (b): wallet, sequencer at submission, or never included.
 # If T6 fails: STOP (spec §8.1).
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/lib.sh" T06
-NOW=$(chain_ms); NB=$(grid $NOW)
-note "chain time $NOW grid $NB"
+# Anchor test windows from wall-clock time (not a stale last block), matching gate-cli's v0.4.1 rule.
+WALL_MS=$(python3 -I -c "import time; print(int(time.time() * 1000))")
+CHAIN_MS=$(chain_ms)
+NOW=$(( WALL_MS > CHAIN_MS ? WALL_MS : CHAIN_MS ))
+NB=$(grid $NOW)
+note "wall $WALL_MS chain $CHAIN_MS anchor $NOW grid $NB"
 run a-expired $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose a --app-nonce $(nonce32) --test-not-before $((NB - 7200000)) --test-ttl-class 0
 run b-future $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose b --app-nonce $(nonce32) --test-not-before $((NB + 1200000)) --test-ttl-class 0
 run c-offgrid $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose c --app-nonce $(nonce32) --test-not-before $((NB + 1)) --test-ttl-class 0

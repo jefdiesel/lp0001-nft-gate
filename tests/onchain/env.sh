@@ -18,6 +18,7 @@ R=$LP0001_REPO
 SPEL=$LP0001_SPEL
 PACK=$LP0001_PACKAGER
 RPC=$LP0001_SEQ_RPC
+export GATE_NETWORK=${LP0001_NETWORK:-local}
 export GATE_CLI_SEQUENCER=$RPC
 export LEE_WALLET_HOME_DIR=$G/wallet
 export GATE_CONFIG=$G/gate-config.json
@@ -25,8 +26,8 @@ export GATE_CONFIG=$G/gate-config.json
 # Optional settings with generic (non-private) defaults.
 export PATH="${LP0001_EXTRA_PATH:-}:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.cargo/bin"
 CLI=${LP0001_CLI:-$G/out/gate-cli}
-# The reference NFT program on the throwaway chain (native build, F §0, §6).
-NFT=${LP0001_NFT:-ErycMYqXUUtducaYmpHZjRgdbLXchrMiV4NZRnmRDNmu}
+# Deployed lez_nft v3 program on official LEZ v0.4.1 testnet (override LP0001_NFT for local chains).
+NFT=${LP0001_NFT:-7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po}
 export GATE_NFT_PROGRAM=$NFT
 
 if command -v r0vm >/dev/null 2>&1; then echo "STOP: r0vm is on PATH (brief §6)"; exit 1; fi

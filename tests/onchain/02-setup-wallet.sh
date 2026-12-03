@@ -25,16 +25,14 @@ PAY=$(acct pay)
 # stop NAME WHY: a step everything after depends on failed; record it and stop here, so the
 # summary names the cause instead of the empty reads it leads to.
 stop() { VERDICT=FAIL; note "$1 failed (exit $(cat "$O/$1.rc")): $(grep -v '^\$ ' "$O/$1.out" | grep -m1 -iE 'error|fail|panic|revert' | cut -c1-300); $2"; finish_test; exit 1; }
-# 2. OWNER OK: fund `pay` from the job-a operator wallet (public transfer, 2 billion native).
-# `pay` is a never-used account of ANOTHER wallet: LEZ 0.4 credits such an account only with its
-# public key as evidence ("admission"), so the transfer names it by --to-pk. `--to Public/<id>`
-# reverts in simulation ("declared public but not admitted") and is not sent, which left `pay`
-# at 0 and failed every later step (run of 2026-11-19 15:56Z).
-PAY_PK=$($W account get --keys --account-id "Public/$PAY" 2>/dev/null | awk '/^pk /{print $2}')
-[ ${#PAY_PK} = 64 ] || { VERDICT=FAIL; note "no public key for pay (got '$PAY_PK')"; finish_test; exit 1; }
+# 2. OWNER OK: fund `pay` from the operator wallet (public transfer, 2 billion native).
+# `pay` is an unseen public account of ANOTHER wallet: on LEZ v0.4.1, paying an unseen public
+# account requires its 66-hex initial key via `--to-initial-key` (replacing rc3's 64-hex `--to-pk`).
+PAY_INIT_KEY=$($W account get --keys --account-id "Public/$PAY" 2>/dev/null | grep -oE '[0-9a-fA-F]{66}' | head -1)
+[ ${#PAY_INIT_KEY} = 66 ] || { VERDICT=FAIL; note "no 66-hex initial key for pay (got '$PAY_INIT_KEY')"; finish_test; exit 1; }
 if [ "${OWNER_OK_FUND_FROM_OPERATOR:-0}" = 1 ]; then
   run fund env LEE_WALLET_HOME_DIR=$LP0001_OPERATOR_WALLET $LP0001_NFT_DRIVE wallet \
-      auth-transfer send --from operator --to-pk "$PAY_PK" --amount 2000000000 || stop fund "pay is unfunded"
+      auth-transfer send --from operator --to-initial-key "$PAY_INIT_KEY" --amount 2000000000 || stop fund "pay is unfunded"
 else
   note "skipped funding: set OWNER_OK_FUND_FROM_OPERATOR=1 after the owner agrees"; finish_test; exit 1
 fi
@@ -81,19 +79,24 @@ fund_private() { # label amount: sealed from pay, fee paid by gas (a private acc
 # 2026-11-19, FEE_RESERVE "holds 5613277, the reserve is 8396219").
 fund_private h1 300000000
 for l in h2 h3 h4 h5 h6; do fund_private $l 150000000; done
-for l in actA actB atk; do run "fund-$l" $W auth-transfer send --from pay --to "Public/$(acct $l)" --amount 50000000 || stop "fund-$l" "$l is unfunded"; done
-# 4. the collection: supply 8 (the master prints 7)
-run def $CLI nft new-definition --definition defn --master mstr --name "LP0001 test" --supply 8 --payer pay || stop def "no collection"
-DEF=$(acct defn)
-for l in h1 h2 h3 h4 h5 h6; do run "init-$l" $CLI nft init-holding --definition $DEF --from $l --payer $l || stop "init-$l" "$l has no holding"; done
-run init-atk $CLI nft init-holding --definition $DEF --from atk --payer pay || stop init-atk "atk has no holding"
-# A print to a private holding is a proven transaction: its payer must be private (a public
-# payer fails there, F §4 "Accounts key not found"), so the recipient pays.
-for l in h1 h3 h4 h6; do run "print-$l" $CLI nft print --from mstr --to $l --payer $l || stop "print-$l" "$l owns no copy"; done
-run pending-nft $CLI nft pending
-for l in h1 h2 h3 h4 h5 h6 atk; do run "read-$l" $CLI nft read --account $l; done
-for l in h1 h3 h4 h6; do expect_text "read-$l" "owned: true"; done
-for l in h2 h5 atk; do expect_text "read-$l" "owned: false"; done
+for l in actA actB atk; do
+  L_INIT_KEY=$($W account get --keys --account-id "Public/$(acct $l)" 2>/dev/null | grep -oE '[0-9a-fA-F]{66}' | head -1)
+  [ ${#L_INIT_KEY} = 66 ] || { VERDICT=FAIL; note "no 66-hex initial key for $l"; finish_test; exit 1; }
+  run "fund-$l" $W auth-transfer send --from pay --to-initial-key "$L_INIT_KEY" --amount 50000000 || stop "fund-$l" "$l is unfunded"
+done
+# 4. the lez_nft v3 collection: supply 8, mint serials 1..4 to h1/h3/h4/h6 and shield their LP-0001 PrivateDeed PDAs.
+run def $CLI nft create-collection --content '{"name":"LP0001 test"}' --supply 8 --from pay --payer pay || stop def "no collection"
+COLL=$(awk '/^collection_id /{print $2}' "$O/def.out" | tail -1)
+[ ${#COLL} = 64 ] || stop def "no collection_id printed"
+serial=0
+for l in h1 h3 h4 h6; do
+  serial=$((serial + 1))
+  run "buy-$l" $CLI nft buy --collection "$COLL" --serial "$serial" --from "$l" --payer "$l" || stop "buy-$l" "$l did not mint"
+  TID=$(awk '/^token_id /{print $2}' "$O/buy-$l.out" | tail -1)
+  run "shield-$l" $CLI nft shield-deed --token-id "$TID" --holder "$l" --payer "$l" || stop "shield-$l" "$l did not shield deed"
+  run "read-$l" $CLI nft read --token-id "$TID" --deed-owner "$l"
+  expect_text "read-$l" "PrivateDeed"
+done
 expect_ok def
-note "collection $DEF"
+note "collection $COLL"
 finish_test

@@ -14,8 +14,9 @@
 //! account runs the pinned immutable image. `verify_onchain_use` also trusts the LEZ
 //! indexer for the Act transaction's `Gated` event (actor and nonce); it checks the event's
 //! emitter, selector and submission id, but a lying indexer can still substitute an event. A lying RPC can show a fact that does not exist or
-//! hide a newer one; a LEZ block header carries no state root (LEZ v0.4.0-rc3
-//! `lez/common/src/block.rs:51-57`), so nothing here can check it. The sequencer: for having
+//! hide a newer one; a LEZ block header carries no state root (LEZ v0.4.1
+//! `lez/common/src/block.rs`, layout confirmed live: id 0..8, prev_hash 8..40, hash 40..72,
+//! timestamp 72..80), so nothing here can check it. The sequencer: for having
 //! verified the proof, the commitment root and the nullifiers when it included the
 //! transaction, and for its clock. RISC Zero receipts, the LEZ privacy circuit, SHA-256.
 //! Use your own node; several independent RPCs reduce the trust but do not remove it.
@@ -28,11 +29,11 @@ use serde_json::{json, Value};
 pub struct Pinned {
     /// The gate program's account id.
     pub gate: Bytes32,
-    /// The reference NFT program the gate is pinned to.
+    /// The `lez_nft` v3 program the gate is pinned to.
     pub nft_program: Bytes32,
-    /// The collection (NFT definition id) the app gates on.
+    /// The `lez_nft` v3 collection id (32 bytes) the app gates on.
     pub collection: Bytes32,
-    /// The zone's channel id (`getChannelId`).
+    /// The zone id (RPC `getZoneId` — distinct from `channel_id` / `getChannelId`).
     pub zone_id: Bytes32,
 }
 
@@ -400,7 +401,7 @@ pub fn verify_onchain_use(
 }
 
 // ---------------------------------------------------------------------------------------------
-// JSON-RPC shapes (LEZ v0.4.0-rc3 `lez/sequencer/service/rpc/src/lib.rs`)
+// JSON-RPC shapes (LEZ v0.4.1 `lez/sequencer/service/rpc/src/lib.rs`)
 // ---------------------------------------------------------------------------------------------
 
 /// A JSON-RPC 2.0 transport: `method` with positional `params`, returning `result`.
@@ -410,6 +411,22 @@ pub trait RpcJson {
 
 /// [`ChainReader`] over any [`RpcJson`] transport.
 pub struct JsonRpcReader<T: RpcJson>(pub T);
+
+impl<T: RpcJson> JsonRpcReader<T> {
+    /// Reads the sequencer's zone id via `getZoneId` (LEZ v0.4.1; distinct from `getChannelId`).
+    pub fn zone_id(&self) -> Result<Bytes32, String> {
+        let v = self.0.call("getZoneId", json!([]))?;
+        let text = v.as_str().ok_or("getZoneId: not a hex string")?;
+        unhex32(text)
+    }
+
+    /// Reads the chain's channel id via `getChannelId` (distinct from `getZoneId`).
+    pub fn channel_id(&self) -> Result<Bytes32, String> {
+        let v = self.0.call("getChannelId", json!([]))?;
+        let text = v.as_str().ok_or("getChannelId: not a hex string")?;
+        unhex32(text)
+    }
+}
 
 impl<T: RpcJson> ChainReader for JsonRpcReader<T> {
     fn actor_state(&self, account: &Bytes32, program: &Bytes32) -> Result<Vec<u8>, String> {
@@ -499,9 +516,9 @@ pub fn actor_state_from_account_json(result: &Value, program: &Bytes32) -> Resul
 }
 
 /// A `Block` is JSON-encoded as base64 of its borsh bytes (LEZ `lez/common/src/block.rs`,
-/// `impl Serialize for Block`). Its header comes first: `block_id u64`, `prev_block_hash`
-/// 32 bytes, `hash` 32 bytes, `timestamp u64` (`block.rs:51-57`): the timestamp is bytes
-/// 72..80, little-endian.
+/// `impl Serialize for Block`). Its header comes first: `block_id u64` (0..8), `prev_block_hash`
+/// 32 bytes (8..40), `hash` 32 bytes (40..72), `timestamp u64` (72..80, little-endian) —
+/// confirmed live against LEZ v0.4.1 official testnet.
 pub fn block_timestamp_from_borsh(bytes: &[u8]) -> Result<u64, String> {
     let ts = bytes.get(72..80).ok_or("getBlock: block shorter than its header")?;
     let mut buf = [0_u8; 8];

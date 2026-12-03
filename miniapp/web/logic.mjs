@@ -48,11 +48,10 @@ function readU32(b, at) { return new DataView(b.buffer, b.byteOffset + at, 4).ge
 
 /**
  * A gated action from its Act transaction (getTransaction result `[base64 borsh, block id]`).
- * The sequencer RPC returns no events (see docs/DESIGN.md), so the action is read from the
- * transaction: a public transaction is tag 0, then TransactionMessage { public_context
- * { actors: set<Actor 64>, authorized: set<id 32>, promotions: set<u64> }, execution
- * { root: { to: Actor 64, message: vec<u8> }, … } }. UNVERIFIED against a real transaction
- * until test T8 (compare with `gate-cli gated`).
+ *
+ * WARNING (LEZ v0.4.1): In LEZ v0.4.1, `public_context.actors` changed from a set of 64-byte
+ * `Actor`s to a map (`actors.keys()`), so the raw byte offsets below (written for v0.4.0-rc3)
+ * MUST be verified against a real LEZ v0.4.1 `PublicTransaction` (compare with `gate-cli gated`).
  */
 export function gatedFromAct(result) {
   if (!Array.isArray(result)) throw new Error('getTransaction: not included');

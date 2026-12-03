@@ -31,6 +31,7 @@ fn a_decoded_holder_state_yields_the_same_slot_and_pda() {
     let gate = [0x6A; 32];
     let secret = [0x37; 32];
     for pending in [None, Some(Pending {
+        deed_account: [0xD0; 32],
         collection: [0xC0; 32],
         binding: [0xB0; 32],
         not_before: 1_763_500_200_000,

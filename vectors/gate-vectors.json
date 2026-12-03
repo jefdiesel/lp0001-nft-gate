@@ -179,11 +179,12 @@
    "name": "holder-pending",
    "kind": "holder",
    "secret": "3c14a09b2136480b7f479c9baa46e5c2bc8924667c34dd5c040e4756abcebf97",
+   "deed_account": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
    "collection": "b5a101c987df5c0554afa2f785e35d243c050f29057afa4297a5ee2f4454724d",
    "binding": "f28a29f45e7959dbcea32b80af61c2f2de41f830bb2b068d334772bc53cd55e4",
    "not_before": "1763500200000",
    "expires_at": "1763521800000",
-   "bytes": "00013c14a09b2136480b7f479c9baa46e5c2bc8924667c34dd5c040e4756abcebf9701b5a101c987df5c0554afa2f785e35d243c050f29057afa4297a5ee2f4454724df28a29f45e7959dbcea32b80af61c2f2de41f830bb2b068d334772bc53cd55e44090cd989a0100004027179a9a010000"
+   "bytes": "00013c14a09b2136480b7f479c9baa46e5c2bc8924667c34dd5c040e4756abcebf9701ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddb5a101c987df5c0554afa2f785e35d243c050f29057afa4297a5ee2f4454724df28a29f45e7959dbcea32b80af61c2f2de41f830bb2b068d334772bc53cd55e44090cd989a0100004027179a9a010000"
   }
  ],
  "check_cases": [

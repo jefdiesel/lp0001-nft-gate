@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The LP-0001 reference consumer (spec §3.1): a LEZ program that gates one action on a gate
-//! fact, once per fact, for the acting public account that signed.
+//! The LP-0001 reference consumer (spec §3.1, ported to LEZ v0.4.1 + `lez_nft` v3): a LEZ
+//! program that gates one action on a gate fact, once per fact, for the acting public account
+//! that signed.
 //!
 //! A program author who wants to gate copies the handler pair (`act` and `gate_reply`),
 //! changes the deploy constants and replaces the gated action (here: an event and a nonce
@@ -16,20 +17,20 @@ use gate_core::{Bytes32, Outcome};
 use gate_interface::{ConsumerMessage, ConsumerState, Gated, GateMessage, GATED_SELECTOR_NAME};
 use lee_core::{
     account::{AccountId, Actor},
-    program::{PdaSeed, ProgramEvent, ReceiveInput, Response, StateReply},
+    program::{PdaSeed, ProgramEvent, ReceiveInput, Response, StateReply, SyncMessage},
 };
 
 /// The gate this consumer trusts.
 pub const GATE: AccountId = AccountId::new(gate_core::deploy_constant(option_env!("LP0001_GATE"), [0x6A; 32]));
-/// The reference NFT program the gate is pinned to.
+/// The `lez_nft` v3 program the gate is pinned to.
 pub const NFT_PROGRAM: AccountId =
     AccountId::new(gate_core::deploy_constant(option_env!("LP0001_NFT_PROGRAM"), [0xAA; 32]));
-/// The collection (NFT definition) this consumer gates on.
-pub const COLLECTION: AccountId =
-    AccountId::new(gate_core::deploy_constant(option_env!("LP0001_COLLECTION"), [0xC0; 32]));
+/// The `lez_nft` v3 `CollectionId` (32 bytes) this consumer gates on.
+pub const COLLECTION: Bytes32 = gate_core::deploy_constant(option_env!("LP0001_COLLECTION"), [0xC0; 32]);
 /// The LP submission's unique identifier, carried by every gated action (prize line 45).
 pub const SUBMISSION_ID: Bytes32 = gate_core::deploy_constant(option_env!("LP0001_SUBMISSION_ID"), [0x5B; 32]);
-/// The zone's channel id (RPC `getChannelId`). A program cannot read it, so it is a constant.
+/// The zone id (RPC `getZoneId` — distinct from `channel_id` / `getChannelId`). A program
+/// cannot read it, so it is a deploy constant.
 pub const ZONE_ID: Bytes32 = gate_core::deploy_constant(option_env!("LP0001_ZONE_ID"), [0x2E; 32]);
 
 #[cfg(target_os = "zkvm")]
@@ -78,7 +79,7 @@ pub fn expected_binding(consumer: &AccountId, actor: &AccountId, nonce: u64) -> 
         actor.value(),
         nonce,
     );
-    gate_core::binding::<RiscZeroSha>(NFT_PROGRAM.value(), COLLECTION.value(), &context)
+    gate_core::binding::<RiscZeroSha>(NFT_PROGRAM.value(), &COLLECTION, &context)
 }
 
 /// The gate actor of a slot.
@@ -102,12 +103,15 @@ pub fn handle_message(input: &ReceiveInput) -> Response {
 fn act(input: &ReceiveInput, state: ConsumerState) -> Response {
     let ConsumerMessage::Act { slot } =
         ConsumerMessage::try_from_slice(&input.message).expect("consumer: message must decode");
-    if !input.is_authorized {
+    if !input.is_authorized() {
         panic!("consumer: {}", Outcome::NotAuthorized.name());
     }
     assert!(state.pending.is_none(), "consumer: an Act is already pending");
     let next = ConsumerState { pending: Some(slot), ..state };
-    Response::set_state(encode(&next)).send_sync(slot_actor(&slot), &GateMessage::ReadState)
+    // Lend this actor's own grant so the gate's `ReadState` reply returns it via `.with_lent_grant(input)`.
+    let mut read_slot = SyncMessage::new(slot_actor(&slot), &GateMessage::ReadState);
+    read_slot.grants.insert(input.receiver);
+    Response::set_state(encode(&next)).send(read_slot)
 }
 
 fn gate_reply(input: &ReceiveInput, state: ConsumerState) -> Response {
@@ -116,6 +120,9 @@ fn gate_reply(input: &ReceiveInput, state: ConsumerState) -> Response {
         input.from == Some(slot_actor(&slot)),
         "consumer: the reply is not from the slot's gate actor"
     );
+    if !input.is_authorized() {
+        panic!("consumer: {}", Outcome::NotAuthorized.name());
+    }
     let reply = StateReply::try_from_slice(&input.message).expect("consumer: gate reply must decode");
     let actor = input.receiver.account_id;
     let expected = expected_binding(&input.receiver.program_account_id, &actor, state.nonce);

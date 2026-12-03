@@ -1,0 +1,15 @@
+{
+  "name": "lez-testnet",
+  "about": "Official LEZ v0.4.1 testnet (Logos). Zone and channel pinned from https://testnet.lez.logos.co. Targets deployed lez_nft v3; gate and consumer are pending build and deployment on v0.4.1.",
+  "lez_version": "0.4.1",
+  "rpc": "https://testnet.lez.logos.co",
+  "loopback_only": false,
+  "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+  "channel_id": "0404040404040404040404040404040404040404040404040404040404040404",
+  "programs": {
+    "nft": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
+    "gate": "",
+    "gate_image_id": "",
+    "consumer": ""
+  }
+}

@@ -26,38 +26,39 @@ run net $W change-network "$RPC"
 for l in defn mstr actA actB; do [ -n "$(acct $l)" ] || run "new-$l" $W account new public --label $l; done
 [ -n "$(acct h1)" ] || run new-h1 $W account new private --label h1
 PAY=$(acct pay); H1=$(acct h1)
-# 1. faucet -> pay (public, by public key: pay is a never-used account of another wallet)
+# 1. faucet -> pay (public, by 66-hex initial key: on LEZ v0.4.1 paying an unseen account requires --to-initial-key)
 run bal-pay0 $W account get --account-id "Public/$PAY"
 PAYBAL=$(grep -oE "^Balance [0-9]+" "$O/bal-pay0.out" | awk '{print $2}')
 if [ "${PAYBAL:-0}" -lt 50000000 ]; then
   [ "${FAUCET_OK:-0}" = 1 ] || { note "pay holds ${PAYBAL:-0}: set FAUCET_OK=1 to fund it once from the faucet wallet"; finish_test; exit 1; }
-  PAY_PK=$($W account get --keys --account-id "Public/$PAY" 2>/dev/null | awk '/^pk /{print $2}')
-  [ ${#PAY_PK} = 64 ] || { VERDICT=FAIL; note "no public key for pay (got '$PAY_PK')"; finish_test; exit 1; }
+  PAY_INIT_KEY=$($W account get --keys --account-id "Public/$PAY" 2>/dev/null | grep -oE '[0-9a-fA-F]{66}' | head -1)
+  [ ${#PAY_INIT_KEY} = 66 ] || { VERDICT=FAIL; note "no 66-hex initial key for pay (got '$PAY_INIT_KEY')"; finish_test; exit 1; }
   FCLI=$(sed -n 's/^CLI=//p' "$LP0001_FAUCET_ENV"); FW=$(sed -n 's/^FAUCET_WALLET=//p' "$LP0001_FAUCET_ENV")
   FACC=$(sed -n 's/^FAUCET_ACCOUNT=//p' "$LP0001_FAUCET_ENV"); FMIN=$(sed -n 's/^MIN_BALANCE=//p' "$LP0001_FAUCET_ENV")
   AMT=${LP0001_FAUCET_AMOUNT:-120000000}
-  fw() { env LEE_WALLET_HOME_DIR="$FW" LEE_WALLET_PASSWORD= LEZ_BRIDGE_SEQUENCER="$RPC" "$FCLI" wallet "$@"; }
+  fw() { env LEE_WALLET_HOME_DIR="$FW" LEE_WALLET_PASSWORD= GATE_NETWORK="$LP0001_NETWORK" GATE_CLI_SEQUENCER="$RPC" "$FCLI" wallet "$@"; }
   BEFORE=$(fw account get --account-id "Public/$FACC" 2>/dev/null | grep -oE "^Balance [0-9]+" | awk '{print $2}')
   [ -n "$BEFORE" ] && [ "$BEFORE" -ge $(( AMT + 10 * FMIN )) ] || { VERDICT=FAIL; note "faucet holds '${BEFORE}': below amount + 10 x MIN_BALANCE, not drawing"; finish_test; exit 1; }
-  run fund fw auth-transfer send --from "Public/$FACC" --to-pk "$PAY_PK" --amount "$AMT"
+  run fund fw auth-transfer send --from "Public/$FACC" --to-initial-key "$PAY_INIT_KEY" --amount "$AMT"
   AFTER=$(fw account get --account-id "Public/$FACC" 2>/dev/null | grep -oE "^Balance [0-9]+" | awk '{print $2}')
-  echo "$(date -u +%FT%TZ) faucet Public/$FACC -> pay Public/$PAY (pk $PAY_PK) amount $AMT rc $(cat "$O/fund.rc") tx $(grep -oE 'Transaction hash is [0-9a-f]{64}' "$O/fund.out" | awk '{print $4}') $(grep -oE 'included in block [0-9]+' "$O/fund.out" | head -1); faucet balance $BEFORE -> $AFTER" \
+  echo "$(date -u +%FT%TZ) faucet Public/$FACC -> pay Public/$PAY (init_key $PAY_INIT_KEY) amount $AMT rc $(cat "$O/fund.rc") tx $(grep -oE 'Transaction hash is [0-9a-f]{64}' "$O/fund.out" | awk '{print $4}') $(grep -oE 'included in block [0-9]+' "$O/fund.out" | head -1); faucet balance $BEFORE -> $AFTER" \
     | tee -a "$G/run/FAUCET-TRANSFERS.log" | tee -a "$LOG"
   [ "$(cat "$O/fund.rc")" = 0 ] || stop fund "pay is unfunded"
 fi
 run bal-pay $W account get --account-id "Public/$PAY"
 has bal-pay "Balance [1-9]" || stop bal-pay "pay holds nothing"
-# 2. public: acting accounts and the collection
+# 2. public: acting accounts (funded by initial key) and the lez_nft v3 collection
 for l in actA actB; do
   run "bal0-$l" $W account get --account-id "Public/$(acct $l)"
-  has "bal0-$l" "Balance [1-9]" || { run "fund-$l" $W auth-transfer send --from pay --to "Public/$(acct $l)" --amount 10000000 || stop "fund-$l" "$l is unfunded"; }
+  if ! has "bal0-$l" "Balance [1-9]"; then
+    L_INIT_KEY=$($W account get --keys --account-id "Public/$(acct $l)" 2>/dev/null | grep -oE '[0-9a-fA-F]{66}' | head -1)
+    [ ${#L_INIT_KEY} = 66 ] || { VERDICT=FAIL; note "no 66-hex initial key for $l"; finish_test; exit 1; }
+    run "fund-$l" $W auth-transfer send --from pay --to-initial-key "$L_INIT_KEY" --amount 10000000 || stop "fund-$l" "$l is unfunded"
+  fi
 done
-DEF=$(acct defn)
-run def-read $CLI nft read --account defn
-if ! grep -q "Definition" "$O/def-read.out"; then
-  run def $CLI nft new-definition --definition defn --master mstr --name "LP0001 rc3" --supply 8 --payer pay || stop def "no collection"
-fi
-note "collection $DEF"
+run def $CLI nft create-collection --content '{"name":"LP0001 v0.4.1"}' --supply 8 --from pay --payer pay || stop def "no collection"
+COLL=$(awk '/^collection_id /{print $2}' "$O/def.out" | tail -1)
+note "collection $COLL"
 [ "${SETUP_PUBLIC_ONLY:-0}" = 1 ] && { note "public part done (SETUP_PUBLIC_ONLY)"; finish_test; exit $?; }
 # 3. shield pay -> h1 (real proof 1)
 run bal0-h1 $W account get --account-id "Private/$H1"
@@ -66,14 +67,12 @@ if ! has bal0-h1 "Balance [1-9]"; then
   run bal-h1 $W account get --account-id "Private/$H1"
   has bal-h1 "Balance [1-9]" || stop bal-h1 "h1 holds nothing after the shield"
 fi
-# 4. holding and copy (real proofs 2 and 3)
-run read0-h1 $CLI nft read --account h1
-if ! has read0-h1 "owned: true"; then
-  has read0-h1 "Copy(" || { prove_run init-h1 $CLI nft init-holding --definition $DEF --from h1 --payer h1 || stop init-h1 "h1 has no holding"; }
-  prove_run print-h1 $CLI nft print --from mstr --to h1 --payer h1 || stop print-h1 "h1 owns no copy"
-fi
-run read-h1 $CLI nft read --account h1
-expect_text read-h1 "owned: true"
+# 4. mint serial 1 from lez_nft v3 collection and shield its LP-0001 PrivateDeed PDA (real proofs 2 and 3)
+prove_run buy-h1 $CLI nft buy --collection "$COLL" --serial 1 --from h1 --payer h1 || stop buy-h1 "h1 did not mint"
+TID=$(awk '/^token_id /{print $2}' "$O/buy-h1.out" | tail -1)
+prove_run shield-deed-h1 $CLI nft shield-deed --token-id "$TID" --holder h1 --payer h1 || stop shield-deed-h1 "h1 did not shield deed"
+run read-h1 $CLI nft read --token-id "$TID" --deed-owner h1
+expect_text read-h1 "PrivateDeed"
 run bal-end $W account get --account-id "Private/$H1"
 note "h1 $(grep -m1 -oE '^Balance [0-9]+' "$O/bal-end.out")"
 finish_test

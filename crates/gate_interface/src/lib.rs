@@ -8,6 +8,8 @@
 //! same bytes borsh would produce (checked in `gate_program`'s tests), so the off-chain
 //! library can read it with no borsh and no LEZ types.
 
+pub mod lez_nft;
+
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::account::AccountId;
 
@@ -16,23 +18,28 @@ use lee_core::account::AccountId;
 pub enum GateMessage {
     /// Transaction root only, on the holder's own gate actor. The holder must authorise it.
     ///
+    /// `deed_account` is the holder's shielded `lez_nft` v3 private deed PDA
+    /// (`for_private_pda(NFT_PROGRAM, deed_seed(token_id), npk, vpk)`).
+    /// `collection` is the 32-byte `lez_nft` v3 `CollectionId`.
     /// `slot_secret` is `Some` on the holder's first proof only (it becomes the secret kept
     /// in the shielded gate state) and `None` after.
     Prove {
-        collection: AccountId,
+        deed_account: AccountId,
+        collection: [u8; 32],
         context: [u8; 32],
         not_before: u64,
         ttl_class: u8,
         slot_secret: Option<[u8; 32]>,
     },
     /// From another program only: reply with this actor's state as a `StateReply`, when it is
-    /// a fact or empty. Same convention as the NFT program's `ReadState`.
+    /// a fact or empty. Same convention as `lez_nft` v3's `Message::ReadState`.
     ReadState,
     /// TEST ONLY (feature `unsafe-test-gate` of `gate_program`; refused by the real gate):
     /// `Prove` with a caller-named NFT program and no authorisation assert. Tests T3 and T4.
     TestProve {
         nft_program: AccountId,
-        collection: AccountId,
+        deed_account: AccountId,
+        collection: [u8; 32],
         context: [u8; 32],
         not_before: u64,
         ttl_class: u8,

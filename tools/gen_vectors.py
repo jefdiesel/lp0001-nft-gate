@@ -102,8 +102,8 @@ def holder_bytes(secret, pending=None):
     out = bytes([0, 1]) + secret
     if pending is None:
         return out + b"\x00"
-    collection, binding_, nb, exp = pending
-    return out + b"\x01" + collection + binding_ + u64(nb) + u64(exp)
+    deed_account, collection, binding_, nb, exp = pending
+    return out + b"\x01" + deed_account + collection + binding_ + u64(nb) + u64(exp)
 
 
 def decode_fact(b):
@@ -142,6 +142,8 @@ def build():
     nft = label("nft-program")
     gate = label("gate-program")
     consumer = label("consumer-program")
+    # Historical test fixture label strings kept unchanged for vector stability; on LEZ v0.4.1
+    # `zone_id` is the zone ID from `getZoneId` (distinct from `channel_id` / `getChannelId`).
     zone = label("zone-channel-id")
     zone2 = label("zone-channel-id-after-reset")
     coll = label("collection-C")
@@ -203,15 +205,16 @@ def build():
     b1 = binding(nft, coll, context(KIND_ONCHAIN, zone, gate, consumer, payload_onchain(sub, actor, 0)))
     nb = 1_763_500_200_000  # on the 10-minute grid
     assert nb % QUANT_MS == 0
+    deed = b"\xdd" * 32
     states = [
         {"name": "fact-ttl0", "kind": "fact", "binding": x(b1), "not_before": str(nb),
          "expires_at": str(nb + TTL_MS[0]), "bytes": x(fact_bytes(b1, nb, nb + TTL_MS[0]))},
         {"name": "fact-ttl2", "kind": "fact", "binding": x(b1), "not_before": str(nb),
          "expires_at": str(nb + TTL_MS[2]), "bytes": x(fact_bytes(b1, nb, nb + TTL_MS[2]))},
         {"name": "holder-idle", "kind": "holder", "secret": x(secret), "bytes": x(holder_bytes(secret))},
-        {"name": "holder-pending", "kind": "holder", "secret": x(secret), "collection": x(coll),
-         "binding": x(b1), "not_before": str(nb), "expires_at": str(nb + TTL_MS[1]),
-         "bytes": x(holder_bytes(secret, (coll, b1, nb, nb + TTL_MS[1])))},
+        {"name": "holder-pending", "kind": "holder", "secret": x(secret), "deed_account": x(deed),
+         "collection": x(coll), "binding": x(b1), "not_before": str(nb), "expires_at": str(nb + TTL_MS[1]),
+         "bytes": x(holder_bytes(secret, (deed, coll, b1, nb, nb + TTL_MS[1])))},
     ]
 
     # check() cases. Each names the on-chain code too (no time: the sequencer enforces it).

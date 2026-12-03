@@ -103,6 +103,11 @@ pub struct Plan {
     pub expires_at: u64,
 }
 
+/// Safety margin subtracted from local wall-clock time when anchoring a `Prove` window, so
+/// a few seconds of local-vs-sequencer clock skew right after a 10-minute `QUANT_MS` boundary
+/// does not produce a `not_before` slightly ahead of the sequencer's clock.
+pub const CLOCK_SKEW_GUARD_MS: u64 = 30_000;
+
 /// The wallet rule (§2.7): `not_before = floor(now, QUANT_MS)`, the smallest TTL class that
 /// covers `requested_ttl_ms`. `None` above the largest class.
 #[must_use]
@@ -111,6 +116,29 @@ pub fn plan(now_ms: u64, requested_ttl_ms: u64) -> Option<Plan> {
     let ttl_class = gate_core::ttl_class_for(requested_ttl_ms)?;
     let (not_before, expires_at) = gate_core::window(not_before, ttl_class)?;
     Some(Plan { not_before, ttl_class, expires_at })
+}
+
+/// Anchor timestamp for claiming a transaction validity window on LEZ v0.4.1 (60 s blocks):
+/// **never claim from a stale last block's timestamp**. Uses `wall_now_ms - CLOCK_SKEW_GUARD_MS`,
+/// advancing to `last_block_ms` only when the local clock lags behind the latest block.
+#[must_use]
+pub fn claim_now(wall_now_ms: u64, last_block_ms: Option<u64>) -> u64 {
+    let guarded = wall_now_ms.saturating_sub(CLOCK_SKEW_GUARD_MS);
+    match last_block_ms {
+        Some(block_ms) => guarded.max(block_ms),
+        None => guarded,
+    }
+}
+
+/// Plans a `Prove` validity window from wall-clock time (optionally bounded below by the last
+/// block's timestamp), rather than claiming directly from the last block's time.
+#[must_use]
+pub fn plan_for_submission(
+    wall_now_ms: u64,
+    last_block_ms: Option<u64>,
+    requested_ttl_ms: u64,
+) -> Option<Plan> {
+    plan(claim_now(wall_now_ms, last_block_ms), requested_ttl_ms)
 }
 
 /// The borsh bytes of `GateInternal::Publish { slot, fact }`: tag 0, slot, binding, the two
@@ -156,11 +184,14 @@ pub struct ObservedPublic {
 pub type States = BTreeMap<Bytes32, Vec<u8>>;
 
 /// The private part, as the wallet's key chain sees it after following the proven
-/// transaction (holder and payer only).
+/// transaction (holder, shielded `lez_nft` v3 deed PDA, and optional separate payer).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservedPrivate {
     pub holder_before: States,
     pub holder_after: States,
+    /// The shielded `lez_nft` v3 `PrivateDeed` PDA's actor states before and after `Prove`
+    /// (`None` only when the deed is on `holder` itself). Must remain byte-identical.
+    pub deed: Option<(States, States)>,
     /// `None` when the holder pays its own fee.
     pub payer: Option<(States, States)>,
 }
@@ -261,6 +292,14 @@ pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPr
     let ha = &private.holder_after;
     if hb.get(&e.nft_program) != ha.get(&e.nft_program) {
         bad.push("the holder's NFT actor changed".to_owned());
+    }
+    if let Some((db, da)) = &private.deed {
+        if db.get(&e.nft_program) != da.get(&e.nft_program) {
+            bad.push("the shielded deed's NFT actor changed".to_owned());
+        }
+        if db != da {
+            bad.push("the shielded deed PDA state changed".to_owned());
+        }
     }
     match ha.get(&e.gate).map(|b| GateState::decode(b)) {
         Some(Ok(GateState::Holder { secret, pending: None })) if secret == e.secret => {}

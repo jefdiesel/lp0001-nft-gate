@@ -1,25 +1,26 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# DRAFT (row 36): prepare a fresh LEZ v0.4.0-rc3 standalone chain, fund a wallet from published
-# local-test genesis accounts, build/deploy the programs, and run the on-chain tests that work
-# with development receipts. Called by .github/workflows/e2e.yml; no local paths or hosts here.
+# DRAFT (row 36): prepare a fresh LEZ v0.4.1 standalone chain, fund a wallet from local-test
+# genesis accounts, build/deploy the programs (targeting lez_nft v3), and run the on-chain
+# tests that work with development receipts. Called by .github/workflows/e2e.yml.
 #
-# Required env (set by the workflow): SEQ_BIN LOCAL_JSON CLI SPEL NFT_SRC RPC WORKSPACE E2E_DIR
-# Optional published local-test keys (not secrets): PAYER_PRIVATE_KEY GAS_SSK
+# Required env (set by the workflow): SEQ_BIN LOCAL_JSON CLI SPEL RPC WORKSPACE E2E_DIR
+# Plus LEZ_NFT_BIN (prebuilt lez_nft v3 .bin) or LEZ_NFT_SRC (lez-nft checkout path).
+# Optional published local-test keys (not secrets): PAYER_SECRET GAS_SSK
 set -uo pipefail
-for v in SEQ_BIN LOCAL_JSON CLI SPEL NFT_SRC RPC WORKSPACE E2E_DIR; do
+for v in SEQ_BIN LOCAL_JSON CLI SPEL RPC WORKSPACE E2E_DIR; do
   [ -n "${!v:-}" ] || { echo "ci-run: $v is required" >&2; exit 2; }
 done
-PAYER_PRIVATE_KEY=${PAYER_PRIVATE_KEY:-10a26a9aec7d34b82364eeae45c5294dbb0a764b000b94eeb9b58511dc487c4d}
+PAYER_SECRET=${PAYER_SECRET:-10a26a9aec7d34b82364eeae45c5294dbb0a764b000b94eeb9b58511dc487c4d}
 GAS_SSK=${GAS_SSK:-5d0dbef0fa216cc3b028903d041c3a7035a12aee9b1b17b0d0790fe5a5b4638f}
 SUBMISSION=lp0001-gate/draft-ci-submission
-NFT_BASE58=CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G
 
 G=$E2E_DIR/gate
 W=$E2E_DIR/wallet
 S=$E2E_DIR/scripts
 B=$E2E_DIR/bin
 mkdir -p "$G/run" "$W" "$S" "$B"
+export GATE_NETWORK=local
 export LEE_WALLET_HOME_DIR=$W
 export GATE_CONFIG=$G/gate-config.json
 export GATE_CLI_SEQUENCER=$RPC
@@ -37,7 +38,8 @@ for c in sys.argv[1]: n=n*58+A.index(c)
 print(n.to_bytes(32,'big').hex())
 PY
 }
-b58pk() { "$CLI" wallet account get --keys --account-id "Public/$1" 2>/dev/null | awk '/^pk /{print $2}'; }
+# LEZ v0.4.1 unseen public accounts require their 66-hex initial key (`--to-initial-key`).
+init_key_of() { "$CLI" wallet account get --keys --account-id "Public/$1" 2>/dev/null | grep -oE '[0-9a-fA-F]{66}' | head -1; }
 # cargo risczero puts the deployable .bin next to the ELF; find it under the crate's target dir.
 guest_bin() { find "$1/target/riscv32im-risc0-zkvm-elf/release" -maxdepth 1 -name '*.bin' 2>/dev/null | head -1; }
 build_guest() { # dir  [bin name]
@@ -72,23 +74,23 @@ R=$WORKSPACE
 CLI=$CLI
 SPEL=$SPEL
 RPC=$RPC
+export GATE_NETWORK=local
 export GATE_CLI_SEQUENCER=\$RPC
 export LEE_WALLET_HOME_DIR=$W
 export GATE_CONFIG=$GATE_CONFIG
-export GATE_NFT_PROGRAM=$NFT_BASE58
 export RISC0_DEV_MODE=1
 unset RISC0_SERVER_PATH RISC0_PROVER LP0001_REAL_PROVING
 mkdir -p "\$G/run"
 EOS
 
-# ---- wallet: labels, funding from published genesis accounts ----
-for l in pay defn mstr actA actB atk; do [ -n "$(acct $l)" ] || x "$CLI" wallet account new public --label "$l"; done
+# ---- wallet: labels, funding from published genesis accounts (LEZ v0.4.1 flags) ----
+for l in pay actA actB atk; do [ -n "$(acct $l)" ] || x "$CLI" wallet account new public --label "$l"; done
 for l in h1 h2 h3 h4 h5 h6 gas; do [ -n "$(acct $l)" ] || x "$CLI" wallet account new private --label "$l"; done
-GEN_PUB=$("$CLI" wallet account import public --private-key "$PAYER_PRIVATE_KEY" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1)
-PAY_PK=$(b58pk "$(acct pay)")
-[ ${#PAY_PK} = 64 ] || die "no public key for pay"
-x "$CLI" wallet auth-transfer send --from "Public/$GEN_PUB" --to-pk "$PAY_PK" --amount 2000000000
-x "$CLI" wallet account import private --private-key "$GAS_SSK" --label gas
+GEN_PUB=$("$CLI" wallet account import public --secret "$PAYER_SECRET" | grep -oE '[1-9A-HJ-NP-Za-km-z]{32,44}' | head -1)
+PAY_INIT_KEY=$(init_key_of "$(acct pay)")
+[ ${#PAY_INIT_KEY} = 66 ] || die "no 66-hex initial key for pay (got '$PAY_INIT_KEY')"
+x "$CLI" wallet auth-transfer send --from "Public/$GEN_PUB" --to-initial-key "$PAY_INIT_KEY" --amount 2000000000
+x "$CLI" wallet account import private --secret "$GAS_SSK" --label gas
 for l in h1 h2 h3 h4 h5 h6; do
   K=$("$CLI" wallet account show-keys --account-id "Private/$(acct $l)" 2>/dev/null)
   NPK=$(echo "$K" | sed -n 1p); VPK=$(echo "$K" | sed -n 2p)
@@ -98,23 +100,46 @@ for l in h1 h2 h3 h4 h5 h6; do
   [ -n "$POS" ] || die "no pending credit for $l"
   x "$CLI" wallet pending receive --position "$POS"
 done
-for l in actA actB atk; do x "$CLI" wallet auth-transfer send --from pay --to "Public/$(acct $l)" --amount 50000000; done
+for l in actA actB atk; do
+  L_INIT_KEY=$(init_key_of "$(acct $l)")
+  [ ${#L_INIT_KEY} = 66 ] || die "no 66-hex initial key for $l"
+  x "$CLI" wallet auth-transfer send --from pay --to-initial-key "$L_INIT_KEY" --amount 50000000
+done
 
-# ---- programs. The NFT program must exist first: its deployed id is a build-time constant of
-# the gate and consumer guests, so they are built after it with that id. ----
-build_guest "$NFT_SRC" nft.bin
-NFT=$(deploy "$B/nft.bin")
-[ -n "$NFT" ] || die "NFT deploy"
+# ---- programs. lez_nft v3 must exist first: its deployed id is LP0001_NFT_PROGRAM. ----
+if [ -n "${LEZ_NFT_BIN:-}" ]; then
+  cp "$LEZ_NFT_BIN" "$B/lez-nft.bin"
+elif [ -n "${LEZ_NFT_SRC:-}" ]; then
+  build_guest "$LEZ_NFT_SRC/methods/guest" lez-nft.bin
+else
+  die "set LEZ_NFT_BIN or LEZ_NFT_SRC to deploy lez_nft v3 on the local chain"
+fi
+NFT=$(deploy "$B/lez-nft.bin")
+[ -n "$NFT" ] || die "lez_nft v3 deploy"
+export GATE_NFT_PROGRAM="$NFT"
 export LP0001_NFT_PROGRAM=$(hex_of "$NFT")
 build_guest "$WORKSPACE/guests/gate" lp0001-gate.bin
 GATE=$(deploy "$B/lp0001-gate.bin" --immutable)
 build_guest "$WORKSPACE/guests/gate-unsafe-test" lp0001-gate-unsafe-test.bin
 TGATE=$(deploy "$B/lp0001-gate-unsafe-test.bin")
-DEFN=$(acct defn)
-ZONE=$("$CLI" channel-id | tail -1 | tr -d '[:space:]')
-export LP0001_GATE=$(hex_of "$GATE") LP0001_NFT_PROGRAM LP0001_COLLECTION=$(hex_of "$DEFN") \
-       LP0001_SUBMISSION_ID=$(python3 -I -c "import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest())" "$SUBMISSION") \
-       LP0001_ZONE_ID=$ZONE
+
+# ---- lez_nft v3 collection: create, mint serials 1..4 to h1/h3/h4/h6, shield PrivateDeed PDAs ----
+COLL=$("$CLI" nft create-collection --content '{"name":"LP0001 CI"}' --supply 8 --from pay --payer pay | awk '/^collection_id /{print $2}' | tail -1)
+[ ${#COLL} = 64 ] || die "no lez_nft v3 collection_id"
+serial=0
+for l in h1 h3 h4 h6; do
+  serial=$((serial + 1))
+  TID=$("$CLI" nft buy --collection "$COLL" --serial "$serial" --from "$l" --payer "$l" | awk '/^token_id /{print $2}' | tail -1)
+  [ ${#TID} = 64 ] || die "buy failed for $l"
+  x "$CLI" nft shield-deed --token-id "$TID" --holder "$l" --payer "$l"
+done
+
+# LEZ v0.4.1: zone_id (`getZoneId`) and channel_id (`getChannelId`) are distinct!
+ZONE=$("$CLI" zone-id | tail -1 | tr -d '[:space:]')
+CHANNEL=$("$CLI" channel-id | tail -1 | tr -d '[:space:]')
+SUB_HEX=$(python3 -I -c "import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest())" "$SUBMISSION")
+export LP0001_GATE=$(hex_of "$GATE") LP0001_NFT_PROGRAM LP0001_COLLECTION="$COLL" \
+       LP0001_SUBMISSION_ID="$SUB_HEX" LP0001_ZONE_ID="$ZONE"
 build_guest "$WORKSPACE/guests/consumer" lp0001-consumer.bin
 CONSUMER=$(deploy "$B/lp0001-consumer.bin")
 export LP0001_T4_REAL_NFT="$LP0001_NFT_PROGRAM" \
@@ -122,20 +147,15 @@ export LP0001_T4_REAL_NFT="$LP0001_NFT_PROGRAM" \
 build_guest "$WORKSPACE/tests-only/hostile-guest" lp0001-t4-hostile.bin
 HOSTILE=$(deploy "$B/lp0001-t4-hostile.bin")
 
-python3 -I - "$GATE_CONFIG" "$GATE" "$TGATE" "$CONSUMER" "$HOSTILE" "$ZONE" "$DEFN" "$RPC" "$NFT" <<'PY'
+python3 -I - "$GATE_CONFIG" "$GATE" "$TGATE" "$CONSUMER" "$HOSTILE" "$ZONE" "$CHANNEL" "$COLL" "$RPC" "$NFT" "$SUB_HEX" <<'PY'
 import json, sys
-cfg, gate, tgate, consumer, hostile, zone, defn, rpc, nft = sys.argv[1:10]
+cfg, gate, tgate, consumer, hostile, zone, channel, coll, rpc, nft, sub = sys.argv[1:12]
 json.dump({
   "sequencer": rpc, "gate": gate, "unsafe_test_gate": tgate, "consumer": consumer,
-  "t4_hostile": hostile, "zone_id": zone, "collection": defn, "nft_program": nft,
-  "submission_id": "draft-ci-submission", "max_fee": "6000000",
+  "t4_hostile": hostile, "zone_id": zone, "channel_id": channel, "collection": coll,
+  "nft_program": nft, "submission_id": sub, "max_fee": "6000000",
 }, open(cfg, "w"), indent=1)
 PY
-
-# ---- collection: definition, holdings, one copy each for h1/h3/h4/h6 ----
-x "$CLI" nft new-definition --definition defn --master mstr --name "LP0001 CI" --supply 8 --payer pay
-for l in h1 h2 h3 h4 h5 h6 atk; do x "$CLI" nft init-holding --definition "$DEFN" --from "$l" --payer "$l"; done
-for l in h1 h3 h4 h6; do x "$CLI" nft print --from mstr --to "$l" --payer "$l"; done
 
 # ---- tests that dev mode can exercise, in dependency order ----
 # Left out: T00 (laptop unit tests, already in ci.yml), 90/91 and BENCH-* (real proving),

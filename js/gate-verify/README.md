@@ -9,7 +9,8 @@ server of yours is in the path. It runs the same `check()` as the on-chain consu
 - **The LEZ RPC it reads, fully.** The answer (the slot's state, the chain time, and that the
   gate account runs the pinned immutable image) is whatever that RPC says. A lying RPC can show
   a fact that does not exist or hide a newer one. An LEZ block header has no state root
-  (LEZ v0.4.0-rc3 `lez/common/src/block.rs:51-57`), so nothing here can check the RPC.
+  (LEZ v0.4.1 `lez/common/src/block.rs`: id u64 at 0..8, prev_hash 8..40, hash 40..72,
+  timestamp u64 at 72..80 — confirmed live), so nothing here can check the RPC.
   Use the user's own node. Several independent RPCs reduce the trust; they do not remove it.
 - **The LEZ indexer RPC it reads for `verifyOnchainUse`**, for the Act transaction's
   `Gated` event: which transaction gated, the acting account and the nonce in the event.
@@ -30,9 +31,9 @@ nullifier spent" (spec §3.2).
 | Input | Where it comes from |
 |---|---|
 | `gate` | your configuration (the pinned, immutable gate) — never the proof object |
-| `nftProgram` | your configuration: the reference NFT program the gate is pinned to |
-| `collection` | your configuration: the collection you gate on |
-| `zoneId` | your configuration: the zone's channel id (`getChannelId`) |
+| `nftProgram` | your configuration: the `lez_nft` v3 program the gate is pinned to (`7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po` on official v0.4.1 testnet) |
+| `collection` | your configuration: the 32-byte `lez_nft` v3 collection id you gate on |
+| `zoneId` | your configuration: the zone id (`getZoneId`, distinct from `channelId` / `getChannelId`; official v0.4.1 testnet `52a0e231…bcb`) |
 | `callerIdentity` | how the wallet's provider names your app (the wallet puts its hash in the audience) |
 | `purpose`, `nonce` | your own: a purpose string and 32 random bytes you issued for this session |
 | `proof.slot` | the wallet's proof object `{ gate, slot, not_before, expires_at, tx_hash }` |
@@ -49,7 +50,7 @@ import { verifyOffchain, b58decode32, PLAIN } from '@lez-nft-gate/gate-verify';
 const pinned = { gate, nftProgram, collection, zoneId };        // Uint8Array(32) each
 const nonce = crypto.getRandomValues(new Uint8Array(32));        // issue, then ask the wallet
 const v = await verifyOffchain({
-  rpcUrl: 'http://127.0.0.1:3310',
+  rpcUrl: 'https://testnet.lez.logos.co',
   pinned,
   proof,                                                          // from the wallet
   use: { callerIdentity, purpose: new TextEncoder().encode('Check in'), nonce },

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "gate_program"
-description = "LP-0001 gate program: one private Prove reads the holder's own reference-NFT actor and writes one opaque public fact. Writes no NFT state."
+description = "LP-0001 gate program: one private Prove reads the holder's shielded lez_nft v3 PrivateDeed PDA and writes one opaque public fact. Writes no NFT state."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,7 +14,6 @@ unsafe-test-gate = []
 
 [dependencies]
 lee_core = { workspace = true }
-nft_core = { workspace = true }
 borsh = { workspace = true }
 risc0-zkvm = { workspace = true }
 gate_core = { workspace = true }
@@ -23,8 +22,6 @@ gate_interface = { workspace = true }
 [dev-dependencies]
 lee_core = { workspace = true, features = ["host"] }
 gate_core = { workspace = true, features = ["sha2"] }
-# The reference NFT program's own handler answers ReadState in the conversation tests.
-nft_program = { workspace = true }
 consumer_program = { workspace = true }
 gate_wallet_rules = { workspace = true }
 serde_json = { workspace = true }

@@ -34,11 +34,30 @@ export function actorStateFromAccount(result, program) {
   return Uint8Array.from(bytes);
 }
 
-/** A getBlock result is base64 of the block's borsh; the timestamp is header bytes 72..80. */
+/** A getBlock result is base64 of the block's borsh; the timestamp is header bytes 72..80
+ * (LEZ v0.4.1 BlockHeader: id u64 at 0..8, prev_hash 8..40, hash 40..72, timestamp u64 at 72..80). */
 export function blockTimestamp(b64) {
   const b = b64decode(b64);
   if (b.length < 80) throw new Error('getBlock: block shorter than its header');
   return readU64le(b, 72);
+}
+
+/** Reads the sequencer's zone id via `getZoneId` (LEZ v0.4.1; distinct from `getChannelId`). */
+export async function readZoneId(url, fetchFn) {
+  const res = await rpcCall(url, 'getZoneId', [], fetchFn);
+  if (typeof res !== 'string') throw new Error('getZoneId: not a hex string');
+  const bytes = unhex(res);
+  if (bytes.length !== 32) throw new Error('getZoneId: expected 32 bytes');
+  return bytes;
+}
+
+/** Reads the chain's channel id via `getChannelId` (distinct from `getZoneId`). */
+export async function readChannelId(url, fetchFn) {
+  const res = await rpcCall(url, 'getChannelId', [], fetchFn);
+  if (typeof res !== 'string') throw new Error('getChannelId: not a hex string');
+  const bytes = unhex(res);
+  if (bytes.length !== 32) throw new Error('getChannelId: expected 32 bytes');
+  return bytes;
 }
 
 /** Reads the slot's gate state and the latest block time. */
@@ -68,9 +87,12 @@ export async function verifyOffchain({ rpcUrl, pinned, proof, use, fetchFn }) {
 
 /**
  * Decode a public Act transaction from getTransaction's base64 LeeTransaction.
- * Layout (miniapp/web/logic.mjs:57-72, extended for Act's nonce): tag, actors,
- * authorized accounts, promotions, root actor + program, then the Act message
- * (tag 0, slot). Returns null for a different transaction shape.
+ *
+ * WARNING (LEZ v0.4.1): In LEZ v0.4.1, `public_context.actors` changed from a set of
+ * 64-byte `Actor`s to a map (`actors.keys()`), so the raw byte offsets below (written for
+ * v0.4.0-rc3) MUST be verified against a real LEZ v0.4.1 `PublicTransaction` before relying
+ * on the JS no-indexer fallback. Callers with typed decoding (`gate-cli` or `actTx`) should
+ * pass a pre-decoded `actTx`.
  */
 export function decodeActTransaction(b64) {
   const b = b64decode(b64);

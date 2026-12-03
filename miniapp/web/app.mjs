@@ -11,12 +11,18 @@ const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
 const pending = new PendingGuard();
 
+function parseBytes32(s) {
+  const t = String(s).trim().replace(/^0x/, '');
+  if (/^[0-9a-fA-F]{64}$/.test(t)) return unhex(t);
+  return b58decode32(s);
+}
+
 function config() {
   const c = JSON.parse($('config').value || '{}');
   if (!c.gate || !c.nft_program || !c.collection || !c.zone_id) throw new Error('paste the deployment config first');
   return {
     raw: c,
-    pinned: { gate: b58decode32(c.gate), nftProgram: b58decode32(c.nft_program), collection: b58decode32(c.collection), zoneId: unhex(c.zone_id) },
+    pinned: { gate: b58decode32(c.gate), nftProgram: b58decode32(c.nft_program), collection: parseBytes32(c.collection), zoneId: unhex(c.zone_id) },
   };
 }
 

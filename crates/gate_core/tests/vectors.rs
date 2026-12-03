@@ -122,6 +122,7 @@ fn state_encodings_match() {
             "holder" => GateState::Holder {
                 secret: h32(&s["secret"]),
                 pending: s.get("collection").map(|c| Pending {
+                    deed_account: h32(&s["deed_account"]),
                     collection: h32(c),
                     binding: h32(&s["binding"]),
                     not_before: num(&s["not_before"]),

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# gate-cli: the LP-0001 client, on the stock LEZ v0.4.0-rc3 wallet crate (as nft-drive-v2).
+# gate-cli: the LP-0001 client, on the stock LEZ v0.4.1 wallet crate.
 # Its own workspace: the wallet tree never slows the logic workspace's tests.
 [package]
 name = "gate-cli"
@@ -18,22 +18,33 @@ gate_core = { path = "../crates/gate_core", features = ["sha2"] }
 gate_interface = { path = "../crates/gate_interface" }
 gate_verify = { path = "../crates/gate_verify" }
 gate_wallet_rules = { path = "../crates/gate_wallet_rules" }
-nft_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "dea23c22a47c728c9b6f925d0ef1677f99613f09" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3", features = ["host"] }
-lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-system_accounts = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3", features = ["client"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+system_accounts = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_protocol = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["client"] }
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
 jsonrpsee = { version = "0.26.2", features = ["client"] }
-borsh = { version = "1.5", features = ["derive"] }
+borsh = { version = "1.5.7", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 anyhow = "1.0.98"
 clap = { version = "4.5.42", features = ["derive", "env"] }
 tokio = { version = "1.50", features = ["macros", "rt-multi-thread"] }
 
+[build-dependencies]
+serde_json = "1"
+
 [features]
 # In-process proving (RISC0_PROVER=local) needs risc0's prover compiled in. Build it only on
 # the build host, through its lock (it compiles Metal kernels; the laptop has no `metal`).
 prove = ["lee/prove"]
+
+# Same patches LEZ v0.4.1 applies, so client dependencies match the zone build.
+[patch.crates-io]
+keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }

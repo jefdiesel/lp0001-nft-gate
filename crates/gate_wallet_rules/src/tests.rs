@@ -14,7 +14,13 @@ fn bal(v: u128) -> Vec<u8> {
 fn holder_state(pending: bool) -> Vec<u8> {
     let s = GateState::Holder {
         secret: SECRET,
-        pending: pending.then_some(gate_core::Pending { collection: [1; 32], binding: [2; 32], not_before: NB, expires_at: NB + 1 }),
+        pending: pending.then_some(gate_core::Pending {
+            deed_account: [0xDD; 32],
+            collection: [1; 32],
+            binding: [2; 32],
+            not_before: NB,
+            expires_at: NB + 1,
+        }),
     };
     let mut buf = [0_u8; gate_core::HOLDER_LEN_PENDING];
     let n = s.encode_into(&mut buf);
@@ -57,7 +63,9 @@ fn good() -> (ObservedPublic, ObservedPrivate) {
     let mut after = before.clone();
     after.insert(GATE, holder_state(false));
     after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 - 5_070_616));
-    (public, ObservedPrivate { holder_before: before, holder_after: after, payer: None })
+    let mut deed = States::new();
+    deed.insert(NFT, vec![3; 73]);
+    (public, ObservedPrivate { holder_before: before, holder_after: after, deed: Some((deed.clone(), deed)), payer: None })
 }
 
 fn fails(public: &ObservedPublic, private: &ObservedPrivate, needle: &str) {
@@ -278,4 +286,29 @@ fn with_a_separate_payer_the_holder_may_only_gain_its_credits() {
     assert_eq!(outcome_check(&e, &p, &q), Ok(()));
     q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 1_001));
     fails_with(&e, &p, &q, "holder's balance changed");
+}
+
+#[test]
+fn any_change_to_the_shielded_deed_pda_stops_it() {
+    let (p, mut q) = good();
+    let (db, mut da) = q.deed.take().unwrap();
+    da.insert(NFT, vec![]);
+    q.deed = Some((db, da));
+    fails(&p, &q, "shielded deed's NFT actor changed");
+}
+
+#[test]
+fn plan_for_submission_does_not_claim_from_stale_last_block() {
+    let stale_block = NB - 7_200_000; // 2 hours old
+    let wall = NB + 123_456;
+    let p = plan_for_submission(wall, Some(stale_block), 3_600_000).unwrap();
+    assert_eq!(p.not_before, NB);
+    assert_eq!(p.expires_at, NB + 3_600_000);
+    // Just past a 10-minute boundary: 30 s skew guard keeps not_before on the prior quantum.
+    let just_after = NB + 5_000;
+    let p2 = plan_for_submission(just_after, Some(NB - 55_000), 3_600_000).unwrap();
+    assert_eq!(p2.not_before, NB - gate_core::QUANT_MS);
+    // If local wall clock lags behind the latest block, advance to the latest block.
+    let ahead_block = NB + 200_000;
+    assert_eq!(claim_now(NB + 10_000, Some(ahead_block)), ahead_block);
 }

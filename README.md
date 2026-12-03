@@ -1,10 +1,13 @@
 # lez-nft-gate
 
-LP-0001 private NFT ownership proof on LEZ v0.4.0-rc3: prove "I hold an NFT of collection C"
-without showing which NFT or which account, check it on LEZ (a program) and in app code (a
-library), bound to one use and expiring. It reads Logos's reference NFT program
-(`lez-programs` `refactor/lez-v0.4.x` `dea23c2`) through that program's own `ReadState`; it
-writes no NFT state and is not an NFT program.
+LP-0001 private NFT ownership proof on LEZ v0.4.1 (RISC Zero 3.1.0): prove "I hold an NFT of
+collection C" without showing which NFT or which account, check it on LEZ (a program) and in
+app code (a library), bound to one use and expiring. It targets the deployed `lez_nft` v3
+program (`7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po` on official testnet
+`https://testnet.lez.logos.co`, zone `52a0e231…bcb`, channel `0404…04`), reading a holder's
+shielded `PrivateDeed` PDA through `lez_nft`'s `Message::ReadState` (`0x03`); it writes no NFT
+state and is not an NFT program. Network profiles live in `networks/` (default `lez-testnet`;
+use `--network local` for loopback-only local testing).
 
 The spec's limits L1–L10, threats and what building showed are condensed in
 [docs/DESIGN.md](docs/DESIGN.md) (§"Limits, in plain words", §"Threats and what stops each",

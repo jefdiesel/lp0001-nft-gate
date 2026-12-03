@@ -31,9 +31,9 @@ const membership = createMembershipClient(transport, {
 // Your configuration, NOT the wallet's proof object.
 const pinned = {
   gate: /* base58, immutable gate program */,
-  nftProgram: /* base58, the reference NFT program */,
-  collection: /* base58 collection id */,
-  zoneId: /* getChannelId of the chain you use */,
+  nftProgram: /* base58, deployed lez_nft v3 (7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po on official v0.4.1 testnet) */,
+  collection: /* 32-byte lez_nft v3 collection_id (64 hex or base58) */,
+  zoneId: /* getZoneId of the zone you use — distinct from getChannelId (official v0.4.1 testnet: 52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb) */,
 };
 ```
 
@@ -164,7 +164,7 @@ const proofRequest = await membership.requestMembershipProof({
 });
 const status = await membership.status(proofRequest.requestId);
 const v = await verifyOffchain({
-  rpcUrl: 'http://127.0.0.1:3310', pinned,
+  rpcUrl: 'https://testnet.lez.logos.co', pinned,
   proof: status.proof, use,
 });
 show(v.name === 'OK' ? 'Valid' : PLAIN[v.name]);

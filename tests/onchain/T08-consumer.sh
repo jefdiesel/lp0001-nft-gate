@@ -43,10 +43,11 @@ run act-empty $CLI act --actor actA --slot $(nonce32)
 [ "$(cat $O/act-empty.rc)" != 0 ] || { VERDICT=FAIL; note "Act on an empty slot applied"; }
 note "empty slot: $(grep -m1 -oE 'consumer: [A-Z_]+|not admitted|neither a declared[^,]*' $O/act-empty.out)"
 # Late Act: a fact whose window closes within 10 minutes, then wait past it.
-# ttl_class 0 is one hour, so the window [NB, NB + 1 h) closes at the next 10-minute mark. If
-# that is under 3 minutes away, the Prove itself may land after it (run of 2026-11-19: 11 s away,
-# "not included"), so close it one mark later (10-13 minutes away).
-NOW=$(chain_ms); NB=$(( $(grid $NOW) - 3000000 ))
+# Anchor from wall-clock time (max with chain_ms), not a stale last block's timestamp.
+WALL_MS=$(python3 -I -c "import time; print(int(time.time() * 1000))")
+CHAIN_MS=$(chain_ms)
+NOW=$(( WALL_MS > CHAIN_MS ? WALL_MS : CHAIN_MS ))
+NB=$(( $(grid $NOW) - 3000000 ))
 [ $(( NB + 3600000 - NOW )) -ge 180000 ] || NB=$(( NB + 600000 ))
 run prove-late $CLI prove --holder h1 --payer h1 --onchain-actor actA --test-not-before $NB --test-ttl-class 0 --out $O/late.json
 expect_ok prove-late

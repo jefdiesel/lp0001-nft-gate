@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The LP-0001 gate program (spec §2): one private `Prove`, rooted on the holder's own gate
-//! actor, reads the holder's own actor of the pinned reference NFT program through that
-//! program's `ReadState` and writes one opaque public fact to the holder's slot.
+//! The LP-0001 gate program (spec §2, ported to LEZ v0.4.1 + `lez_nft` v3): one private
+//! `Prove`, rooted on the holder's own gate actor, reads the holder's shielded `lez_nft` v3
+//! `PrivateDeed` PDA through `lez_nft`'s `Message::ReadState` and writes one opaque public
+//! fact to the holder's slot.
 //!
-//! It writes no NFT state and sends the NFT program nothing but `ReadState`.
+//! It writes no NFT state and sends the NFT program nothing but `ReadState` (`0x03`).
 //!
 //! Dispatch, in this order, so the four kinds of input cannot be confused (spec §2.6):
 //! 1. `input.from == None`: a transaction root. Only `Prove`.
 //! 2. `input.from_own_program()`: `Publish`, at the slot PDA only.
 //! 3. The NFT reply: state `Holder` with a pending proof, and the sender is exactly
-//!    `(own account, NFT_PROGRAM)`.
+//!    `(pending.deed_account, NFT_PROGRAM)`.
 //! 4. Any other program: `ReadState` of a fact or an empty actor. Everything else panics.
 
 use borsh::BorshDeserialize as _;
 use gate_core::{Bytes32, Fact, GateState, Pending, Sha256, HOLDER_LEN_PENDING};
-use gate_interface::{FactFields, GateInternal, GateMessage};
+use gate_interface::{
+    lez_nft::{public_deed_address, PrivateDeed, ReadStateMessage},
+    FactFields, GateInternal, GateMessage,
+};
 use lee_core::{
     account::{AccountId, Actor},
-    program::{PdaSeed, ReceiveInput, Response, StateReply},
+    program::{PdaSeed, ReceiveInput, Response, StateReply, SyncMessage},
 };
-use nft_core::{Message as NftMessage, NftState};
 
-/// The account id of the reference NFT program this gate serves. A deploy constant, fixed
-/// forever by the immutable header (OWNER DECISION Q1: the NFT program is pinned in the
-/// gate). Set `LP0001_NFT_PROGRAM` (64 hex) when building the guest; native tests use
-/// `[0xAA; 32]`, as the NFT program's own test fixtures do.
+/// The account id of the `lez_nft` v3 program this gate serves (deployed on official LEZ v0.4.1
+/// testnet at `7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po`). A deploy constant, fixed forever
+/// by the immutable header (OWNER DECISION Q1: the NFT program is pinned in the gate). Set
+/// `LP0001_NFT_PROGRAM` (64 hex) when building the guest; native tests use `[0xAA; 32]`.
 pub const NFT_PROGRAM: AccountId =
     AccountId::new(gate_core::deploy_constant(option_env!("LP0001_NFT_PROGRAM"), [0xAA; 32]));
 
@@ -32,10 +35,10 @@ pub const NFT_PROGRAM: AccountId =
 #[cfg(target_os = "zkvm")]
 const _: () = assert!(
     option_env!("LP0001_NFT_PROGRAM").is_some(),
-    "set LP0001_NFT_PROGRAM (64 hex) to the reference NFT program's account id"
+    "set LP0001_NFT_PROGRAM (64 hex) to the lez_nft v3 program's account id"
 );
 
-/// SHA-256 through `risc0_zkvm::sha`, as probe v2 does; accelerated inside the guest.
+/// SHA-256 through `risc0_zkvm::sha`, accelerated inside the guest.
 pub struct RiscZeroSha;
 
 impl Sha256 for RiscZeroSha {
@@ -70,14 +73,15 @@ pub fn handle_message(input: &ReceiveInput) -> Response {
         return publish(input);
     }
     let state = decode_state(&input.pre_state);
-    // 3. The reply of the pinned NFT program's actor on this same account.
+    // 3. The reply of the pinned `lez_nft` v3 program from the pending private deed PDA.
     if let Some(GateState::Holder { secret, pending: Some(pending) }) = state {
-        if input.from == Some(Actor::new(input.receiver.account_id, NFT_PROGRAM)) {
+        let deed_account = AccountId::new(pending.deed_account);
+        if input.from == Some(Actor::new(deed_account, NFT_PROGRAM)) {
             return nft_reply(input, secret, pending, NFT_PROGRAM);
         }
         #[cfg(feature = "unsafe-test-gate")]
         if let Some(from) = input.from {
-            if from.account_id == input.receiver.account_id {
+            if from.account_id == deed_account {
                 // TEST ONLY: the caller-named "NFT program" answers.
                 return nft_reply(input, secret, pending, from.program_account_id);
             }
@@ -91,22 +95,24 @@ fn root(input: &ReceiveInput) -> Response {
     let message =
         GateMessage::try_from_slice(&input.message).expect("gate: message must decode");
     match message {
-        GateMessage::Prove { collection, context, not_before, ttl_class, slot_secret } => {
-            assert!(input.is_authorized, "gate: root not authorized");
-            prove(input, NFT_PROGRAM, collection, context, not_before, ttl_class, slot_secret)
+        GateMessage::Prove { deed_account, collection, context, not_before, ttl_class, slot_secret } => {
+            assert!(input.is_authorized(), "gate: root not authorized");
+            prove(input, NFT_PROGRAM, deed_account, collection, context, not_before, ttl_class, slot_secret)
         }
         GateMessage::ReadState => panic!("gate: ReadState is refused as a transaction root"),
-        GateMessage::TestProve { nft_program, collection, context, not_before, ttl_class, slot_secret } => {
-            test_prove(input, nft_program, collection, context, not_before, ttl_class, slot_secret)
+        GateMessage::TestProve { nft_program, deed_account, collection, context, not_before, ttl_class, slot_secret } => {
+            test_prove(input, nft_program, deed_account, collection, context, not_before, ttl_class, slot_secret)
         }
     }
 }
 
 #[cfg(not(feature = "unsafe-test-gate"))]
+#[allow(clippy::too_many_arguments, reason = "the message's fields")]
 fn test_prove(
     _: &ReceiveInput,
     _: AccountId,
     _: AccountId,
+    _: [u8; 32],
     _: [u8; 32],
     _: u64,
     _: u8,
@@ -117,23 +123,26 @@ fn test_prove(
 
 /// TEST ONLY: no authorisation assert, caller-named NFT program (tests T3 control, T4).
 #[cfg(feature = "unsafe-test-gate")]
+#[allow(clippy::too_many_arguments, reason = "the message's fields")]
 fn test_prove(
     input: &ReceiveInput,
     nft_program: AccountId,
-    collection: AccountId,
+    deed_account: AccountId,
+    collection: [u8; 32],
     context: [u8; 32],
     not_before: u64,
     ttl_class: u8,
     slot_secret: Option<[u8; 32]>,
 ) -> Response {
-    prove(input, nft_program, collection, context, not_before, ttl_class, slot_secret)
+    prove(input, nft_program, deed_account, collection, context, not_before, ttl_class, slot_secret)
 }
 
 #[allow(clippy::too_many_arguments, reason = "the message's fields")]
 fn prove(
     input: &ReceiveInput,
     nft_program: AccountId,
-    collection: AccountId,
+    deed_account: AccountId,
+    collection: [u8; 32],
     context: [u8; 32],
     not_before: u64,
     ttl_class: u8,
@@ -154,44 +163,57 @@ fn prove(
         .get(usize::from(ttl_class))
         .unwrap_or_else(|| panic!("gate: bad ttl_class"));
     let expires_at = not_before.checked_add(ttl).expect("gate: expiry overflows");
-    let binding = gate_core::binding::<RiscZeroSha>(nft_program.value(), collection.value(), &context);
+    let binding = gate_core::binding::<RiscZeroSha>(nft_program.value(), &collection, &context);
     let holder = GateState::Holder {
         secret,
-        pending: Some(Pending { collection: *collection.value(), binding, not_before, expires_at }),
+        pending: Some(Pending {
+            deed_account: *deed_account.value(),
+            collection,
+            binding,
+            not_before,
+            expires_at,
+        }),
     };
-    // The read target is this gate actor's own account and the pinned NFT program: neither is
-    // a parameter, so the asker is the holder by construction.
+    // Read the shielded `PrivateDeed` PDA under the pinned `lez_nft` v3 program, lending this
+    // actor's own grant so `lez_nft::handle_read_state` can return it via `.with_lent_grant(input)`.
+    // (`.with_lent_grant(input)` only forwards a grant matching `self.to`, not `input.receiver`.)
+    let mut read_deed = SyncMessage::new(Actor::new(deed_account, nft_program), &ReadStateMessage);
+    if input.is_authorized() {
+        read_deed.grants.insert(input.receiver);
+    }
     Response::set_state(encode(&holder))
-        .send_sync(Actor::new(input.receiver.account_id, nft_program), &NftMessage::ReadState)
+        .send(read_deed)
         .try_timestamp_window(not_before..expires_at)
         .expect("gate: the window is empty")
 }
 
-fn nft_reply(input: &ReceiveInput, secret: Bytes32, pending: Pending, _nft: AccountId) -> Response {
+fn nft_reply(input: &ReceiveInput, secret: Bytes32, pending: Pending, nft_program: AccountId) -> Response {
     #[cfg(not(feature = "unsafe-test-gate"))]
-    assert!(input.is_authorized, "gate: reply not authorized");
+    assert!(input.is_authorized(), "gate: reply not authorized");
     let reply = StateReply::try_from_slice(&input.message).expect("gate: NFT reply must decode");
-    // `NftState::decode` panics on bad bytes; decode with no panic path instead.
-    let nft_state: Option<NftState> = if reply.state.is_empty() {
-        None
-    } else {
-        borsh::from_slice(&reply.state).ok()
-    };
-    let collection = AccountId::new(pending.collection);
-    let member = match nft_state {
-        Some(NftState::Copy(copy)) => copy.definition_id == collection && copy.owned,
-        Some(NftState::Master(master)) => {
-            gate_core::MASTER_COUNTS && master.definition_id == collection && master.print_balance >= 1
+    let deed_account = AccountId::new(pending.deed_account);
+    // Strict decode: exactly 73 bytes, version 3 `PrivateDeed`. Also reject any public deed PDA,
+    // reject ungrouped one-offs (`collection_id == [0; 32]`), and require the proof window not to
+    // outlive `deed.expires` (handles expiring linked LNS deeds whose stale deed is uncleaned).
+    let member = match PrivateDeed::decode_strict(&reply.state) {
+        Some(deed) => {
+            deed_account != public_deed_address::<RiscZeroSha>(&nft_program, &deed.token_id)
+                && deed.collection_id != [0_u8; 32]
+                && deed.collection_id == pending.collection
+                && pending.expires_at <= deed.expires
         }
-        Some(NftState::Definition(_)) | None => false,
+        None => false,
     };
     assert!(member, "gate: NOT_A_MEMBER");
     let slot = gate_core::slot::<RiscZeroSha>(&secret);
     let gate = input.receiver.program_account_id;
     let fact = Fact { binding: pending.binding, not_before: pending.not_before, expires_at: pending.expires_at };
-    Response::set_state(encode(&GateState::Holder { secret, pending: None })).send_sync(
-        Actor::new(slot_account(&gate, &slot), gate),
-        &GateInternal::Publish { slot, fact: FactFields::from(fact) },
+    Response::set_state(encode(&GateState::Holder { secret, pending: None })).send(
+        SyncMessage::new(
+            Actor::new(slot_account(&gate, &slot), gate),
+            &GateInternal::Publish { slot, fact: FactFields::from(fact) },
+        )
+        .with_pda_seeds([PdaSeed::new(slot)]),
     )
 }
 
@@ -217,7 +239,8 @@ fn other_program(input: &ReceiveInput, state: Option<GateState>) -> Response {
         GateMessage::ReadState => match state {
             None | Some(GateState::Fact(_)) => {
                 let reader = input.from.expect("gate: ReadState needs a sender");
-                Response::keep_state().send_sync(reader, &StateReply::from(input))
+                Response::keep_state()
+                    .send(SyncMessage::new(reader, &StateReply::from(input)).with_lent_grant(input))
             }
             Some(GateState::Holder { .. }) => panic!("gate: a holder's state is not readable"),
         },

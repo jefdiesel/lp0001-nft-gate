@@ -35,8 +35,7 @@ pub const TTL_MS: [u64; 3] = [3_600_000, 21_600_000, 86_400_000];
 /// The largest TTL.
 pub const MAX_TTL_MS: u64 = TTL_MS[2];
 
-/// Whether a master (`NftState::Master`, print balance >= 1) counts as holding the
-/// collection. OWNER DECISION Q2 (spec §9.2), default: yes.
+/// Legacy `lez-programs` Master/Copy flag (unused when targeting `lez_nft` v3 `PrivateDeed`).
 pub const MASTER_COUNTS: bool = true;
 
 /// Domain string of the slot derivation (spec §2.1).
@@ -47,7 +46,7 @@ pub const DOMAIN_CTX: &[u8] = b"lp0001-gate/v1/ctx";
 pub const DOMAIN_BIND: &[u8] = b"lp0001-gate/v1/bind";
 
 /// LEE's public-PDA prefix, `lee_core::program::AccountId::for_public_pda`
-/// (LEZ v0.4.0-rc3 `lee/state_machine/core/src/program/mod.rs:154-155`).
+/// (unchanged in LEZ v0.4.1; see `networks/lez-versions.json` `prefixes.pda`).
 pub const LEE_PDA_PREFIX: &[u8; 32] = b"/LEE/v0.2/AccountId/PDA/\x00\x00\x00\x00\x00\x00\x00\x00";
 
 /// Context kind byte: a context consumed by a LEZ program (spec §2.4).
@@ -269,6 +268,8 @@ pub struct Fact {
 /// A proof in flight, kept on the holder's shielded gate actor across the NFT reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pending {
+    /// The `lez_nft` v3 private deed PDA (`deed_address`) the gate queried with `ReadState`.
+    pub deed_account: Bytes32,
     pub collection: Bytes32,
     pub binding: Bytes32,
     pub not_before: u64,
@@ -347,7 +348,7 @@ impl Fact {
     }
 }
 
-const PENDING_LEN: usize = 32 + 32 + 8 + 8;
+const PENDING_LEN: usize = 32 + 32 + 32 + 8 + 8;
 /// Length of an encoded `Holder` with no pending proof.
 pub const HOLDER_LEN_IDLE: usize = 1 + 1 + 32 + 1;
 /// Length of an encoded `Holder` with a pending proof.
@@ -373,10 +374,11 @@ impl GateState {
                     }
                     Some(p) => {
                         out[34] = 1;
-                        out[35..67].copy_from_slice(&p.collection);
-                        out[67..99].copy_from_slice(&p.binding);
-                        out[99..107].copy_from_slice(&p.not_before.to_le_bytes());
-                        out[107..115].copy_from_slice(&p.expires_at.to_le_bytes());
+                        out[35..67].copy_from_slice(&p.deed_account);
+                        out[67..99].copy_from_slice(&p.collection);
+                        out[99..131].copy_from_slice(&p.binding);
+                        out[131..139].copy_from_slice(&p.not_before.to_le_bytes());
+                        out[139..147].copy_from_slice(&p.expires_at.to_le_bytes());
                         HOLDER_LEN_PENDING
                     }
                 }
@@ -401,17 +403,20 @@ impl GateState {
                 match bytes[34] {
                     0 if bytes.len() == HOLDER_LEN_IDLE => Ok(Self::Holder { secret, pending: None }),
                     1 if bytes.len() == HOLDER_LEN_PENDING => {
+                        let mut deed_account = [0_u8; 32];
+                        deed_account.copy_from_slice(&bytes[35..67]);
                         let mut collection = [0_u8; 32];
-                        collection.copy_from_slice(&bytes[35..67]);
+                        collection.copy_from_slice(&bytes[67..99]);
                         let mut binding = [0_u8; 32];
-                        binding.copy_from_slice(&bytes[67..99]);
+                        binding.copy_from_slice(&bytes[99..131]);
                         Ok(Self::Holder {
                             secret,
                             pending: Some(Pending {
+                                deed_account,
                                 collection,
                                 binding,
-                                not_before: read_u64(&bytes[99..107]),
-                                expires_at: read_u64(&bytes[107..115]),
+                                not_before: read_u64(&bytes[131..139]),
+                                expires_at: read_u64(&bytes[139..147]),
                             }),
                         })
                     }
