@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Members' door (LP-0001): Basecamp QML view.
 // Works with zero account access: calls only get_config and the membership-proof methods of
-// Names Wallet (Names 0.18.3 provider_proof.rs contract). Never connects to or reads user
-// accounts or balances.
+// Names Wallet (`provider_proof.rs` contract). Never connects to or reads user accounts or balances.
+// Checks returned off-chain proofs itself over the network RPC via verify.mjs (QML-safe JS + XHR).
 // Styled with the Names Wallet / Vest kit (./kit): left-aligned column next to Basecamp's menu,
 // at most 680 px wide, readable type, one strong action, immediate feedback on every press.
 
@@ -11,6 +11,7 @@ import QtQuick.Layouts
 import Logos.Theme
 import "logic.mjs" as Logic
 import "networks.mjs" as Networks
+import "verify.mjs" as Verify
 import "kit"
 
 Item {
@@ -36,15 +37,18 @@ Item {
         consumer: consumerOverride
     })
 
-    // ── Request & proof state (all ms timestamps use `real`) ────────────────────────
+    // ── Request, nonce & verification state (all ms timestamps use `real`) ──────────
+    property var nonceGen: null
+    property var activeRequest: null
     property string requestId: ""
     property string activeMode: ""        // "offchain" | "onchain" | ""
-    property string statusKind: ""        // "" | preparing | waiting | checking | proving | sending | sent | unverified | refused
+    property string statusKind: ""        // "" | preparing | waiting | checking | proving | sending | sent | verifying | valid | unverified | refused
     property string statusBadge: ""
     property string stage: ""
     property string statusReadWarning: ""
     property string nonce: ""
     property bool busy: false
+    property bool verifying: false
     property bool provingBegan: false
     property bool checkingWallet: false
     property bool walletFeedbackPending: false
@@ -55,21 +59,47 @@ Item {
     property real phaseAnchorMs: 0
     property real elapsedSeconds: 0
     property var lastProof: null
+    property var lastVerdict: null
 
     readonly property bool hasBridge: typeof logos !== "undefined" && (!!logos.callModuleAsync || !!logos.callModule)
     readonly property bool bridgeReady: hasBridge && !!wallet.current && wallet.status !== "missing" && wallet.status !== "none" && wallet.status !== "choose"
     readonly property bool networkReady: configLoaded && resolved.known && resolved.nftProgramValid
-    readonly property bool requestActive: poll.running || busy
-    readonly property bool proofReturned: statusKind === "unverified" && lastProof !== null
+    readonly property bool requestActive: poll.running || busy || verifying
+    readonly property bool proofChecked: (statusKind === "valid" || (statusKind === "refused" && lastVerdict !== null)) && lastProof !== null
+    readonly property bool proofReturned: (proofChecked || statusKind === "unverified") && lastProof !== null
     readonly property string walletLabel: wallet.current && wallet.current.display_name ? wallet.current.display_name : "Names Wallet"
     readonly property string collectionLabel: resolved.collectionName !== "" ? resolved.collectionName : (resolved.collection !== "" ? Logic.shortId(resolved.collection) : "")
-    readonly property var passInfo: proofReturned ? Logic.describePass(lastProof, collectionLabel) : null
+    readonly property var passInfo: proofReturned
+        ? Logic.describePass(
+            lastProof,
+            activeRequest && activeRequest.collectionLabel ? activeRequest.collectionLabel : collectionLabel,
+            lastVerdict,
+            activeRequest && activeRequest.rpc ? activeRequest.rpc : resolved.rpc
+        )
+        : null
 
     // ── Guide state ─────────────────────────────────────────────────────────────────
     property bool guideOpen: true
     property bool guideDone: false
     readonly property bool showGuide: guideOpen || !guideDone
-    readonly property int step: Logic.doorStep({ proofReturned: proofReturned, waiting: poll.running, busy: busy })
+    readonly property int step: Logic.doorStep({
+        proofChecked: proofChecked,
+        proofReturned: proofReturned,
+        waiting: poll.running,
+        busy: busy,
+        verifying: verifying
+    })
+
+    function ensureNonceGen() {
+        if (!nonceGen) {
+            nonceGen = Verify.createNonceGenerator()
+        }
+        return nonceGen
+    }
+
+    function nextNonce() {
+        return ensureNonceGen().next()
+    }
 
     function initWallet(fromUser) {
         if (!hasBridge) return
@@ -133,19 +163,11 @@ Item {
         initWallet(true)
     }
 
-    // NOTE: Math.random() is predictable, not cryptographic randomness. Qt QML has no
-    // crypto.getRandomValues(), so this nonce is only a session placeholder and does not
-    // provide replay protection until a native or module CSPRNG supplies 32 random bytes.
-    function randomNonce() {
-        var hexChars = "0123456789abcdef"
-        var out = ""
-        for (var i = 0; i < 64; i++) out += hexChars[Math.floor(Math.random() * 16)]
-        return out
-    }
-
     function currentSession() {
         return {
             polling: poll.running,
+            verifying: verifying,
+            needsVerification: false,
             provingBegan: provingBegan,
             statusKind: statusKind,
             statusBadge: statusBadge,
@@ -153,25 +175,63 @@ Item {
             canCancel: canCancel,
             elapsedSeconds: elapsedSeconds,
             lastProof: lastProof,
+            lastVerdict: lastVerdict,
             statusReadWarning: statusReadWarning,
-            actionsEnabled: !poll.running && !busy
+            actionsEnabled: !poll.running && !busy && !verifying
         }
     }
 
     function applySession(next) {
         provingBegan = next.provingBegan
+        verifying = next.verifying === true
         statusKind = next.statusKind
         statusBadge = next.statusBadge
         stage = next.stage
         canCancel = next.canCancel
         elapsedSeconds = next.elapsedSeconds
         lastProof = next.lastProof
+        lastVerdict = next.lastVerdict || null
         statusReadWarning = next.statusReadWarning
         if (!next.polling) {
             busy = false
             poll.stop()
             clockTick.stop()
         }
+        if (next.needsVerification && next.lastProof) {
+            verifyReturnedProof(next.lastProof)
+        }
+    }
+
+    function verifyReturnedProof(proof) {
+        var req = activeRequest
+        if (!req || req.mode !== "offchain") {
+            verifying = false
+            return
+        }
+        verifying = true
+        Verify.verifyOffchainOnceXhr({
+            rpcUrl: req.rpc,
+            pinned: {
+                gate: req.gate,
+                nftProgram: req.nftProgram,
+                collection: req.collection,
+                zoneId: req.zoneId
+            },
+            proof: {
+                gate: proof.gate,
+                slot: proof.slot
+            },
+            use: {
+                callerIdentity: req.callerIdentity,
+                purpose: req.purpose,
+                nonce: req.nonce
+            },
+            nonceStore: ensureNonceGen()
+        }, function(res) {
+            var verdict = res && res.verdict ? res.verdict : null
+            var next = Logic.applyVerificationResult(currentSession(), proof, verdict)
+            applySession(next)
+        })
     }
 
     function applyStatus(record) {
@@ -194,8 +254,9 @@ Item {
     }
 
     function startRequest(onchain) {
-        if (!bridgeReady || !networkReady || busy || poll.running) return
+        if (!bridgeReady || !networkReady || busy || poll.running || verifying) return
         busy = true
+        verifying = false
         cancelling = false
         provingBegan = false
         statusReadWarning = ""
@@ -204,16 +265,32 @@ Item {
         statusBadge = "Waiting"
         stage = "Preparing…"
         lastProof = null
+        lastVerdict = null
         canCancel = false
         elapsedSeconds = 0
         startedAtMs = Date.now()
         phaseAnchorMs = 0
-        nonce = randomNonce()
+        nonce = nextNonce()
+
+        var purposeText = onchain ? "Sign the members' book" : "Check in this app"
+        var reqSnapshot = {
+            mode: activeMode,
+            callerIdentity: "members_door_ui",
+            purpose: purposeText,
+            nonce: nonce,
+            rpc: resolved.rpc,
+            zoneId: resolved.zoneId,
+            gate: resolved.gate,
+            nftProgram: resolved.nftProgram,
+            collection: resolved.collection,
+            collectionLabel: collectionLabel
+        }
+        activeRequest = reqSnapshot
 
         var built = Logic.buildProofRequest({
-            program: resolved.nftProgram,
-            collection: resolved.collection,
-            purpose: onchain ? "Sign the members' book" : "Check in this app",
+            program: reqSnapshot.nftProgram,
+            collection: reqSnapshot.collection,
+            purpose: purposeText,
             nonce: nonce,
             ttl: ttlMs,
             onchain: onchain,
@@ -421,7 +498,7 @@ Item {
                 }
             }
 
-            // ── Unknown network notice (never falls back to rc3) ─────────────────────
+            // ── Unknown network notice (never falls back to a default) ───────────────
             Card {
                 visible: root.bridgeReady && root.configLoaded && !root.resolved.known
                 Heading { text: "Network not set up" }
@@ -550,7 +627,7 @@ Item {
                 }
             }
 
-            // ── Live request status (waiting, checking, proving, sending, sent, unchecked, refused) ──
+            // ── Live request & verification status ───────────────────────────────────
             Card {
                 visible: root.stage !== "" || root.statusReadWarning !== ""
                 RowLayout {
@@ -563,7 +640,8 @@ Item {
                         radius: 13
                         color: "transparent"
                         border.width: 1
-                        border.color: root.statusKind === "refused" ? look.alarm
+                        border.color: root.statusKind === "valid" ? look.good
+                            : root.statusKind === "refused" ? look.alarm
                             : root.statusKind === "unverified" ? look.line
                             : look.brass
                         Text {
@@ -571,7 +649,8 @@ Item {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
                             text: root.statusBadge
-                            color: root.statusKind === "refused" ? look.alarm
+                            color: root.statusKind === "valid" ? look.good
+                                : root.statusKind === "refused" ? look.alarm
                                 : root.statusKind === "unverified" ? look.ink
                                 : look.brass
                             font.family: look.sans
@@ -590,7 +669,9 @@ Item {
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                     text: root.stage
-                    color: (root.statusKind === "refused" || Logic.isProblem(root.stage)) ? look.alarm : look.ink
+                    color: root.statusKind === "valid" ? look.good
+                        : (root.statusKind === "refused" || Logic.isProblem(root.stage)) ? look.alarm
+                        : look.ink
                     font.family: look.sans
                     font.pixelSize: look.px(16)
                     font.weight: Font.Medium
@@ -619,15 +700,39 @@ Item {
                 }
             }
 
-            // ── Returned pass details (neutral; NOT checked on chain by this app yet) ──
+            // ── Pass verification result card (shows real outcome code + trust note) ──
             Card {
                 visible: root.proofReturned && root.passInfo !== null && root.passInfo.shapeValid
-                Heading { text: "Pass returned by Names" }
-                FactRow { look: root.look; key: "Status"; value: root.passInfo ? root.passInfo.statusLine : ""; tone: look.ink }
-                FactRow { look: root.look; key: "Pass id"; value: root.passInfo ? root.passInfo.passIdShort : ""; monospace: true }
-                FactRow { look: root.look; key: "Window"; value: root.passInfo ? root.passInfo.windowLine : "" }
+                Heading {
+                    text: root.passInfo && root.passInfo.verified
+                        ? "Verified pass"
+                        : (root.passInfo && root.passInfo.outcomeCode !== ""
+                            ? ("Pass check: " + root.passInfo.outcomeCode)
+                            : "Pass returned by Names")
+                }
                 FactRow {
-                    visible: root.passInfo && root.passInfo.onchainLine !== ""
+                    look: root.look
+                    key: "Outcome"
+                    value: root.passInfo ? root.passInfo.statusLine : ""
+                    tone: root.passInfo && root.passInfo.verified
+                        ? look.good
+                        : (root.passInfo && root.passInfo.outcomeCode !== "" ? look.alarm : look.ink)
+                }
+                FactRow {
+                    visible: root.passInfo !== null && root.passInfo.establishes !== ""
+                    look: root.look
+                    key: "Establishes"
+                    value: root.passInfo ? root.passInfo.establishes : ""
+                }
+                FactRow { look: root.look; key: "Pass id"; value: root.passInfo ? root.passInfo.passIdShort : ""; monospace: true }
+                FactRow {
+                    visible: root.passInfo !== null && root.passInfo.windowLine !== ""
+                    look: root.look
+                    key: "Window"
+                    value: root.passInfo ? root.passInfo.windowLine : ""
+                }
+                FactRow {
+                    visible: root.passInfo !== null && root.passInfo.onchainLine !== ""
                     look: root.look
                     key: "On chain"
                     value: root.passInfo ? root.passInfo.onchainLine : ""
@@ -696,10 +801,27 @@ Item {
                         ? root.resolved.networkId + " · Collection " + Logic.shortId(root.resolved.collection)
                         : root.resolved.networkId + " · No collection set"
                 FactRow { look: root.look; key: "Network"; value: root.resolved.known ? (root.resolved.networkLabel + " (testnet only)") : "Not set up in networks.mjs" }
+                FactRow { look: root.look; key: "RPC"; value: root.resolved.rpc !== "" ? root.resolved.rpc : "Not set"; monospace: root.resolved.rpc !== "" }
+                FactRow { look: root.look; key: "Zone id"; value: root.resolved.zoneId !== "" ? root.resolved.zoneId : "Not set"; monospace: root.resolved.zoneId !== "" }
                 FactRow { look: root.look; key: "NFT program"; value: root.resolved.nftProgram !== "" ? root.resolved.nftProgram : "Not set in networks.mjs"; monospace: root.resolved.nftProgram !== "" }
-                FactRow { look: root.look; key: "Gate"; value: root.resolved.gate !== "" ? root.resolved.gate : "Pinned by Names Wallet"; monospace: root.resolved.gate !== "" }
+                FactRow { look: root.look; key: "Gate"; value: root.resolved.gate !== "" ? root.resolved.gate : "Not set in networks.mjs"; monospace: root.resolved.gate !== "" }
+                FactRow { look: root.look; key: "Gate image"; value: root.resolved.gateImageId !== "" ? root.resolved.gateImageId : "Not set in networks.mjs"; monospace: root.resolved.gateImageId !== "" }
                 FactRow { look: root.look; key: "Collection"; value: root.resolved.collection !== "" ? root.resolved.collection : "Not set"; monospace: root.resolved.collection !== "" }
                 FactRow { look: root.look; key: "Consumer"; value: root.resolved.consumer !== "" ? root.resolved.consumer : "Not set"; monospace: root.resolved.consumer !== "" }
+                FactRow {
+                    visible: root.lastVerdict !== null && !!root.lastVerdict.name
+                    look: root.look
+                    key: "Outcome code"
+                    value: root.lastVerdict && root.lastVerdict.name ? String(root.lastVerdict.name) : ""
+                    monospace: true
+                }
+                FactRow {
+                    visible: root.lastVerdict !== null && root.lastVerdict.blockId !== null && root.lastVerdict.blockId !== undefined
+                    look: root.look
+                    key: "Block"
+                    value: root.lastVerdict && root.lastVerdict.blockId !== null && root.lastVerdict.blockId !== undefined ? String(root.lastVerdict.blockId) : ""
+                    monospace: true
+                }
                 FactRow {
                     visible: root.passInfo !== null && root.passInfo.passIdFull !== ""
                     look: root.look
@@ -742,7 +864,7 @@ Item {
                     text: "That does not look like a base58 consumer program id (32 to 44 characters)."
                     color: look.alarm
                 }
-                FactRow { look: root.look; key: "Proof"; value: "Runs in Names Wallet. This app asks for membership-proof only, never account access." }
+                FactRow { look: root.look; key: "Proof"; value: "Runs in Names Wallet. This app asks for membership-proof only, never account access, and verifies off-chain proofs against the network RPC itself." }
             }
         }
     }

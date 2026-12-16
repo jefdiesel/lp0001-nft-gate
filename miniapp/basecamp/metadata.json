@@ -2,7 +2,7 @@
   "name": "members_door_ui",
   "display_name": "Members' door",
   "author": "lns:names",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "ui_qml",
   "category": "social",
   "description": "Prove you hold an NFT of a collection without showing which NFT or which account; uses your Names Wallet with no account access (testnet only)",
@@ -11,7 +11,7 @@
   "dependencies": [
     {
       "name": "names",
-      "version": ">=0.18.0"
+      "version": ">=0.25.0"
     }
   ],
   "provides": [],

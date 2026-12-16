@@ -1,82 +1,166 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Per-network configuration for Members' door (testnet only).
-// Program and collection IDs live here — never hard-coded in Main.qml or logic.mjs.
-// QML-safe JavaScript: no BigInt, no optional chaining, no Java reserved words.
+// Program, gate, consumer, zone and collection IDs live here — never hard-coded in Main.qml or logic.mjs.
+// QML-safe JavaScript: no BigInt, no optional chaining, no nullish coalescing, no Java reserved words.
 
-export var DEFAULT_NETWORK = "rc3"
+export var DEFAULT_NETWORK = "testnet04"
+
+// ── Post-deploy constants for LEZ v0.4.1 testnet (fill these in after deploy) ──
+export var DEPLOYED_TESTNET04 = {
+    gate: "",
+    gateImageId: "",
+    consumer: "",
+    collection: "",
+    collectionName: ""
+}
 
 export var NETWORKS = {
+    testnet04: {
+        id: "testnet04",
+        label: "Logos LEZ testnet 0.4.1",
+        testnet: true,
+        zoneId: "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+        channel: "0404040404040404040404040404040404040404040404040404040404040404",
+        rpc: "https://testnet.lez.logos.co",
+        nftProgram: "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w",
+        gate: DEPLOYED_TESTNET04.gate,
+        gateImageId: DEPLOYED_TESTNET04.gateImageId,
+        consumer: DEPLOYED_TESTNET04.consumer,
+        collection: DEPLOYED_TESTNET04.collection,
+        collectionName: DEPLOYED_TESTNET04.collectionName
+    },
     rc3: {
         id: "rc3",
         label: "Logos test network (rc3)",
         testnet: true,
+        zoneId: "",
         channel: "",
         rpc: "https://lez.nameswallet.app",
         nftProgram: "CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G",
         gate: "",
-        consumer: "",
-        collection: "",
-        collectionName: ""
-    },
-    testnet04: {
-        id: "testnet04",
-        label: "Logos testnet 0.4",
-        testnet: true,
-        channel: "",
-        rpc: "",
-        nftProgram: "",
-        gate: "",
+        gateImageId: "",
         consumer: "",
         collection: "",
         collectionName: ""
     }
 }
 
+var B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 var B58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
+var HEX32_RE = /^[0-9a-f]{64}$/
 
-/** True when `text` has the shape of a 32-byte base58 account or program id. */
+/** True when `text` decodes to a 32-byte base58 account or program id (rejects empty and overflow). */
 export function isBase58Id(text) {
-    return typeof text === "string" && B58_RE.test(text.trim())
+    if (typeof text !== "string") return false
+    var s = text.trim()
+    if (!B58_RE.test(s)) return false
+    var out = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    for (var i = 0; i < s.length; i++) {
+        var carry = B58_ALPHABET.indexOf(s.charAt(i))
+        if (carry < 0) return false
+        for (var j = 31; j >= 0; j--) {
+            carry += out[j] * 58
+            out[j] = carry & 255
+            carry = Math.floor(carry / 256)
+        }
+        if (carry !== 0) return false
+    }
+    return true
+}
+
+/** True when `text` is a 32-byte (64-hex) identifier such as a zone_id or channel id. */
+export function isHex32(text) {
+    if (typeof text !== "string") return false
+    var s = text.trim().replace(/^0x/i, "").toLowerCase()
+    return HEX32_RE.test(s)
+}
+
+function normalizeHex32(val) {
+    if (typeof val !== "string") return ""
+    var s = val.trim().replace(/^0x/i, "").toLowerCase()
+    return HEX32_RE.test(s) ? s : ""
 }
 
 function normalizeRpc(url) {
     return String(url || "").trim().toLowerCase().replace(/\/+$/, "")
 }
 
+/** Extract the wallet's sequencer RPC URL: prefer `zone.rpc`, fall back to top-level `config.sequencer`. */
+export function walletRpc(walletConfig) {
+    if (!walletConfig || typeof walletConfig !== "object") return ""
+    var zone = walletConfig.zone && typeof walletConfig.zone === "object" ? walletConfig.zone : null
+    if (zone && typeof zone.rpc === "string" && zone.rpc.trim() !== "") {
+        return zone.rpc.trim()
+    }
+    if (typeof walletConfig.sequencer === "string" && walletConfig.sequencer.trim() !== "") {
+        return walletConfig.sequencer.trim()
+    }
+    return ""
+}
+
 /**
- * Pick the network matching the wallet's `get_config().zone`:
- * - Entries with a `channel` configured match by exact channel only.
- * - Entries with a missing `channel` in the config may match by exact RPC only.
- * - An unknown zone returns `null` (never falls back to rc3).
+ * Pick the network matching the wallet's `get_config()` reply:
+ * 1. Match `zone.zone_id` first (exact 64-hex match against `entry.zoneId`).
+ *    If the wallet supplies a `zone_id`, it must never match an entry pinned to a different `zoneId`.
+ * 2. Otherwise match `zone.channel` AND sequencer URL (`zone.rpc` or fallback `config.sequencer`).
+ * 3. For legacy entries with neither `zoneId` nor `channel` (rc3), match by exact sequencer URL.
+ * 4. An unknown zone returns `null` (never falls back to a default).
  */
 export function networkFor(walletConfig) {
-    var zone = walletConfig && walletConfig.zone ? walletConfig.zone : null
-    if (!zone) return null
-    var ch = zone.channel ? String(zone.channel).trim().toLowerCase() : ""
-    var rpc = zone.rpc ? normalizeRpc(zone.rpc) : ""
+    if (!walletConfig || typeof walletConfig !== "object") return null
+    var zone = walletConfig.zone && typeof walletConfig.zone === "object" ? walletConfig.zone : null
+    var zid = zone ? normalizeHex32(zone.zone_id !== undefined && zone.zone_id !== null ? zone.zone_id : zone.zoneId) : ""
+    var ch = zone ? normalizeHex32(zone.channel) : ""
+    var rpc = normalizeRpc(walletRpc(walletConfig))
     var keys = Object.keys(NETWORKS)
-    if (ch) {
+
+    // 1. Exact zone_id match (preferred; what proof contexts bind).
+    if (zid) {
         for (var i = 0; i < keys.length; i++) {
-            var entry = NETWORKS[keys[i]]
-            if (entry.channel && entry.channel.trim().toLowerCase() === ch) return entry
+            var byZone = NETWORKS[keys[i]]
+            var entryZid = normalizeHex32(byZone.zoneId)
+            if (entryZid && entryZid === zid) return byZone
         }
     }
-    if (rpc) {
+
+    // 2. Exact channel id + sequencer URL match (for wallets before zone.zone_id is populated).
+    if (ch && rpc) {
         for (var j = 0; j < keys.length; j++) {
-            var byRpc = NETWORKS[keys[j]]
-            if (!byRpc.channel && byRpc.rpc && normalizeRpc(byRpc.rpc) === rpc) return byRpc
+            var byChRpc = NETWORKS[keys[j]]
+            var eZid = normalizeHex32(byChRpc.zoneId)
+            if (zid && eZid && eZid !== zid) continue
+            var eCh = normalizeHex32(byChRpc.channel)
+            var eRpc = normalizeRpc(byChRpc.rpc)
+            if (eCh && eRpc && eCh === ch && eRpc === rpc) return byChRpc
         }
     }
+
+    // 3. Legacy RPC-only match for entries with neither zoneId nor channel configured (rc3).
+    if (rpc) {
+        for (var k = 0; k < keys.length; k++) {
+            var byRpc = NETWORKS[keys[k]]
+            if (!normalizeHex32(byRpc.zoneId) && !normalizeHex32(byRpc.channel)) {
+                var lRpc = normalizeRpc(byRpc.rpc)
+                if (lRpc && lRpc === rpc) return byRpc
+            }
+        }
+    }
+
     return null
 }
 
 /** Human-readable label for an unknown wallet zone, for error notices. */
 export function describeUnknownZone(walletConfig) {
-    var zone = walletConfig && walletConfig.zone ? walletConfig.zone : null
-    if (!zone) return ""
-    if (zone.name && String(zone.name).trim() !== "") return String(zone.name).trim()
-    if (zone.rpc && String(zone.rpc).trim() !== "") return String(zone.rpc).trim()
-    if (zone.channel && String(zone.channel).trim() !== "") return String(zone.channel).trim().slice(0, 12) + "…"
+    if (!walletConfig || typeof walletConfig !== "object") return ""
+    var zone = walletConfig.zone && typeof walletConfig.zone === "object" ? walletConfig.zone : null
+    if (zone && zone.name && String(zone.name).trim() !== "") return String(zone.name).trim()
+    var rpc = walletRpc(walletConfig)
+    if (rpc !== "") return rpc
+    if (zone && zone.zone_id && String(zone.zone_id).trim() !== "") return String(zone.zone_id).trim().slice(0, 12) + "…"
+    if (zone && zone.channel && String(zone.channel).trim() !== "") return String(zone.channel).trim().slice(0, 12) + "…"
     return ""
 }
 
@@ -89,7 +173,14 @@ export function resolveConfig(network, overrides) {
     var consumer = String(ov.consumer !== undefined && String(ov.consumer).trim() !== "" ? ov.consumer : (net.consumer || "")).trim()
     var collectionName = String(ov.collectionName !== undefined && String(ov.collectionName).trim() !== "" ? ov.collectionName : (net.collectionName || "")).trim()
     var nftProgram = hasNet ? String(net.nftProgram || "").trim() : ""
+    var gate = hasNet ? String(net.gate || "").trim() : ""
+    var gateImageId = hasNet ? String(net.gateImageId || "").trim() : ""
+    var zoneId = hasNet ? normalizeHex32(net.zoneId) : ""
+    var channel = hasNet ? normalizeHex32(net.channel) : ""
+    var rpc = hasNet ? String(net.rpc || "").trim() : ""
     var nftProgramValid = hasNet && isBase58Id(nftProgram)
+    var gateValid = hasNet && isBase58Id(gate)
+    var zoneIdValid = hasNet && isHex32(zoneId)
     var collectionValid = isBase58Id(collection)
     var consumerValid = isBase58Id(consumer)
     return {
@@ -97,16 +188,22 @@ export function resolveConfig(network, overrides) {
         networkId: hasNet ? net.id : "unknown",
         networkLabel: hasNet ? net.label : "Network not set up",
         testnet: hasNet && net.testnet === true,
-        rpc: hasNet ? (net.rpc || "") : "",
+        zoneId: zoneId,
+        zoneIdValid: zoneIdValid,
+        channel: channel,
+        rpc: rpc,
         nftProgram: nftProgram,
         nftProgramValid: nftProgramValid,
-        gate: hasNet ? (net.gate || "") : "",
+        gate: gate,
+        gateValid: gateValid,
+        gateImageId: gateImageId,
         consumer: consumer,
         collection: collection,
         collectionName: collectionName,
         collectionValid: collectionValid,
         consumerValid: consumerValid,
         readyOffchain: hasNet && nftProgramValid && collectionValid,
-        readyOnchain: hasNet && nftProgramValid && collectionValid && consumerValid
+        readyOnchain: hasNet && nftProgramValid && collectionValid && consumerValid,
+        canVerifyOffchain: hasNet && rpc !== "" && zoneIdValid && gateValid && nftProgramValid && collectionValid
     }
 }

@@ -1,141 +1,78 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Members' door, Basecamp app logic: gate_core's check and derivations in JavaScript the QML
-// engine can run (no BigInt, no TextEncoder, no crypto, no Java reserved words: bytes are plain
-// arrays of numbers). Times are Numbers (exact below 2^53 ms).
-// Pinned to crates/gate_core by vectors/gate-vectors.json (miniapp/test/logic.test.mjs).
-// Wallet contract matches Names 0.18.3 (`provider_proof.rs` app_view / Status::view / WalletError).
+// Members' door, Basecamp app logic: wallet-contract helpers, status state machine,
+// and re-exported QML-safe verifier primitives from ./verify.mjs.
+// QML-safe JavaScript: no BigInt, no TextEncoder, no WebCrypto, no optional chaining,
+// no nullish coalescing, no Java reserved words.
+// Wallet contract matches Names (`provider_proof.rs` app_view / Status::view / WalletError).
 // Wallet plumbing (find/open Names, busy retry) is not here: Main.qml uses the copied
 // Names Wallet SDK (./NamesWallet.qml and ./NamesWalletSDK.mjs) for that.
 
-export var QUANT_MS = 600000
-export var TTL_MS = [3600000, 21600000, 86400000]
+import {
+    QUANT_MS,
+    TTL_MS,
+    CODES,
+    PLAIN,
+    utf8,
+    hex,
+    unhex,
+    u64le,
+    readU64le,
+    sha256,
+    b58encode,
+    b58decode32,
+    b64decode,
+    slot,
+    slotPda,
+    context,
+    binding,
+    payloadOnchain,
+    payloadOffchain,
+    audienceOffchain,
+    contextOnchain,
+    contextOffchain,
+    decodeFact,
+    encodeFact,
+    eq32,
+    check
+} from "./verify.mjs"
+
+export {
+    QUANT_MS,
+    TTL_MS,
+    CODES,
+    PLAIN,
+    utf8,
+    hex,
+    unhex,
+    u64le,
+    readU64le,
+    sha256,
+    b58encode,
+    b58decode32,
+    b64decode,
+    slot,
+    slotPda,
+    context,
+    binding,
+    payloadOnchain,
+    payloadOffchain,
+    audienceOffchain,
+    contextOnchain,
+    contextOffchain,
+    decodeFact,
+    encodeFact,
+    eq32,
+    check
+}
+
 export var MAX_PURPOSE = 120
-export var CODES = ["OK", "NO_FACT", "MALFORMED", "BINDING_MISMATCH", "NOT_YET_VALID", "EXPIRED",
-    "NOT_AUTHORIZED", "RPC_UNAVAILABLE", "NOT_A_MEMBER"]
 
-export function utf8(text) {
-    var out = []
-    for (var i = 0; i < text.length; i++) {
-        var c = text.charCodeAt(i)
-        if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
-            var d = text.charCodeAt(i + 1)
-            if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++ } else { c = 0xfffd }
-        } else if (c >= 0xd800 && c <= 0xdfff) { c = 0xfffd }
-        if (c < 0x80) out.push(c)
-        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63))
-        else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
-        else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63))
-    }
-    return out
-}
-
-export function hex(b) { var s = ""; for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16); return s }
-export function unhex(s) { var out = []; for (var i = 0; i + 1 < s.length; i += 2) out.push(parseInt(s.substr(i, 2), 16)); return out }
-
-var K = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
-
-/** SHA-256 of the concatenation of `parts` (arrays of byte numbers). */
-export function sha256(parts) {
-    var m = []
-    for (var p = 0; p < parts.length; p++) for (var q = 0; q < parts[p].length; q++) m.push(parts[p][q])
-    var bits = m.length * 8
-    m.push(0x80)
-    while (m.length % 64 !== 56) m.push(0)
-    var hi = Math.floor(bits / 4294967296), lo = bits >>> 0
-    m.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255)
-    var h = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
-    var w = new Array(64)
-    function rotr(x, n) { return (x >>> n) | (x << (32 - n)) }
-    for (var off = 0; off < m.length; off += 64) {
-        for (var i = 0; i < 16; i++) w[i] = ((m[off + 4 * i] << 24) | (m[off + 4 * i + 1] << 16) | (m[off + 4 * i + 2] << 8) | m[off + 4 * i + 3]) >>> 0
-        for (i = 16; i < 64; i++) {
-            var s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)
-            var s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)
-            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
-        }
-        var a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7]
-        for (i = 0; i < 64; i++) {
-            var t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0
-            var t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0
-            hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0
-        }
-        h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0; h[3] = (h[3] + d) >>> 0
-        h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0; h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0
-    }
-    var out = []
-    for (i = 0; i < 8; i++) out.push((h[i] >>> 24) & 255, (h[i] >>> 16) & 255, (h[i] >>> 8) & 255, h[i] & 255)
-    return out
-}
-
-var B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-export function b58encode(bytes) {
-    var digits = []
-    for (var i = 0; i < bytes.length; i++) {
-        var carry = bytes[i]
-        for (var j = 0; j < digits.length; j++) { carry += digits[j] * 256; digits[j] = carry % 58; carry = Math.floor(carry / 58) }
-        while (carry > 0) { digits.push(carry % 58); carry = Math.floor(carry / 58) }
-    }
-    var s = ""
-    for (i = 0; i < bytes.length && bytes[i] === 0; i++) s += "1"
-    for (j = digits.length - 1; j >= 0; j--) s += B58[digits[j]]
-    return s
-}
-export function b58decode32(s) {
-    var out = []
-    for (var i = 0; i < 32; i++) out.push(0)
-    for (i = 0; i < s.length; i++) {
-        var carry = B58.indexOf(s[i])
-        if (carry < 0) throw new Error("bad base58")
-        for (var j = 31; j >= 0; j--) { carry += out[j] * 58; out[j] = carry & 255; carry = Math.floor(carry / 256) }
-        if (carry !== 0) throw new Error("longer than 32 bytes")
-    }
-    return out
-}
-
-function u64le(v) { var out = []; for (var i = 0; i < 8; i++) { out.push(v % 256); v = Math.floor(v / 256) } return out }
-function readU64(b, at) { var v = 0; for (var i = 7; i >= 0; i--) v = v * 256 + b[at + i]; return v }
-
-var DOMAIN_SLOT = utf8("lp0001-gate/v1/slot"), DOMAIN_CTX = utf8("lp0001-gate/v1/ctx"), DOMAIN_BIND = utf8("lp0001-gate/v1/bind")
-var PDA_PREFIX = utf8("/LEE/v0.2/AccountId/PDA/").concat([0, 0, 0, 0, 0, 0, 0, 0])
-
-export function slot(secret) { return sha256([DOMAIN_SLOT, secret]) }
-export function slotPda(gate, slot_) { return sha256([PDA_PREFIX, gate, slot_]) }
-export function context(kind, zone, gate, audience, payload) { return sha256([DOMAIN_CTX, [kind], zone, gate, audience, payload]) }
-export function binding(nft, collection, ctx) { return sha256([DOMAIN_BIND, nft, collection, ctx]) }
-export function contextOffchain(zone, gate, callerIdentity, purpose, nonce) {
-    return context(2, zone, gate, sha256([callerIdentity]), sha256([purpose, nonce]))
-}
-export function contextOnchain(zone, gate, consumer, submissionId, actor, nonce) {
-    return context(1, zone, gate, consumer, sha256([submissionId, actor, u64le(nonce)]))
-}
-
-/** check(state, expected, now|null) -> {name, code, fact}; the same order as gate_core. */
-export function check(state, expected, now) {
-    if (state.length === 0) return { name: "NO_FACT", code: 1, fact: null }
-    if (state.length !== 50 || state[0] !== 1 || state[1] !== 1) return { name: "MALFORMED", code: 2, fact: null }
-    var nb = readU64(state, 34), exp = readU64(state, 42)
-    if (nb % QUANT_MS !== 0 || exp < nb || TTL_MS.indexOf(exp - nb) < 0) return { name: "MALFORMED", code: 2, fact: null }
-    var fact = { binding: state.slice(2, 34), notBefore: nb, expiresAt: exp }
-    for (var i = 0; i < 32; i++) if (state[2 + i] !== expected[i]) return { name: "BINDING_MISMATCH", code: 3, fact: fact }
-    if (now !== null && now !== undefined) {
-        if (now < nb) return { name: "NOT_YET_VALID", code: 4, fact: fact }
-        if (now >= exp) return { name: "EXPIRED", code: 5, fact: fact }
-    }
-    return { name: "OK", code: 0, fact: fact }
-}
-
-// ── Plain-language wallet errors, states and privacy helpers (Names 0.18.3 contract) ──
+// ── Plain-language wallet errors, states and privacy helpers ─────────────────────
 
 /** Exact plain messages for unknown errors, failures after proving began, and cancels after proving. */
 export var UNKNOWN_FAILURE_LINE = "Not finished. It may have been sent: check in Names before trying again."
 export var CANCELLED_AFTER_PROVING_LINE = "Cancelled in Names. If proving had started it may still be sent: check in Names."
+export var PROOF_VERIFYING_LINE = "Proof received from Names Wallet; checking on chain…"
 export var PROOF_UNCHECKED_LINE = "Proof sent. Not checked on chain by this app yet."
 export var REQUEST_REFUSED_BEFORE_ID_LINE = "The wallet refused the request before it started. Nothing was sent."
 
@@ -143,7 +80,7 @@ var REAL_ONCHAIN_REFUSAL = "on-chain use isn't built in this wallet yet"
 var REAL_NFT_UNLISTED_REFUSAL = "that nft program isn't in this network's list"
 
 /**
- * Every WalletError code from Names 0.18.3 (`excerpts.rs`) plus request-level terminal codes.
+ * Every WalletError code from Names (`excerpts.rs`) plus request-level terminal codes.
  * Only codes where the wallet is known not to have sent anything say "Nothing was sent."
  * (and only when proving never began).
  */
@@ -164,7 +101,7 @@ export var WALLET_ERRORS = {
 
 /** Every gate_core verifier outcome code in plain words. */
 export var VERDICT_WORDS = {
-    OK: "Checked on chain: a current membership proof for this collection and this use.",
+    OK: "Valid: a current membership proof for this collection and this use.",
     NO_FACT: "No proof: this pass id has no proof written to it.",
     MALFORMED: "Not a proof: the proof data has an invalid shape.",
     BINDING_MISMATCH: "Not for this use: the proof is for another collection or use, or a newer proof replaced it.",
@@ -296,7 +233,7 @@ export function validateProofShape(raw) {
 }
 
 /**
- * Build a Names 0.18.3 membership-proof request body (`program`, `collection`, `purpose`, `nonce`,
+ * Build a Names membership-proof request body (`program`, `collection`, `purpose`, `nonce`,
  * `ttl`, optional `onchain`). Never includes account, audience or context fields.
  * Returns { ok: true, body } or { ok: false, error }.
  */
@@ -325,7 +262,7 @@ export function buildProofRequest(opts) {
     return { ok: true, body: body }
 }
 
-/** Plain-language progress line for a real Names 0.18.3 `status.state` (or top-level terminal state). */
+/** Plain-language progress line for a real Names `status.state` (or top-level terminal state). */
 export function progressLine(stateName, elapsedSeconds) {
     var t = formatElapsed(elapsedSeconds)
     if (stateName === "awaiting-approval") return "Waiting for you to approve in Names Wallet…"
@@ -333,7 +270,7 @@ export function progressLine(stateName, elapsedSeconds) {
     if (stateName === "proving") return "Proving (about 10 minutes)… " + t
     if (stateName === "sending") return "Sending…"
     if (stateName === "waiting-for-block") return "Sent; waiting for the block…"
-    if (stateName === "ready") return PROOF_UNCHECKED_LINE
+    if (stateName === "ready") return PROOF_VERIFYING_LINE
     if (stateName === "rejected") return WALLET_ERRORS.REJECTED
     if (stateName === "expired") return WALLET_ERRORS.EXPIRED
     if (stateName === "cancelled") return WALLET_ERRORS.CANCELLED
@@ -348,15 +285,15 @@ export function statusReadErrorLine(err) {
 }
 
 /**
- * Structured status view for a Names 0.18.3 `app_view()` record from `membership_proof_status`
+ * Structured status view for a Names `app_view()` record from `membership_proof_status`
  * or `cancel_membership_proof`.
  *
  * Top-level `state`: pending | approved | done | failed | cancelled | rejected | expired.
  * Nested `status.state`: awaiting-approval | checking | proving (elapsed_seconds) | sending |
  *   waiting-for-block | ready (proof) | failed (code, plain_message) | cancelled.
  *
- * Never returns "Valid": this app has no chain reader yet, so a well-shaped `ready` proof
- * becomes neutral `kind: "unverified"` ("Proof sent. Not checked on chain by this app yet.").
+ * A wallet `ready` reply NEVER becomes "Valid" directly: off-chain proofs enter `kind: "verifying"`
+ * (`needsVerification: true`) so Main.qml checks the slot state and chain time over RPC first.
  */
 export function describeStatus(record, fallbackElapsed, opts) {
     var r = record && typeof record === "object" ? record : null
@@ -366,7 +303,7 @@ export function describeStatus(record, fallbackElapsed, opts) {
     if (!r) {
         return {
             kind: "status-error", badge: "Status unreadable", line: statusReadErrorLine(null),
-            isProblem: true, active: true, canCancel: false, done: false,
+            isProblem: true, active: true, canCancel: false, done: false, needsVerification: false,
             provingStarted: false, statusReadFailed: true, elapsedSeconds: 0, code: "", proof: null
         }
     }
@@ -379,14 +316,14 @@ export function describeStatus(record, fallbackElapsed, opts) {
     if (topState === "rejected") {
         return {
             kind: "refused", badge: "Refused", line: WALLET_ERRORS.REJECTED,
-            isProblem: true, active: false, canCancel: false, done: true,
+            isProblem: true, active: false, canCancel: false, done: true, needsVerification: false,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "REJECTED", proof: null
         }
     }
     if (topState === "expired") {
         return {
             kind: "refused", badge: "Refused", line: WALLET_ERRORS.EXPIRED,
-            isProblem: true, active: false, canCancel: false, done: true,
+            isProblem: true, active: false, canCancel: false, done: true, needsVerification: false,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "EXPIRED", proof: null
         }
     }
@@ -395,7 +332,7 @@ export function describeStatus(record, fallbackElapsed, opts) {
             kind: "refused", badge: "Cancelled",
             // A poll every few seconds can miss the start of proving, so always say it may still be sent.
             line: CANCELLED_AFTER_PROVING_LINE,
-            isProblem: true, active: false, canCancel: false, done: true,
+            isProblem: true, active: false, canCancel: false, done: true, needsVerification: false,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "CANCELLED", proof: null
         }
     }
@@ -403,14 +340,14 @@ export function describeStatus(record, fallbackElapsed, opts) {
     if (nestedState === "awaiting-approval") {
         return {
             kind: "waiting", badge: "Waiting", line: progressLine("awaiting-approval", 0),
-            isProblem: false, active: true, canCancel: true, done: false,
+            isProblem: false, active: true, canCancel: true, done: false, needsVerification: false,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "", proof: null
         }
     }
     if (nestedState === "checking") {
         return {
             kind: "checking", badge: "Checking", line: progressLine("checking", 0),
-            isProblem: false, active: true, canCancel: true, done: false,
+            isProblem: false, active: true, canCancel: true, done: false, needsVerification: false,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "", proof: null
         }
     }
@@ -419,21 +356,21 @@ export function describeStatus(record, fallbackElapsed, opts) {
         var secs = hasElapsed ? Math.max(0, Math.floor(Number(nested.elapsed_seconds))) : Math.max(0, Math.floor(Number(fallbackElapsed) || 0))
         return {
             kind: "proving", badge: "Proving", line: progressLine("proving", secs),
-            isProblem: false, active: true, canCancel: true, done: false,
+            isProblem: false, active: true, canCancel: true, done: false, needsVerification: false,
             provingStarted: true, statusReadFailed: false, elapsedSeconds: secs, code: "", proof: null
         }
     }
     if (nestedState === "sending") {
         return {
             kind: "sending", badge: "Sending", line: progressLine("sending", 0),
-            isProblem: false, active: true, canCancel: false, done: false,
+            isProblem: false, active: true, canCancel: false, done: false, needsVerification: false,
             provingStarted: true, statusReadFailed: false, elapsedSeconds: 0, code: "", proof: null
         }
     }
     if (nestedState === "waiting-for-block") {
         return {
             kind: "sent", badge: "Sent", line: progressLine("waiting-for-block", 0),
-            isProblem: false, active: true, canCancel: false, done: false,
+            isProblem: false, active: true, canCancel: false, done: false, needsVerification: false,
             provingStarted: true, statusReadFailed: false, elapsedSeconds: 0, code: "", proof: null
         }
     }
@@ -441,14 +378,21 @@ export function describeStatus(record, fallbackElapsed, opts) {
         var shape = validateProofShape(nested.proof)
         if (!shape.ok) {
             return {
-                kind: "refused", badge: "Refused", line: "Not done: " + VERDICT_WORDS.MALFORMED,
-                isProblem: true, active: false, canCancel: false, done: true,
+                kind: "refused", badge: "MALFORMED", line: "MALFORMED: " + VERDICT_WORDS.MALFORMED,
+                isProblem: true, active: false, canCancel: false, done: true, needsVerification: false,
                 provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "MALFORMED", proof: null
             }
         }
+        if (o.onchain) {
+            return {
+                kind: "unverified", badge: "Unchecked", line: PROOF_UNCHECKED_LINE,
+                isProblem: false, active: false, canCancel: false, done: true, needsVerification: false,
+                provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "", proof: shape.proof
+            }
+        }
         return {
-            kind: "unverified", badge: "Unchecked", line: PROOF_UNCHECKED_LINE,
-            isProblem: false, active: false, canCancel: false, done: true,
+            kind: "verifying", badge: "Verifying", line: PROOF_VERIFYING_LINE,
+            isProblem: false, active: false, canCancel: false, done: true, needsVerification: true,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "", proof: shape.proof
         }
     }
@@ -461,14 +405,14 @@ export function describeStatus(record, fallbackElapsed, opts) {
         var line = mapped === UNKNOWN_FAILURE_LINE ? mapped : ("Not done: " + mapped)
         return {
             kind: "refused", badge: "Refused", line: line,
-            isProblem: true, active: false, canCancel: false, done: true,
+            isProblem: true, active: false, canCancel: false, done: true, needsVerification: false,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: code, proof: null
         }
     }
     if (topState === "done") {
         return {
-            kind: "refused", badge: "Refused", line: "Not done: " + VERDICT_WORDS.MALFORMED,
-            isProblem: true, active: false, canCancel: false, done: true,
+            kind: "refused", badge: "MALFORMED", line: "MALFORMED: " + VERDICT_WORDS.MALFORMED,
+            isProblem: true, active: false, canCancel: false, done: true, needsVerification: false,
             provingStarted: false, statusReadFailed: false, elapsedSeconds: 0, code: "MALFORMED", proof: null
         }
     }
@@ -476,7 +420,7 @@ export function describeStatus(record, fallbackElapsed, opts) {
     // Unrecognized reply shape: treat as unreadable status, NOT as a failed proof.
     return {
         kind: "status-error", badge: "Status unreadable", line: statusReadErrorLine(null),
-        isProblem: true, active: true, canCancel: false, done: false,
+        isProblem: true, active: true, canCancel: false, done: false, needsVerification: false,
         provingStarted: false, statusReadFailed: true, elapsedSeconds: 0, code: "", proof: null
     }
 }
@@ -485,6 +429,8 @@ export function describeStatus(record, fallbackElapsed, opts) {
 export function createRequestSession() {
     return {
         polling: false,
+        verifying: false,
+        needsVerification: false,
         provingBegan: false,
         statusKind: "",
         statusBadge: "",
@@ -492,6 +438,7 @@ export function createRequestSession() {
         canCancel: false,
         elapsedSeconds: 0,
         lastProof: null,
+        lastVerdict: null,
         statusReadWarning: "",
         actionsEnabled: true
     }
@@ -507,6 +454,8 @@ export function applyPollSuccess(session, record, fallbackElapsed, onchainMode) 
     if (view.statusReadFailed) {
         return {
             polling: true,
+            verifying: false,
+            needsVerification: false,
             provingBegan: prev.provingBegan === true,
             statusKind: prev.statusKind || "waiting",
             statusBadge: prev.statusBadge || "Waiting",
@@ -514,23 +463,28 @@ export function applyPollSuccess(session, record, fallbackElapsed, onchainMode) 
             canCancel: prev.canCancel === true,
             elapsedSeconds: prev.elapsedSeconds || 0,
             lastProof: prev.lastProof || null,
+            lastVerdict: prev.lastVerdict || null,
             statusReadWarning: view.line,
             actionsEnabled: false
         }
     }
     var began = prev.provingBegan === true || view.provingStarted === true
     var finished = view.done === true
+    var needsVerify = view.needsVerification === true
     return {
         polling: !finished,
+        verifying: needsVerify,
+        needsVerification: needsVerify,
         provingBegan: began,
         statusKind: view.kind,
         statusBadge: view.badge,
         stage: view.line,
         canCancel: view.canCancel === true,
         elapsedSeconds: view.elapsedSeconds || 0,
-        lastProof: view.kind === "unverified" ? view.proof : null,
+        lastProof: (view.kind === "verifying" || view.kind === "unverified") ? view.proof : null,
+        lastVerdict: null,
         statusReadWarning: "",
-        actionsEnabled: finished
+        actionsEnabled: finished && !needsVerify
     }
 }
 
@@ -542,6 +496,8 @@ export function applyPollFailure(session, err) {
     var prev = session || createRequestSession()
     return {
         polling: true,
+        verifying: false,
+        needsVerification: false,
         provingBegan: prev.provingBegan === true,
         statusKind: prev.statusKind || "waiting",
         statusBadge: prev.statusBadge || "Waiting",
@@ -549,69 +505,200 @@ export function applyPollFailure(session, err) {
         canCancel: prev.canCancel === true,
         elapsedSeconds: prev.elapsedSeconds || 0,
         lastProof: prev.lastProof || null,
+        lastVerdict: prev.lastVerdict || null,
         statusReadWarning: statusReadErrorLine(err),
         actionsEnabled: false
     }
 }
 
-/** What a returned proof tells the user, without revealing the NFT or account or claiming verification. */
-export function proofLine(proof) {
+/**
+ * Apply the off-chain verifier's real verdict (from verify.mjs verifyOffchainOnceXhr) to the session.
+ * Only `verdict.name === "OK"` with a decoded on-chain `fact` produces `statusKind: "valid"`.
+ * Every other outcome shows its real gate_core outcome code (`NO_FACT`, `BINDING_MISMATCH`,
+ * `NOT_YET_VALID`, `EXPIRED`, `MALFORMED`, `RPC_UNAVAILABLE`, ...).
+ */
+export function applyVerificationResult(session, proof, verdict) {
+    var prev = session || createRequestSession()
     var shape = validateProofShape(proof)
-    if (!shape.ok) return PROOF_UNCHECKED_LINE
-    return PROOF_UNCHECKED_LINE + " Pass id " + shape.proof.slot.slice(0, 8) + "…; no NFT or account is revealed."
+    if (!shape.ok) {
+        return {
+            polling: false,
+            verifying: false,
+            needsVerification: false,
+            provingBegan: prev.provingBegan === true,
+            statusKind: "refused",
+            statusBadge: "MALFORMED",
+            stage: "MALFORMED: " + VERDICT_WORDS.MALFORMED,
+            canCancel: false,
+            elapsedSeconds: 0,
+            lastProof: null,
+            lastVerdict: { name: "MALFORMED", code: 2, fact: null, rpc: "", error: "malformed proof shape" },
+            statusReadWarning: "",
+            actionsEnabled: true
+        }
+    }
+    var v = verdict && typeof verdict === "object" ? verdict : null
+    var code = (v && typeof v.name === "string" && VERDICT_WORDS[v.name]) ? v.name : "MALFORMED"
+    var ok = code === "OK" && v !== null && v.fact !== null && v.fact !== undefined
+    if (ok) {
+        return {
+            polling: false,
+            verifying: false,
+            needsVerification: false,
+            provingBegan: prev.provingBegan === true,
+            statusKind: "valid",
+            statusBadge: "OK",
+            stage: "OK: " + VERDICT_WORDS.OK,
+            canCancel: false,
+            elapsedSeconds: 0,
+            lastProof: shape.proof,
+            lastVerdict: v,
+            statusReadWarning: "",
+            actionsEnabled: true
+        }
+    }
+    var detail = (v && typeof v.error === "string") ? v.error.trim() : ""
+    var showDetail = detail !== "" && (
+        code === "RPC_UNAVAILABLE"
+        || detail.indexOf("no gate is pinned") >= 0
+        || detail.indexOf("already used") >= 0
+    )
+    var line = code + ": " + VERDICT_WORDS[code] + (showDetail ? (" (" + detail + ")") : "")
+    return {
+        polling: false,
+        verifying: false,
+        needsVerification: false,
+        provingBegan: prev.provingBegan === true,
+        statusKind: "refused",
+        statusBadge: code,
+        stage: line,
+        canCancel: false,
+        elapsedSeconds: 0,
+        lastProof: shape.proof,
+        lastVerdict: v || { name: code, code: CODES.indexOf(code), fact: null, rpc: "", error: detail },
+        statusReadWarning: "",
+        actionsEnabled: true
+    }
+}
+
+/** One-line summary of a proof + optional verdict, without revealing the NFT or account. */
+export function proofLine(proof, verdict) {
+    var shape = validateProofShape(proof)
+    if (!shape.ok) return "MALFORMED: " + VERDICT_WORDS.MALFORMED
+    var passPart = " Pass id " + shape.proof.slot.slice(0, 8) + "…; no NFT or account is revealed."
+    if (verdict && typeof verdict === "object" && typeof verdict.name === "string" && VERDICT_WORDS[verdict.name]) {
+        return verdict.name + ": " + VERDICT_WORDS[verdict.name] + passPart
+    }
+    return PROOF_UNCHECKED_LINE + passPart
 }
 
 /**
- * What the returned pass card shows. Because this app has no chain reader yet, it NEVER reports
- * "Valid" or "Establishes: holder of": it shows the shape-checked pass details neutrally.
+ * What the pass card shows.
+ * - With a verified `verdict` (`verdict.name === "OK"` + `verdict.fact`): shows `Valid (OK)`,
+ *   what it establishes (collection + on-chain expiry), what it does not reveal, and the RPC trust note.
+ * - With a non-OK `verdict`: shows the exact outcome code (`NO_FACT`, `BINDING_MISMATCH`,
+ *   `NOT_YET_VALID`, `EXPIRED`, `MALFORMED`, `RPC_UNAVAILABLE`, ...), establishes nothing, and the trust/error note.
+ * - Without a `verdict`: stays neutral and never reports "Valid".
  */
-export function describePass(proof, collectionLabel) {
+export function describePass(proof, collectionLabel, verdict, rpcUrl) {
     var shape = validateProofShape(proof)
+    var doesNotReveal = "Which NFT you hold, which account holds it, your balances, or your other NFTs."
     if (!shape.ok) {
         return {
             shapeValid: false,
             verified: false,
-            headline: "Malformed pass data",
-            statusLine: VERDICT_WORDS.MALFORMED,
+            outcomeCode: "MALFORMED",
+            headline: "MALFORMED",
+            statusLine: "MALFORMED: " + VERDICT_WORDS.MALFORMED,
+            establishes: "Nothing: the proof was not accepted.",
+            collectionLabel: String(collectionLabel || ""),
             passIdShort: "",
             passIdFull: "",
             windowLine: "",
             reveals: "",
-            doesNotReveal: "Which NFT you hold, which account holds it, your balances, or your other NFTs.",
+            doesNotReveal: doesNotReveal,
             onchainLine: "",
             trustNote: "The wallet reply did not match the expected pass shape."
         }
     }
     var p = shape.proof
-    var fromText = formatUtcTime(p.not_before)
-    var untilText = formatUtcTime(p.expires_at)
+    var v = verdict && typeof verdict === "object" ? verdict : null
+    var hasVerdict = v !== null && typeof v.name === "string" && !!VERDICT_WORDS[v.name]
+    var code = hasVerdict ? v.name : ""
+    var isOk = hasVerdict && code === "OK" && v.fact !== null && v.fact !== undefined
+    var nb = (isOk && v.fact.notBefore) ? v.fact.notBefore : p.not_before
+    var exp = (isOk && v.fact.expiresAt) ? v.fact.expiresAt : p.expires_at
+    var fromText = formatUtcTime(nb)
+    var untilText = formatUtcTime(exp)
     var hasAct = typeof p.act_tx_hash === "string" && p.act_tx_hash.length > 0
+    var rpc = String(rpcUrl || (v && v.rpc) || "").trim()
+    var colText = String(collectionLabel || "").trim()
+    var reveals = hasAct
+        ? "A pass id, when it starts and ends, and the public acting account you chose in Names."
+        : "A pass id and when it starts and ends. Two apps shown this pass id can tell it is the same holder, not who you are."
+
+    if (!hasVerdict) {
+        return {
+            shapeValid: true,
+            verified: false,
+            outcomeCode: "",
+            headline: "Proof sent (not checked on chain)",
+            statusLine: PROOF_UNCHECKED_LINE,
+            establishes: "Not checked on chain yet.",
+            collectionLabel: colText,
+            passIdShort: shortId(p.slot),
+            passIdFull: p.slot,
+            windowLine: fromText && untilText ? (fromText + " to " + untilText) : "",
+            reveals: reveals,
+            doesNotReveal: doesNotReveal,
+            onchainLine: hasAct ? ("Act tx reported by Names (" + shortId(p.act_tx_hash) + "); not checked on chain by this app.") : "",
+            trustNote: "This pass has not been checked against the chain RPC yet."
+        }
+    }
+
+    var detail = (typeof v.error === "string") ? v.error.trim() : ""
+    var trustNote
+    if (code === "RPC_UNAVAILABLE") {
+        trustNote = rpc !== ""
+            ? ("Could not read " + rpc + (detail !== "" ? (" (" + detail + ")") : "") + ".")
+            : (detail !== "" ? detail : "No RPC URL configured for this network.")
+    } else if (detail.indexOf("no gate is pinned") >= 0) {
+        trustNote = "No gate program id is pinned in networks.mjs yet, so this app refused to accept the proof."
+    } else if (detail.indexOf("already used") >= 0) {
+        trustNote = "This nonce was already consumed in this session, so the proof was refused without querying the RPC."
+    } else if (rpc !== "") {
+        trustNote = "Read from " + rpc + ". That RPC is trusted for this answer: LEZ block headers carry no state root, so this app cannot independently prove the RPC's answer."
+    } else {
+        trustNote = "Checked against the pinned gate parameters."
+    }
+
     return {
         shapeValid: true,
-        verified: false,
-        headline: "Proof sent (not checked on chain)",
-        statusLine: PROOF_UNCHECKED_LINE,
-        collectionLabel: String(collectionLabel || ""),
+        verified: isOk,
+        outcomeCode: code,
+        headline: isOk ? "Valid (OK)" : code,
+        statusLine: code + ": " + VERDICT_WORDS[code],
+        establishes: isOk
+            ? ("Holder of " + (colText !== "" ? colText : "this collection") + (untilText !== "" ? (", until " + untilText) : "") + ".")
+            : "Nothing: the proof was not accepted.",
+        collectionLabel: colText,
         passIdShort: shortId(p.slot),
         passIdFull: p.slot,
         windowLine: fromText && untilText ? (fromText + " to " + untilText) : "",
-        reveals: hasAct
-            ? "A pass id, when it starts and ends, and the public acting account you chose in Names."
-            : "A pass id and when it starts and ends. Two apps shown this pass id can tell it is the same holder, not who you are.",
-        doesNotReveal: "Which NFT you hold, which account holds it, your balances, or your other NFTs.",
-        onchainLine: hasAct ? ("Act tx reported by Names (" + shortId(p.act_tx_hash) + "); not checked on chain by this app.") : "",
-        trustNote: "This app has no chain reader yet, so it has not checked this pass on chain."
+        reveals: reveals,
+        doesNotReveal: doesNotReveal,
+        onchainLine: hasAct ? ("Act tx reported by Names (" + shortId(p.act_tx_hash) + ").") : "",
+        trustNote: trustNote
     }
 }
 
 /**
- * Which numbered step of the door guide is current: 1 ask, 2 approve, 3 read the returned pass.
- * A busy call or a waiting request holds the person on step 2; a returned pass moves to 3.
- * A refused, declined or cancelled request stops the poll, so they are back at step 1.
+ * Which numbered step of the door guide is current: 1 ask, 2 approve, 3 verify the pass.
+ * A busy call, waiting request, or in-flight RPC check holds the person on step 2; a checked pass moves to 3.
  */
 export function doorStep(v) {
-    if (v.proofReturned || v.proofReady) return 3
-    if (v.waiting || v.busy) return 2
+    if (v.proofChecked || v.proofReturned || v.proofReady) return 3
+    if (v.waiting || v.busy || v.verifying) return 2
     return 1
 }
 
@@ -622,8 +709,8 @@ export function doorSteps(step) {
           detail: "Names Wallet asks you to prove you hold an NFT of the collection. This app never sees your account or which NFT you use." },
         { n: 2, text: "Approve in the wallet",
           detail: "The wallet shows what becomes public: a pass id and when it starts and ends. Proving takes about 10 minutes; you come back here after." },
-        { n: 3, text: "Read the returned pass",
-          detail: "The pass id returned by Names appears below. This app has no chain reader yet, so it cannot verify the pass on chain itself." }
+        { n: 3, text: "Verify your pass",
+          detail: "This app reads the pass slot and chain time from the network RPC and checks the binding and window itself, showing the real outcome code." }
     ]
     return rows.map(function(row) {
         return { n: row.n, text: row.text, detail: row.detail,
@@ -631,8 +718,9 @@ export function doorSteps(step) {
     })
 }
 
-/** Immediate button label while a proof request is running. */
+/** Immediate button label while a proof request or RPC check is running. */
 export function buttonBusyLabel(statusKind, elapsedSeconds) {
+    if (statusKind === "verifying") return "Checking on chain…"
     if (statusKind === "proving") return "Proving… " + formatElapsed(elapsedSeconds)
     if (statusKind === "checking") return "Checking…"
     if (statusKind === "sending") return "Sending…"
@@ -641,9 +729,9 @@ export function buttonBusyLabel(statusKind, elapsedSeconds) {
     return "Preparing…"
 }
 
-/** A plain stage or an unchecked pass stays in the page's ink; only a real problem is red. */
+/** A plain stage or verified OK stays in normal/good ink; only a real problem or refusal code is red. */
 export function isProblem(line) {
-    return /^(Not done:|Not finished\.|Could not |You declined|The request expired|The request was refused|Cancelled in Names|The wallet |Names Wallet (is busy|does not support|didn't answer)|This account holds|The account paying|Your account changed|The proof landed|This computer does not|The membership gate|The proven transaction|That NFT program|No proof:|Not a proof:|Not for this use:|Not valid yet:|Expired:|Not authorised:|Not a member:)/.test(String(line || ""))
+    return /^(Not done:|Not finished\.|Could not |You declined|The request expired|The request was refused|Cancelled in Names|The wallet |Names Wallet (is busy|does not support|didn't answer)|This account holds|The account paying|Your account changed|The proof landed|This computer does not|The membership gate|The proven transaction|That NFT program|No proof:|Not a proof:|Not for this use:|Not valid yet:|Expired:|Not authorised:|Not a member:|NO_FACT:|MALFORMED:|BINDING_MISMATCH:|NOT_YET_VALID:|EXPIRED:|NOT_AUTHORIZED:|RPC_UNAVAILABLE:|NOT_A_MEMBER:)/.test(String(line || ""))
 }
 
 /** A short id for a heading; the full value stays in Technical details. */

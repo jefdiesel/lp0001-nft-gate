@@ -10,6 +10,7 @@ import {
   MAX_PURPOSE,
   UNKNOWN_FAILURE_LINE,
   CANCELLED_AFTER_PROVING_LINE,
+  PROOF_VERIFYING_LINE,
   PROOF_UNCHECKED_LINE,
   REQUEST_REFUSED_BEFORE_ID_LINE,
   WALLET_ERRORS,
@@ -32,11 +33,13 @@ import {
   createRequestSession,
   applyPollSuccess,
   applyPollFailure,
+  applyVerificationResult,
   describePass,
   buttonBusyLabel,
 } from '../basecamp/qml/logic.mjs';
 import {
   DEFAULT_NETWORK,
+  DEPLOYED_TESTNET04,
   NETWORKS,
   isBase58Id,
   networkFor,
@@ -116,16 +119,17 @@ test('Names 0.18.3 app_view(): every nested status.state and top-level state is 
   assert.equal(waitingBlock.done, false);
   assert.equal(waitingBlock.provingStarted, true);
 
-  // Ready with a valid proof shape: NEVER "Valid" — must be neutral unverified state.
+  // Ready with a valid proof shape: NEVER "Valid" directly — enters `verifying` so RPC check runs first.
   const ready = describeStatus(
     appView('done', { state: 'ready', proof: validProof({ account: 'Private/must-drop', holder: 'Private/h' }) }),
     0,
     {},
   );
-  assert.equal(ready.kind, 'unverified');
-  assert.equal(ready.badge, 'Unchecked');
-  assert.equal(ready.line, PROOF_UNCHECKED_LINE);
+  assert.equal(ready.kind, 'verifying');
+  assert.equal(ready.badge, 'Verifying');
+  assert.equal(ready.line, PROOF_VERIFYING_LINE);
   assert.equal(ready.done, true);
+  assert.equal(ready.needsVerification, true);
   assert.equal(ready.isProblem, false);
   assert.equal(ready.proof.slot, VALID_HEX32);
   assert.equal(ready.proof.gate, VALID_ID_B);
@@ -331,7 +335,7 @@ test('Proof shape validation checks gate, slot, tx_hash, act_tx_hash and window'
   }
 });
 
-test('No input at all can produce "Valid" in this build', () => {
+test('No wallet reply alone can produce "Valid"; only a verified OK verdict with a decoded fact can', () => {
   const candidates = [
     appView('pending', { state: 'awaiting-approval' }),
     appView('approved', { state: 'checking' }),
@@ -356,18 +360,30 @@ test('No input at all can produce "Valid" in this build', () => {
     for (const provingBegan of [false, true]) {
       const view = describeStatus(rec, 0, { provingBegan });
       assert.notEqual(view.kind, 'valid');
-      assert.ok(!/\bvalid\b/i.test(view.badge), `badge must never say Valid: ${view.badge}`);
-      assert.ok(!/\bvalid\b/i.test(view.line), `line must never say Valid: ${view.line}`);
+      assert.ok(!/\bvalid\b/i.test(view.badge), `badge must never say Valid from wallet reply alone: ${view.badge}`);
+      assert.ok(!/\bvalid\b/i.test(view.line), `line must never say Valid from wallet reply alone: ${view.line}`);
     }
   }
 
+  // Without a verifier verdict, describePass is NEVER verified/Valid.
   for (const p of [validProof(), validProof({ act_tx_hash: VALID_ACT_TX_HASH }), { slot: 'bad' }]) {
     const pass = describePass(p, 'Door Pass');
     assert.equal(pass.verified, false);
-    assert.ok(!/\bvalid\b/i.test(pass.headline), `headline must never say Valid: ${pass.headline}`);
-    assert.ok(!/\bvalid\b/i.test(pass.statusLine), `statusLine must never say Valid: ${pass.statusLine}`);
-    assert.equal('establishes' in pass, false, 'describePass must not claim Establishes: holder of');
+    assert.ok(!/\bvalid\b/i.test(pass.headline), `headline must never say Valid without verdict: ${pass.headline}`);
+    assert.ok(!/\bvalid\b/i.test(pass.statusLine), `statusLine must never say Valid without verdict: ${pass.statusLine}`);
   }
+
+  // Even a synthetic { name: 'OK', fact: null } without a decoded fact is refused.
+  const noFactOk = applyVerificationResult(createRequestSession(), validProof(), { name: 'OK', code: 0, fact: null, rpc: 'https://testnet.lez.logos.co' });
+  assert.equal(noFactOk.statusKind, 'refused');
+
+  // Only a real OK verdict with a decoded on-chain fact becomes `valid`.
+  const realOk = applyVerificationResult(createRequestSession(), validProof(), {
+    name: 'OK', code: 0, fact: { binding: new Array(32).fill(1), notBefore: VALID_NOT_BEFORE, expiresAt: VALID_EXPIRES_AT },
+    rpc: 'https://testnet.lez.logos.co',
+  });
+  assert.equal(realOk.statusKind, 'valid');
+  assert.equal(realOk.statusBadge, 'OK');
 });
 
 test('Request contract: program is required and purpose is at most 120 characters', () => {
@@ -418,19 +434,21 @@ test('Request contract: program is required and purpose is at most 120 character
   assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 3600000, onchain: true, consumer: '' }).ok, false);
 });
 
-test('Unknown zone never falls back to rc3; missing channel matches exact RPC only', () => {
-  assert.equal(DEFAULT_NETWORK, 'rc3');
-  assert.equal(NETWORKS.rc3.testnet, true);
+test('Unknown zone never falls back; testnet04 and rc3 recognition rules', () => {
+  assert.equal(DEFAULT_NETWORK, 'testnet04');
   assert.equal(NETWORKS.testnet04.testnet, true);
+  assert.equal(NETWORKS.rc3.testnet, true);
+  assert.equal(isBase58Id(NETWORKS.testnet04.nftProgram), true);
   assert.equal(isBase58Id(NETWORKS.rc3.nftProgram), true);
   assert.equal(isBase58Id('not-valid!'), false);
+  assert.equal(DEPLOYED_TESTNET04.gate, '');
 
-  // rc3 has missing channel in config -> matches by exact RPC only.
+  // rc3 has missing zoneId and channel in config -> matches by exact RPC only (zone.rpc or config.sequencer).
   assert.equal(networkFor({ zone: { rpc: 'https://lez.nameswallet.app' } }).id, 'rc3');
   assert.equal(networkFor({ zone: { rpc: 'https://lez.nameswallet.app/' } }).id, 'rc3');
-  assert.equal(networkFor({ zone: { channel: '11'.repeat(32), rpc: 'https://lez.nameswallet.app' } }).id, 'rc3');
+  assert.equal(networkFor({ sequencer: 'https://lez.nameswallet.app', zone: { channel: '11'.repeat(32) } }).id, 'rc3');
 
-  // Unknown zones return null (NEVER fall back to rc3).
+  // Unknown zones return null (NEVER fall back to a default).
   assert.equal(networkFor({ zone: { rpc: 'https://lez.nameswallet.app/other' } }), null);
   assert.equal(networkFor({ zone: { rpc: 'http://127.0.0.1:3310' } }), null);
   assert.equal(networkFor({ zone: { channel: 'ff'.repeat(32), rpc: 'https://unknown.example' } }), null);
@@ -439,6 +457,7 @@ test('Unknown zone never falls back to rc3; missing channel matches exact RPC on
 
   assert.equal(describeUnknownZone({ zone: { name: 'Custom Zone', rpc: 'https://x.example' } }), 'Custom Zone');
   assert.equal(describeUnknownZone({ zone: { rpc: 'https://x.example' } }), 'https://x.example');
+  assert.equal(describeUnknownZone({ sequencer: 'https://seq.example', zone: {} }), 'https://seq.example');
 
   // Unknown network disables both actions even if collection and consumer are valid.
   const unknownResolved = resolveConfig(null, { collection: VALID_ID_C, consumer: VALID_ID_B });
@@ -447,25 +466,20 @@ test('Unknown zone never falls back to rc3; missing channel matches exact RPC on
   assert.equal(unknownResolved.readyOffchain, false);
   assert.equal(unknownResolved.readyOnchain, false);
 
-  // Known network without nftProgram (testnet04 today) also disables both actions.
-  const noNftProg = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C, consumer: VALID_ID_B });
-  assert.equal(noNftProg.known, true);
-  assert.equal(noNftProg.nftProgramValid, false);
-  assert.equal(noNftProg.readyOffchain, false);
-  assert.equal(noNftProg.readyOnchain, false);
+  // Known network with reference NFT program (testnet04): ready once collection is entered.
+  const emptyT04 = resolveConfig(NETWORKS.testnet04, {});
+  assert.equal(emptyT04.known, true);
+  assert.equal(emptyT04.nftProgramValid, true);
+  assert.equal(emptyT04.zoneIdValid, true);
+  assert.equal(emptyT04.gateValid, false);
+  assert.equal(emptyT04.readyOffchain, false);
+  assert.equal(emptyT04.readyOnchain, false);
 
-  // Known network with nftProgram (rc3).
-  const emptyRc3 = resolveConfig(NETWORKS.rc3, {});
-  assert.equal(emptyRc3.known, true);
-  assert.equal(emptyRc3.nftProgramValid, true);
-  assert.equal(emptyRc3.readyOffchain, false);
-  assert.equal(emptyRc3.readyOnchain, false);
-
-  const offOnly = resolveConfig(NETWORKS.rc3, { collection: VALID_ID_C });
+  const offOnly = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C });
   assert.equal(offOnly.readyOffchain, true);
   assert.equal(offOnly.readyOnchain, false);
 
-  const both = resolveConfig(NETWORKS.rc3, { collection: VALID_ID_C, consumer: VALID_ID_B });
+  const both = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C, consumer: VALID_ID_B });
   assert.equal(both.readyOffchain, true);
   assert.equal(both.readyOnchain, true);
 });
@@ -476,7 +490,7 @@ test('Progress wording, pass card, guide, sanitizeProof, formatters and PendingG
   assert.equal(qmlProgress('checking', 0), 'Checking your NFT…');
   assert.equal(qmlProgress('sending', 0), 'Sending…');
   assert.equal(qmlProgress('waiting-for-block', 0), 'Sent; waiting for the block…');
-  assert.equal(qmlProgress('ready', 0), PROOF_UNCHECKED_LINE);
+  assert.equal(qmlProgress('ready', 0), PROOF_VERIFYING_LINE);
 
   const line = proofLine(validProof());
   assert.match(line, /Proof sent\. Not checked on chain by this app yet\./);
@@ -492,7 +506,7 @@ test('Progress wording, pass card, guide, sanitizeProof, formatters and PendingG
   assert.match(pass.onchainLine, /efefefef…/);
   assert.match(pass.reveals, /acting account/i);
   assert.match(pass.doesNotReveal, /Which NFT.*which account/i);
-  assert.match(pass.trustNote, /has not checked this pass on chain/);
+  assert.match(pass.trustNote, /not been checked against the chain RPC/);
 
   const res = sanitizeProof(validProof({ account: 'Private/secret', holding: 'h1', balance: '999', commitment: '00'.repeat(32), nullifier: '11'.repeat(32) }));
   assert.deepEqual(Object.keys(res.proof).sort(), ['expires_at', 'gate', 'not_before', 'slot', 'tx_hash']);
@@ -508,6 +522,7 @@ test('Progress wording, pass card, guide, sanitizeProof, formatters and PendingG
   assert.equal(formatElapsed(65), '1:05');
   assert.equal(formatUtcTime(VALID_EXPIRES_AT), '2025-11-18 22:10 UTC');
   assert.equal(formatUtcTime(0), '');
+  assert.equal(buttonBusyLabel('verifying', 0), 'Checking on chain…');
   assert.equal(buttonBusyLabel('preparing', 0), 'Preparing…');
   assert.equal(buttonBusyLabel('waiting', 0), 'Waiting in Names…');
   assert.equal(buttonBusyLabel('checking', 5), 'Checking…');
@@ -571,9 +586,10 @@ function stripComments(source) {
     .replace(/(^|\s)\/\/.*$/gm, '$1');
 }
 
-test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, networks.mjs, metadata.json and flake.nix', () => {
+test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, verify.mjs, networks.mjs, metadata.json and flake.nix', () => {
   const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
   const logicMjs = readFileSync(new URL('../basecamp/qml/logic.mjs', import.meta.url), 'utf8');
+  const verifyMjs = readFileSync(new URL('../basecamp/qml/verify.mjs', import.meta.url), 'utf8');
   const networksMjs = readFileSync(new URL('../basecamp/qml/networks.mjs', import.meta.url), 'utf8');
   const metaRaw = readFileSync(new URL('../basecamp/metadata.json', import.meta.url), 'utf8');
   const flakeNix = readFileSync(new URL('../basecamp/flake.nix', import.meta.url), 'utf8');
@@ -584,6 +600,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, netwo
   for (const [name, src] of [
     ['qml/Main.qml', mainQml],
     ['qml/logic.mjs', logicMjs],
+    ['qml/verify.mjs', verifyMjs],
     ['qml/networks.mjs', networksMjs],
   ]) {
     const code = stripComments(src);
@@ -594,7 +611,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, netwo
   }
 
   // No hard-coded base58 program/collection IDs in app logic (they belong only in networks.mjs).
-  for (const [name, src] of [['qml/Main.qml', mainQml], ['qml/logic.mjs', logicMjs]]) {
+  for (const [name, src] of [['qml/Main.qml', mainQml], ['qml/logic.mjs', logicMjs], ['qml/verify.mjs', verifyMjs]]) {
     assert.ok(!/"[1-9A-HJ-NP-Za-km-z]{32,44}"/.test(src), `${name} must not hard-code a base58 ID`);
   }
 
@@ -602,13 +619,12 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, netwo
   assert.ok(mainQml.includes('look.edge') && mainQml.includes('look.pageWidth'));
   assert.ok(!mainQml.includes('anchors.horizontalCenter'));
 
-  // Never show green / "Valid" / "Establishes" while unchecked.
+  // Main.qml must invoke the real verifier (verifyOffchainOnceXhr) and never use raw Math.random directly.
   const mainCode = stripComments(mainQml);
-  assert.ok(!mainCode.includes('look.good'), 'Main.qml must not use green (look.good) for unchecked passes');
-  assert.ok(!/"Valid"/.test(mainCode), 'Main.qml must not show "Valid"');
-  assert.ok(!/"Establishes"/.test(mainCode), 'Main.qml must not show "Establishes"');
-  assert.ok(!mainCode.includes('statusKind === "valid"'), 'Main.qml must not have a "valid" statusKind');
-  assert.ok(!/replay protection/i.test(mainCode), 'Main.qml must not claim replay protection on screen');
+  assert.ok(mainCode.includes('Verify.verifyOffchainOnceXhr'), 'Main.qml must verify returned proofs via Verify.verifyOffchainOnceXhr');
+  assert.ok(mainCode.includes('Verify.createNonceGenerator'), 'Main.qml must use Verify.createNonceGenerator');
+  assert.ok(!mainCode.includes('Math.random'), 'Main.qml must not call Math.random directly');
+  assert.ok(!/replay protection/i.test(mainCode), 'Main.qml must not claim cryptographic replay protection on screen');
 
   // Exactly one collection input field in Main.qml (no duplicate collectionOverride fields).
   const collectionFieldMatches = mainQml.match(/text:\s*root\.collectionOverride/g) || [];
@@ -632,15 +648,16 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, netwo
     }
   }
 
-  // Packaging checks: names >=0.18.0 dependency and flake input restored.
+  // Packaging checks: version 0.2.0, names >=0.25.0 dependency, and flake input restored.
   assert.ok(!/\bofficial\b/i.test(metaRaw));
   assert.ok(!/\bofficial\b/i.test(flakeNix));
   const meta = JSON.parse(metaRaw);
+  assert.equal(meta.version, '0.2.0');
   assert.equal(meta.author, 'lns:names');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
   assert.equal(meta.icon, 'src/icons/icon.svg');
-  assert.deepEqual(meta.dependencies, [{ name: 'names', version: '>=0.18.0' }]);
+  assert.deepEqual(meta.dependencies, [{ name: 'names', version: '>=0.25.0' }]);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
   assert.ok(flakeNix.includes('mkLogosQmlModule'));
   assert.ok(flakeNix.includes('configFile = ./metadata.json'));

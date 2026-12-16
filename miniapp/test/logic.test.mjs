@@ -6,7 +6,7 @@ import {
   describeVerdict, progressLine, PendingGuard, withPendingGuard, NonceStore,
   verifyOffchainOnce, verifyGatedAction, gatedFromAct, bothWays, parseProofObject, newNonce,
 } from '../web/logic.mjs';
-import * as Q from '../basecamp/src/qml/logic.mjs';
+import * as Q from '../basecamp/qml/logic.mjs';
 import * as g from '../../js/gate-verify/src/core.mjs';
 import { NO_INDEXER_NOTE } from '../../js/gate-verify/src/rpc.mjs';
 
@@ -214,9 +214,10 @@ test('QML-safe logic: sha256, derivations and check() on every vector', () => {
       assert.equal(Q.hex(ctx), d.context, d.name);
       assert.equal(Q.hex(Q.binding(Q.unhex(d.nft_program), Q.unhex(d.collection), ctx)), d.binding, d.name);
     }
-    if (d.name.startsWith('onchain-') && Number(d.nonce) < 2 ** 53) {
-      const ctx = Q.contextOnchain(Q.unhex(d.zone_id), Q.unhex(d.gate), Q.unhex(d.consumer), Q.unhex(d.submission_id), Q.unhex(d.actor), Number(d.nonce));
+    if (d.name.startsWith('onchain-')) {
+      const ctx = Q.contextOnchain(Q.unhex(d.zone_id), Q.unhex(d.gate), Q.unhex(d.consumer), Q.unhex(d.submission_id), Q.unhex(d.actor), d.nonce);
       assert.equal(Q.hex(ctx), d.context, d.name);
+      assert.equal(Q.hex(Q.binding(Q.unhex(d.nft_program), Q.unhex(d.collection), ctx)), d.binding, d.name);
     }
     if (d.name.startsWith('slot-')) {
       assert.equal(Q.b58encode(Q.slotPda(Q.unhex(d.gate), Q.slot(Q.unhex(d.secret)))), d.pda_b58, d.name);
