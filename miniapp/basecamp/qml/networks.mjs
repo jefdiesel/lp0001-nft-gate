@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Per-network configuration for Members' door (testnet only).
+// Per-network configuration for Logos Pioneers (testnet only).
 // Program, gate, consumer, zone and collection IDs live here — never hard-coded in Main.qml or logic.mjs.
 // QML-safe JavaScript: no BigInt, no optional chaining, no nullish coalescing, no Java reserved words.
 

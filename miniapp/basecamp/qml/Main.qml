@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Members' door (LP-0001): Basecamp QML view.
+// Logos Pioneers (LP-0001): Basecamp QML view.
 // Works with zero account access: calls only get_config and the membership-proof methods of
 // Names Wallet (`provider_proof.rs` contract). Never connects to or reads user accounts or balances.
 // Checks returned off-chain proofs itself over the network RPC via verify.mjs (QML-safe JS + XHR).
@@ -238,7 +238,7 @@ Item {
                     if (!activeNetwork) {
                         statusKind = "refused"
                         statusBadge = "Network not set up"
-                        stage = "This network is not set up in Members' door yet."
+                        stage = "This network is not set up in Logos Pioneers yet."
                     } else {
                         statusKind = ""
                         statusBadge = ""
@@ -543,8 +543,8 @@ Item {
                 spacing: 16
                 PageHeader {
                     look: root.look
-                    title: "Members' door"
-                    sentence: "Prove you hold an NFT of a collection without showing which NFT or which account."
+                    title: "Logos Pioneers"
+                    sentence: "Prove you hold a Logos Pioneers NFT without showing which NFT or which account."
                     runsOnPrefix: "Runs on"
                     network: root.configLoaded ? root.resolved.networkLabel : "Checking network…"
                     networkDetail: root.configLoaded && root.resolved.known ? (root.walletLabel + " · testnet only") : root.walletLabel
@@ -647,7 +647,7 @@ Item {
                 }
                 Body {
                     visible: root.hasBridge && wallet.status === "choose"
-                    text: "More than one wallet is installed. Pick the one Members' door should ask for proofs."
+                    text: "More than one wallet is installed. Pick the one Logos Pioneers should ask for proofs."
                 }
                 Repeater {
                     model: wallet.status === "choose" ? wallet.wallets : []
@@ -674,8 +674,8 @@ Item {
                 Heading { text: "Network not set up" }
                 Body {
                     text: root.walletZoneLabel !== ""
-                        ? ("This network (" + root.walletZoneLabel + ") is not set up in Members' door yet. Both actions are disabled. Switch Names Wallet to a supported test network, then try again.")
-                        : "This network is not set up in Members' door yet. Both actions are disabled. Switch Names Wallet to a supported test network, then try again."
+                        ? ("This network (" + root.walletZoneLabel + ") is not set up in Logos Pioneers yet. Both actions are disabled. Switch Names Wallet to a supported test network, then try again.")
+                        : "This network is not set up in Logos Pioneers yet. Both actions are disabled. Switch Names Wallet to a supported test network, then try again."
                     color: look.alarm
                 }
                 RowLayout {

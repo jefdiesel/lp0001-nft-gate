@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Members' door, the static page. Static files only: no server of ours, no Worker. Reads go
+// Logos Pioneers, the static page. Static files only: no server of ours, no Worker. Reads go
 // from the browser straight to the LEZ RPC the user names (which must allow the page's origin;
 // a local sequencer may need a CORS-allowing proxy of the user's own).
 import { b58decode32, unhex } from '../../js/gate-verify/src/core.mjs';

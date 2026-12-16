@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Members' door (working name): the mini-app's own logic, apart from the page so node tests
+// Logos Pioneers: the mini-app's own logic, apart from the page so node tests
 // run the same code the page does. Spec §5.
 
 import { b58decode32, b58encode, hex, unhex, PLAIN } from '../../js/gate-verify/src/core.mjs';

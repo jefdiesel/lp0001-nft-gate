@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// QML-safe off-chain verifier for LP-0001 Members' door.
+// QML-safe off-chain verifier for LP-0001 Logos Pioneers.
 // Ports js/gate-verify (core.mjs derivations + rpc.mjs verifyOffchain) to plain JavaScript
 // that Qt 6 QML's V4 engine runs natively:
 //   - No BigInt (literals or calls)
