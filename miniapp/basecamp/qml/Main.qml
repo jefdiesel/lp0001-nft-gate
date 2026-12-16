@@ -12,6 +12,7 @@ import Logos.Theme
 import "logic.mjs" as Logic
 import "networks.mjs" as Networks
 import "verify.mjs" as Verify
+import "chunk.mjs" as Chunk
 import "kit"
 
 Item {
@@ -38,6 +39,34 @@ Item {
         consumer: consumerOverride,
         submissionId: submissionIdOverride
     })
+    readonly property var artTargetConfig: configLoaded
+        ? resolved
+        : Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {
+            collection: collectionOverride
+        })
+
+    // ── Collection art state (loaded straight from LEZ via ChunkTech CID) ───────────
+    property string artState: "loading"   // loading | ready | error
+    property string artDataUrl: ""
+    property string artError: ""
+    property string artSource: ""         // "chain" | "pinned" | ""
+    property string artSourceLabel: ""
+    property string artCidLoaded: ""
+    property string artProgram: ""
+    property string artMetaLine: ""
+    property string artCollectionName: ""
+    property string artCollectionUri: ""
+    property string artLoadKey: ""
+    property real artLoadSeq: 0
+
+    onCollectionOverrideChanged: {
+        var trimmed = collectionOverride.trim()
+        if (trimmed === "" || Networks.isBase58Id(trimmed)) {
+            refreshArt(false)
+        }
+    }
+
+    Component.onCompleted: refreshArt(false)
 
     // ── Request, nonce & verification state (all ms timestamps use `real`) ──────────
     property var nonceGen: null
@@ -103,6 +132,82 @@ Item {
         return ensureNonceGen().next()
     }
 
+    function refreshArt(force) {
+        if (configLoaded && !resolved.known) {
+            artLoadSeq += 1
+            artLoadKey = "unknown"
+            artState = "error"
+            artDataUrl = ""
+            artSource = ""
+            artSourceLabel = "Network not set up"
+            artCidLoaded = ""
+            artProgram = ""
+            artMetaLine = ""
+            artCollectionName = ""
+            artCollectionUri = ""
+            artError = "Collection art is not loaded because this network is not set up yet."
+            return
+        }
+        var cfg = artTargetConfig
+        if (!cfg || !cfg.rpc) {
+            artLoadSeq += 1
+            artLoadKey = ""
+            artState = "error"
+            artDataUrl = ""
+            artSource = ""
+            artSourceLabel = "No RPC configured"
+            artError = "No LEZ RPC URL is configured for this network."
+            return
+        }
+        var key = cfg.rpc + "|" + cfg.nftProgram + "|" + cfg.collection + "|" + cfg.artCid
+        if (!force && key === artLoadKey && (artState === "loading" || artState === "ready")) {
+            return
+        }
+        artLoadKey = key
+        artLoadSeq += 1
+        var seq = artLoadSeq
+        artState = "loading"
+        artDataUrl = ""
+        artError = ""
+        artSource = ""
+        artSourceLabel = ""
+        artCidLoaded = ""
+        artProgram = ""
+        artMetaLine = ""
+        artCollectionName = ""
+        artCollectionUri = ""
+
+        Chunk.loadCollectionArt({
+            rpcUrl: cfg.rpc,
+            nftProgram: cfg.nftProgram,
+            collection: cfg.collection,
+            fallbackCid: cfg.artCid,
+            programs: cfg.chunkPrograms
+        }, function(res) {
+            if (seq !== root.artLoadSeq) return
+            root.artSource = res && res.source ? res.source : ""
+            root.artSourceLabel = res && res.sourceLabel ? res.sourceLabel : ""
+            root.artCidLoaded = res && res.cid ? res.cid : ""
+            root.artProgram = res && res.program ? res.program : ""
+            root.artCollectionName = res && res.collectionName ? res.collectionName : ""
+            root.artCollectionUri = res && res.collectionUri ? res.collectionUri : ""
+            if (res && res.ok && res.dataUrl) {
+                var encWord = res.encoding === Chunk.ENCODING_ZSTD ? "zstd" : "raw"
+                var pieceWord = res.pieces === 1 ? "1 piece" : (res.pieces + " pieces")
+                root.artMetaLine = res.mime + " · " + res.size + " bytes · " + pieceWord
+                    + " · v" + res.version + " " + encWord + " · sha256 " + Logic.shortId(res.sha256)
+                root.artDataUrl = res.dataUrl
+                root.artError = ""
+                root.artState = "ready"
+            } else {
+                root.artDataUrl = ""
+                root.artMetaLine = ""
+                root.artError = (res && res.error) ? res.error : "Could not load the collection art from LEZ."
+                root.artState = "error"
+            }
+        })
+    }
+
     function initWallet(fromUser) {
         if (!hasBridge) return
         checkingWallet = true
@@ -127,6 +232,7 @@ Item {
                 wallet.config = cfg
                 activeNetwork = Networks.networkFor(cfg)
                 walletZoneLabel = Networks.describeUnknownZone(cfg)
+                refreshArt(false)
                 if (walletFeedbackPending) {
                     walletFeedbackPending = false
                     if (!activeNetwork) {
@@ -448,6 +554,67 @@ Item {
                     Layout.alignment: Qt.AlignTop
                     text: root.showGuide ? "Hide steps" : "Steps"
                     onPressed: root.showGuide ? root.finishGuide() : root.guideOpen = true
+                }
+            }
+
+            // ── Collection art (loaded straight from LEZ via ChunkTech CID) ──────────
+            Card {
+                Heading {
+                    text: root.artCollectionName !== ""
+                        ? root.artCollectionName
+                        : (root.collectionLabel !== "" ? root.collectionLabel : "Collection art")
+                }
+                Body {
+                    visible: root.artState === "loading"
+                    text: "Loading the art from LEZ…"
+                }
+                Rectangle {
+                    visible: root.artState === "ready" && root.artDataUrl !== ""
+                    Layout.alignment: Qt.AlignLeft
+                    Layout.preferredWidth: Math.min(320, Math.max(160, column.width - 36))
+                    Layout.preferredHeight: Layout.preferredWidth
+                    radius: 6
+                    color: look.slate
+                    border.width: 1
+                    border.color: look.line
+                    clip: true
+
+                    Image {
+                        id: collectionArtImage
+                        anchors.fill: parent
+                        source: root.artDataUrl
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        asynchronous: false
+                        cache: false
+                        onStatusChanged: {
+                            if (status === Image.Error && root.artState === "ready") {
+                                root.artState = "error"
+                                root.artDataUrl = ""
+                                root.artError = "The collection art bytes from LEZ could not be decoded as an image."
+                            }
+                        }
+                    }
+                }
+                Body {
+                    visible: root.artState === "ready"
+                    text: root.artSource === "chain"
+                        ? "Loaded straight from LEZ (collection definition URI)."
+                        : "Loaded straight from LEZ (pinned ChunkTech CID)."
+                }
+                Body {
+                    visible: root.artState === "error"
+                    text: root.artError !== "" ? root.artError : "Could not load the collection art from LEZ."
+                    color: look.alarm
+                }
+                RowLayout {
+                    visible: root.artState === "error" && (!root.configLoaded || root.resolved.known)
+                    spacing: 12
+                    Link {
+                        look: root.look
+                        text: "Try loading art again"
+                        onPressed: root.refreshArt(true)
+                    }
                 }
             }
 
@@ -810,6 +977,38 @@ Item {
                 FactRow { look: root.look; key: "Gate"; value: root.resolved.gate !== "" ? root.resolved.gate : "Not set in networks.mjs"; monospace: root.resolved.gate !== "" }
                 FactRow { look: root.look; key: "Gate image"; value: root.resolved.gateImageId !== "" ? root.resolved.gateImageId : "Not set in networks.mjs"; monospace: root.resolved.gateImageId !== "" }
                 FactRow { look: root.look; key: "Collection"; value: root.resolved.collection !== "" ? root.resolved.collection : "Not set"; monospace: root.resolved.collection !== "" }
+                FactRow {
+                    look: root.look
+                    key: "Art source"
+                    value: root.artSourceLabel !== "" ? root.artSourceLabel : (root.artState === "loading" ? "Loading from LEZ…" : "Not loaded")
+                }
+                FactRow {
+                    look: root.look
+                    key: "Art CID"
+                    value: root.artCidLoaded !== "" ? root.artCidLoaded : (root.artTargetConfig.artCid !== "" ? root.artTargetConfig.artCid : "Not set")
+                    monospace: root.artCidLoaded !== "" || root.artTargetConfig.artCid !== ""
+                }
+                FactRow {
+                    visible: root.artCollectionUri !== ""
+                    look: root.look
+                    key: "Collection URI"
+                    value: root.artCollectionUri
+                    monospace: true
+                }
+                FactRow {
+                    visible: root.artProgram !== ""
+                    look: root.look
+                    key: "Art program"
+                    value: root.artProgram
+                    monospace: true
+                }
+                FactRow {
+                    visible: root.artMetaLine !== ""
+                    look: root.look
+                    key: "Art file"
+                    value: root.artMetaLine
+                    monospace: true
+                }
                 FactRow { look: root.look; key: "Consumer"; value: root.resolved.consumer !== "" ? root.resolved.consumer : "Not set"; monospace: root.resolved.consumer !== "" }
                 FactRow { look: root.look; key: "Submission id"; value: root.resolved.submissionId !== "" ? root.resolved.submissionId : "Not set"; monospace: root.resolved.submissionId !== "" }
                 FactRow {

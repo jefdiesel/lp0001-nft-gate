@@ -12,7 +12,12 @@ export var DEPLOYED_TESTNET04 = {
     consumer: "DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw",
     submissionId: "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa",
     collection: "9XuNhcevJC8jh14aaHavtwVJPfGCKdWdpu62m5DEqE6b",
-    collectionName: "LP-0001 Members"
+    collectionName: "LP-0001 Members",
+    artCid: "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw",
+    chunkPrograms: [
+        "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
+        "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"
+    ]
 }
 
 export var NETWORKS = {
@@ -29,7 +34,9 @@ export var NETWORKS = {
         consumer: DEPLOYED_TESTNET04.consumer,
         submissionId: DEPLOYED_TESTNET04.submissionId,
         collection: DEPLOYED_TESTNET04.collection,
-        collectionName: DEPLOYED_TESTNET04.collectionName
+        collectionName: DEPLOYED_TESTNET04.collectionName,
+        artCid: DEPLOYED_TESTNET04.artCid,
+        chunkPrograms: DEPLOYED_TESTNET04.chunkPrograms
     },
     rc3: {
         id: "rc3",
@@ -44,7 +51,9 @@ export var NETWORKS = {
         consumer: "",
         submissionId: "",
         collection: "",
-        collectionName: ""
+        collectionName: "",
+        artCid: "",
+        chunkPrograms: []
     }
 }
 
@@ -177,6 +186,14 @@ export function resolveConfig(network, overrides) {
     var submissionIdRaw = String(ov.submissionId !== undefined && String(ov.submissionId).trim() !== "" ? ov.submissionId : (net.submissionId || "")).trim()
     var submissionId = normalizeHex32(submissionIdRaw)
     var collectionName = String(ov.collectionName !== undefined && String(ov.collectionName).trim() !== "" ? ov.collectionName : (net.collectionName || "")).trim()
+    var artCid = String(ov.artCid !== undefined && String(ov.artCid).trim() !== "" ? ov.artCid : (net.artCid || "")).trim()
+    var chunkPrograms = []
+    if (hasNet && Array.isArray(net.chunkPrograms)) {
+        for (var cp = 0; cp < net.chunkPrograms.length; cp++) {
+            var prog = String(net.chunkPrograms[cp] || "").trim()
+            if (isBase58Id(prog)) chunkPrograms.push(prog)
+        }
+    }
     var nftProgram = hasNet ? String(net.nftProgram || "").trim() : ""
     var gate = hasNet ? String(net.gate || "").trim() : ""
     var gateImageId = hasNet ? String(net.gateImageId || "").trim() : ""
@@ -207,6 +224,8 @@ export function resolveConfig(network, overrides) {
         submissionId: submissionId,
         collection: collection,
         collectionName: collectionName,
+        artCid: artCid,
+        chunkPrograms: chunkPrograms,
         collectionValid: collectionValid,
         consumerValid: consumerValid,
         submissionIdValid: submissionIdValid,
