@@ -3,13 +3,16 @@
 // from the browser straight to the LEZ RPC the user names (which must allow the page's origin;
 // a local sequencer may need a CORS-allowing proxy of the user's own).
 import { b58decode32, unhex } from '../../js/gate-verify/src/core.mjs';
-import { verifyOffchain, verifyOnchainUse, rpcCall } from '../../js/gate-verify/src/rpc.mjs';
 import { createMembershipClient } from '../../js/wallet-shim/src/membership.mjs';
-import { describeVerdict, progressLine, PendingGuard, gatedFromAct, newNonce, parseProofObject } from './logic.mjs';
+import {
+  describeVerdict, progressLine, PendingGuard, withPendingGuard, NonceStore,
+  verifyOffchainOnce, verifyGatedAction, newNonce, parseProofObject,
+} from './logic.mjs';
 
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
 const pending = new PendingGuard();
+const usedNonces = new NonceStore();
 
 function parseBytes32(s) {
   const t = String(s).trim().replace(/^0x/, '');
@@ -26,10 +29,28 @@ function config() {
   };
 }
 
-function show(el, text, ok) {
+function elem(tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = String(text);
+  return node;
+}
+
+/** Renders a list of lines (each an array of strings or DOM nodes) using textContent/createTextNode only. */
+function showLines(el, lines, ok) {
   el.hidden = false;
   el.className = `result ${ok ? 'ok' : 'bad'}`;
-  el.innerHTML = text;
+  const nodes = [];
+  lines.forEach((parts, idx) => {
+    if (idx > 0) nodes.push(document.createElement('br'));
+    for (const part of parts) {
+      nodes.push(typeof part === 'string' ? document.createTextNode(part) : part);
+    }
+  });
+  el.replaceChildren(...nodes);
+}
+
+function showText(el, text, ok) {
+  showLines(el, [[String(text)]], ok);
 }
 
 /** In Basecamp, the wallet module; in a plain browser there is none. */
@@ -48,22 +69,27 @@ async function request(onchain) {
     const transport = walletTransport();
     if (!transport) throw new Error('No wallet here: open this app in Basecamp with the Names Wallet, or paste a proof object below.');
     const key = onchain ? 'onchain' : 'offchain';
-    if (!pending.take(key)) throw new Error('A request is already waiting; finish or cancel it first.');
-    const nonce = newNonce();
-    $('nonce').value = nonce;
-    const mp = createMembershipClient(transport, { isVisible: () => document.visibilityState === 'visible' });
-    const { requestId } = await mp.requestMembershipProof({
-      collection: raw.collection, purpose: $('purpose').value, nonce, ttl: 3_600_000,
-      ...(onchain ? { onchain: { consumer: raw.consumer } } : {}),
-    });
-    const started = Date.now();
-    mp.onProofStatus(requestId, (s) => {
-      $('progress').textContent = progressLine(s, Math.floor((Date.now() - started) / 1000));
-      if (s.status === 'ready') {
-        $('proof').value = JSON.stringify(s.proof, null, 1);
-        if (s.proof.act_tx_hash) $('acttx').value = s.proof.act_tx_hash;
-      }
-      if (s.status === 'ready' || s.status === 'failed') { pending.release(key); btn.disabled = false; }
+    await withPendingGuard(pending, key, async (release) => {
+      const nonce = newNonce();
+      if (!onchain) $('nonce').value = nonce;
+      const mp = createMembershipClient(transport, { isVisible: () => document.visibilityState === 'visible' });
+      const { requestId } = await mp.requestMembershipProof({
+        program: raw.nft_program,
+        collection: raw.collection,
+        purpose: $('purpose').value,
+        nonce,
+        ttl: 3_600_000,
+        ...(onchain ? { onchain: { consumer: raw.consumer } } : {}),
+      });
+      const started = Date.now();
+      mp.onProofStatus(requestId, (s) => {
+        $('progress').textContent = progressLine(s, Math.floor((Date.now() - started) / 1000));
+        if (s.status === 'ready') {
+          $('proof').value = JSON.stringify(s.proof, null, 1);
+          if (s.proof.act_tx_hash) $('acttx').value = s.proof.act_tx_hash;
+        }
+        if (s.status === 'ready' || s.status === 'failed') { release(); btn.disabled = false; }
+      });
     });
   } catch (e) {
     $('progress').textContent = `Not done: ${e.message}`;
@@ -74,19 +100,36 @@ async function request(onchain) {
 async function verifyHere() {
   const btn = $('btn-verify');
   btn.disabled = true;
-  show($('verdict'), 'Checking…', true);
+  showText($('verdict'), 'Checking…', true);
   try {
     const { pinned, raw } = config();
     const proof = parseProofObject($('proof').value);
-    const v = await verifyOffchain({
-      rpcUrl: $('rpc').value, pinned, proof,
-      use: { callerIdentity: enc.encode($('caller').value), purpose: enc.encode($('purpose').value), nonce: unhex($('nonce').value) },
+    const rpcUrl = $('rpc').value.trim();
+    const { reused, verdict: v } = await verifyOffchainOnce({
+      rpcUrl,
+      pinned,
+      proof,
+      callerIdentity: enc.encode($('caller').value),
+      purpose: enc.encode($('purpose').value),
+      nonceHex: $('nonce').value.trim(),
+      nonces: usedNonces,
     });
-    const d = describeVerdict(v, { collectionName: raw.collection_name ?? raw.collection, rpc: $('rpc').value });
-    show($('verdict'), `<strong>${d.headline}</strong><br>Establishes: ${d.establishes}<br>Does not reveal: ${d.doesNotReveal}<br><small>${d.trust}</small>`, d.ok);
-    // Spec §2.8.5: the nonce is used once. A real app marks it used in its own session store.
+    if (reused) {
+      showLines($('verdict'), [
+        [elem('strong', `Refused: ${v.name}`)],
+        [v.error],
+      ], false);
+      return;
+    }
+    const d = describeVerdict(v, { collectionName: raw.collection_name ?? raw.collection, rpc: rpcUrl });
+    showLines($('verdict'), [
+      [elem('strong', d.headline)],
+      [`Establishes: ${d.establishes}`],
+      [`Does not reveal: ${d.doesNotReveal}`],
+      [elem('small', d.trust)],
+    ], d.ok);
   } catch (e) {
-    show($('verdict'), `Could not check: ${e.message}`, false);
+    showText($('verdict'), `Could not check: ${e.message}`, false);
   } finally {
     btn.disabled = false;
   }
@@ -95,28 +138,38 @@ async function verifyHere() {
 async function gated() {
   const btn = $('btn-gated');
   btn.disabled = true;
-  show($('gated'), 'Reading…', true);
+  showText($('gated'), 'Reading…', true);
   try {
     const { pinned, raw } = config();
-    const rpc = $('rpc').value;
+    const rpc = $('rpc').value.trim();
+    const indexer = $('indexer')?.value.trim() || undefined;
     const txHashText = $('acttx').value.trim();
-    const tx = await rpcCall(rpc, 'getTransaction', [txHashText]);
-    const act = gatedFromAct(tx);
-    const block = await rpcCall(rpc, 'getBlock', [act.blockId]);
-    const v = await verifyOnchainUse({
-      rpcUrl: rpc, pinned, proof: { gate: pinned.gate, slot: unhex(act.slot) },
-      consumer: b58decode32(raw.consumer), submissionId: unhex(raw.submission_id ?? '00'.repeat(32)),
-      txHash: unhex(txHashText),
+    if (!raw.consumer) throw new Error('deployment config is missing consumer');
+    const res = await verifyGatedAction({
+      rpcUrl: rpc,
+      eventsUrl: indexer,
+      pinned,
+      consumer: b58decode32(raw.consumer),
+      submissionIdHex: raw.submission_id,
+      txHashHex: txHashText,
     });
-    const gatedActor = v.gated?.actor ?? act.actor;
-    show($('gated'), `<strong>Gated action</strong> by <code>${gatedActor}</code> in block ${act.blockId}<br>
-      submission <code>${raw.submission_id}</code>, pass <code>${act.slot}</code><br>
-      Same pass checked in this page's code: <strong>${v.name}</strong><br>
-      <small>The acting account and nonce came from the Act transaction's Gated event, read by the verifier.</small><br>
-      <small>Whether the Act reverted is in the block's reverted list, not decoded here (see <code>gate-cli gated</code>).</small><br>
-      <small>Block ${block ? 'read' : 'missing'} from ${rpc}, trusted for this answer.</small>`, v.name === 'OK');
+    const v = res.verdict;
+    const gatedActor = v.gated?.actor ?? res.act.actor;
+    const lines = [
+      [elem('strong', 'Gated action'), ' by ', elem('code', gatedActor), ` in block ${res.act.blockId}`],
+      ['submission ', elem('code', raw.submission_id), ', pass ', elem('code', res.act.slot)],
+      ['Sequencer receipt: ', elem('strong', res.applied ? 'applied (success: true)' : 'reverted / missing')],
+      ["Same pass checked in this page's code: ", elem('strong', v.name)],
+    ];
+    if (v.note) {
+      lines.push([elem('small', v.note)]);
+    } else if (res.usedIndexer) {
+      lines.push([elem('small', `Acting account and nonce read from indexer ${indexer} and cross-checked with sequencer ${rpc}.`)]);
+    }
+    lines.push([elem('small', `Read from ${rpc}, trusted for this answer.`)]);
+    showLines($('gated'), lines, v.name === 'OK');
   } catch (e) {
-    show($('gated'), `Could not read it: ${e.message}`, false);
+    showText($('gated'), `Could not read it: ${e.message}`, false);
   } finally {
     btn.disabled = false;
   }
@@ -126,4 +179,9 @@ $('btn-off').onclick = () => request(false);
 $('btn-on').onclick = () => request(true);
 $('btn-verify').onclick = verifyHere;
 $('btn-gated').onclick = gated;
-$('config').oninput = () => { try { $('collname').textContent = JSON.parse($('config').value).collection_name ?? JSON.parse($('config').value).collection; } catch { /* typing */ } };
+$('config').oninput = () => {
+  try {
+    const parsed = JSON.parse($('config').value);
+    $('collname').textContent = parsed.collection_name ?? parsed.collection ?? 'from the config';
+  } catch { /* typing */ }
+};

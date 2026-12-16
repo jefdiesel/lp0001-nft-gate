@@ -30,8 +30,9 @@
   <p class="sub">Prove you hold an NFT of the collection without showing which NFT or which account. Reference app for LP-0001; nothing here asks for account access.</p>
 
   <h2>Settings</h2>
-  <label>LEZ RPC (trusted for every answer below; official v0.4.1 testnet default, or your own node) <input id="rpc" value="https://testnet.lez.logos.co"></label>
-  <label>Deployment config (gate-config.json) <textarea id="config" placeholder='{"gate":"…","nft_program":"7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po","collection":"<64-hex>","zone_id":"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb","channel_id":"0404040404040404040404040404040404040404040404040404040404040404","consumer":"…","submission_id":"…"}'></textarea></label>
+  <label>LEZ Sequencer RPC (trusted for every answer below; official v0.4.1 testnet default, or your own node) <input id="rpc" value="https://testnet.lez.logos.co"></label>
+  <label>LEZ Indexer RPC (optional, for <code>getEvents</code>; leave empty to verify via sequencer <code>Act</code> + receipt only) <input id="indexer" placeholder="https://indexer.example (optional)"></label>
+  <label>Deployment config (gate-config.json) <textarea id="config" placeholder='{"gate":"…","nft_program":"DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w","collection":"…","zone_id":"52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb","channel_id":"0404040404040404040404040404040404040404040404040404040404040404","consumer":"…","submission_id":"…"}'></textarea></label>
   <label>This app's name as the wallet sees it (the audience) <input id="caller" value="members_door_ui"></label>
 
   <section>
@@ -56,7 +57,6 @@
     <h2>3. On-chain use</h2>
     <p class="muted">After the wallet sends <code>Act</code>, paste its transaction hash to show the gated action, then check the same pass in this page's own code.</p>
     <label>Act transaction hash <input id="acttx"></label>
-    <label>Acting account's nonce at the time of Act <input id="actnonce" value="0"></label>
     <button id="btn-gated">Show the gated action</button>
     <div id="gated" class="result" hidden></div>
   </section>
