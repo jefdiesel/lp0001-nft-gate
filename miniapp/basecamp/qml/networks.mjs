@@ -7,11 +7,11 @@ export var DEFAULT_NETWORK = "testnet04"
 
 // ── Post-deploy constants for LEZ v0.4.1 testnet (fill these in after deploy) ──
 export var DEPLOYED_TESTNET04 = {
-    gate: "",
-    gateImageId: "",
-    consumer: "",
-    collection: "",
-    collectionName: ""
+    gate: "2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je",
+    gateImageId: "614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d",
+    consumer: "DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw",
+    collection: "9XuNhcevJC8jh14aaHavtwVJPfGCKdWdpu62m5DEqE6b",
+    collectionName: "LP-0001 Members"
 }
 
 export var NETWORKS = {

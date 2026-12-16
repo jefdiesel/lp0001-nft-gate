@@ -441,7 +441,7 @@ test('Unknown zone never falls back; testnet04 and rc3 recognition rules', () =>
   assert.equal(isBase58Id(NETWORKS.testnet04.nftProgram), true);
   assert.equal(isBase58Id(NETWORKS.rc3.nftProgram), true);
   assert.equal(isBase58Id('not-valid!'), false);
-  assert.equal(DEPLOYED_TESTNET04.gate, '');
+  assert.equal(isBase58Id(DEPLOYED_TESTNET04.gate), true);
 
   // rc3 has missing zoneId and channel in config -> matches by exact RPC only (zone.rpc or config.sequencer).
   assert.equal(networkFor({ zone: { rpc: 'https://lez.nameswallet.app' } }).id, 'rc3');
@@ -471,13 +471,22 @@ test('Unknown zone never falls back; testnet04 and rc3 recognition rules', () =>
   assert.equal(emptyT04.known, true);
   assert.equal(emptyT04.nftProgramValid, true);
   assert.equal(emptyT04.zoneIdValid, true);
-  assert.equal(emptyT04.gateValid, false);
-  assert.equal(emptyT04.readyOffchain, false);
-  assert.equal(emptyT04.readyOnchain, false);
+  assert.equal(emptyT04.gateValid, true); // gate deployed 2026-12-16 (DEPLOYED_TESTNET04)
+  // Deployed defaults (collection + consumer from DEPLOYED_TESTNET04) make a blank config ready.
+  assert.equal(emptyT04.collection, DEPLOYED_TESTNET04.collection);
+  assert.equal(emptyT04.consumer, DEPLOYED_TESTNET04.consumer);
+  assert.equal(emptyT04.readyOffchain, true);
+  assert.equal(emptyT04.readyOnchain, true);
 
   const offOnly = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C });
+  assert.equal(offOnly.collection, VALID_ID_C);
   assert.equal(offOnly.readyOffchain, true);
-  assert.equal(offOnly.readyOnchain, false);
+  assert.equal(offOnly.readyOnchain, true);
+
+  // Without a consumer (a network with no deployed consumer), on-chain use is not ready.
+  const noConsumer = resolveConfig(Object.assign({}, NETWORKS.testnet04, { consumer: '' }), { collection: VALID_ID_C });
+  assert.equal(noConsumer.readyOffchain, true);
+  assert.equal(noConsumer.readyOnchain, false);
 
   const both = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C, consumer: VALID_ID_B });
   assert.equal(both.readyOffchain, true);

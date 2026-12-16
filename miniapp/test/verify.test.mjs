@@ -538,11 +538,13 @@ test('networks.mjs recognizes realistic Names Wallet get_config() JSON (zone_id 
   assert.equal(Networks.NETWORKS.testnet04.zoneId, TESTNET_ZONE_ID);
   assert.equal(Networks.NETWORKS.testnet04.channel, TESTNET_CHANNEL);
   assert.equal(Networks.NETWORKS.testnet04.nftProgram, REF_NFT_PROGRAM);
-  // Post-deploy fields stay empty in one clearly marked place until deploy.
-  assert.equal(Networks.DEPLOYED_TESTNET04.gate, '');
-  assert.equal(Networks.DEPLOYED_TESTNET04.gateImageId, '');
-  assert.equal(Networks.DEPLOYED_TESTNET04.consumer, '');
-  assert.equal(Networks.DEPLOYED_TESTNET04.collection, '');
+  // Deployed ids (official LEZ v0.4.1 testnet, 2026-12-16) agree with the gate repo's network profile.
+  const profile = JSON.parse(readFileSync(new URL('../../networks/lez-testnet.json', import.meta.url), 'utf8'));
+  assert.equal(Networks.DEPLOYED_TESTNET04.gate, profile.programs.gate);
+  assert.equal(Networks.DEPLOYED_TESTNET04.gateImageId, profile.programs.gate_image_id);
+  assert.equal(Networks.DEPLOYED_TESTNET04.consumer, profile.programs.consumer);
+  assert.match(Networks.DEPLOYED_TESTNET04.gateImageId, /^[0-9a-f]{64}$/);
+  assert.match(Networks.DEPLOYED_TESTNET04.collection, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
 
   // Exact realistic Names Wallet `public_config()` output (no `zone.rpc`, top-level `sequencer`, `zone.zone_id` present).
   const realisticWithZoneId = {
