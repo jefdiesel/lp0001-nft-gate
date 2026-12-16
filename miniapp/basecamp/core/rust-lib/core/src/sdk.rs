@@ -1,0 +1,1801 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Names Wallet SDK 1.1 provider implementation for `logos_pioneers_core`.
+//!
+//! Matches `docs/wallet/PROVIDER-SDK.md` § "Implementing the SDK in another wallet",
+//! `provider_nft.rs`, and `provider_proof.rs`:
+//! - Every SDK method returns `{ "success": bool, "value": ..., "error": ... }`.
+//! - Callers are identified ONLY from Basecamp's `current_caller()` (never a method argument).
+//! - Approval methods (`pending_requests`, `approve_request`, `reject_request`) are restricted
+//!   to `logos_pioneers` (the wallet's own UI app) and the host.
+//! - Account access, NFT list access, and membership proofs are three separate capabilities;
+//!   `request_membership_proof` needs no account access and discloses no accounts or balances.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
+
+use crate::config::{
+    parse_account_b58, write_private_atomic, NetworkConfig, MODULE_VERSION, OWNER_APP,
+    WALLET_SDK_NAME, WALLET_SDK_VERSION,
+};
+use crate::jobs::now_ms;
+use crate::prover::inspect_prover;
+use crate::rpc;
+use crate::wallet::{self, CliError};
+
+const REQUEST_TTL_MS: u64 = 10 * 60 * 1000;
+const MAX_PENDING_PER_APP: usize = 8;
+const MAX_SUMMARY_CHARS: usize = 280;
+const MAX_PURPOSE_CHARS: usize = 120;
+const MAX_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+const DEFAULT_TTL_MS: u64 = 60 * 60 * 1000;
+
+/// Caller identity derived solely from `logos_rust_sdk::current_caller()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    Host,
+    App(String),
+    Unknown,
+}
+
+impl Caller {
+    pub fn is_owner(&self) -> bool {
+        matches!(self, Caller::Host) || matches!(self, Caller::App(name) if name == OWNER_APP)
+    }
+
+    pub fn app_id(&self) -> Result<String, String> {
+        match self {
+            Caller::Host => Ok(OWNER_APP.to_owned()),
+            Caller::App(name) if !name.trim().is_empty() => Ok(name.trim().to_owned()),
+            _ => Err("Caller could not be identified.".to_owned()),
+        }
+    }
+}
+
+pub fn ok_env(value: Value) -> Value {
+    json!({ "success": true, "value": value, "error": Value::Null })
+}
+
+pub fn err_env(error: impl Into<String>) -> Value {
+    json!({ "success": false, "value": Value::Null, "error": error.into() })
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ProviderData {
+    #[serde(default)]
+    grants: BTreeMap<String, GrantEntry>,
+    #[serde(default)]
+    nft_grants: BTreeMap<String, GrantEntry>,
+    #[serde(default)]
+    handle_secret: String,
+    #[serde(default)]
+    requests: Vec<SdkRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GrantEntry {
+    accounts: Vec<String>,
+    since: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SdkRequest {
+    id: String,
+    app: String,
+    /// `connect` | `call` | `private_call` | `nft_list` | `membership_proof`
+    kind: String,
+    /// `pending` | `approved` | `running` | `sent` | `done` | `failed` | `rejected` | `expired` | `cancelled`
+    state: String,
+    created: u64,
+    expires: u64,
+    decided: Option<u64>,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    accounts: Vec<String>,
+    #[serde(default)]
+    program: Option<String>,
+    #[serde(default)]
+    collection: Option<String>,
+    #[serde(default)]
+    payload: Value,
+    #[serde(default)]
+    sheet: Value,
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    tx: Option<String>,
+    #[serde(default)]
+    block: Option<u64>,
+    #[serde(default)]
+    result: Value,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_code: Option<String>,
+    /// Membership-proof sub-status (`{state, elapsed_seconds?, proof?, code?, plain_message?}`).
+    #[serde(default)]
+    proof_status: Value,
+    #[serde(default)]
+    proving_started_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SdkProvider {
+    data_dir: PathBuf,
+    state: Arc<Mutex<ProviderData>>,
+}
+
+impl SdkProvider {
+    pub fn load(data_dir: PathBuf) -> Self {
+        let path = data_dir.join("provider.json");
+        let mut data: ProviderData = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if data.handle_secret.is_empty() {
+            data.handle_secret = random_hex(32);
+        }
+        // Any request left "running" when the app restarted cannot still be running.
+        for req in &mut data.requests {
+            if req.state == "running" {
+                if req.tx.as_deref().is_some_and(|t| !t.is_empty()) {
+                    req.state = "sent".to_owned();
+                } else {
+                    req.state = "failed".to_owned();
+                    req.error = Some("Stopped when the app closed.".to_owned());
+                    if req.kind == "membership_proof" {
+                        req.proof_status = json!({
+                            "state": "failed",
+                            "code": "ACCOUNT_BUSY",
+                            "plain_message": "Stopped when the app closed. Try proving again."
+                        });
+                    }
+                }
+            }
+        }
+        Self {
+            data_dir,
+            state: Arc::new(Mutex::new(data)),
+        }
+    }
+
+    fn persist_locked(&self, data: &ProviderData) {
+        if let Ok(bytes) = serde_json::to_vec_pretty(data) {
+            let _ = write_private_atomic(&self.data_dir.join("provider.json"), &bytes);
+        }
+    }
+
+    fn sweep_locked(data: &mut ProviderData, now: u64) {
+        for req in &mut data.requests {
+            if req.state == "pending" && req.expires <= now {
+                req.state = "expired".to_owned();
+                req.decided = Some(now);
+                if req.kind == "membership_proof" {
+                    req.proof_status = json!({ "state": "expired" });
+                }
+            }
+        }
+    }
+
+    fn opaque_handle(secret: &str, app: &str, account: &str) -> String {
+        if !account.starts_with("Private/") {
+            return account.to_owned();
+        }
+        let mut h = Sha256::new();
+        for part in [
+            b"pioneers-nft-handle/v1".as_slice(),
+            secret.as_bytes(),
+            app.as_bytes(),
+            account.as_bytes(),
+        ] {
+            h.update((part.len() as u32).to_le_bytes());
+            h.update(part);
+        }
+        let digest = hex::encode(h.finalize());
+        format!("Private/~{}", &digest[..40])
+    }
+
+    fn all_wallet_accounts(
+        &self,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+    ) -> Result<(String, String), String> {
+        let accts = wallet::ensure_wallet(&self.data_dir, cfg, helper_override)?;
+        Ok((
+            format!("Public/{}", accts.public),
+            format!("Private/{}", accts.private),
+        ))
+    }
+
+    fn app_request_view(req: &SdkRequest, now: u64) -> Value {
+        if req.kind == "membership_proof" {
+            let mut st = req.proof_status.clone();
+            if st["state"].as_str() == Some("proving") {
+                if let Some(started) = req.proving_started_ms {
+                    st["elapsed_seconds"] = json!(now.saturating_sub(started) / 1000);
+                }
+            }
+            return json!({
+                "request": req.id,
+                "kind": req.kind,
+                "state": req.state,
+                "created": req.created,
+                "expires": req.expires,
+                "decided": req.decided,
+                "collection": req.collection,
+                "status": st
+            });
+        }
+        json!({
+            "request": req.id,
+            "kind": req.kind,
+            "state": req.state,
+            "created": req.created,
+            "expires": req.expires,
+            "decided": req.decided,
+            "account": req.account,
+            "accounts": req.accounts,
+            "program": req.program,
+            "phase": req.phase,
+            "tx": req.tx,
+            "block": req.block,
+            "result": req.result,
+            "error": req.error,
+            "error_code": req.error_code
+        })
+    }
+
+    // ── Public SDK methods ───────────────────────────────────────────────────
+
+    pub fn get_config(&self, cfg: &NetworkConfig) -> Value {
+        ok_env(json!({
+            "sequencer": cfg.rpc,
+            "names_sequencer": cfg.rpc,
+            "zone": {
+                "id": cfg.network_id,
+                "zone_id": cfg.zone_id,
+                "channel": cfg.channel,
+                "home": true
+            },
+            "module_version": MODULE_VERSION,
+            "features": [
+                "request_access_with",
+                "sent_state",
+                "call_reads_clock",
+                "private_call",
+                "nft_list",
+                "membership_proof",
+                "membership_proof_onchain"
+            ],
+            "wallet_sdk": {
+                "name": WALLET_SDK_NAME,
+                "version": WALLET_SDK_VERSION,
+                "app": OWNER_APP
+            }
+        }))
+    }
+
+    pub fn request_access(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+        reason: &str,
+        options_json: &str,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let clean_reason = clean_text(reason, MAX_SUMMARY_CHARS);
+        let account_hint = if options_json.trim().is_empty() {
+            None
+        } else {
+            match serde_json::from_str::<Value>(options_json) {
+                Ok(v) if v.is_object() => {
+                    for k in v.as_object().unwrap().keys() {
+                        if k != "account_hint" {
+                            return err_env(format!("request_access_with has no option '{k}'"));
+                        }
+                    }
+                    v.get("account_hint")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                }
+                _ => return err_env("options_json must be a JSON object"),
+            }
+        };
+
+        let (pub_acct, priv_acct) = match self.all_wallet_accounts(cfg, helper_override) {
+            Ok(pair) => pair,
+            Err(e) => return err_env(e),
+        };
+
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+
+        if let Some(grant) = data.grants.get(&app) {
+            if !grant.accounts.is_empty() {
+                return ok_env(json!({
+                    "request": Value::Null,
+                    "state": "approved",
+                    "accounts": grant.accounts
+                }));
+            }
+        }
+
+        if let Some(existing) = data
+            .requests
+            .iter()
+            .find(|r| r.app == app && r.kind == "connect" && r.state == "pending")
+        {
+            return ok_env(Self::app_request_view(existing, now));
+        }
+
+        if data
+            .requests
+            .iter()
+            .filter(|r| r.app == app && r.state == "pending")
+            .count()
+            >= MAX_PENDING_PER_APP
+        {
+            return err_env("This app already has too many requests waiting for approval.");
+        }
+
+        let id = random_hex(16);
+        let choices = vec![
+            json!({ "account": pub_acct, "account_kind": "public", "ticked": account_hint.as_deref() == Some(pub_acct.as_str()) || account_hint.is_none() }),
+            json!({ "account": priv_acct, "account_kind": "private", "ticked": true }),
+        ];
+        let req = SdkRequest {
+            id: id.clone(),
+            app: app.clone(),
+            kind: "connect".to_owned(),
+            state: "pending".to_owned(),
+            created: now,
+            expires: now + REQUEST_TTL_MS,
+            decided: None,
+            reason: clean_reason.clone(),
+            summary: clean_reason.clone(),
+            account: None,
+            accounts: Vec::new(),
+            program: None,
+            collection: None,
+            payload: json!({ "account_hint": account_hint }),
+            sheet: json!({
+                "title": "Share wallet accounts",
+                "app": app,
+                "reason": clean_reason,
+                "choices": choices
+            }),
+            phase: None,
+            tx: None,
+            block: None,
+            result: Value::Null,
+            error: None,
+            error_code: None,
+            proof_status: Value::Null,
+            proving_started_ms: None,
+        };
+        let view = Self::app_request_view(&req, now);
+        data.requests.push(req);
+        self.persist_locked(&data);
+        ok_env(view)
+    }
+
+    pub fn granted_accounts(&self, caller: &Caller) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let accounts: Vec<Value> = data
+            .grants
+            .get(&app)
+            .map(|g| {
+                g.accounts
+                    .iter()
+                    .map(|a| {
+                        let kind = if a.starts_with("Private/") {
+                            "private"
+                        } else {
+                            "public"
+                        };
+                        json!({ "account": a, "account_kind": kind })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ok_env(json!({
+            "connected": !accounts.is_empty(),
+            "accounts": accounts
+        }))
+    }
+
+    pub fn account_balances(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let granted: Vec<String> = {
+            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            data.grants
+                .get(&app)
+                .map(|g| g.accounts.clone())
+                .unwrap_or_default()
+        };
+        if granted.is_empty() {
+            return ok_env(json!([]));
+        }
+        let status = wallet::read_wallet_status(&self.data_dir, cfg, helper_override);
+        let rows: Vec<Value> = granted
+            .iter()
+            .map(|acct| {
+                let is_priv = acct.starts_with("Private/");
+                let kind = if is_priv { "private" } else { "public" };
+                match &status {
+                    Ok(st) => {
+                        let bal = if is_priv {
+                            st["private_balance"].as_str().unwrap_or("0")
+                        } else {
+                            st["public_balance"].as_str().unwrap_or("0")
+                        };
+                        json!({
+                            "account": acct,
+                            "account_kind": kind,
+                            "balance": bal,
+                            "updating": false,
+                            "error": Value::Null
+                        })
+                    }
+                    Err(e) => json!({
+                        "account": acct,
+                        "account_kind": kind,
+                        "balance": Value::Null,
+                        "updating": false,
+                        "error": e
+                    }),
+                }
+            })
+            .collect();
+        ok_env(Value::Array(rows))
+    }
+
+    pub fn drop_access(&self, caller: &Caller) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let revoked = data.grants.remove(&app).is_some();
+        for req in &mut data.requests {
+            if req.app == app && req.state == "pending" && req.kind != "membership_proof" {
+                req.state = "cancelled".to_owned();
+                req.decided = Some(now);
+            }
+        }
+        self.persist_locked(&data);
+        ok_env(json!({ "revoked": revoked }))
+    }
+
+    pub fn propose_private_call(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        account: &str,
+        call_json: &str,
+        summary: &str,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let acct = account.trim();
+        if !acct.starts_with("Private/") {
+            return err_env("account must be a granted Private/<id> account");
+        }
+        if parse_account_b58(acct).is_err() {
+            return err_env("account is not a valid Private/<base58> account ID");
+        }
+        let call: Value = match serde_json::from_str::<Value>(call_json) {
+            Ok(v) if v.is_object() => v,
+            _ => return err_env("call_json must be a JSON object"),
+        };
+        let programs: Vec<String> = call["programs"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if programs.is_empty() || programs.len() > 4 {
+            return err_env("call_json.programs must list 1 to 4 program IDs");
+        }
+        for p in &programs {
+            if parse_account_b58(p).is_err() {
+                return err_env(format!("invalid program ID '{p}' in call_json.programs"));
+            }
+        }
+        let clean_summary = clean_text(summary, MAX_SUMMARY_CHARS);
+
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        let has_acct = data
+            .grants
+            .get(&app)
+            .is_some_and(|g| g.accounts.iter().any(|a| a == acct));
+        if !has_acct {
+            return err_env("ask for access first (request_access), then propose it");
+        }
+        if data
+            .requests
+            .iter()
+            .filter(|r| r.app == app && r.state == "pending")
+            .count()
+            >= MAX_PENDING_PER_APP
+        {
+            return err_env("This app already has too many requests waiting for approval.");
+        }
+
+        let id = random_hex(16);
+        let root_prog = programs[0].clone();
+        let req = SdkRequest {
+            id: id.clone(),
+            app: app.clone(),
+            kind: "private_call".to_owned(),
+            state: "pending".to_owned(),
+            created: now,
+            expires: now + REQUEST_TTL_MS,
+            decided: None,
+            reason: String::new(),
+            summary: clean_summary.clone(),
+            account: Some(acct.to_owned()),
+            accounts: Vec::new(),
+            program: Some(root_prog.clone()),
+            collection: Some(cfg.collection.clone()),
+            payload: call,
+            sheet: json!({
+                "title": "Approve private claim",
+                "app": app,
+                "account": acct,
+                "programs": programs,
+                "summary": clean_summary,
+                "what_becomes_public": [
+                    "One Logos Pioneers NFT is minted (supply counter increases by 1)",
+                    "Your public account moves test LEZ into your private account if needed for fees"
+                ],
+                "what_stays_private": [
+                    "Your private account ID does not appear in the claim transaction",
+                    "Your NFT holding is stored privately"
+                ],
+                "proving_note": "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
+            }),
+            phase: Some("plan".to_owned()),
+            tx: None,
+            block: None,
+            result: Value::Null,
+            error: None,
+            error_code: None,
+            proof_status: Value::Null,
+            proving_started_ms: None,
+        };
+        let view = Self::app_request_view(&req, now);
+        data.requests.push(req);
+        self.persist_locked(&data);
+        ok_env(view)
+    }
+
+    pub fn propose_call(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        program_id: &str,
+        accounts_json: &str,
+        instruction_hex: &str,
+        summary: &str,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let prog = match parse_account_b58(program_id) {
+            Ok(p) => p,
+            Err(e) => return err_env(format!("program_id: {e}")),
+        };
+        let accounts_val: Value = match serde_json::from_str::<Value>(accounts_json) {
+            Ok(v) if v.is_array() => v,
+            _ => return err_env("accounts_json must be a JSON array"),
+        };
+        let clean_hex = instruction_hex
+            .trim()
+            .strip_prefix("0x")
+            .or_else(|| instruction_hex.trim().strip_prefix("0X"))
+            .unwrap_or(instruction_hex.trim());
+        let raw_bytes = match hex::decode(clean_hex) {
+            Ok(b) if !b.is_empty() && b.len() <= 2048 => b,
+            _ => return err_env("instruction_hex must be valid non-empty hex up to 2,048 bytes"),
+        };
+        let clean_summary = clean_text(summary, MAX_SUMMARY_CHARS);
+
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        let pub_granted = data.grants.get(&app).and_then(|g| {
+            g.accounts
+                .iter()
+                .find(|a| a.starts_with("Public/"))
+                .cloned()
+        });
+        let Some(pub_acct) = pub_granted else {
+            return err_env("ask for access first (request_access), then propose it");
+        };
+
+        // Decode Logos Pioneers Room::Act if targeting the room program.
+        let room_decoded = if !cfg.room_program.trim().is_empty() && prog == cfg.room_program.trim()
+        {
+            match wallet::decode_room_act_hex(clean_hex) {
+                Ok((slot_hex, message)) => Some((slot_hex, message)),
+                Err(e) => return err_env(e),
+            }
+        } else {
+            None
+        };
+
+        let id = random_hex(16);
+        let sheet = if let Some((slot_hex, message)) = &room_decoded {
+            json!({
+                "title": "Approve room entry",
+                "app": app,
+                "account": pub_acct,
+                "program": prog,
+                "slot": slot_hex,
+                "message": message,
+                "summary": clean_summary,
+                "what_becomes_public": [
+                    format!("Your room account ({pub_acct})"),
+                    format!("Your message: \"{message}\""),
+                    format!("Your proof slot ({}…)", &slot_hex[..12.min(slot_hex.len())])
+                ],
+                "what_stays_private": [
+                    "Which Logos Pioneers NFT you hold",
+                    "Which private account holds it"
+                ]
+            })
+        } else {
+            json!({
+                "title": "Approve program call",
+                "app": app,
+                "account": pub_acct,
+                "program": prog,
+                "bytes_len": raw_bytes.len(),
+                "summary": clean_summary
+            })
+        };
+
+        let req = SdkRequest {
+            id: id.clone(),
+            app: app.clone(),
+            kind: "call".to_owned(),
+            state: "pending".to_owned(),
+            created: now,
+            expires: now + REQUEST_TTL_MS,
+            decided: None,
+            reason: String::new(),
+            summary: clean_summary,
+            account: Some(pub_acct),
+            accounts: Vec::new(),
+            program: Some(prog),
+            collection: None,
+            payload: json!({
+                "accounts": accounts_val,
+                "instruction_hex": clean_hex,
+                "room_slot": room_decoded.as_ref().map(|(s, _)| s),
+                "room_message": room_decoded.as_ref().map(|(_, m)| m)
+            }),
+            sheet,
+            phase: Some("pending".to_owned()),
+            tx: None,
+            block: None,
+            result: Value::Null,
+            error: None,
+            error_code: None,
+            proof_status: Value::Null,
+            proving_started_ms: None,
+        };
+        let view = Self::app_request_view(&req, now);
+        data.requests.push(req);
+        self.persist_locked(&data);
+        ok_env(view)
+    }
+
+    pub fn request_status(&self, caller: &Caller, cfg: &NetworkConfig, request_id: &str) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let rid = request_id.trim();
+        let now = now_ms();
+
+        // Check if it's in `sent` state with a tx hash and reconcile against the chain.
+        let maybe_sent_tx: Option<String> = {
+            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            data.requests
+                .iter()
+                .find(|r| r.id == rid && r.app == app && r.state == "sent")
+                .and_then(|r| r.tx.clone())
+        };
+        if let Some(tx) = maybe_sent_tx {
+            if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, &tx) {
+                let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(r) = data.requests.iter_mut().find(|r| r.id == rid) {
+                    r.state = "done".to_owned();
+                    r.block = Some(block_id);
+                    r.phase = Some("done".to_owned());
+                    self.persist_locked(&data);
+                }
+            }
+        }
+
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        match data.requests.iter().find(|r| r.id == rid && r.app == app) {
+            Some(req) => ok_env(Self::app_request_view(req, now)),
+            None => err_env("No such request for this app."),
+        }
+    }
+
+    pub fn cancel_request(&self, caller: &Caller, request_id: &str) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let rid = request_id.trim();
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        let Some(req) = data
+            .requests
+            .iter_mut()
+            .find(|r| r.id == rid && r.app == app)
+        else {
+            return err_env("No such request for this app.");
+        };
+        if req.state != "pending" {
+            return err_env(format!("Cannot cancel a request in state '{}'.", req.state));
+        }
+        req.state = "cancelled".to_owned();
+        req.decided = Some(now);
+        if req.kind == "membership_proof" {
+            req.proof_status = json!({ "state": "cancelled" });
+        }
+        let view = Self::app_request_view(req, now);
+        self.persist_locked(&data);
+        ok_env(view)
+    }
+
+    // ── LP-0001 NFT methods ──────────────────────────────────────────────────
+
+    pub fn request_nft_access(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+        reason: &str,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let clean_reason = clean_text(reason, MAX_SUMMARY_CHARS);
+        let (pub_acct, priv_acct) = match self.all_wallet_accounts(cfg, helper_override) {
+            Ok(pair) => pair,
+            Err(e) => return err_env(e),
+        };
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+
+        if let Some(grant) = data.nft_grants.get(&app) {
+            if !grant.accounts.is_empty() {
+                let handles: Vec<String> = grant
+                    .accounts
+                    .iter()
+                    .map(|a| Self::opaque_handle(&data.handle_secret, &app, a))
+                    .collect();
+                return ok_env(json!({
+                    "request": Value::Null,
+                    "state": "approved",
+                    "accounts": handles
+                }));
+            }
+        }
+
+        let id = random_hex(16);
+        let req = SdkRequest {
+            id: id.clone(),
+            app: app.clone(),
+            kind: "nft_list".to_owned(),
+            state: "pending".to_owned(),
+            created: now,
+            expires: now + REQUEST_TTL_MS,
+            decided: None,
+            reason: clean_reason.clone(),
+            summary: clean_reason.clone(),
+            account: None,
+            accounts: Vec::new(),
+            program: Some(cfg.nft_program.clone()),
+            collection: Some(cfg.collection.clone()),
+            payload: json!({}),
+            sheet: json!({
+                "title": "Share NFT list",
+                "app": app,
+                "reason": clean_reason,
+                "discloses": "which NFTs these accounts hold, with their collections and metadata",
+                "choices": [
+                    { "account": pub_acct, "account_kind": "public", "ticked": false },
+                    { "account": priv_acct, "account_kind": "private", "ticked": true }
+                ]
+            }),
+            phase: None,
+            tx: None,
+            block: None,
+            result: Value::Null,
+            error: None,
+            error_code: None,
+            proof_status: Value::Null,
+            proving_started_ms: None,
+        };
+        let view = Self::app_request_view(&req, now);
+        data.requests.push(req);
+        self.persist_locked(&data);
+        ok_env(view)
+    }
+
+    pub fn granted_nfts(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let (granted, secret) = {
+            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let accts = data
+                .nft_grants
+                .get(&app)
+                .map(|g| g.accounts.clone())
+                .unwrap_or_default();
+            (accts, data.handle_secret.clone())
+        };
+        if granted.is_empty() {
+            return err_env("ask for NFT list access first (request_nft_access)");
+        }
+        let handles: Vec<String> = granted
+            .iter()
+            .map(|a| Self::opaque_handle(&secret, &app, a))
+            .collect();
+        let has_private = granted.iter().any(|a| a.starts_with("Private/"));
+        let mut nfts = Vec::new();
+        if has_private {
+            if let Ok(st) = wallet::read_wallet_status(&self.data_dir, cfg, helper_override) {
+                if st["holds_nft"].as_bool() == Some(true) {
+                    let priv_acct = granted
+                        .iter()
+                        .find(|a| a.starts_with("Private/"))
+                        .cloned()
+                        .unwrap_or_default();
+                    nfts.push(json!({
+                        "program": cfg.nft_program,
+                        "account": Self::opaque_handle(&secret, &app, &priv_acct),
+                        "account_kind": "private",
+                        "definition": cfg.collection,
+                        "token": "copy",
+                        "print_balance": 0,
+                        "collection": {
+                            "definition": cfg.collection,
+                            "name": "Logos Pioneers",
+                            "uri": cfg.art_cid
+                        }
+                    }));
+                }
+            }
+        }
+        ok_env(json!({
+            "accounts": handles,
+            "nfts": nfts
+        }))
+    }
+
+    pub fn nft_membership(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+        program_id: &str,
+        definition: &str,
+    ) -> Value {
+        let prog = match parse_account_b58(program_id) {
+            Ok(p) => p,
+            Err(e) => return err_env(format!("program_id: {e}")),
+        };
+        let def = match parse_account_b58(definition) {
+            Ok(d) => d,
+            Err(e) => return err_env(format!("definition: {e}")),
+        };
+        let listed = self.granted_nfts(caller, cfg, helper_override);
+        if listed["success"].as_bool() != Some(true) {
+            return listed;
+        }
+        let count = listed["value"]["nfts"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter(|n| {
+                        n["program"].as_str() == Some(prog.as_str())
+                            && n["definition"].as_str() == Some(def.as_str())
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+        ok_env(json!({
+            "member": count > 0,
+            "count": count
+        }))
+    }
+
+    pub fn drop_nft_access(&self, caller: &Caller) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let revoked = data.nft_grants.remove(&app).is_some();
+        for req in &mut data.requests {
+            if req.app == app && req.state == "pending" && req.kind == "nft_list" {
+                req.state = "cancelled".to_owned();
+                req.decided = Some(now);
+            }
+        }
+        self.persist_locked(&data);
+        ok_env(json!({ "revoked": revoked }))
+    }
+
+    // ── LP-0001 Membership Proofs (standalone; no account access needed) ─────
+
+    pub fn request_membership_proof(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        request_json: &str,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let given: Value = match serde_json::from_str::<Value>(request_json) {
+            Ok(v) if v.is_object() => v,
+            _ => return err_env("a membership proof request is a JSON object"),
+        };
+        for key in given.as_object().unwrap().keys() {
+            if ![
+                "program",
+                "collection",
+                "purpose",
+                "nonce",
+                "ttl",
+                "onchain",
+            ]
+            .contains(&key.as_str())
+            {
+                return err_env(format!(
+                    "a membership proof request has no field {}",
+                    clean_text(key, 30)
+                ));
+            }
+        }
+        let program = match parse_account_b58(given["program"].as_str().unwrap_or_default()) {
+            Ok(p) => p,
+            Err(_) => return err_env("program must be a base58 NFT program ID"),
+        };
+        let collection = match parse_account_b58(given["collection"].as_str().unwrap_or_default()) {
+            Ok(c) => c,
+            Err(_) => return err_env("collection must be written as its definition's account ID"),
+        };
+        let purpose = given["purpose"].as_str().unwrap_or_default();
+        if purpose.chars().count() > MAX_PURPOSE_CHARS || purpose.chars().any(char::is_control) {
+            return err_env(format!(
+                "purpose is plain text of at most {MAX_PURPOSE_CHARS} characters"
+            ));
+        }
+        let ttl = given["ttl"].as_u64().unwrap_or(DEFAULT_TTL_MS);
+        if ttl == 0 || ttl > MAX_TTL_MS {
+            return err_env("a pass lasts at most 24 hours");
+        }
+
+        let onchain = given.get("onchain").filter(|v| !v.is_null());
+        let (mode, onchain_info, nonce_hex) = if let Some(oc) = onchain {
+            if !oc.is_object() {
+                return err_env("onchain must be a JSON object");
+            }
+            let consumer = match parse_account_b58(oc["consumer"].as_str().unwrap_or_default()) {
+                Ok(c) => c,
+                Err(_) => return err_env("onchain.consumer must be a base58 program ID"),
+            };
+            let actor = match parse_account_b58(oc["actor"].as_str().unwrap_or_default()) {
+                Ok(a) => a,
+                Err(_) => return err_env("onchain.actor must be a base58 public account ID"),
+            };
+            let sub_raw = oc["submission_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&cfg.submission_id);
+            let sub = sub_raw.to_ascii_lowercase();
+            if sub.len() != 64 || !sub.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return err_env("onchain.submission_id must be 64 hex characters");
+            }
+            let message_preview = oc["message"]
+                .as_str()
+                .map(|m| clean_text(m, 140))
+                .unwrap_or_default();
+            (
+                "onchain",
+                json!({
+                    "consumer": consumer,
+                    "actor": actor,
+                    "submission_id": sub,
+                    "message_preview": message_preview
+                }),
+                String::new(),
+            )
+        } else {
+            let nonce = given["nonce"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if nonce.len() != 64 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return err_env("the nonce is 32 random bytes as 64 hex characters");
+            }
+            ("offchain", Value::Null, nonce)
+        };
+
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        if data
+            .requests
+            .iter()
+            .filter(|r| r.app == app && r.state == "pending")
+            .count()
+            >= MAX_PENDING_PER_APP
+        {
+            return err_env("This app already has too many requests waiting for approval.");
+        }
+
+        let id = random_hex(16);
+        let what_becomes_public = if mode == "onchain" {
+            let actor = onchain_info["actor"].as_str().unwrap_or_default();
+            vec![
+                format!("Your room account ({actor})"),
+                "Your room message (when you enter the room)".to_owned(),
+                "A fresh proof slot on chain (not linked to your private account)".to_owned(),
+            ]
+        } else {
+            vec![
+                format!("A pass showing you hold an NFT of collection {collection}"),
+                "A fresh proof slot on chain for this app's request".to_owned(),
+            ]
+        };
+
+        let req = SdkRequest {
+            id: id.clone(),
+            app: app.clone(),
+            kind: "membership_proof".to_owned(),
+            state: "pending".to_owned(),
+            created: now,
+            expires: now + REQUEST_TTL_MS,
+            decided: None,
+            reason: purpose.to_owned(),
+            summary: purpose.to_owned(),
+            account: None,
+            accounts: Vec::new(),
+            program: Some(program.clone()),
+            collection: Some(collection.clone()),
+            payload: json!({
+                "mode": mode,
+                "program": program,
+                "collection": collection,
+                "purpose": purpose,
+                "nonce": nonce_hex,
+                "ttl": ttl,
+                "onchain": onchain_info
+            }),
+            sheet: json!({
+                "title": "Prove you hold a Logos Pioneers NFT",
+                "app": app,
+                "mode": mode,
+                "program": program,
+                "collection": collection,
+                "purpose": purpose,
+                "what_becomes_public": what_becomes_public,
+                "what_stays_private": [
+                    "Which Logos Pioneers NFT you hold",
+                    "Which private account holds it",
+                    "Your private balance"
+                ],
+                "proving_note": "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
+            }),
+            phase: None,
+            tx: None,
+            block: None,
+            result: Value::Null,
+            error: None,
+            error_code: None,
+            proof_status: json!({ "state": "awaiting-approval" }),
+            proving_started_ms: None,
+        };
+        let view = Self::app_request_view(&req, now);
+        data.requests.push(req);
+        self.persist_locked(&data);
+        ok_env(view)
+    }
+
+    pub fn membership_proof_status(
+        &self,
+        caller: &Caller,
+        cfg: &NetworkConfig,
+        request_id: &str,
+    ) -> Value {
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return err_env(e),
+        };
+        let rid = request_id.trim();
+        let now = now_ms();
+
+        // Reconcile `sent` (NOT_SEEN_YET) proof tx on chain if present.
+        let maybe_sent_tx: Option<String> = {
+            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            data.requests
+                .iter()
+                .find(|r| {
+                    r.id == rid && r.app == app && r.kind == "membership_proof" && r.state == "sent"
+                })
+                .and_then(|r| r.tx.clone())
+        };
+        if let Some(tx) = maybe_sent_tx {
+            if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, &tx) {
+                let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(r) = data.requests.iter_mut().find(|r| r.id == rid) {
+                    r.state = "done".to_owned();
+                    r.block = Some(block_id);
+                    if let Some(proof) = r.proof_status.get_mut("proof") {
+                        proof["block"] = json!(block_id);
+                    }
+                    r.proof_status["state"] = json!("ready");
+                    self.persist_locked(&data);
+                }
+            }
+        }
+
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        match data
+            .requests
+            .iter()
+            .find(|r| r.id == rid && r.app == app && r.kind == "membership_proof")
+        {
+            Some(req) => ok_env(Self::app_request_view(req, now)),
+            None => err_env("No such membership proof request for this app."),
+        }
+    }
+
+    // ── Owner-app approval methods (logos_pioneers / Host ONLY) ──────────────
+
+    pub fn pending_requests(&self, caller: &Caller) -> Value {
+        if !caller.is_owner() {
+            return err_env("only the Logos Pioneers app can do this");
+        }
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        let list: Vec<Value> = data
+            .requests
+            .iter()
+            .filter(|r| r.state == "pending")
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "app": r.app,
+                    "kind": r.kind,
+                    "state": r.state,
+                    "created": r.created,
+                    "expires": r.expires,
+                    "summary": r.summary,
+                    "sheet": r.sheet
+                })
+            })
+            .collect();
+        self.persist_locked(&data);
+        ok_env(Value::Array(list))
+    }
+
+    pub fn reject_request(&self, caller: &Caller, request_id: &str) -> Value {
+        if !caller.is_owner() {
+            return err_env("only the Logos Pioneers app can do this");
+        }
+        let rid = request_id.trim();
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::sweep_locked(&mut data, now);
+        let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
+            return err_env("No such request.");
+        };
+        if req.state != "pending" {
+            return err_env(format!("Request is already '{}'.", req.state));
+        }
+        req.state = "rejected".to_owned();
+        req.decided = Some(now);
+        if req.kind == "membership_proof" {
+            req.proof_status = json!({ "state": "rejected" });
+        }
+        let view = Self::app_request_view(req, now);
+        self.persist_locked(&data);
+        ok_env(view)
+    }
+
+    pub fn approve_request(
+        &self,
+        caller: &Caller,
+        cfg: NetworkConfig,
+        helper_override: Option<PathBuf>,
+        request_id: &str,
+        accounts_csv: &str,
+    ) -> Value {
+        if !caller.is_owner() {
+            return err_env("only the Logos Pioneers app can do this");
+        }
+        let rid = request_id.trim();
+        let now = now_ms();
+        let (kind, app, payload) = {
+            let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            Self::sweep_locked(&mut data, now);
+            let Some(req) = data.requests.iter().find(|r| r.id == rid) else {
+                return err_env("No such request.");
+            };
+            if req.state != "pending" {
+                return err_env(format!("Request is already '{}'.", req.state));
+            }
+            (req.kind.clone(), req.app.clone(), req.payload.clone())
+        };
+
+        match kind.as_str() {
+            "connect" | "nft_list" => {
+                let (pub_acct, priv_acct) =
+                    match self.all_wallet_accounts(&cfg, helper_override.as_deref()) {
+                        Ok(pair) => pair,
+                        Err(e) => return err_env(e),
+                    };
+                let chosen: Vec<String> = if accounts_csv.trim().is_empty() {
+                    vec![pub_acct.clone(), priv_acct.clone()]
+                } else {
+                    let parsed: Vec<String> = accounts_csv
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| s == &pub_acct || s == &priv_acct)
+                        .collect();
+                    if parsed.is_empty() {
+                        return err_env("Choose at least one wallet account to share.");
+                    }
+                    parsed
+                };
+                let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let entry = GrantEntry {
+                    accounts: chosen.clone(),
+                    since: now,
+                };
+                if kind == "connect" {
+                    data.grants.insert(app.clone(), entry);
+                } else {
+                    data.nft_grants.insert(app.clone(), entry);
+                }
+                let secret = data.handle_secret.clone();
+                let view = if let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) {
+                    req.state = "approved".to_owned();
+                    req.decided = Some(now);
+                    req.accounts = if kind == "nft_list" {
+                        chosen
+                            .iter()
+                            .map(|a| Self::opaque_handle(&secret, &app, a))
+                            .collect()
+                    } else {
+                        chosen
+                    };
+                    Self::app_request_view(req, now)
+                } else {
+                    return err_env("No such request.");
+                };
+                self.persist_locked(&data);
+                ok_env(view)
+            }
+            "private_call" => {
+                if !cfg.is_deployed() {
+                    return err_env("Logos Pioneers is not deployed on this network yet.");
+                }
+                let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
+                if !prover.ready {
+                    return err_env(prover.message);
+                }
+                let view = {
+                    let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
+                        return err_env("No such request.");
+                    };
+                    req.state = "running".to_owned();
+                    req.decided = Some(now);
+                    req.phase = Some("simulate".to_owned());
+                    let v = Self::app_request_view(req, now);
+                    self.persist_locked(&data);
+                    v
+                };
+                let provider = self.clone();
+                let id_bg = rid.to_owned();
+                std::thread::spawn(move || {
+                    provider.exec_private_claim(&id_bg, &cfg, helper_override.as_deref());
+                });
+                ok_env(view)
+            }
+            "call" => {
+                let Some(slot_hex) = payload["room_slot"].as_str().map(str::to_owned) else {
+                    return err_env(
+                        "This built-in wallet only executes Logos Pioneers room calls.",
+                    );
+                };
+                let Some(message) = payload["room_message"].as_str().map(str::to_owned) else {
+                    return err_env("Missing room message in call payload.");
+                };
+                let view = {
+                    let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
+                        return err_env("No such request.");
+                    };
+                    req.state = "running".to_owned();
+                    req.decided = Some(now);
+                    req.phase = Some("submit".to_owned());
+                    let v = Self::app_request_view(req, now);
+                    self.persist_locked(&data);
+                    v
+                };
+                let provider = self.clone();
+                let id_bg = rid.to_owned();
+                std::thread::spawn(move || {
+                    provider.exec_room_enter(
+                        &id_bg,
+                        &cfg,
+                        helper_override.as_deref(),
+                        &slot_hex,
+                        &message,
+                    );
+                });
+                ok_env(view)
+            }
+            "membership_proof" => {
+                let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
+                if !prover.ready {
+                    return err_env(prover.message);
+                }
+                if payload["mode"].as_str() != Some("onchain") {
+                    return err_env("Use an on-chain membership proof request for entering the Logos Pioneers room.");
+                }
+                let consumer = payload["onchain"]["consumer"]
+                    .as_str()
+                    .unwrap_or(&cfg.room_program)
+                    .to_owned();
+                let submission_id = payload["onchain"]["submission_id"]
+                    .as_str()
+                    .unwrap_or(&cfg.submission_id)
+                    .to_owned();
+                let ttl_ms = payload["ttl"].as_u64().unwrap_or(DEFAULT_TTL_MS);
+
+                let view = {
+                    let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
+                        return err_env("No such request.");
+                    };
+                    req.state = "running".to_owned();
+                    req.decided = Some(now);
+                    req.proof_status = json!({ "state": "checking" });
+                    let v = Self::app_request_view(req, now);
+                    self.persist_locked(&data);
+                    v
+                };
+                let provider = self.clone();
+                let id_bg = rid.to_owned();
+                std::thread::spawn(move || {
+                    provider.exec_membership_proof(
+                        &id_bg,
+                        &cfg,
+                        helper_override.as_deref(),
+                        &consumer,
+                        &submission_id,
+                        ttl_ms,
+                    );
+                });
+                ok_env(view)
+            }
+            other => err_env(format!("Unsupported request kind '{other}'.")),
+        }
+    }
+
+    fn update_req<F: FnOnce(&mut SdkRequest)>(&self, id: &str, f: F) {
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(req) = data.requests.iter_mut().find(|r| r.id == id) {
+            f(req);
+            self.persist_locked(&data);
+        }
+    }
+
+    fn exec_private_claim(&self, id: &str, cfg: &NetworkConfig, helper_override: Option<&Path>) {
+        let status = match wallet::read_wallet_status(&self.data_dir, cfg, helper_override) {
+            Ok(s) => s,
+            Err(e) => {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.error = Some(e);
+                });
+                return;
+            }
+        };
+        if status["holds_nft"].as_bool() == Some(true) {
+            self.update_req(id, |r| {
+                r.state = "done".to_owned();
+                r.phase = Some("done".to_owned());
+                r.result = json!({ "already_held": true, "holds_nft": true });
+            });
+            return;
+        }
+        let pub_bal: u128 = status["public_balance"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let priv_bal: u128 = status["private_balance"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let pending_priv: u128 = status["pending_private_native"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let effective_priv = priv_bal.saturating_add(pending_priv);
+
+        let shield_amt = match wallet::plan_shield_amount(
+            pub_bal,
+            effective_priv,
+            cfg.claim_fee_reserve,
+            cfg.prove_fee_reserve,
+            cfg.enter_fee_reserve,
+            cfg.shield_fee_reserve,
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.error_code = Some("fee_reserve".to_owned());
+                    r.error = Some(e);
+                });
+                return;
+            }
+        };
+
+        let mut shield_res = Value::Null;
+        if shield_amt > 0 {
+            self.update_req(id, |r| r.phase = Some("shield".to_owned()));
+            match wallet::shield(&self.data_dir, cfg, helper_override, shield_amt) {
+                Ok(v) => shield_res = v,
+                Err(CliError::NotSeenYet { hash, .. }) => {
+                    self.update_req(id, |r| {
+                        r.state = "sent".to_owned();
+                        r.tx = (!hash.is_empty()).then_some(hash);
+                        r.error = None;
+                    });
+                    return;
+                }
+                Err(CliError::Failed(e)) => {
+                    self.update_req(id, |r| {
+                        r.state = "failed".to_owned();
+                        r.error = Some(e);
+                    });
+                    return;
+                }
+            }
+        }
+
+        self.update_req(id, |r| r.phase = Some("prove".to_owned()));
+        match wallet::claim_private(&self.data_dir, cfg, helper_override) {
+            Ok(v) => {
+                self.update_req(id, |r| {
+                    r.state = "done".to_owned();
+                    r.phase = Some("done".to_owned());
+                    r.tx = v["tx"].as_str().map(str::to_owned);
+                    r.block = v["block"].as_u64();
+                    r.result = json!({ "claim": v, "shield": shield_res, "holds_nft": true });
+                    r.error = None;
+                });
+            }
+            Err(CliError::NotSeenYet { hash, .. }) => {
+                self.update_req(id, |r| {
+                    r.state = "sent".to_owned();
+                    r.phase = Some("confirm".to_owned());
+                    r.tx = (!hash.is_empty()).then_some(hash);
+                    r.error = None;
+                });
+            }
+            Err(CliError::Failed(e)) => {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.error = Some(e);
+                });
+            }
+        }
+    }
+
+    fn exec_membership_proof(
+        &self,
+        id: &str,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+        consumer: &str,
+        submission_id: &str,
+        ttl_ms: u64,
+    ) {
+        let status = match wallet::read_wallet_status(&self.data_dir, cfg, helper_override) {
+            Ok(s) => s,
+            Err(e) => {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.proof_status = json!({
+                        "state": "failed",
+                        "code": "RPC_UNREACHABLE",
+                        "plain_message": e
+                    });
+                });
+                return;
+            }
+        };
+        if status["holds_nft"].as_bool() != Some(true) {
+            self.update_req(id, |r| {
+                r.state = "failed".to_owned();
+                r.proof_status = json!({
+                    "state": "failed",
+                    "code": "NOT_A_MEMBER",
+                    "plain_message": "Your private account does not hold a Logos Pioneers NFT yet."
+                });
+            });
+            return;
+        }
+        let pub_bal: u128 = status["public_balance"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let priv_bal: u128 = status["private_balance"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let pending_priv: u128 = status["pending_private_native"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let effective_priv = priv_bal.saturating_add(pending_priv);
+
+        let shield_amt = match wallet::plan_shield_amount(
+            pub_bal,
+            effective_priv,
+            cfg.prove_fee_reserve,
+            0,
+            cfg.enter_fee_reserve,
+            cfg.shield_fee_reserve,
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.proof_status = json!({
+                        "state": "failed",
+                        "code": "FEE_RESERVE",
+                        "plain_message": e
+                    });
+                });
+                return;
+            }
+        };
+        if shield_amt > 0 {
+            match wallet::shield(&self.data_dir, cfg, helper_override, shield_amt) {
+                Ok(_) => {}
+                Err(CliError::NotSeenYet { hash, message }) => {
+                    self.update_req(id, |r| {
+                        r.state = "sent".to_owned();
+                        r.tx = (!hash.is_empty()).then_some(hash);
+                        r.proof_status = json!({
+                            "state": "waiting-for-block",
+                            "plain_message": message
+                        });
+                    });
+                    return;
+                }
+                Err(CliError::Failed(e)) => {
+                    self.update_req(id, |r| {
+                        r.state = "failed".to_owned();
+                        r.proof_status = json!({
+                            "state": "failed",
+                            "code": "FEE_RESERVE",
+                            "plain_message": e
+                        });
+                    });
+                    return;
+                }
+            }
+        }
+
+        let started = now_ms();
+        self.update_req(id, |r| {
+            r.proving_started_ms = Some(started);
+            r.proof_status = json!({ "state": "proving", "elapsed_seconds": 0 });
+        });
+
+        match wallet::prove_onchain(
+            &self.data_dir,
+            cfg,
+            helper_override,
+            consumer,
+            submission_id,
+            ttl_ms,
+        ) {
+            Ok(v) => {
+                let proof = json!({
+                    "gate": cfg.gate,
+                    "slot": v["slot"],
+                    "slot_account": v["slot_pda"],
+                    "not_before": v["not_before"],
+                    "expires_at": v["expires_at"],
+                    "tx_hash": v["tx"],
+                    "block": v["block"],
+                    "pay_net_debit": v["pay_net_debit"],
+                    "refund_pending": v["refund_pending"],
+                    "dry_run_reserve": v["dry_run_reserve"]
+                });
+                self.update_req(id, |r| {
+                    r.state = "done".to_owned();
+                    r.tx = v["tx"].as_str().map(str::to_owned);
+                    r.block = v["block"].as_u64();
+                    r.proof_status = json!({ "state": "ready", "proof": proof });
+                });
+            }
+            Err(CliError::NotSeenYet { hash, message }) => {
+                self.update_req(id, |r| {
+                    r.state = "sent".to_owned();
+                    r.tx = (!hash.is_empty()).then_some(hash.clone());
+                    r.proof_status = json!({
+                        "state": "waiting-for-block",
+                        "tx_hash": hash,
+                        "plain_message": message
+                    });
+                });
+            }
+            Err(CliError::Failed(e)) => {
+                let code = classify_proof_error(&e);
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.proof_status = json!({
+                        "state": "failed",
+                        "code": code,
+                        "plain_message": e
+                    });
+                });
+            }
+        }
+    }
+
+    fn exec_room_enter(
+        &self,
+        id: &str,
+        cfg: &NetworkConfig,
+        helper_override: Option<&Path>,
+        slot_hex: &str,
+        message: &str,
+    ) {
+        match wallet::enter_room(
+            &self.data_dir,
+            cfg,
+            helper_override,
+            &cfg.room_program,
+            slot_hex,
+            message,
+        ) {
+            Ok(v) => {
+                self.update_req(id, |r| {
+                    r.state = "done".to_owned();
+                    r.phase = Some("done".to_owned());
+                    r.tx = v["tx"].as_str().map(str::to_owned);
+                    r.block = v["block"].as_u64();
+                    r.result = v;
+                    r.error = None;
+                });
+            }
+            Err(CliError::NotSeenYet { hash, .. }) => {
+                self.update_req(id, |r| {
+                    r.state = "sent".to_owned();
+                    r.phase = Some("confirm".to_owned());
+                    r.tx = (!hash.is_empty()).then_some(hash);
+                    r.error = None;
+                });
+            }
+            Err(CliError::Failed(e)) => {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.error = Some(e);
+                });
+            }
+        }
+    }
+}
+
+fn classify_proof_error(msg: &str) -> &'static str {
+    for code in [
+        "NOT_A_MEMBER",
+        "FEE_RESERVE",
+        "ACCOUNT_BUSY",
+        "OUT_OF_WINDOW",
+        "PROVER_OUT_OF_MEMORY",
+        "RPC_UNREACHABLE",
+        "GATE_NOT_PINNED",
+        "UNEXPECTED_OUTCOME",
+    ] {
+        if msg.contains(code) {
+            return code;
+        }
+    }
+    "UNEXPECTED_OUTCOME"
+}
+
+fn clean_text(raw: &str, max_chars: usize) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        trimmed.chars().take(max_chars).collect()
+    }
+}
+
+fn random_hex(nbytes: usize) -> String {
+    let mut buf = vec![0u8; nbytes];
+    let _ = getrandom::getrandom(&mut buf);
+    hex::encode(buf)
+}

@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Prover (`r0vm` 3.1.0) and `pioneers` helper CLI discovery & installer.
+//!
+//! Mirrors Names Wallet's helper + `r0vm` pattern (`basecamp-module/rust-lib/src/cli.rs`):
+//! - Helper binary lives at `<data_dir>/bin/pioneers` (or `PIONEERS_HELPER_BIN` in tests/dev).
+//! - RISC Zero's `r0vm` 3.1.0 lives right beside it at `<helper_dir>/r0vm` (or `RISC0_SERVER_PATH`).
+//! - Never hangs when missing: reports a plain `prover` status and refuses proving jobs upfront.
+//! - Installer verifies SHA-256 of each download BEFORE `chmod 755` and atomic `mv`.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::NetworkConfig;
+
+pub const REQUIRED_R0VM_VERSION: &str = "3.1.0";
+
+/// Embedded POSIX `/bin/sh` installer for the `pioneers` helper binary and `r0vm` 3.1.0.
+/// Downloads each artifact to a temporary `.download` file in `$PIONEERS_INSTALL_DIR`, verifies
+/// its SHA-256 before making it executable, and atomically moves it into place.
+pub const INSTALLER_SCRIPT: &str = r#"#!/bin/sh
+set -eu
+
+case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64|Linux/x86_64) ;;
+  *)
+    echo "no build for $(uname -s)/$(uname -m): Logos Pioneers prover runs on Apple silicon Macs and Linux x86_64" >&2
+    exit 3
+    ;;
+esac
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha() { sha256sum "$1" | cut -d' ' -f1; }
+else
+  sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+fi
+
+mkdir -p "$PIONEERS_INSTALL_DIR"
+
+fetch_checked() {
+  label="$1"
+  url="$2"
+  expected_sha="$3"
+  dest="$4"
+  part="$PIONEERS_INSTALL_DIR/.$(basename "$dest").download"
+  rm -f "$part"
+  echo "Downloading $label..."
+  if ! curl -fL --retry 2 --connect-timeout 20 -o "$part" "$url"; then
+    rm -f "$part"
+    echo "Could not download $label: check your connection or release URL" >&2
+    exit 4
+  fi
+  if [ -n "$expected_sha" ]; then
+    got="$(sha "$part")"
+    if [ "$got" != "$expected_sha" ]; then
+      rm -f "$part"
+      echo "Checksum mismatch for $label: expected $expected_sha, got $got" >&2
+      exit 5
+    fi
+  fi
+  chmod 755 "$part"
+  mv -f "$part" "$dest"
+  echo "Installed $dest"
+}
+
+if [ -n "${PIONEERS_HELPER_URL:-}" ]; then
+  fetch_checked "pioneers helper" "$PIONEERS_HELPER_URL" "${PIONEERS_HELPER_SHA256:-}" "$PIONEERS_INSTALL_DIR/pioneers"
+fi
+
+if [ -n "${PIONEERS_PROVER_URL:-}" ]; then
+  case "$PIONEERS_PROVER_URL" in
+    *.tgz|*.tar.gz)
+      part="$PIONEERS_INSTALL_DIR/.r0vm.tgz.download"
+      tmpd="$PIONEERS_INSTALL_DIR/.r0vm.extract"
+      rm -rf "$part" "$tmpd"
+      echo "Downloading RISC Zero prover (r0vm 3.1.0)..."
+      if ! curl -fL --retry 2 --connect-timeout 20 -o "$part" "$PIONEERS_PROVER_URL"; then
+        rm -f "$part"
+        echo "Could not install r0vm: download failed" >&2
+        exit 6
+      fi
+      if [ -n "${PIONEERS_PROVER_SHA256:-}" ]; then
+        got="$(sha "$part")"
+        if [ "$got" != "$PIONEERS_PROVER_SHA256" ]; then
+          rm -f "$part"
+          echo "Checksum mismatch for r0vm archive: expected $PIONEERS_PROVER_SHA256, got $got" >&2
+          exit 7
+        fi
+      fi
+      mkdir -p "$tmpd"
+      tar -xzf "$part" -C "$tmpd" r0vm
+      chmod 755 "$tmpd/r0vm"
+      mv -f "$tmpd/r0vm" "$PIONEERS_INSTALL_DIR/r0vm"
+      rm -rf "$part" "$tmpd"
+      echo "Installed $PIONEERS_INSTALL_DIR/r0vm"
+      ;;
+    *)
+      fetch_checked "r0vm 3.1.0" "$PIONEERS_PROVER_URL" "${PIONEERS_PROVER_SHA256:-}" "$PIONEERS_INSTALL_DIR/r0vm"
+      ;;
+  esac
+fi
+"#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProverInfo {
+    pub ready: bool,
+    pub dev_mode: bool,
+    pub helper_installed: bool,
+    pub r0vm_installed: bool,
+    pub install_configured: bool,
+    pub helper_path: Option<String>,
+    pub r0vm_path: Option<String>,
+    pub r0vm_version: Option<String>,
+    pub message: String,
+}
+
+pub fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+pub fn bin_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("bin")
+}
+
+/// Resolves the `pioneers` helper binary path (`override` -> `PIONEERS_HELPER_BIN` -> `<data_dir>/bin/pioneers`).
+pub fn find_helper(data_dir: &Path, helper_override: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = helper_override {
+        if is_executable(p) {
+            return Some(p.to_path_buf());
+        }
+    }
+    if let Ok(env_p) = std::env::var("PIONEERS_HELPER_BIN") {
+        let p = PathBuf::from(env_p.trim());
+        if !env_p.trim().is_empty() && is_executable(&p) {
+            return Some(p);
+        }
+    }
+    let bundled = bin_dir(data_dir).join("pioneers");
+    if is_executable(&bundled) {
+        return Some(bundled);
+    }
+    None
+}
+
+/// Whether RISC Zero's `r0vm` prover is where the helper looks for it: `RISC0_SERVER_PATH` or
+/// next to `program` (or in `<data_dir>/bin/r0vm`).
+pub fn find_r0vm(data_dir: &Path, helper: Option<&Path>) -> Option<PathBuf> {
+    if let Some(env_p) = std::env::var_os("RISC0_SERVER_PATH") {
+        let p = PathBuf::from(env_p);
+        if is_executable(&p) {
+            return Some(p);
+        }
+    }
+    if let Some(h) = helper {
+        let canon = h.canonicalize().unwrap_or_else(|_| h.to_path_buf());
+        if let Some(dir) = canon.parent() {
+            let sib = dir.join("r0vm");
+            if is_executable(&sib) {
+                return Some(sib);
+            }
+        }
+    }
+    let in_bin = bin_dir(data_dir).join("r0vm");
+    if is_executable(&in_bin) {
+        return Some(in_bin);
+    }
+    None
+}
+
+pub fn has_prover(data_dir: &Path, helper_override: Option<&Path>) -> bool {
+    if std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1") {
+        return find_helper(data_dir, helper_override).is_some();
+    }
+    let helper = find_helper(data_dir, helper_override);
+    helper.is_some() && find_r0vm(data_dir, helper.as_deref()).is_some()
+}
+
+pub fn inspect_prover(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+) -> ProverInfo {
+    let dev_mode = std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1");
+    let helper = find_helper(data_dir, helper_override);
+    let r0vm = find_r0vm(data_dir, helper.as_deref());
+    let helper_installed = helper.is_some();
+    let r0vm_installed = r0vm.is_some();
+    let install_configured = !cfg.helper_url.trim().is_empty() && !cfg.prover_url.trim().is_empty();
+
+    let r0vm_version = r0vm.as_ref().and_then(|p| {
+        // Never invoke anything named `r0vm.real` outside explicit user proving.
+        if p.file_name().and_then(|n| n.to_str()) == Some("r0vm.real") {
+            return Some(format!("r0vm {REQUIRED_R0VM_VERSION}"));
+        }
+        let out = Command::new(p)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    });
+
+    let ready = helper_installed && (dev_mode || r0vm_installed);
+    let message = if ready {
+        if dev_mode {
+            "Prover ready (local dev mode).".to_owned()
+        } else {
+            "Prover installed and ready.".to_owned()
+        }
+    } else if !helper_installed && !r0vm_installed {
+        if install_configured {
+            "The proving tools aren't installed yet. Install them once before claiming or proving."
+                .to_owned()
+        } else {
+            "The proving tools aren't installed yet, and their download URLs aren't configured yet."
+                .to_owned()
+        }
+    } else if !helper_installed {
+        "The Logos Pioneers helper binary isn't installed yet.".to_owned()
+    } else {
+        format!(
+            "RISC Zero's prover (r0vm {REQUIRED_R0VM_VERSION}) isn't installed yet, so private claiming and proving can't run."
+        )
+    };
+
+    ProverInfo {
+        ready,
+        dev_mode,
+        helper_installed,
+        r0vm_installed,
+        install_configured,
+        helper_path: helper.map(|p| p.display().to_string()),
+        r0vm_path: r0vm.map(|p| p.display().to_string()),
+        r0vm_version,
+        message,
+    }
+}

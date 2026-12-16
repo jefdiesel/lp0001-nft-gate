@@ -1,0 +1,18 @@
+[package]
+name = "pioneers_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Core logic for the logos_pioneers_core Basecamp wallet module (Names Wallet SDK 1.1 + faucet + read-only RPC proxy + background jobs)"
+
+# Standalone crate inside rust-lib/ so logos-module-builder copies it automatically.
+[workspace]
+
+[dependencies]
+bs58 = "0.5"
+getrandom = "0.2"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }

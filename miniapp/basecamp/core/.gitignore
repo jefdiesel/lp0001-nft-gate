@@ -1,0 +1,8 @@
+result
+result-*
+lib/
+target/
+rust-lib/target/
+rust-lib/core/target/
+rust-lib/generated/
+logos-rust-sdk-src

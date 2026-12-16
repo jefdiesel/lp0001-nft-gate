@@ -1,0 +1,37 @@
+module logos_pioneers_core {
+  // ── Names Wallet SDK 1.1 methods ({success, value, error} envelope) ──
+  method get_config() -> tstr description "Returns public network config, features, zone, and wallet_sdk {name: 'names-wallet', version: '1.1', app: 'logos_pioneers'}."
+  method request_access(reason: tstr) -> tstr description "Asks the person to share wallet accounts with the calling app (identified via current_caller)."
+  method request_access_with(reason: tstr, options_json: tstr) -> tstr description "request_access with options such as account_hint."
+  method granted_accounts() -> tstr description "Returns the accounts granted to the calling app."
+  method account_balances() -> tstr description "Returns LEZ balances for accounts granted to the calling app."
+  method propose_call(program_id: tstr, accounts_json: tstr, instruction_hex: tstr, summary: tstr) -> tstr description "Queues a public program call for the person to approve."
+  method propose_private_call(account: tstr, call_json: tstr, summary: tstr) -> tstr description "Queues a privacy-preserving program call (such as claiming a Logos Pioneers NFT) for the person to approve."
+  method request_status(request_id: tstr) -> tstr description "Reads the state of a request created by the calling app."
+  method cancel_request(request_id: tstr) -> tstr description "Withdraws a pending request created by the calling app."
+  method drop_access() -> tstr description "Revokes the calling app's account access grant."
+
+  // ── LP-0001 NFT & Membership Proof SDK methods ──
+  method request_nft_access(reason: tstr) -> tstr description "Asks to list NFTs held by the person's accounts (separate capability from account access)."
+  method granted_nfts() -> tstr description "Returns NFTs held by accounts granted for nft_list (private accounts use opaque per-app handles)."
+  method nft_membership(program_id: tstr, definition: tstr) -> tstr description "Checks whether granted NFT accounts hold an NFT of the given collection."
+  method nft_request_status(request_id: tstr) -> tstr description "Reads the state of an NFT request created by the calling app."
+  method cancel_nft_request(request_id: tstr) -> tstr description "Withdraws a pending NFT request created by the calling app."
+  method drop_nft_access() -> tstr description "Revokes the calling app's NFT list grant."
+  method request_membership_proof(request_json: tstr) -> tstr description "Requests a standalone zero-knowledge membership proof (off-chain or on-chain); requires no account access."
+  method membership_proof_status(request_id: tstr) -> tstr description "Reads the state of a membership proof request created by the calling app."
+  method cancel_membership_proof(request_id: tstr) -> tstr description "Cancels a membership proof request before it is sent."
+
+  // ── Owner-app approval methods (logos_pioneers / host only via current_caller) ──
+  method pending_requests() -> tstr description "Lists waiting approval requests (access, private calls, public calls, NFT list, membership proofs) for the Logos Pioneers approval sheets."
+  method approve_request(request_id: tstr, accounts_csv: tstr) -> tstr description "Approves a pending request and starts execution if it is a call or proof."
+  method reject_request(request_id: tstr) -> tstr description "Declines a pending request; nothing is signed or sent."
+
+  // ── Logos Pioneers app extras (faucet, read-only RPC proxy, status, background jobs) ──
+  method status() -> tstr description "Ensures the built-in wallet exists on first call and returns network, programs, accounts, balances, holding, room, prover, and faucet status."
+  method faucet(url: tstr) -> tstr description "POSTs a public account (built-in wallet or JSON {url, account}) to the faucet URL (https, or http to loopback only)."
+  method read(method: tstr, params_json: tstr) -> tstr description "Read-only JSON-RPC proxy to the pinned sequencer for allowlisted read methods (getTransaction, getAccountView, getAccount, getLastBlockId, getBlock)."
+  method start(op: tstr, args_json: tstr) -> tstr description "Starts a non-blocking background job (claim, enter, refresh, install) and returns its job ID."
+  method job(id: tstr) -> tstr description "Polls a background job by ID and returns {state, step, words, tx, block, result, error}."
+  method set_faucet_url(url: tstr) -> tstr description "Sets a custom faucet URL (https, or http to loopback only) or resets to the network default when empty."
+}

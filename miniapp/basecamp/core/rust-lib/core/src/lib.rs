@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `pioneers_core`: Core logic for the `logos_pioneers_core` Basecamp wallet module.
+//!
+//! Combines:
+//! 1. Full **Names Wallet SDK 1.1** wallet implementation (including LP-0001 NFT list and
+//!    standalone on-chain membership proofs) so Logos Pioneers talks to EITHER Names Wallet OR
+//!    its built-in wallet through ONE SDK path.
+//! 2. Non-SDK extras (`status`, `faucet`, `read`, `start`, `job`, `set_faucet_url`) for the
+//!    faucet, read-only sequencer RPC proxy (so QML art & room list loaders work under Basecamp's
+//!    deny-all QML network sandbox), and background operations.
+
+pub mod config;
+pub mod faucet;
+pub mod jobs;
+pub mod prover;
+pub mod rpc;
+pub mod sdk;
+pub mod wallet;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+
+use crate::config::{validate_faucet_url, NetworkConfig, UserSettings, MODULE_VERSION};
+use crate::jobs::JobStore;
+use crate::prover::inspect_prover;
+use crate::sdk::{Caller, SdkProvider};
+
+pub struct PioneersCore {
+    data_dir: PathBuf,
+    cfg: NetworkConfig,
+    settings: UserSettings,
+    helper_override: Option<PathBuf>,
+    jobs: JobStore,
+    sdk: SdkProvider,
+}
+
+impl PioneersCore {
+    pub fn new(data_dir: PathBuf) -> Self {
+        let _ = config::ensure_private_dir(&data_dir);
+        let cfg = NetworkConfig::load_for_dir(&data_dir);
+        let settings = UserSettings::load(&data_dir);
+        let jobs = JobStore::load(data_dir.clone());
+        let sdk = SdkProvider::load(data_dir.clone());
+        Self {
+            data_dir,
+            cfg,
+            settings,
+            helper_override: None,
+            jobs,
+            sdk,
+        }
+    }
+
+    pub fn with_config(
+        data_dir: PathBuf,
+        cfg: NetworkConfig,
+        helper_override: Option<PathBuf>,
+    ) -> Self {
+        let _ = config::ensure_private_dir(&data_dir);
+        let settings = UserSettings::load(&data_dir);
+        let jobs = JobStore::load(data_dir.clone());
+        let sdk = SdkProvider::load(data_dir.clone());
+        Self {
+            data_dir,
+            cfg,
+            settings,
+            helper_override,
+            jobs,
+            sdk,
+        }
+    }
+
+    pub fn active_faucet_url(&self) -> String {
+        if !self.settings.custom_faucet_url.trim().is_empty() {
+            return self.settings.custom_faucet_url.trim().to_owned();
+        }
+        self.cfg.faucet_url.trim().to_owned()
+    }
+
+    // ── Names Wallet SDK 1.1 methods ─────────────────────────────────────────
+
+    pub fn get_config(&mut self) -> String {
+        self.sdk.get_config(&self.cfg).to_string()
+    }
+
+    pub fn request_access(&mut self, caller: &Caller, reason: &str) -> String {
+        self.sdk
+            .request_access(
+                caller,
+                &self.cfg,
+                self.helper_override.as_deref(),
+                reason,
+                "",
+            )
+            .to_string()
+    }
+
+    pub fn request_access_with(
+        &mut self,
+        caller: &Caller,
+        reason: &str,
+        options_json: &str,
+    ) -> String {
+        self.sdk
+            .request_access(
+                caller,
+                &self.cfg,
+                self.helper_override.as_deref(),
+                reason,
+                options_json,
+            )
+            .to_string()
+    }
+
+    pub fn granted_accounts(&mut self, caller: &Caller) -> String {
+        self.sdk.granted_accounts(caller).to_string()
+    }
+
+    pub fn account_balances(&mut self, caller: &Caller) -> String {
+        self.sdk
+            .account_balances(caller, &self.cfg, self.helper_override.as_deref())
+            .to_string()
+    }
+
+    pub fn propose_call(
+        &mut self,
+        caller: &Caller,
+        program_id: &str,
+        accounts_json: &str,
+        instruction_hex: &str,
+        summary: &str,
+    ) -> String {
+        self.sdk
+            .propose_call(
+                caller,
+                &self.cfg,
+                program_id,
+                accounts_json,
+                instruction_hex,
+                summary,
+            )
+            .to_string()
+    }
+
+    pub fn propose_private_call(
+        &mut self,
+        caller: &Caller,
+        account: &str,
+        call_json: &str,
+        summary: &str,
+    ) -> String {
+        self.sdk
+            .propose_private_call(caller, &self.cfg, account, call_json, summary)
+            .to_string()
+    }
+
+    pub fn request_status(&mut self, caller: &Caller, request_id: &str) -> String {
+        self.sdk
+            .request_status(caller, &self.cfg, request_id)
+            .to_string()
+    }
+
+    pub fn cancel_request(&mut self, caller: &Caller, request_id: &str) -> String {
+        self.sdk.cancel_request(caller, request_id).to_string()
+    }
+
+    pub fn drop_access(&mut self, caller: &Caller) -> String {
+        self.sdk.drop_access(caller).to_string()
+    }
+
+    // ── LP-0001 NFT & Membership Proof SDK methods ───────────────────────────
+
+    pub fn request_nft_access(&mut self, caller: &Caller, reason: &str) -> String {
+        self.sdk
+            .request_nft_access(caller, &self.cfg, self.helper_override.as_deref(), reason)
+            .to_string()
+    }
+
+    pub fn granted_nfts(&mut self, caller: &Caller) -> String {
+        self.sdk
+            .granted_nfts(caller, &self.cfg, self.helper_override.as_deref())
+            .to_string()
+    }
+
+    pub fn nft_membership(
+        &mut self,
+        caller: &Caller,
+        program_id: &str,
+        definition: &str,
+    ) -> String {
+        self.sdk
+            .nft_membership(
+                caller,
+                &self.cfg,
+                self.helper_override.as_deref(),
+                program_id,
+                definition,
+            )
+            .to_string()
+    }
+
+    pub fn nft_request_status(&mut self, caller: &Caller, request_id: &str) -> String {
+        self.sdk
+            .request_status(caller, &self.cfg, request_id)
+            .to_string()
+    }
+
+    pub fn cancel_nft_request(&mut self, caller: &Caller, request_id: &str) -> String {
+        self.sdk.cancel_request(caller, request_id).to_string()
+    }
+
+    pub fn drop_nft_access(&mut self, caller: &Caller) -> String {
+        self.sdk.drop_nft_access(caller).to_string()
+    }
+
+    pub fn request_membership_proof(&mut self, caller: &Caller, request_json: &str) -> String {
+        self.sdk
+            .request_membership_proof(caller, &self.cfg, request_json)
+            .to_string()
+    }
+
+    pub fn membership_proof_status(&mut self, caller: &Caller, request_id: &str) -> String {
+        self.sdk
+            .membership_proof_status(caller, &self.cfg, request_id)
+            .to_string()
+    }
+
+    pub fn cancel_membership_proof(&mut self, caller: &Caller, request_id: &str) -> String {
+        self.sdk.cancel_request(caller, request_id).to_string()
+    }
+
+    // ── Owner-app approval methods ───────────────────────────────────────────
+
+    pub fn pending_requests(&mut self, caller: &Caller) -> String {
+        self.sdk.pending_requests(caller).to_string()
+    }
+
+    pub fn approve_request(
+        &mut self,
+        caller: &Caller,
+        request_id: &str,
+        accounts_csv: &str,
+    ) -> String {
+        self.sdk
+            .approve_request(
+                caller,
+                self.cfg.clone(),
+                self.helper_override.clone(),
+                request_id,
+                accounts_csv,
+            )
+            .to_string()
+    }
+
+    pub fn reject_request(&mut self, caller: &Caller, request_id: &str) -> String {
+        self.sdk.reject_request(caller, request_id).to_string()
+    }
+
+    // ── Non-SDK extras (status, faucet, read, start, job, set_faucet_url) ────
+
+    pub fn status(&mut self) -> String {
+        let prover = inspect_prover(&self.data_dir, &self.cfg, self.helper_override.as_deref());
+        let wdir = wallet::wallet_dir(&self.data_dir);
+        let mut accounts_public = String::new();
+        let mut accounts_public_initial_key = String::new();
+        let mut accounts_private = String::new();
+        let mut wallet_ready = false;
+        let mut wallet_error: Option<String> = None;
+        let mut public_balance = "0".to_owned();
+        let mut private_balance = "0".to_owned();
+        let mut pending_private_native = "0".to_owned();
+        let mut holds_nft = false;
+        let mut holding_checked = false;
+        let mut room_json = Value::Null;
+
+        if prover.helper_installed {
+            match wallet::ensure_wallet(&self.data_dir, &self.cfg, self.helper_override.as_deref())
+            {
+                Ok(accts) => {
+                    accounts_public = accts.public;
+                    accounts_public_initial_key = accts.public_initial_key;
+                    accounts_private = accts.private;
+                    wallet_ready = true;
+                    if let Ok(st) = wallet::read_wallet_status(
+                        &self.data_dir,
+                        &self.cfg,
+                        self.helper_override.as_deref(),
+                    ) {
+                        if let Some(b) = st["public_balance"].as_str() {
+                            public_balance = b.to_owned();
+                        }
+                        if let Some(b) = st["private_balance"].as_str() {
+                            private_balance = b.to_owned();
+                        }
+                        if let Some(b) = st["pending_private_native"].as_str() {
+                            pending_private_native = b.to_owned();
+                        }
+                        holds_nft = st["holds_nft"].as_bool().unwrap_or(false);
+                        holding_checked = st["holding_checked"].as_bool().unwrap_or(false);
+                        if !st["room"].is_null() {
+                            room_json = st["room"].clone();
+                        }
+                    }
+                }
+                Err(e) => {
+                    wallet_error = Some(e);
+                }
+            }
+        } else if let Some(cached) = wallet::load_cached_accounts(&self.data_dir) {
+            accounts_public = cached.public;
+            accounts_public_initial_key = cached.public_initial_key;
+            accounts_private = cached.private;
+            wallet_ready = !accounts_public.is_empty() && !accounts_private.is_empty();
+        }
+
+        let active_job = self.jobs.active_job().map(|j| {
+            self.jobs
+                .reconcile_not_seen(&j.id, &self.cfg.rpc)
+                .unwrap_or(j)
+        });
+
+        let active_faucet = self.active_faucet_url();
+        json!({
+            "ok": true,
+            "version": MODULE_VERSION,
+            "wallet_dir": wdir.display().to_string(),
+            "wallet_ready": wallet_ready,
+            "wallet_error": wallet_error,
+            "network": {
+                "id": self.cfg.network_id,
+                "label": self.cfg.network_label,
+                "rpc": self.cfg.rpc,
+                "zone_id": self.cfg.zone_id,
+                "channel": self.cfg.channel,
+                "deployed": self.cfg.is_deployed()
+            },
+            "programs": {
+                "nft_program": self.cfg.nft_program,
+                "gate": self.cfg.gate,
+                "gate_image_id": self.cfg.gate_image_id,
+                "mint_program": self.cfg.mint_program,
+                "mint_salt": self.cfg.mint_salt,
+                "mint_staging": self.cfg.mint_staging,
+                "mint_config": self.cfg.mint_config,
+                "room_program": self.cfg.room_program,
+                "room_state": self.cfg.room_state,
+                "collection": self.cfg.collection,
+                "submission_id": self.cfg.submission_id,
+                "art_cid": self.cfg.art_cid
+            },
+            "accounts": {
+                "public": accounts_public,
+                "public_initial_key": accounts_public_initial_key,
+                "private": accounts_private
+            },
+            "balances": {
+                "public": public_balance,
+                "private": private_balance,
+                "pending_private_native": pending_private_native,
+                "claim_reserve": self.cfg.claim_fee_reserve.to_string(),
+                "prove_reserve": self.cfg.prove_fee_reserve.to_string(),
+                "enter_reserve": self.cfg.enter_fee_reserve.to_string(),
+                "full_run_needed": self.cfg.full_run_needed.to_string()
+            },
+            "holding": {
+                "holds_nft": holds_nft,
+                "checked": holding_checked
+            },
+            "room": room_json,
+            "faucet_url": active_faucet,
+            "faucet_default_url": self.cfg.faucet_url,
+            "faucet_custom": !self.settings.custom_faucet_url.trim().is_empty(),
+            "prover": prover,
+            "active_job": active_job
+        })
+        .to_string()
+    }
+
+    pub fn faucet(&mut self, url_or_json: &str) -> String {
+        let default_target =
+            wallet::ensure_wallet(&self.data_dir, &self.cfg, self.helper_override.as_deref())
+                .ok()
+                .or_else(|| wallet::load_cached_accounts(&self.data_dir))
+                .map(|a| {
+                    if !a.public_initial_key.trim().is_empty() {
+                        a.public_initial_key
+                    } else {
+                        a.public
+                    }
+                });
+
+        let configured = self.active_faucet_url();
+        match faucet::parse_faucet_arg(url_or_json, &configured, default_target.as_deref()) {
+            Ok((url, acct)) => faucet::request_faucet(&url, &acct).to_string(),
+            Err(e) => json!({ "ok": false, "error": e }).to_string(),
+        }
+    }
+
+    pub fn read(&mut self, method: &str, params_json: &str) -> String {
+        rpc::read_rpc(&self.cfg.rpc, method, params_json).to_string()
+    }
+
+    pub fn start(&mut self, op: &str, args_json: &str) -> String {
+        self.jobs
+            .start_job(
+                op,
+                args_json,
+                self.cfg.clone(),
+                self.helper_override.clone(),
+            )
+            .to_string()
+    }
+
+    pub fn job(&mut self, id: &str) -> String {
+        let trimmed = id.trim();
+        let rec = self
+            .jobs
+            .reconcile_not_seen(trimmed, &self.cfg.rpc)
+            .or_else(|| self.jobs.get(trimmed));
+        match rec {
+            Some(j) => json!({
+                "ok": true,
+                "id": j.id,
+                "op": j.op,
+                "state": j.state,
+                "step": j.step,
+                "words": j.words,
+                "tx": j.tx,
+                "block": j.block,
+                "result": j.result,
+                "error": j.error,
+                "started_ms": j.started_ms,
+                "updated_ms": j.updated_ms
+            })
+            .to_string(),
+            None => json!({
+                "ok": false,
+                "error": format!("No job with id '{trimmed}'.")
+            })
+            .to_string(),
+        }
+    }
+
+    pub fn set_faucet_url(&mut self, url: &str) -> String {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            self.settings.custom_faucet_url.clear();
+            if let Err(e) = self.settings.save(&self.data_dir) {
+                return json!({ "ok": false, "error": e }).to_string();
+            }
+            return json!({
+                "ok": true,
+                "faucet_url": self.active_faucet_url(),
+                "custom": false
+            })
+            .to_string();
+        }
+        match validate_faucet_url(trimmed) {
+            Ok(valid) => {
+                self.settings.custom_faucet_url = valid.clone();
+                if let Err(e) = self.settings.save(&self.data_dir) {
+                    return json!({ "ok": false, "error": e }).to_string();
+                }
+                json!({
+                    "ok": true,
+                    "faucet_url": valid,
+                    "custom": true
+                })
+                .to_string()
+            }
+            Err(e) => json!({ "ok": false, "error": e }).to_string(),
+        }
+    }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "logos_pioneers_core",
+  "display_name": "Logos Pioneers Wallet",
+  "author": "lns:names",
+  "version": "0.1.0",
+  "type": "core",
+  "interface": "cdylib",
+  "category": "wallet",
+  "description": "Built-in LEZ wallet implementing the Names Wallet SDK 1.1 (including LP-0001 NFT and on-chain membership proof APIs), plus faucet and read-only sequencer proxy for Logos Pioneers",
+  "main": "logos_pioneers_core_plugin",
+  "dependencies": [],
+  "codegen": {
+    "rust": {
+      "crate": "rust-lib",
+      "trait": "LogosPioneersCoreModule"
+    }
+  },
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": []
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}
