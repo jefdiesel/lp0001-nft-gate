@@ -30,18 +30,24 @@ fn encoded(state: &GateState) -> Vec<u8> {
 fn a_decoded_holder_state_yields_the_same_slot_and_pda() {
     let gate = [0x6A; 32];
     let secret = [0x37; 32];
-    for pending in [None, Some(Pending {
-        deed_account: [0xD0; 32],
-        collection: [0xC0; 32],
-        binding: [0xB0; 32],
-        not_before: 1_763_500_200_000,
-        expires_at: 1_763_500_200_000 + 3_600_000,
-    })] {
+    for pending in [
+        None,
+        Some(Pending {
+            deed_account: [0xD0; 32],
+            collection: [0xC0; 32],
+            binding: [0xB0; 32],
+            not_before: 1_763_500_200_000,
+            expires_at: 1_763_500_200_000 + 3_600_000,
+        }),
+    ] {
         let state = GateState::Holder { secret, pending };
         let bytes = encoded(&state);
         // A restored wallet reads this state from its note and decodes it.
         let decoded = GateState::decode(&bytes).expect("holder state decodes");
-        let GateState::Holder { secret: recovered, .. } = decoded else {
+        let GateState::Holder {
+            secret: recovered, ..
+        } = decoded
+        else {
             panic!("a holder state must decode as a Holder");
         };
         assert_eq!(recovered, secret, "the secret survives the state encoding");

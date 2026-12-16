@@ -11,10 +11,7 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use gate_core::Sha256;
 use lee_core::{
-    NullifierPublicKey,
-    account::AccountId,
-    encryption::ViewingPublicKey,
-    program::PdaSeed,
+    account::AccountId, encryption::ViewingPublicKey, program::PdaSeed, NullifierPublicKey,
 };
 
 pub const VERSION: u8 = 3;
@@ -239,7 +236,10 @@ pub fn collection_seed<H: Sha256>(collection_id: &CollectionId) -> PdaSeed {
 }
 
 #[must_use]
-pub fn collection_address<H: Sha256>(program: &AccountId, collection_id: &CollectionId) -> AccountId {
+pub fn collection_address<H: Sha256>(
+    program: &AccountId,
+    collection_id: &CollectionId,
+) -> AccountId {
     AccountId::for_public_pda(program, &collection_seed::<H>(collection_id))
 }
 
@@ -307,7 +307,10 @@ mod tests {
     fn borsh_vector_read_state_and_transfer_match_lez_nft_v3_spec() {
         // lez_nft SPEC §7 vector 10: Message::ReadState => 0x03.
         assert_eq!(borsh::to_vec(&ReadStateMessage).unwrap(), vec![0x03]);
-        assert_eq!(borsh::from_slice::<ReadStateMessage>(&[0x03]).unwrap(), ReadStateMessage);
+        assert_eq!(
+            borsh::from_slice::<ReadStateMessage>(&[0x03]).unwrap(),
+            ReadStateMessage
+        );
 
         // lez_nft SPEC §7 vector 12: Message::Instruction(Instruction::Transfer) (109 bytes).
         let msg = InstructionMessage(Instruction::Transfer {

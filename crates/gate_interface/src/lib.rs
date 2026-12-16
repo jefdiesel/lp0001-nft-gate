@@ -64,13 +64,21 @@ pub struct FactFields {
 
 impl From<gate_core::Fact> for FactFields {
     fn from(f: gate_core::Fact) -> Self {
-        Self { binding: f.binding, not_before: f.not_before, expires_at: f.expires_at }
+        Self {
+            binding: f.binding,
+            not_before: f.not_before,
+            expires_at: f.expires_at,
+        }
     }
 }
 
 impl From<FactFields> for gate_core::Fact {
     fn from(f: FactFields) -> Self {
-        Self { binding: f.binding, not_before: f.not_before, expires_at: f.expires_at }
+        Self {
+            binding: f.binding,
+            not_before: f.not_before,
+            expires_at: f.expires_at,
+        }
     }
 }
 

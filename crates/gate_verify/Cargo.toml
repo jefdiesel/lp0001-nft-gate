@@ -9,3 +9,9 @@ license.workspace = true
 [dependencies]
 gate_core = { workspace = true, features = ["sha2"] }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+borsh = { workspace = true }
+gate_interface = { workspace = true }
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+lee_core = { workspace = true, features = ["host"] }

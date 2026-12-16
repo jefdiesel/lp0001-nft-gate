@@ -28,8 +28,10 @@ use lee_core::{
 /// testnet at `7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po`). A deploy constant, fixed forever
 /// by the immutable header (OWNER DECISION Q1: the NFT program is pinned in the gate). Set
 /// `LP0001_NFT_PROGRAM` (64 hex) when building the guest; native tests use `[0xAA; 32]`.
-pub const NFT_PROGRAM: AccountId =
-    AccountId::new(gate_core::deploy_constant(option_env!("LP0001_NFT_PROGRAM"), [0xAA; 32]));
+pub const NFT_PROGRAM: AccountId = AccountId::new(gate_core::deploy_constant(
+    option_env!("LP0001_NFT_PROGRAM"),
+    [0xAA; 32],
+));
 
 // A guest build without the constant would pin the test value: refuse to build.
 #[cfg(target_os = "zkvm")]
@@ -74,7 +76,11 @@ pub fn handle_message(input: &ReceiveInput) -> Response {
     }
     let state = decode_state(&input.pre_state);
     // 3. The reply of the pinned `lez_nft` v3 program from the pending private deed PDA.
-    if let Some(GateState::Holder { secret, pending: Some(pending) }) = state {
+    if let Some(GateState::Holder {
+        secret,
+        pending: Some(pending),
+    }) = state
+    {
         let deed_account = AccountId::new(pending.deed_account);
         if input.from == Some(Actor::new(deed_account, NFT_PROGRAM)) {
             return nft_reply(input, secret, pending, NFT_PROGRAM);
@@ -92,17 +98,47 @@ pub fn handle_message(input: &ReceiveInput) -> Response {
 }
 
 fn root(input: &ReceiveInput) -> Response {
-    let message =
-        GateMessage::try_from_slice(&input.message).expect("gate: message must decode");
+    let message = GateMessage::try_from_slice(&input.message).expect("gate: message must decode");
     match message {
-        GateMessage::Prove { deed_account, collection, context, not_before, ttl_class, slot_secret } => {
+        GateMessage::Prove {
+            deed_account,
+            collection,
+            context,
+            not_before,
+            ttl_class,
+            slot_secret,
+        } => {
             assert!(input.is_authorized(), "gate: root not authorized");
-            prove(input, NFT_PROGRAM, deed_account, collection, context, not_before, ttl_class, slot_secret)
+            prove(
+                input,
+                NFT_PROGRAM,
+                deed_account,
+                collection,
+                context,
+                not_before,
+                ttl_class,
+                slot_secret,
+            )
         }
         GateMessage::ReadState => panic!("gate: ReadState is refused as a transaction root"),
-        GateMessage::TestProve { nft_program, deed_account, collection, context, not_before, ttl_class, slot_secret } => {
-            test_prove(input, nft_program, deed_account, collection, context, not_before, ttl_class, slot_secret)
-        }
+        GateMessage::TestProve {
+            nft_program,
+            deed_account,
+            collection,
+            context,
+            not_before,
+            ttl_class,
+            slot_secret,
+        } => test_prove(
+            input,
+            nft_program,
+            deed_account,
+            collection,
+            context,
+            not_before,
+            ttl_class,
+            slot_secret,
+        ),
     }
 }
 
@@ -134,7 +170,16 @@ fn test_prove(
     ttl_class: u8,
     slot_secret: Option<[u8; 32]>,
 ) -> Response {
-    prove(input, nft_program, deed_account, collection, context, not_before, ttl_class, slot_secret)
+    prove(
+        input,
+        nft_program,
+        deed_account,
+        collection,
+        context,
+        not_before,
+        ttl_class,
+        slot_secret,
+    )
 }
 
 #[allow(clippy::too_many_arguments, reason = "the message's fields")]
@@ -151,14 +196,28 @@ fn prove(
     let secret = match (decode_state(&input.pre_state), slot_secret) {
         (None, Some(secret)) => secret,
         (None, None) => panic!("gate: a first proof needs a slot secret"),
-        (Some(GateState::Holder { pending: Some(_), .. }), _) => {
+        (
+            Some(GateState::Holder {
+                pending: Some(_), ..
+            }),
+            _,
+        ) => {
             panic!("gate: a proof is already pending")
         }
-        (Some(GateState::Holder { secret, pending: None }), None) => secret,
+        (
+            Some(GateState::Holder {
+                secret,
+                pending: None,
+            }),
+            None,
+        ) => secret,
         (Some(GateState::Holder { .. }), Some(_)) => panic!("gate: the slot secret is already set"),
         (Some(GateState::Fact(_)), _) => panic!("gate: a slot cannot prove"),
     };
-    assert!(not_before % gate_core::QUANT_MS == 0, "gate: not_before is off the grid");
+    assert!(
+        not_before % gate_core::QUANT_MS == 0,
+        "gate: not_before is off the grid"
+    );
     let ttl = *gate_core::TTL_MS
         .get(usize::from(ttl_class))
         .unwrap_or_else(|| panic!("gate: bad ttl_class"));
@@ -187,7 +246,12 @@ fn prove(
         .expect("gate: the window is empty")
 }
 
-fn nft_reply(input: &ReceiveInput, secret: Bytes32, pending: Pending, nft_program: AccountId) -> Response {
+fn nft_reply(
+    input: &ReceiveInput,
+    secret: Bytes32,
+    pending: Pending,
+    nft_program: AccountId,
+) -> Response {
     #[cfg(not(feature = "unsafe-test-gate"))]
     assert!(input.is_authorized(), "gate: reply not authorized");
     let reply = StateReply::try_from_slice(&input.message).expect("gate: NFT reply must decode");
@@ -207,11 +271,22 @@ fn nft_reply(input: &ReceiveInput, secret: Bytes32, pending: Pending, nft_progra
     assert!(member, "gate: NOT_A_MEMBER");
     let slot = gate_core::slot::<RiscZeroSha>(&secret);
     let gate = input.receiver.program_account_id;
-    let fact = Fact { binding: pending.binding, not_before: pending.not_before, expires_at: pending.expires_at };
-    Response::set_state(encode(&GateState::Holder { secret, pending: None })).send(
+    let fact = Fact {
+        binding: pending.binding,
+        not_before: pending.not_before,
+        expires_at: pending.expires_at,
+    };
+    Response::set_state(encode(&GateState::Holder {
+        secret,
+        pending: None,
+    }))
+    .send(
         SyncMessage::new(
             Actor::new(slot_account(&gate, &slot), gate),
-            &GateInternal::Publish { slot, fact: FactFields::from(fact) },
+            &GateInternal::Publish {
+                slot,
+                fact: FactFields::from(fact),
+            },
         )
         .with_pda_seeds([PdaSeed::new(slot)]),
     )
@@ -233,8 +308,7 @@ fn publish(input: &ReceiveInput) -> Response {
 }
 
 fn other_program(input: &ReceiveInput, state: Option<GateState>) -> Response {
-    let message =
-        GateMessage::try_from_slice(&input.message).expect("gate: message must decode");
+    let message = GateMessage::try_from_slice(&input.message).expect("gate: message must decode");
     match message {
         GateMessage::ReadState => match state {
             None | Some(GateState::Fact(_)) => {

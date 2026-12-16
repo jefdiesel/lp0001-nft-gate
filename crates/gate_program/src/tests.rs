@@ -83,16 +83,26 @@ fn pending_holder_at(deed_account: AccountId, ttl_class: u8) -> Vec<u8> {
 }
 
 fn idle_holder() -> Vec<u8> {
-    encode(&GateState::Holder { secret: SECRET, pending: None })
+    encode(&GateState::Holder {
+        secret: SECRET,
+        pending: None,
+    })
 }
 
 fn deed(collection_id: [u8; 32], expires: u64) -> PrivateDeed {
-    PrivateDeed { version: LEZ_NFT_VERSION, collection_id, token_id: TOKEN_ID, expires }
+    PrivateDeed {
+        version: LEZ_NFT_VERSION,
+        collection_id,
+        token_id: TOKEN_ID,
+        expires,
+    }
 }
 
 fn reply_of(state: Option<&PrivateDeed>) -> Vec<u8> {
     let bytes = state.map(|d| borsh::to_vec(d).unwrap()).unwrap_or_default();
-    msg(&StateReply { state: ActorState::from(bytes) })
+    msg(&StateReply {
+        state: ActorState::from(bytes),
+    })
 }
 
 fn nft_reply_input(state: Option<&PrivateDeed>, authorized: bool) -> ReceiveInput {
@@ -154,7 +164,13 @@ fn a_later_proof_reuses_the_stored_secret() {
 #[test]
 #[should_panic(expected = "gate: root not authorized")]
 fn an_unauthorized_root_is_refused() {
-    let _ = handle_message(&input(gate(HOLDER), None, false, &[], prove(Some(SECRET), NB, 0)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        None,
+        false,
+        &[],
+        prove(Some(SECRET), NB, 0),
+    ));
 }
 
 #[test]
@@ -166,45 +182,87 @@ fn a_first_proof_without_a_secret_is_refused() {
 #[test]
 #[should_panic(expected = "gate: the slot secret is already set")]
 fn a_second_secret_is_refused() {
-    let _ = handle_message(&input(gate(HOLDER), None, true, &idle_holder(), prove(Some([1; 32]), NB, 0)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        None,
+        true,
+        &idle_holder(),
+        prove(Some([1; 32]), NB, 0),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "gate: a proof is already pending")]
 fn a_pending_proof_blocks_another() {
-    let _ = handle_message(&input(gate(HOLDER), None, true, &pending_holder(0), prove(None, NB, 0)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        None,
+        true,
+        &pending_holder(0),
+        prove(None, NB, 0),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "gate: a slot cannot prove")]
 fn a_slot_cannot_prove() {
     let fact = encode(&GateState::Fact(the_fact(0)));
-    let _ = handle_message(&input(gate(the_pda()), None, true, &fact, prove(None, NB, 0)));
+    let _ = handle_message(&input(
+        gate(the_pda()),
+        None,
+        true,
+        &fact,
+        prove(None, NB, 0),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "gate: not_before is off the grid")]
 fn an_off_grid_not_before_is_refused() {
-    let _ = handle_message(&input(gate(HOLDER), None, true, &[], prove(Some(SECRET), NB + 1, 0)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        None,
+        true,
+        &[],
+        prove(Some(SECRET), NB + 1, 0),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "gate: bad ttl_class")]
 fn a_bad_ttl_class_is_refused() {
-    let _ = handle_message(&input(gate(HOLDER), None, true, &[], prove(Some(SECRET), NB, 3)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        None,
+        true,
+        &[],
+        prove(Some(SECRET), NB, 3),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "gate: expiry overflows")]
 fn an_overflowing_expiry_is_refused() {
     let top = u64::MAX - u64::MAX % gate_core::QUANT_MS;
-    let _ = handle_message(&input(gate(HOLDER), None, true, &[], prove(Some(SECRET), top, 0)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        None,
+        true,
+        &[],
+        prove(Some(SECRET), top, 0),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "gate: ReadState is refused as a transaction root")]
 fn read_state_is_refused_as_a_root() {
-    let _ = handle_message(&input(gate(HOLDER), None, true, &[], msg(&GateMessage::ReadState)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        None,
+        true,
+        &[],
+        msg(&GateMessage::ReadState),
+    ));
 }
 
 #[test]
@@ -236,7 +294,10 @@ fn a_valid_private_deed_publishes_the_fact_to_the_slot_with_pda_seed() {
     let expected = Response::set_state(idle_holder()).send(
         SyncMessage::new(
             Actor::new(the_pda(), GATE),
-            &GateInternal::Publish { slot: the_slot(), fact: FactFields::from(the_fact(0)) },
+            &GateInternal::Publish {
+                slot: the_slot(),
+                fact: FactFields::from(the_fact(0)),
+            },
         )
         .with_pda_seeds([PdaSeed::new(the_slot())]),
     );
@@ -245,7 +306,10 @@ fn a_valid_private_deed_publishes_the_fact_to_the_slot_with_pda_seed() {
 
 #[test]
 fn an_expiring_deed_covering_the_full_fact_window_is_accepted() {
-    let response = handle_message(&nft_reply_input(Some(&deed(COLLECTION, NB + 3_600_000)), true));
+    let response = handle_message(&nft_reply_input(
+        Some(&deed(COLLECTION, NB + 3_600_000)),
+        true,
+    ));
     assert_eq!(response.post_state, Some(ActorState::from(idle_holder())));
     assert_eq!(response.sync_messages.len(), 1);
 }
@@ -310,7 +374,9 @@ fn public_deed_pda_target_is_refused_as_not_a_member() {
 
 #[test]
 fn undecodable_nft_state_is_not_a_member_not_a_decode_panic() {
-    let message = msg(&StateReply { state: ActorState::from(vec![3, 1, 2, 3]) });
+    let message = msg(&StateReply {
+        state: ActorState::from(vec![3, 1, 2, 3]),
+    });
     let r = std::panic::catch_unwind(|| {
         handle_message(&input(
             gate(HOLDER),
@@ -361,22 +427,41 @@ fn publish_input(receiver: AccountId, pre: &[u8], fact: Fact) -> ReceiveInput {
         Some(Actor::new(AccountId::new([0x77; 32]), GATE)), // a blinded alias of the holder's gate actor
         false,
         pre,
-        msg(&GateInternal::Publish { slot: the_slot(), fact: FactFields::from(fact) }),
+        msg(&GateInternal::Publish {
+            slot: the_slot(),
+            fact: FactFields::from(fact),
+        }),
     )
 }
 
 #[test]
 fn publish_writes_the_fact_at_the_slot() {
     let response = handle_message(&publish_input(the_pda(), &[], the_fact(0)));
-    assert_eq!(response, Response::set_state(encode(&GateState::Fact(the_fact(0)))));
-    assert_eq!(response.post_state.as_ref().map(|s| s.len()), Some(gate_core::FACT_LEN));
+    assert_eq!(
+        response,
+        Response::set_state(encode(&GateState::Fact(the_fact(0))))
+    );
+    assert_eq!(
+        response.post_state.as_ref().map(|s| s.len()),
+        Some(gate_core::FACT_LEN)
+    );
 }
 
 #[test]
 fn publish_overwrites_an_older_fact() {
-    let old = Fact { binding: [9; 32], ..the_fact(1) };
-    let response = handle_message(&publish_input(the_pda(), &encode(&GateState::Fact(old)), the_fact(0)));
-    assert_eq!(response, Response::set_state(encode(&GateState::Fact(the_fact(0)))));
+    let old = Fact {
+        binding: [9; 32],
+        ..the_fact(1)
+    };
+    let response = handle_message(&publish_input(
+        the_pda(),
+        &encode(&GateState::Fact(old)),
+        the_fact(0),
+    ));
+    assert_eq!(
+        response,
+        Response::set_state(encode(&GateState::Fact(the_fact(0))))
+    );
 }
 
 #[test]
@@ -397,12 +482,19 @@ fn publish_onto_a_holder_is_refused() {
 fn read_state_of_a_fact_replies_to_the_reader_with_lent_grant() {
     let fact = encode(&GateState::Fact(the_fact(0)));
     let reader = Actor::new(OTHER_ACCOUNT, OTHER_PROGRAM);
-    let mut i = input(gate(the_pda()), Some(reader), false, &fact, msg(&GateMessage::ReadState));
+    let mut i = input(
+        gate(the_pda()),
+        Some(reader),
+        false,
+        &fact,
+        msg(&GateMessage::ReadState),
+    );
     i.grants.insert(reader);
     let response = handle_message(&i);
     assert_eq!(
         response,
-        Response::keep_state().send(SyncMessage::new(reader, &StateReply::from(&i)).with_lent_grant(&i))
+        Response::keep_state()
+            .send(SyncMessage::new(reader, &StateReply::from(&i)).with_lent_grant(&i))
     );
     assert!(response.sync_messages[0].grants.contains(&reader));
 }
@@ -410,12 +502,25 @@ fn read_state_of_a_fact_replies_to_the_reader_with_lent_grant() {
 #[test]
 fn read_state_of_an_empty_slot_replies_empty() {
     let reader = Actor::new(OTHER_ACCOUNT, OTHER_PROGRAM);
-    let i = input(gate(the_pda()), Some(reader), false, &[], msg(&GateMessage::ReadState));
+    let i = input(
+        gate(the_pda()),
+        Some(reader),
+        false,
+        &[],
+        msg(&GateMessage::ReadState),
+    );
     let response = handle_message(&i);
     assert_eq!(
         response,
-        Response::keep_state()
-            .send(SyncMessage::new(reader, &StateReply { state: ActorState::empty() }).with_lent_grant(&i))
+        Response::keep_state().send(
+            SyncMessage::new(
+                reader,
+                &StateReply {
+                    state: ActorState::empty()
+                }
+            )
+            .with_lent_grant(&i)
+        )
     );
 }
 
@@ -423,14 +528,26 @@ fn read_state_of_an_empty_slot_replies_empty() {
 #[should_panic(expected = "gate: a holder's state is not readable")]
 fn read_state_of_a_holder_is_refused() {
     let reader = Actor::new(OTHER_ACCOUNT, OTHER_PROGRAM);
-    let _ = handle_message(&input(gate(HOLDER), Some(reader), true, &idle_holder(), msg(&GateMessage::ReadState)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        Some(reader),
+        true,
+        &idle_holder(),
+        msg(&GateMessage::ReadState),
+    ));
 }
 
 #[test]
 #[should_panic(expected = "gate: Prove is accepted only as a transaction root")]
 fn prove_from_another_program_is_refused() {
     let reader = Actor::new(OTHER_ACCOUNT, OTHER_PROGRAM);
-    let _ = handle_message(&input(gate(HOLDER), Some(reader), true, &[], prove(Some(SECRET), NB, 0)));
+    let _ = handle_message(&input(
+        gate(HOLDER),
+        Some(reader),
+        true,
+        &[],
+        prove(Some(SECRET), NB, 0),
+    ));
 }
 
 // ----- layout and derivations -----
@@ -439,8 +556,17 @@ fn prove_from_another_program_is_refused() {
 /// produce the same bytes.
 #[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug)]
 enum BorshGateState {
-    Holder { version: u8, secret: [u8; 32], pending: Option<BorshPending> },
-    Fact { version: u8, binding: [u8; 32], not_before: u64, expires_at: u64 },
+    Holder {
+        version: u8,
+        secret: [u8; 32],
+        pending: Option<BorshPending>,
+    },
+    Fact {
+        version: u8,
+        binding: [u8; 32],
+        not_before: u64,
+        expires_at: u64,
+    },
 }
 
 #[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug)]
@@ -455,10 +581,19 @@ struct BorshPending {
 #[test]
 fn hand_encoding_is_borsh() {
     let f = the_fact(1);
-    let b = BorshGateState::Fact { version: 1, binding: f.binding, not_before: f.not_before, expires_at: f.expires_at };
+    let b = BorshGateState::Fact {
+        version: 1,
+        binding: f.binding,
+        not_before: f.not_before,
+        expires_at: f.expires_at,
+    };
     assert_eq!(borsh::to_vec(&b).unwrap(), encode(&GateState::Fact(f)));
     assert_eq!(borsh::to_vec(&b).unwrap().len(), 50);
-    let idle = BorshGateState::Holder { version: 1, secret: SECRET, pending: None };
+    let idle = BorshGateState::Holder {
+        version: 1,
+        secret: SECRET,
+        pending: None,
+    };
     assert_eq!(borsh::to_vec(&idle).unwrap(), idle_holder());
     let pending = BorshGateState::Holder {
         version: 1,
@@ -478,7 +613,10 @@ fn hand_encoding_is_borsh() {
 fn gate_core_pda_is_lee_pda() {
     for seed in [[0_u8; 32], [0xFF; 32], SECRET, the_slot()] {
         let lee = AccountId::for_public_pda(&GATE, &PdaSeed::new(seed));
-        assert_eq!(*lee.value(), gate_core::slot_pda::<gate_core::Sha2>(GATE.value(), &seed));
+        assert_eq!(
+            *lee.value(),
+            gate_core::slot_pda::<gate_core::Sha2>(GATE.value(), &seed)
+        );
     }
 }
 
@@ -510,6 +648,9 @@ fn the_wallet_rules_publish_bytes_are_the_borsh_publish() {
     let fact = the_fact(2);
     assert_eq!(
         gate_wallet_rules::publish_message(&the_slot(), &fact),
-        msg(&GateInternal::Publish { slot: the_slot(), fact: FactFields::from(fact) })
+        msg(&GateInternal::Publish {
+            slot: the_slot(),
+            fact: FactFields::from(fact)
+        })
     );
 }

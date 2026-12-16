@@ -158,7 +158,11 @@ pub fn context<H: Sha256>(
 
 /// `binding = sha256("lp0001-gate/v1/bind" ‖ nft_program ‖ collection ‖ context)`.
 #[must_use]
-pub fn binding<H: Sha256>(nft_program: &Bytes32, collection: &Bytes32, context: &Bytes32) -> Bytes32 {
+pub fn binding<H: Sha256>(
+    nft_program: &Bytes32,
+    collection: &Bytes32,
+    context: &Bytes32,
+) -> Bytes32 {
     H::hash(&[DOMAIN_BIND, nft_program, collection, context])
 }
 
@@ -280,7 +284,10 @@ pub struct Pending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateState {
     /// On the gate actor of the holder's private account. Shielded.
-    Holder { secret: Bytes32, pending: Option<Pending> },
+    Holder {
+        secret: Bytes32,
+        pending: Option<Pending>,
+    },
     /// On the gate actor of a slot PDA. Public.
     Fact(Fact),
 }
@@ -330,7 +337,11 @@ impl Fact {
         binding.copy_from_slice(&bytes[2..34]);
         let not_before = read_u64(&bytes[34..42]);
         let expires_at = read_u64(&bytes[42..50]);
-        let fact = Self { binding, not_before, expires_at };
+        let fact = Self {
+            binding,
+            not_before,
+            expires_at,
+        };
         if !fact.is_gate_shaped() {
             return Err(DecodeError::BadTimes);
         }
@@ -401,7 +412,10 @@ impl GateState {
                 let mut secret = [0_u8; 32];
                 secret.copy_from_slice(&bytes[2..34]);
                 match bytes[34] {
-                    0 if bytes.len() == HOLDER_LEN_IDLE => Ok(Self::Holder { secret, pending: None }),
+                    0 if bytes.len() == HOLDER_LEN_IDLE => Ok(Self::Holder {
+                        secret,
+                        pending: None,
+                    }),
                     1 if bytes.len() == HOLDER_LEN_PENDING => {
                         let mut deed_account = [0_u8; 32];
                         deed_account.copy_from_slice(&bytes[35..67]);
@@ -543,7 +557,11 @@ pub fn check(state: &[u8], expected: &Bytes32, now_ms: Option<u64>) -> Outcome {
 
 /// [`check`], also returning the decoded fact whenever the bytes are one.
 #[must_use]
-pub fn check_detailed(state: &[u8], expected: &Bytes32, now_ms: Option<u64>) -> (Outcome, Option<Fact>) {
+pub fn check_detailed(
+    state: &[u8],
+    expected: &Bytes32,
+    now_ms: Option<u64>,
+) -> (Outcome, Option<Fact>) {
     if state.is_empty() {
         return (Outcome::NoFact, None);
     }
@@ -600,7 +618,8 @@ mod unit {
 
     #[test]
     fn hex32_parses() {
-        const X: Bytes32 = hex32("00ff10AB00000000000000000000000000000000000000000000000000000001");
+        const X: Bytes32 =
+            hex32("00ff10AB00000000000000000000000000000000000000000000000000000001");
         assert_eq!(X[0..4], [0x00, 0xff, 0x10, 0xab]);
         assert_eq!(X[31], 1);
         assert_eq!(deploy_constant(None, [9; 32]), [9; 32]);

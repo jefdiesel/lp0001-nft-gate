@@ -18,11 +18,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
 #[cfg(test)]
 use std::io::Write;
 #[cfg(test)]
 use std::net::TcpListener;
+use std::path::Path;
 #[cfg(test)]
 use std::thread::JoinHandle;
 #[cfg(test)]
@@ -71,13 +71,17 @@ pub fn parse_upload_response(text: &str) -> Result<String, StorageError> {
     if let Ok(value) = serde_json::from_str::<Value>(text) {
         return match value.get("cid").and_then(Value::as_str) {
             Some(cid) if is_cid_text(cid.trim()) => Ok(cid.trim().to_string()),
-            _ => Err(StorageError::Response("upload response has no usable 'cid' field".into())),
+            _ => Err(StorageError::Response(
+                "upload response has no usable 'cid' field".into(),
+            )),
         };
     }
     if is_cid_text(text) {
         Ok(text.to_string())
     } else {
-        Err(StorageError::Response(format!("unreadable upload response: {text}")))
+        Err(StorageError::Response(format!(
+            "unreadable upload response: {text}"
+        )))
     }
 }
 
@@ -94,7 +98,9 @@ pub struct StorageClient {
 
 impl StorageClient {
     pub fn new(base_url: impl Into<String>) -> Self {
-        Self { base_url: base_url.into().trim_end_matches('/').to_string() }
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+        }
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -128,7 +134,9 @@ impl StorageClient {
     /// Fetch a CID's bytes from the node's local store only (404 when it isn't stored there).
     pub fn fetch_local(&self, cid: &str) -> Result<Vec<u8>, StorageError> {
         let cid = media_cid(cid);
-        read_body(call(ureq::get(&self.endpoint(&format!("/api/storage/v1/data/{cid}"))).call())?)
+        read_body(call(
+            ureq::get(&self.endpoint(&format!("/api/storage/v1/data/{cid}"))).call(),
+        )?)
     }
 
     /// Verify bytes fetched from `cid` against an NFT's inline metadata.
@@ -138,7 +146,12 @@ impl StorageClient {
     /// URI) must equal the CID the bytes were fetched from ([`Verified::CidOnly`]: the bytes are not
     /// checked). Anything else is `NoMedia`: never a silent pass. Uploaders should always write
     /// `mediaSha256`.
-    pub fn verify_media(&self, cid: &str, bytes: &[u8], metadata_json: &str) -> Result<Verified, StorageError> {
+    pub fn verify_media(
+        &self,
+        cid: &str,
+        bytes: &[u8],
+        metadata_json: &str,
+    ) -> Result<Verified, StorageError> {
         let metadata: Value = serde_json::from_str(metadata_json)
             .map_err(|error| StorageError::Response(format!("metadata JSON: {error}")))?;
 
@@ -151,7 +164,10 @@ impl StorageClient {
             return if expected.trim().eq_ignore_ascii_case(&actual) {
                 Ok(Verified::Hash)
             } else {
-                Err(StorageError::MediaMismatch { expected: expected.to_string(), actual })
+                Err(StorageError::MediaMismatch {
+                    expected: expected.to_string(),
+                    actual,
+                })
             };
         }
 
@@ -191,7 +207,10 @@ fn call(result: Result<ureq::Response, ureq::Error>) -> Result<ureq::Response, S
         Err(ureq::Error::Status(status, response)) => {
             let mut body = Vec::new();
             let _ = response.into_reader().read_to_end(&mut body);
-            Err(StorageError::Http { status, body: String::from_utf8_lossy(&body).into_owned() })
+            Err(StorageError::Http {
+                status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            })
         }
         Err(error) => Err(StorageError::Response(error.to_string())),
     }
@@ -202,7 +221,10 @@ fn read_body(response: ureq::Response) -> Result<Vec<u8>, StorageError> {
     let mut bytes = Vec::new();
     response.into_reader().read_to_end(&mut bytes)?;
     if status >= 400 {
-        return Err(StorageError::Http { status, body: String::from_utf8_lossy(&bytes).to_string() });
+        return Err(StorageError::Http {
+            status,
+            body: String::from_utf8_lossy(&bytes).to_string(),
+        });
     }
     Ok(bytes)
 }
@@ -252,8 +274,12 @@ impl FakeStorage {
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming().take(16) {
                 let Ok(mut stream) = stream else { continue };
-                stream.set_read_timeout(Some(Duration::from_secs(2))).expect("read timeout");
-                let Ok((header_end, header, data)) = read_request(&mut stream) else { continue };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .expect("read timeout");
+                let Ok((header_end, header, data)) = read_request(&mut stream) else {
+                    continue;
+                };
                 let line = header.lines().next().unwrap_or_default();
                 let mut parts = line.split_whitespace();
                 let method = parts.next().unwrap_or_default();
@@ -262,23 +288,24 @@ impl FakeStorage {
                     Some(bytes) => (200, bytes, "application/octet-stream"),
                     None => (404, b"not found".to_vec(), "text/plain"),
                 };
-                let (status, body, content_type) = if method == "POST" && path == "/api/storage/v1/data" {
-                    let bytes = body_bytes(&header, &data, header_end);
-                    let cid = fake_server_cid(&bytes);
-                    store.lock().unwrap().insert(cid.clone(), bytes);
-                    (200, cid.into_bytes(), "text/plain")
-                } else if method == "GET" {
-                    match path.strip_prefix("/api/storage/v1/data/") {
-                        Some(rest) => match rest.strip_suffix("/network/stream") {
-                            Some(cid) if !cid.contains('/') => get(cid),
-                            _ if !rest.contains('/') => get(rest),
-                            _ => (404, b"bad route".to_vec(), "text/plain"),
-                        },
-                        None => (404, b"bad route".to_vec(), "text/plain"),
-                    }
-                } else {
-                    (404, b"bad route".to_vec(), "text/plain")
-                };
+                let (status, body, content_type) =
+                    if method == "POST" && path == "/api/storage/v1/data" {
+                        let bytes = body_bytes(&header, &data, header_end);
+                        let cid = fake_server_cid(&bytes);
+                        store.lock().unwrap().insert(cid.clone(), bytes);
+                        (200, cid.into_bytes(), "text/plain")
+                    } else if method == "GET" {
+                        match path.strip_prefix("/api/storage/v1/data/") {
+                            Some(rest) => match rest.strip_suffix("/network/stream") {
+                                Some(cid) if !cid.contains('/') => get(cid),
+                                _ if !rest.contains('/') => get(rest),
+                                _ => (404, b"bad route".to_vec(), "text/plain"),
+                            },
+                            None => (404, b"bad route".to_vec(), "text/plain"),
+                        }
+                    } else {
+                        (404, b"bad route".to_vec(), "text/plain")
+                    };
                 let head = format!(
                     "HTTP/1.1 {} \r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     status,
@@ -290,7 +317,10 @@ impl FakeStorage {
                 let _ = stream.flush();
             }
         });
-        Self { url, _thread: thread }
+        Self {
+            url,
+            _thread: thread,
+        }
     }
 }
 
@@ -312,7 +342,10 @@ fn read_request(stream: &mut std::net::TcpStream) -> std::io::Result<(usize, Str
         }
     };
     let header = String::from_utf8_lossy(&data[..header_end]).to_string();
-    if header.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if header
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         while !data[header_end..]
             .windows(5)
             .any(|window| window == b"0\r\n\r\n")
@@ -350,7 +383,10 @@ fn read_request(stream: &mut std::net::TcpStream) -> std::io::Result<(usize, Str
 #[cfg(test)]
 fn body_bytes(header: &str, data: &[u8], header_end: usize) -> Vec<u8> {
     let rest = &data[header_end..];
-    if header.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if header
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         let mut out = Vec::new();
         let mut at = 0;
         while at + 2 <= rest.len() {
@@ -395,8 +431,14 @@ mod tests {
 
     #[test]
     fn a_real_nodes_upload_answer_parses() {
-        assert_eq!(parse_upload_response(&format!("{REAL_CID}\n")).unwrap(), REAL_CID);
-        assert_eq!(parse_upload_response(&format!("{{\"cid\":\"{REAL_CID}\"}}")).unwrap(), REAL_CID);
+        assert_eq!(
+            parse_upload_response(&format!("{REAL_CID}\n")).unwrap(),
+            REAL_CID
+        );
+        assert_eq!(
+            parse_upload_response(&format!("{{\"cid\":\"{REAL_CID}\"}}")).unwrap(),
+            REAL_CID
+        );
         assert!(parse_upload_response("<html>error</html>").is_err());
         assert!(parse_upload_response("{\"error\":\"x\"}").is_err());
         assert!(parse_upload_response("").is_err());
@@ -417,38 +459,65 @@ mod tests {
         let bytes = client.fetch(&cid).unwrap();
         let hash = hex::encode(sha256(IMAGE));
         let metadata = format!("{{\"media\":\"logos-storage:{cid}\",\"mediaSha256\":\"{hash}\"}}");
-        assert_eq!(client.verify_media(&cid, &bytes, &metadata), Ok(Verified::Hash));
+        assert_eq!(
+            client.verify_media(&cid, &bytes, &metadata),
+            Ok(Verified::Hash)
+        );
         assert!(matches!(
             client.verify_media(&cid, b"tampered bytes", &metadata),
             Err(StorageError::MediaMismatch { .. })
         ));
         let bad = format!("{{\"sha256\":\"{}\"}}", "00".repeat(32));
-        assert!(matches!(client.verify_media(&cid, IMAGE, &bad), Err(StorageError::MediaMismatch { .. })));
+        assert!(matches!(
+            client.verify_media(&cid, IMAGE, &bad),
+            Err(StorageError::MediaMismatch { .. })
+        ));
     }
 
     #[test]
     fn without_a_hash_only_the_cid_is_matched_and_it_says_so() {
         let (_server, client, cid) = upload();
         let metadata = format!("{{\"image\":\"ipfs://{cid}\"}}");
-        assert_eq!(client.verify_media(&cid, IMAGE, &metadata), Ok(Verified::CidOnly));
+        assert_eq!(
+            client.verify_media(&cid, IMAGE, &metadata),
+            Ok(Verified::CidOnly)
+        );
         let real = format!("{{\"media\":\"logos-storage://{REAL_CID}\"}}");
-        assert_eq!(client.verify_media(REAL_CID, b"any bytes", &real), Ok(Verified::CidOnly));
-        assert!(matches!(client.verify_media(&cid, IMAGE, &real), Err(StorageError::CidMismatch { .. })));
+        assert_eq!(
+            client.verify_media(REAL_CID, b"any bytes", &real),
+            Ok(Verified::CidOnly)
+        );
+        assert!(matches!(
+            client.verify_media(&cid, IMAGE, &real),
+            Err(StorageError::CidMismatch { .. })
+        ));
     }
 
     #[test]
     fn missing_media_never_passes() {
         let (_server, client, cid) = upload();
-        assert_eq!(client.verify_media(&cid, IMAGE, "{\"standard\":\"Simple\"}"), Err(StorageError::NoMedia));
+        assert_eq!(
+            client.verify_media(&cid, IMAGE, "{\"standard\":\"Simple\"}"),
+            Err(StorageError::NoMedia)
+        );
     }
 
     #[test]
     fn unknown_cid_and_bare_network_path_are_404() {
         let server = FakeStorage::start();
         let client = StorageClient::new(&server.url);
-        assert!(matches!(client.fetch(REAL_CID), Err(StorageError::Http { status: 404, .. })));
-        assert!(matches!(client.fetch_local(REAL_CID), Err(StorageError::Http { status: 404, .. })));
+        assert!(matches!(
+            client.fetch(REAL_CID),
+            Err(StorageError::Http { status: 404, .. })
+        ));
+        assert!(matches!(
+            client.fetch_local(REAL_CID),
+            Err(StorageError::Http { status: 404, .. })
+        ));
         let url = format!("{}/api/storage/v1/data/{REAL_CID}/network", server.url);
-        assert!(matches!(call(ureq::get(&url).call()), Err(StorageError::Http { status: 404, .. })));
+        assert!(matches!(
+            call(ureq::get(&url).call()),
+            Err(StorageError::Http { status: 404, .. })
+        ));
     }
 }

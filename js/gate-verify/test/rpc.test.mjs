@@ -3,7 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as g from '../src/core.mjs';
-import { verifyOffchain, verifyOnchainUse, verifyOnchainTx, decodeActTransaction, actorStateFromAccount, blockTimestamp, gatedSelector } from '../src/rpc.mjs';
+import {
+  verifyOffchain, verifyOnchainUse, verifyOnchainTx, verifyOnchain,
+  decodeActTransaction, decodeConsumerState, actorStateFromAccount, blockTimestamp, gatedSelector, NO_INDEXER_NOTE,
+} from '../src/rpc.mjs';
 
 const T = (b) => new Uint8Array(32).fill(b);
 const NB = 1763500200000n;
@@ -22,20 +25,22 @@ function blockB64(id, ts) {
   return Buffer.from(b).toString('base64');
 }
 
-/** A fake LEZ RPC: answers the methods the verifier uses, records the calls. */
-function fakeRpc({ state, now, down = false, events = [] }) {
+/** A fake LEZ RPC: answers the methods the verifier uses, records the calls (and URLs). */
+function fakeRpc({ state, now, down = false, events = [], slot = SLOT, gate = pinned.gate, receipt = { success: true }, txResult }) {
   const calls = [];
-  const pda = g.slotPda(pinned.gate, SLOT);
+  const urls = [];
+  const pda = g.slotPda(gate, slot);
   const fetchFn = async (url, init) => {
     const req = JSON.parse(init.body);
     calls.push(req.method);
+    urls.push([url, req.method]);
     assert.equal(init.method, 'POST');
     if (down) throw new Error('connect ECONNREFUSED');
     let result;
     if (req.method === 'getAccountView') {
-      assert.equal(req.params[0].program_account_id, g.b58encode(pinned.gate));
+      assert.equal(req.params[0].program_account_id, g.b58encode(gate));
       result = req.params[0].account_id === g.b58encode(pda) && state
-        ? { nonce: 0, data: { actor_states: { [g.b58encode(pinned.gate)]: Array.from(state) } } }
+        ? { nonce: 0, data: { actor_states: { [g.b58encode(gate)]: Array.from(state) } } }
         : null;
     } else if (req.method === 'getLastBlockId') {
       result = 99;
@@ -45,12 +50,16 @@ function fakeRpc({ state, now, down = false, events = [] }) {
     } else if (req.method === 'getEvents') {
       assert.equal(req.params[0].program_account_id, g.b58encode(T(0xcc)), 'the consumer is in the filter');
       result = events;
+    } else if (req.method === 'getTransactionReceipt') {
+      result = receipt;
+    } else if (req.method === 'getTransaction' && txResult !== undefined) {
+      result = txResult;
     } else {
       return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'no method' } }) };
     }
     return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
   };
-  return { fetchFn, calls };
+  return { fetchFn, calls, urls };
 }
 
 function goodFact(ctx = g.contextOffchain(pinned.zoneId, pinned.gate, use.callerIdentity, use.purpose, use.nonce)) {
@@ -195,17 +204,49 @@ test('verifyOnchainUse refuses a missing Gated event and a wrong submission id',
   assert.equal((await verifyOnchainUse({ ...base, fetchFn: wrongSub.fetchFn })).name, 'NO_FACT');
 });
 
-test('shared Gated-event vector: JS agrees with the Rust verifier', async () => {
-  const v = JSON.parse(readFileSync(new URL('../../../vectors/gated-event-vector.json', import.meta.url), 'utf8'));
-  const h = (k) => g.unhex(v[k]);
-  const pinnedV = { gate: h('gate'), nftProgram: h('nft_program'), collection: h('collection'), zoneId: h('zone_id') };
-  const proofV = { gate: h('gate'), slot: h('slot'), not_before: 0n, expires_at: 0n };
-  const r = fakeRpc({ state: Uint8Array.from(v.fact), now: BigInt(v.now_ms), events: [v.event] });
-  const verdict = await verifyOnchainUse({
-    rpcUrl: 'x', pinned: pinnedV, proof: proofV,
-    consumer: h('consumer'), submissionId: h('submission_id'), txHash: h('tx_hash'), fetchFn: r.fetchFn,
-  });
-  assert.equal(verdict.name, v.expected);
+test('shared Gated-event vector: JS agrees with the Rust verifier on every case', async () => {
+  const cases = JSON.parse(readFileSync(new URL('../../../vectors/gated-event-vector.json', import.meta.url), 'utf8'));
+  assert.ok(Array.isArray(cases) && cases.length >= 9, 'expected multi-case gated-event-vector.json');
+  for (const v of cases) {
+    const h = (k) => g.unhex(v[k]);
+    const pinnedV = { gate: h('gate'), nftProgram: h('nft_program'), collection: h('collection'), zoneId: h('zone_id') };
+    const slotV = h('slot');
+    const proofGate = v.proof_gate ? h('proof_gate') : pinnedV.gate;
+    const proofV = { gate: proofGate, slot: slotV, not_before: 0n, expires_at: 0n };
+    const consumer = h('consumer');
+    const factBytes = Uint8Array.from(v.fact);
+    if (v.mode === 'onchain_tx') {
+      const { fetchFn } = fakeTxRpc({
+        fact: factBytes,
+        now: BigInt(v.now_ms),
+        consumerState: Uint8Array.from(v.consumer_state),
+        txResult: [v.tx_b64, 42],
+        receipt: { success: v.receipt_success },
+        consumer,
+        gate: pinnedV.gate,
+        slot: slotV,
+      });
+      const verdict = await verifyOnchainTx({
+        rpcUrl: 'http://seq', pinned: pinnedV, proof: proofV,
+        consumer, submissionId: h('submission_id'), txHash: h('tx_hash'), fetchFn,
+      });
+      assert.equal(verdict.name, v.expected, `case ${v.name}`);
+    } else {
+      const r = fakeRpc({
+        state: factBytes,
+        now: BigInt(v.now_ms),
+        events: [v.event],
+        slot: slotV,
+        gate: pinnedV.gate,
+        receipt: { success: v.receipt_success },
+      });
+      const verdict = await verifyOnchainUse({
+        rpcUrl: 'http://seq', eventsUrl: 'http://idx', pinned: pinnedV, proof: proofV,
+        consumer, submissionId: h('submission_id'), txHash: h('tx_hash'), fetchFn: r.fetchFn,
+      });
+      assert.equal(verdict.name, v.expected, `case ${v.name}`);
+    }
+  }
 });
 
 test('JSON shapes: lee_core account JSON and borsh-base64 block', () => {
@@ -217,33 +258,43 @@ test('JSON shapes: lee_core account JSON and borsh-base64 block', () => {
 });
 
 // ---- Job K: no-indexer verification from the Act transaction -------------------------------
-function fakeTxRpc({ fact, now, consumerNonce }) {
+function fakeTxRpc({ fact, now, consumerNonce, consumerState, txResult, receipt = { success: true }, consumer = T(0xcc), gate = pinned.gate, slot = SLOT }) {
+  const calls = [];
+  const accountViewAccounts = [];
+  const pdaB58 = g.b58encode(g.slotPda(gate, slot));
   const fetchFn = async (url, init) => {
     const req = JSON.parse(init.body);
+    calls.push([url, req.method]);
     let result;
     if (req.method === 'getAccountView') {
+      const acct = req.params[0].account_id;
+      accountViewAccounts.push(acct);
       const program = req.params[0].program_account_id;
-      const states = program === g.b58encode(T(0xcc))
-        ? { [program]: Array.from([...new DataView(new ArrayBuffer(8)).setBigUint64 ? [0] : []]) }
-        : {};
-      // Build the consumer state bytes: nonce LE + pending None, or the slot fact.
-      const bytes = program === g.b58encode(T(0xcc))
-        ? (() => { const b = new Uint8Array(9); new DataView(b.buffer).setBigUint64(0, BigInt(consumerNonce), true); return Array.from(b); })()
-        : Array.from(fact);
+      let bytes;
+      if (program === g.b58encode(consumer)) {
+        bytes = consumerState
+          ? Array.from(consumerState)
+          : (() => { const b = new Uint8Array(9); new DataView(b.buffer).setBigUint64(0, BigInt(consumerNonce), true); return Array.from(b); })();
+      } else {
+        bytes = fact ? Array.from(fact) : [];
+      }
       result = { nonce: 0, data: { actor_states: { [program]: bytes } } };
-      void states;
     } else if (req.method === 'getLastBlockId') {
       result = 99;
     } else if (req.method === 'getBlock') {
       result = blockB64(99, now);
     } else if (req.method === 'getEvents') {
       result = [];
+    } else if (req.method === 'getTransaction' && txResult !== undefined) {
+      result = txResult;
+    } else if (req.method === 'getTransactionReceipt') {
+      result = receipt;
     } else {
       return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, error: { code: -1, message: 'Method not found' } }) };
     }
     return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
   };
-  return fetchFn;
+  return { fetchFn, calls, accountViewAccounts, pdaB58 };
 }
 
 function noIndexerSetup(nonce = 0) {
@@ -252,8 +303,9 @@ function noIndexerSetup(nonce = 0) {
   const fact = g.encodeFact({ binding: g.binding(pinned.nftProgram, pinned.collection, ctx), notBefore: NB, expiresAt: NB + 3600000n });
   const txHash = T(0x42);
   const actTx = { actor, consumer, slot, applied: true, blockId: 99 };
-  const base = { rpcUrl: 'x', pinned, proof, submissionId: sub, txHash, consumer, fetchFn: fakeTxRpc({ fact, now: NB + 5n, consumerNonce: nonce }) };
-  return { base, actTx, sub, actor, slot };
+  const rpc = fakeTxRpc({ fact, now: NB + 5n, consumerNonce: nonce });
+  const base = { rpcUrl: 'http://seq', pinned, proof, submissionId: sub, txHash, consumer, fetchFn: rpc.fetchFn };
+  return { base, actTx, sub, actor, slot, rpc };
 }
 
 test('no indexer: an applied Act and its nonce bump verify', async () => {
@@ -291,14 +343,16 @@ test('both paths: an event that disagrees with the Act transaction is refused', 
   assert.equal(v.name, 'BINDING_MISMATCH');
 });
 
-test('decodeActTransaction reads actor, consumer and slot from a public tx', () => {
-  const b = new Uint8Array(1 + 4 + 64 + 4 + 32 + 4 + 32 + 4 + 33);
+test('decodeActTransaction reads LEZ v0.4.1 layout (65B actors + private_signers) and safely rejects truncation', () => {
+  // 2 actors (65B each), 1 authorized (32B), 1 promotion (8B), 2 private_signers (64B each).
+  const b = new Uint8Array(1 + 4 + 2 * 65 + 4 + 32 + 4 + 8 + 4 + 2 * 64 + 64 + 4 + 33);
   const dv = new DataView(b.buffer);
   let at = 0;
-  b[at++] = 0;
-  dv.setUint32(at, 0, true); at += 4; // actors
-  dv.setUint32(at, 0, true); at += 4; // authorized
-  dv.setUint32(at, 0, true); at += 4; // promotions
+  b[at++] = 0; // LeeTransaction::Public
+  dv.setUint32(at, 2, true); at += 4; b.fill(0x11, at, at + 130); at += 130; // actors (65B each)
+  dv.setUint32(at, 1, true); at += 4; b.fill(0x22, at, at + 32); at += 32;  // authorized_accounts
+  dv.setUint32(at, 1, true); at += 4; b.fill(0x33, at, at + 8); at += 8;    // promotions
+  dv.setUint32(at, 2, true); at += 4; b.fill(0x44, at, at + 128); at += 128; // private_signers
   b.set(T(0xa1), at); at += 32;
   b.set(T(0xcc), at); at += 32;
   dv.setUint32(at, 33, true); at += 4;
@@ -307,25 +361,52 @@ test('decodeActTransaction reads actor, consumer and slot from a public tx', () 
   const decoded = decodeActTransaction(Buffer.from(b).toString('base64'));
   assert.equal(g.hex(decoded.slot), g.hex(SLOT));
   assert.equal(g.hex(decoded.actor), g.hex(T(0xa1)));
+  assert.equal(g.hex(decoded.consumer), g.hex(T(0xcc)));
+  // Every strict prefix and invalid base64 must return null without throwing.
+  for (let cut = 0; cut < b.length; cut++) {
+    assert.equal(decodeActTransaction(Buffer.from(b.slice(0, cut)).toString('base64')), null, `prefix ${cut}`);
+  }
+  assert.equal(decodeActTransaction('!!!not-base64!!!'), null);
+  assert.equal(decodeActTransaction(''), null);
 });
 
-test('shared Act-transaction vector: JS agrees with the Rust no-indexer verifier', async () => {
-  const v = JSON.parse(readFileSync(new URL('../../../vectors/act-tx-vector.json', import.meta.url), 'utf8'));
-  const h = (k) => g.unhex(v[k]);
-  const pinnedV = { gate: h('gate'), nftProgram: h('nft_program'), collection: h('collection'), zoneId: h('zone_id') };
-  const proofV = { gate: h('gate'), slot: g.unhex(v.act.slot), not_before: 0n, expires_at: 0n };
-  const state = Uint8Array.from(v.fact);
-  const fetchFn = fakeTxRpc({ fact: state, now: BigInt(v.now_ms), consumerNonce: v.consumer_nonce });
-  const verdict = await verifyOnchainTx({
-    rpcUrl: 'x', pinned: pinnedV, proof: proofV,
-    submissionId: h('submission_id'), txHash: h('tx_hash'),
-    consumer: h('consumer'), fetchFn,
-    actTx: {
-      actor: g.unhex(v.act.actor), consumer: g.unhex(v.act.consumer), slot: g.unhex(v.act.slot),
-      applied: v.act.applied,
-    },
-  });
-  assert.equal(verdict.name, v.expected);
+test('shared Act-transaction vector (real lee v0.4.1 bytes): JS agrees with Rust on every case', async () => {
+  const cases = JSON.parse(readFileSync(new URL('../../../vectors/act-tx-vector.json', import.meta.url), 'utf8'));
+  assert.ok(Array.isArray(cases) && cases.length >= 11, 'expected multi-case act-tx-vector.json');
+  for (const v of cases) {
+    const h = (k) => g.unhex(v[k]);
+    const decoded = decodeActTransaction(v.tx_b64);
+    if (v.expected_decode === null) {
+      assert.equal(decoded, null, `case ${v.name}: expected decode null`);
+    } else {
+      assert.ok(decoded, `case ${v.name}: expected decode object`);
+      assert.equal(g.hex(decoded.actor), v.expected_decode.actor, `case ${v.name} actor`);
+      assert.equal(g.hex(decoded.consumer), v.expected_decode.consumer, `case ${v.name} consumer`);
+      assert.equal(g.hex(decoded.slot), v.expected_decode.slot, `case ${v.name} slot`);
+    }
+    const pinnedV = { gate: h('gate'), nftProgram: h('nft_program'), collection: h('collection'), zoneId: h('zone_id') };
+    const slotV = h('slot');
+    const proofV = { gate: h('proof_gate'), slot: slotV, not_before: 0n, expires_at: 0n };
+    const rpc = fakeTxRpc({
+      fact: Uint8Array.from(v.fact),
+      now: BigInt(v.now_ms),
+      consumerState: Uint8Array.from(v.consumer_state),
+      txResult: [v.tx_b64, 42],
+      receipt: { success: v.receipt_success },
+      consumer: h('consumer'),
+      gate: pinnedV.gate,
+      slot: slotV,
+    });
+    const verdict = await verifyOnchainTx({
+      rpcUrl: 'http://seq', pinned: pinnedV, proof: proofV,
+      submissionId: h('submission_id'), txHash: h('tx_hash'),
+      consumer: h('consumer'), fetchFn: rpc.fetchFn,
+    });
+    assert.equal(verdict.name, v.expected, `case ${v.name}`);
+    assert.equal(verdict.note, NO_INDEXER_NOTE, `case ${v.name}: fallback note`);
+    const slotViews = rpc.accountViewAccounts.filter((a) => a === rpc.pdaB58).length;
+    assert.ok(slotViews <= 1, `case ${v.name}: expected <= 1 getAccountView for slot PDA, got ${slotViews}`);
+  }
 });
 
 test('the bounded search finds a recent nonce and refuses a distant one', async () => {
@@ -335,16 +416,76 @@ test('the bounded search finds a recent nonce and refuses a distant one', async 
     return g.encodeFact({ binding: g.binding(pinned.nftProgram, pinned.collection, ctx), notBefore: NB, expiresAt: NB + 3600000n });
   };
   const base = {
-    rpcUrl: 'x', pinned, proof, submissionId: sub, txHash, consumer,
+    rpcUrl: 'http://seq', pinned, proof, submissionId: sub, txHash, consumer,
     actTx: { actor, consumer, slot: SLOT, applied: true },
   };
-  const recent = await verifyOnchainTx({
-    ...base, fetchFn: fakeTxRpc({ fact: factFor(4990n), now: NB + 5n, consumerNonce: 5000 }),
-  });
+  const recentRpc = fakeTxRpc({ fact: factFor(4990n), now: NB + 5n, consumerNonce: 5000 });
+  const recent = await verifyOnchainTx({ ...base, fetchFn: recentRpc.fetchFn });
   assert.equal(recent.name, 'OK');
-  const distant = await verifyOnchainTx({
-    ...base, fetchFn: fakeTxRpc({ fact: factFor(3000n), now: NB + 5n, consumerNonce: 5000 }),
-  });
+  assert.equal(recent.note, NO_INDEXER_NOTE);
+  assert.equal(recentRpc.accountViewAccounts.filter((a) => a === recentRpc.pdaB58).length, 1, 'single slot getAccountView');
+  const distantRpc = fakeTxRpc({ fact: factFor(3000n), now: NB + 5n, consumerNonce: 5000 });
+  const distant = await verifyOnchainTx({ ...base, fetchFn: distantRpc.fetchFn });
   assert.equal(distant.name, 'BINDING_MISMATCH');
   assert.equal(distant.error, 'no matching nonce in the last 1024 Acts by this account');
+});
+
+test('verifyOnchainUse rejects applied:false, checks receipt and getTransaction on rpcUrl (never eventsUrl)', async () => {
+  const consumer = T(0xcc); const sub = T(0x5b); const actor = T(0xa1); const txHash = T(0x42);
+  const ctx = g.contextOnchain(pinned.zoneId, pinned.gate, consumer, sub, actor, 0n);
+
+  // 1. Reverted actTx passed explicitly is refused.
+  const r1 = fakeRpc({ state: goodFact(ctx), now: NB + 1n, events: [gatedRecord({ actor, nonce: 0n, submissionId: sub })] });
+  const v1 = await verifyOnchainUse({
+    rpcUrl: 'http://seq', eventsUrl: 'http://idx', pinned, proof, consumer, submissionId: sub, txHash,
+    fetchFn: r1.fetchFn, actTx: { actor, consumer, slot: SLOT, applied: false },
+  });
+  assert.equal(v1.name, 'BINDING_MISMATCH');
+
+  // 2. Reverted sequencer receipt (success: false) is refused.
+  const r2 = fakeRpc({
+    state: goodFact(ctx), now: NB + 1n, events: [gatedRecord({ actor, nonce: 0n, submissionId: sub })],
+    receipt: { success: false },
+  });
+  const v2 = await verifyOnchainUse({
+    rpcUrl: 'http://seq', eventsUrl: 'http://idx', pinned, proof, consumer, submissionId: sub, txHash,
+    fetchFn: r2.fetchFn,
+  });
+  assert.equal(v2.name, 'BINDING_MISMATCH');
+  assert.ok(r2.urls.some(([u, m]) => u === 'http://idx' && m === 'getEvents'), 'getEvents goes to eventsUrl');
+  assert.ok(r2.urls.some(([u, m]) => u === 'http://seq' && m === 'getTransactionReceipt'), 'receipt goes to rpcUrl');
+  assert.ok(!r2.urls.some(([u, m]) => u === 'http://idx' && (m === 'getTransaction' || m === 'getTransactionReceipt')),
+    'getTransaction/Receipt must never go to eventsUrl');
+
+  // 3. When eventsUrl is given to verifyOnchainTx / verifyOnchain, it prefers the indexer getEvents path.
+  const r3 = fakeRpc({ state: goodFact(ctx), now: NB + 1n, events: [gatedRecord({ actor, nonce: 0n, submissionId: sub })] });
+  const v3 = await verifyOnchainTx({
+    rpcUrl: 'http://seq', eventsUrl: 'http://idx', pinned, proof, consumer, submissionId: sub, txHash,
+    fetchFn: r3.fetchFn,
+  });
+  assert.equal(v3.name, 'OK');
+  assert.equal(v3.note, undefined, 'indexer path does not attach no-indexer fallback note');
+  assert.ok(r3.urls.some(([u, m]) => u === 'http://idx' && m === 'getEvents'));
+  assert.ok(r3.urls.some(([u, m]) => u === 'http://seq' && m === 'getTransaction'));
+  assert.ok(!r3.urls.some(([u, m]) => u === 'http://idx' && m === 'getTransaction'));
+
+  const r4 = fakeRpc({ state: goodFact(ctx), now: NB + 1n, events: [gatedRecord({ actor, nonce: 0n, submissionId: sub })] });
+  const v4 = await verifyOnchain({
+    rpcUrl: 'http://seq', eventsUrl: 'http://idx', pinned, proof, consumer, submissionId: sub, txHash,
+    fetchFn: r4.fetchFn,
+  });
+  assert.equal(v4.name, 'OK');
+});
+
+test('decodeConsumerState enforces exact 9-byte tag 0 or 41-byte tag 1', () => {
+  const b9 = new Uint8Array(9); new DataView(b9.buffer).setBigUint64(0, 7n, true); b9[8] = 0;
+  assert.deepEqual(decodeConsumerState(b9), { nonce: 7n });
+  const b41 = new Uint8Array(41); new DataView(b41.buffer).setBigUint64(0, 9n, true); b41[8] = 1;
+  assert.deepEqual(decodeConsumerState(b41), { nonce: 9n });
+  assert.equal(decodeConsumerState(b9.slice(0, 8)), null);
+  assert.equal(decodeConsumerState(Uint8Array.of(7, 0, 0, 0, 0, 0, 0, 0, 1)), null);
+  assert.equal(decodeConsumerState(Uint8Array.of(7, 0, 0, 0, 0, 0, 0, 0, 2)), null);
+  const bad41 = new Uint8Array(41); bad41[8] = 0;
+  assert.equal(decodeConsumerState(bad41), null);
+  assert.equal(decodeConsumerState(b41.slice(0, 40)), null);
 });

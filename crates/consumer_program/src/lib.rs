@@ -14,21 +14,28 @@
 
 use borsh::BorshDeserialize as _;
 use gate_core::{Bytes32, Outcome};
-use gate_interface::{ConsumerMessage, ConsumerState, Gated, GateMessage, GATED_SELECTOR_NAME};
+use gate_interface::{ConsumerMessage, ConsumerState, GateMessage, Gated, GATED_SELECTOR_NAME};
 use lee_core::{
     account::{AccountId, Actor},
     program::{PdaSeed, ProgramEvent, ReceiveInput, Response, StateReply, SyncMessage},
 };
 
 /// The gate this consumer trusts.
-pub const GATE: AccountId = AccountId::new(gate_core::deploy_constant(option_env!("LP0001_GATE"), [0x6A; 32]));
+pub const GATE: AccountId = AccountId::new(gate_core::deploy_constant(
+    option_env!("LP0001_GATE"),
+    [0x6A; 32],
+));
 /// The `lez_nft` v3 program the gate is pinned to.
-pub const NFT_PROGRAM: AccountId =
-    AccountId::new(gate_core::deploy_constant(option_env!("LP0001_NFT_PROGRAM"), [0xAA; 32]));
+pub const NFT_PROGRAM: AccountId = AccountId::new(gate_core::deploy_constant(
+    option_env!("LP0001_NFT_PROGRAM"),
+    [0xAA; 32],
+));
 /// The `lez_nft` v3 `CollectionId` (32 bytes) this consumer gates on.
-pub const COLLECTION: Bytes32 = gate_core::deploy_constant(option_env!("LP0001_COLLECTION"), [0xC0; 32]);
+pub const COLLECTION: Bytes32 =
+    gate_core::deploy_constant(option_env!("LP0001_COLLECTION"), [0xC0; 32]);
 /// The LP submission's unique identifier, carried by every gated action (prize line 45).
-pub const SUBMISSION_ID: Bytes32 = gate_core::deploy_constant(option_env!("LP0001_SUBMISSION_ID"), [0x5B; 32]);
+pub const SUBMISSION_ID: Bytes32 =
+    gate_core::deploy_constant(option_env!("LP0001_SUBMISSION_ID"), [0x5B; 32]);
 /// The zone id (RPC `getZoneId` — distinct from `channel_id` / `getChannelId`). A program
 /// cannot read it, so it is a deploy constant.
 pub const ZONE_ID: Bytes32 = gate_core::deploy_constant(option_env!("LP0001_ZONE_ID"), [0x2E; 32]);
@@ -106,8 +113,14 @@ fn act(input: &ReceiveInput, state: ConsumerState) -> Response {
     if !input.is_authorized() {
         panic!("consumer: {}", Outcome::NotAuthorized.name());
     }
-    assert!(state.pending.is_none(), "consumer: an Act is already pending");
-    let next = ConsumerState { pending: Some(slot), ..state };
+    assert!(
+        state.pending.is_none(),
+        "consumer: an Act is already pending"
+    );
+    let next = ConsumerState {
+        pending: Some(slot),
+        ..state
+    };
     // Lend this actor's own grant so the gate's `ReadState` reply returns it via `.with_lent_grant(input)`.
     let mut read_slot = SyncMessage::new(slot_actor(&slot), &GateMessage::ReadState);
     read_slot.grants.insert(input.receiver);
@@ -123,7 +136,8 @@ fn gate_reply(input: &ReceiveInput, state: ConsumerState) -> Response {
     if !input.is_authorized() {
         panic!("consumer: {}", Outcome::NotAuthorized.name());
     }
-    let reply = StateReply::try_from_slice(&input.message).expect("consumer: gate reply must decode");
+    let reply =
+        StateReply::try_from_slice(&input.message).expect("consumer: gate reply must decode");
     let actor = input.receiver.account_id;
     let expected = expected_binding(&input.receiver.program_account_id, &actor, state.nonce);
     // No clock on LEZ: the time rule is the sequencer's (the window set below).
@@ -137,7 +151,10 @@ fn gate_reply(input: &ReceiveInput, state: ConsumerState) -> Response {
                 expires_at: fact.expires_at,
             };
             let next = ConsumerState {
-                nonce: state.nonce.checked_add(1).expect("consumer: nonce overflows"),
+                nonce: state
+                    .nonce
+                    .checked_add(1)
+                    .expect("consumer: nonce overflows"),
                 pending: None,
             };
             Response::set_state(encode(&next))

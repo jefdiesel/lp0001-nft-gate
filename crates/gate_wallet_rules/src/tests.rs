@@ -32,7 +32,11 @@ fn expected() -> Expected {
         gate: GATE,
         nft_program: NFT,
         slot: gate_core::slot::<Sha2>(&SECRET),
-        fact: Fact { binding: [0xB1; 32], not_before: NB, expires_at: NB + 3_600_000 },
+        fact: Fact {
+            binding: [0xB1; 32],
+            not_before: NB,
+            expires_at: NB + 3_600_000,
+        },
         secret: SECRET,
         fee_inbox: INBOX,
         max_fee: 6_000_000,
@@ -48,9 +52,15 @@ fn good() -> (ObservedPublic, ObservedPrivate) {
         public_root: false,
         public_actors: vec![(pda, GATE), (INBOX, NATIVE_TOKEN_PROGRAM)],
         boundary: vec![
-            Step::PrivateToPublic { to: (pda, GATE), message: publish_message(&e.slot, &e.fact) },
+            Step::PrivateToPublic {
+                to: (pda, GATE),
+                message: publish_message(&e.slot, &e.fact),
+            },
             Step::EndPublicSubtree,
-            Step::PrivateToPublic { to: (INBOX, NATIVE_TOKEN_PROGRAM), message: vec![1, 2, 3] },
+            Step::PrivateToPublic {
+                to: (INBOX, NATIVE_TOKEN_PROGRAM),
+                message: vec![1, 2, 3],
+            },
             Step::EndPublicSubtree,
         ],
         window: (Some(NB), Some(NB + 3_600_000)),
@@ -65,7 +75,15 @@ fn good() -> (ObservedPublic, ObservedPrivate) {
     after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 - 5_070_616));
     let mut deed = States::new();
     deed.insert(NFT, vec![3; 73]);
-    (public, ObservedPrivate { holder_before: before, holder_after: after, deed: Some((deed.clone(), deed)), payer: None })
+    (
+        public,
+        ObservedPrivate {
+            holder_before: before,
+            holder_after: after,
+            deed: Some((deed.clone(), deed)),
+            payer: None,
+        },
+    )
 }
 
 fn fails(public: &ObservedPublic, private: &ObservedPrivate, needle: &str) {
@@ -75,7 +93,10 @@ fn fails(public: &ObservedPublic, private: &ObservedPrivate, needle: &str) {
 fn fails_with(e: &Expected, public: &ObservedPublic, private: &ObservedPrivate, needle: &str) {
     let r = outcome_check(e, public, private);
     let errs = r.expect_err("must stop the proof");
-    assert!(errs.iter().any(|e| e.contains(needle)), "{needle}: {errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains(needle)),
+        "{needle}: {errs:?}"
+    );
 }
 
 #[test]
@@ -103,16 +124,34 @@ fn a_second_write_or_a_wrong_fact_stops_it() {
     let (mut p, q) = good();
     let e = expected();
     let pda = gate_core::slot_pda::<Sha2>(&GATE, &e.slot);
-    p.boundary.push(Step::PrivateToPublic { to: (pda, GATE), message: publish_message(&e.slot, &e.fact) });
+    p.boundary.push(Step::PrivateToPublic {
+        to: (pda, GATE),
+        message: publish_message(&e.slot, &e.fact),
+    });
     fails(&p, &q, "2 slot writes");
     let (mut p, q) = good();
-    p.boundary[0] = Step::PrivateToPublic { to: (pda, GATE), message: publish_message(&e.slot, &Fact { expires_at: NB + 86_400_000, ..e.fact }) };
+    p.boundary[0] = Step::PrivateToPublic {
+        to: (pda, GATE),
+        message: publish_message(
+            &e.slot,
+            &Fact {
+                expires_at: NB + 86_400_000,
+                ..e.fact
+            },
+        ),
+    };
     fails(&p, &q, "not the expected fact");
     let (mut p, q) = good();
-    p.boundary.push(Step::PrivateToPublic { to: ([0x44; 32], NFT), message: vec![] });
+    p.boundary.push(Step::PrivateToPublic {
+        to: ([0x44; 32], NFT),
+        message: vec![],
+    });
     fails(&p, &q, "besides the slot");
     let (mut p, q) = good();
-    p.boundary.push(Step::PublicToPrivate { to: ([0x44; 32], NFT), message: vec![] });
+    p.boundary.push(Step::PublicToPrivate {
+        to: ([0x44; 32], NFT),
+        message: vec![],
+    });
     fails(&p, &q, "into the private part");
     let (mut p, q) = good();
     p.boundary.remove(0);
@@ -173,7 +212,8 @@ fn another_actor_changing_stops_it() {
 #[test]
 fn the_balance_may_only_fall_by_the_fee() {
     let (p, mut q) = good();
-    q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 - 6_000_001));
+    q.holder_after
+        .insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 - 6_000_001));
     fails(&p, &q, "not a fee");
     let (p, mut q) = good();
     q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_001));
@@ -191,7 +231,8 @@ fn a_separate_payer_pays_and_the_holder_does_not() {
     q.payer = Some((pb.clone(), pa.clone()));
     assert_eq!(outcome_check(&expected(), &p, &q), Ok(()));
     let mut q2 = q.clone();
-    q2.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(19_000_000));
+    q2.holder_after
+        .insert(NATIVE_TOKEN_PROGRAM, bal(19_000_000));
     fails(&p, &q2, "holder's balance changed");
     let mut pa2 = pa;
     pa2.insert(NFT, vec![1]);
@@ -203,21 +244,42 @@ fn a_separate_payer_pays_and_the_holder_does_not() {
 fn plan_follows_the_wallet_rule() {
     let now = NB + 123_456;
     let p = plan(now, 3_000_000).unwrap();
-    assert_eq!(p, Plan { not_before: NB, ttl_class: 0, expires_at: NB + 3_600_000 });
+    assert_eq!(
+        p,
+        Plan {
+            not_before: NB,
+            ttl_class: 0,
+            expires_at: NB + 3_600_000
+        }
+    );
     assert_eq!(plan(now, 7_200_000).unwrap().ttl_class, 1);
     assert_eq!(plan(now, 86_400_001), None);
 }
 
 #[test]
 fn errors_classify() {
-    assert_eq!(classify("Guest panicked: gate: NOT_A_MEMBER"), Some(WalletError::NotAMember));
-    assert_eq!(classify("Transaction OutOfValidityWindow"), Some(WalletError::OutOfWindow));
-    assert_eq!(classify("Nullifier already seen"), Some(WalletError::AccountBusy));
     assert_eq!(
-        classify("Fee reserve of 5171104 from payer X fails, though the transaction runs without it"),
+        classify("Guest panicked: gate: NOT_A_MEMBER"),
+        Some(WalletError::NotAMember)
+    );
+    assert_eq!(
+        classify("Transaction OutOfValidityWindow"),
+        Some(WalletError::OutOfWindow)
+    );
+    assert_eq!(
+        classify("Nullifier already seen"),
+        Some(WalletError::AccountBusy)
+    );
+    assert_eq!(
+        classify(
+            "Fee reserve of 5171104 from payer X fails, though the transaction runs without it"
+        ),
         Some(WalletError::FeeReserve)
     );
-    assert_eq!(classify("UNEXPECTED_OUTCOME: the holder's NFT actor changed"), Some(WalletError::UnexpectedOutcome));
+    assert_eq!(
+        classify("UNEXPECTED_OUTCOME: the holder's NFT actor changed"),
+        Some(WalletError::UnexpectedOutcome)
+    );
     assert_eq!(classify("something else"), None);
     for e in [
         WalletError::NotAMember,
@@ -229,7 +291,9 @@ fn errors_classify() {
         WalletError::GateNotPinned,
         WalletError::UnexpectedOutcome,
     ] {
-        assert!(!e.plain().is_empty() && e.code().chars().all(|c| c.is_ascii_uppercase() || c == '_'));
+        assert!(
+            !e.plain().is_empty() && e.code().chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        );
     }
 }
 
@@ -258,33 +322,48 @@ fn publish_bytes_layout() {
 #[test]
 fn claimed_pending_credits_may_raise_a_balance_but_no_more() {
     // The stock wallet claims pending native credits (fee refunds) before the root.
-    let e = Expected { holder_credit: 3_000_000, ..expected() };
+    let e = Expected {
+        holder_credit: 3_000_000,
+        ..expected()
+    };
     let (p, mut q) = good();
-    q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 3_000_000 - 5_070_616));
+    q.holder_after.insert(
+        NATIVE_TOKEN_PROGRAM,
+        bal(20_000_000 + 3_000_000 - 5_070_616),
+    );
     assert_eq!(outcome_check(&e, &p, &q), Ok(()));
     // a refund larger than the fee: the balance rises, within the credits
-    q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 2_000_000));
+    q.holder_after
+        .insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 2_000_000));
     assert_eq!(outcome_check(&e, &p, &q), Ok(()));
-    q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 3_000_001));
+    q.holder_after
+        .insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 3_000_001));
     fails_with(&e, &p, &q, "not a fee");
     // without credits a rise is refused
     let (p, mut q) = good();
-    q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 1));
+    q.holder_after
+        .insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 1));
     fails(&p, &q, "not a fee");
 }
 
 #[test]
 fn with_a_separate_payer_the_holder_may_only_gain_its_credits() {
-    let e = Expected { holder_credit: 1_000, payer_credit: 0, ..expected() };
+    let e = Expected {
+        holder_credit: 1_000,
+        payer_credit: 0,
+        ..expected()
+    };
     let (p, mut q) = good();
-    q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 1_000));
+    q.holder_after
+        .insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 1_000));
     let mut pb = States::new();
     pb.insert(NATIVE_TOKEN_PROGRAM, bal(9_000_000));
     let mut pa = pb.clone();
     pa.insert(NATIVE_TOKEN_PROGRAM, bal(9_000_000 - 5_070_616));
     q.payer = Some((pb, pa));
     assert_eq!(outcome_check(&e, &p, &q), Ok(()));
-    q.holder_after.insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 1_001));
+    q.holder_after
+        .insert(NATIVE_TOKEN_PROGRAM, bal(20_000_000 + 1_001));
     fails_with(&e, &p, &q, "holder's balance changed");
 }
 

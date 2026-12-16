@@ -47,7 +47,12 @@ fn constants_match() {
     assert_eq!(hx(&c["DOMAIN_CTX"]), DOMAIN_CTX);
     assert_eq!(hx(&c["DOMAIN_BIND"]), DOMAIN_BIND);
     assert_eq!(hx(&c["LEE_PDA_PREFIX"]), LEE_PDA_PREFIX);
-    let codes: Vec<&str> = c["codes"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let codes: Vec<&str> = c["codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
     let ours: Vec<&str> = Outcome::ALL.iter().map(|o| o.name()).collect();
     assert_eq!(codes, ours, "code names and numbering");
 }
@@ -61,7 +66,11 @@ fn derivations_match() {
         if name.starts_with("slot-") {
             let sl = slot::<S>(&h32(&d["secret"]));
             assert_eq!(sl, h32(&d["slot"]), "{name} slot");
-            assert_eq!(slot_pda::<S>(&h32(&d["gate"]), &sl), h32(&d["pda"]), "{name} pda");
+            assert_eq!(
+                slot_pda::<S>(&h32(&d["gate"]), &sl),
+                h32(&d["pda"]),
+                "{name} pda"
+            );
         } else if name.starts_with("onchain-") {
             let nonce = num(&d["nonce"]);
             let p = payload_onchain::<S>(&h32(&d["submission_id"]), &h32(&d["actor"]), nonce);
@@ -84,9 +93,18 @@ fn derivations_match() {
             let id = hx(&d["caller_identity"]);
             let purpose = hx(&d["purpose"]);
             let nonce = h32(&d["app_nonce"]);
-            assert_eq!(audience_offchain::<S>(&id), h32(&d["audience"]), "{name} audience");
-            assert_eq!(payload_offchain::<S>(&purpose, &nonce), h32(&d["payload"]), "{name} payload");
-            let c = context_offchain::<S>(&h32(&d["zone_id"]), &h32(&d["gate"]), &id, &purpose, &nonce);
+            assert_eq!(
+                audience_offchain::<S>(&id),
+                h32(&d["audience"]),
+                "{name} audience"
+            );
+            assert_eq!(
+                payload_offchain::<S>(&purpose, &nonce),
+                h32(&d["payload"]),
+                "{name} payload"
+            );
+            let c =
+                context_offchain::<S>(&h32(&d["zone_id"]), &h32(&d["gate"]), &id, &purpose, &nonce);
             assert_eq!(c, h32(&d["context"]), "{name} context");
             assert_eq!(
                 binding::<S>(&h32(&d["nft_program"]), &h32(&d["collection"]), &c),
@@ -106,7 +124,10 @@ fn observed_chain_pda_matches() {
     // A PDA the throwaway rc3 chain really created (F A2.4 case 1): slot_pda reimplements
     // lee_core's for_public_pda byte for byte.
     let o = &vectors()["observed_pda"];
-    assert_eq!(slot_pda::<S>(&h32(&o["program"]), &h32(&o["seed"])), h32(&o["pda"]));
+    assert_eq!(
+        slot_pda::<S>(&h32(&o["program"]), &h32(&o["seed"])),
+        h32(&o["pda"])
+    );
 }
 
 #[test]
@@ -150,7 +171,11 @@ fn check_cases_match() {
         let want = Outcome::from_name(c["outcome"].as_str().unwrap()).unwrap();
         let want_onchain = Outcome::from_name(c["onchain_outcome"].as_str().unwrap()).unwrap();
         assert_eq!(check(&state, &expected, now), want, "{name}");
-        assert_eq!(check(&state, &expected, None), want_onchain, "{name} on chain");
+        assert_eq!(
+            check(&state, &expected, None),
+            want_onchain,
+            "{name} on chain"
+        );
     }
     assert_eq!(cases.len(), 26);
 }

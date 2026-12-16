@@ -80,13 +80,17 @@ pub fn classify(text: &str) -> Option<WalletError> {
         Some(WalletError::NotAMember)
     } else if t.contains("OutOfValidityWindow") || t.contains("validity window") {
         Some(WalletError::OutOfWindow)
-    } else if t.contains("Nullifier already seen") || t.contains("nullifier") && t.contains("seen") {
+    } else if t.contains("Nullifier already seen") || t.contains("nullifier") && t.contains("seen")
+    {
         Some(WalletError::AccountBusy)
     } else if t.contains("Fee reserve") || t.contains("fee reserve") || t.contains("Can not pay") {
         Some(WalletError::FeeReserve)
     } else if t.contains("GATE_NOT_PINNED") {
         Some(WalletError::GateNotPinned)
-    } else if t.contains("Connection refused") || t.contains("error trying to connect") || t.contains("RPC_UNREACHABLE") {
+    } else if t.contains("Connection refused")
+        || t.contains("error trying to connect")
+        || t.contains("RPC_UNREACHABLE")
+    {
         Some(WalletError::RpcUnreachable)
     } else if t.contains("out of memory") || t.contains("memory allocation") {
         Some(WalletError::ProverOutOfMemory)
@@ -115,7 +119,11 @@ pub fn plan(now_ms: u64, requested_ttl_ms: u64) -> Option<Plan> {
     let not_before = gate_core::not_before_for(now_ms);
     let ttl_class = gate_core::ttl_class_for(requested_ttl_ms)?;
     let (not_before, expires_at) = gate_core::window(not_before, ttl_class)?;
-    Some(Plan { not_before, ttl_class, expires_at })
+    Some(Plan {
+        not_before,
+        ttl_class,
+        expires_at,
+    })
 }
 
 /// Anchor timestamp for claiming a transaction validity window on LEZ v0.4.1 (60 s blocks):
@@ -242,7 +250,11 @@ fn balance(states: &States) -> Option<u128> {
 ///   None }`; no other actor state changes except the native balance.
 /// - The native balance falls by at most `max_fee` on the payer only (holder or the separate
 ///   payer, whose other states do not change either).
-pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPrivate) -> Result<(), Vec<String>> {
+pub fn outcome_check(
+    e: &Expected,
+    public: &ObservedPublic,
+    private: &ObservedPrivate,
+) -> Result<(), Vec<String>> {
     let mut bad = Vec::new();
     let pda = gate_core::slot_pda::<Sha2>(&e.gate, &e.slot);
     if public.public_root {
@@ -250,7 +262,11 @@ pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPr
     }
     for actor in &public.public_actors {
         if *actor != (pda, e.gate) && *actor != (e.fee_inbox, NATIVE_TOKEN_PROGRAM) {
-            bad.push(format!("unexpected public actor {}/{}", hex(&actor.0), hex(&actor.1)));
+            bad.push(format!(
+                "unexpected public actor {}/{}",
+                hex(&actor.0),
+                hex(&actor.1)
+            ));
         }
     }
     let expected_publish = publish_message(&e.slot, &e.fact);
@@ -264,12 +280,22 @@ pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPr
                     bad.push("the slot write is not the expected fact".to_owned());
                 }
             }
-            Step::PrivateToPublic { to, .. } if *to == (e.fee_inbox, NATIVE_TOKEN_PROGRAM) => fees += 1,
+            Step::PrivateToPublic { to, .. } if *to == (e.fee_inbox, NATIVE_TOKEN_PROGRAM) => {
+                fees += 1
+            }
             Step::PrivateToPublic { to, .. } => {
-                bad.push(format!("a write to {}/{} besides the slot", hex(&to.0), hex(&to.1)));
+                bad.push(format!(
+                    "a write to {}/{} besides the slot",
+                    hex(&to.0),
+                    hex(&to.1)
+                ));
             }
             Step::PublicToPrivate { to, .. } => {
-                bad.push(format!("a public message into the private part ({}/{})", hex(&to.0), hex(&to.1)));
+                bad.push(format!(
+                    "a public message into the private part ({}/{})",
+                    hex(&to.0),
+                    hex(&to.1)
+                ));
             }
             Step::EndPrivateSubtree | Step::EndPublicSubtree => {}
         }
@@ -281,10 +307,16 @@ pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPr
         bad.push(format!("{fees} fee credits, expected exactly 1"));
     }
     if public.window != (Some(e.fact.not_before), Some(e.fact.expires_at)) {
-        bad.push(format!("window {:?}, expected [{}, {})", public.window, e.fact.not_before, e.fact.expires_at));
+        bad.push(format!(
+            "window {:?}, expected [{}, {})",
+            public.window, e.fact.not_before, e.fact.expires_at
+        ));
     }
     if public.async_messages != 0 {
-        bad.push(format!("{} pending asynchronous message(s) left behind", public.async_messages));
+        bad.push(format!(
+            "{} pending asynchronous message(s) left behind",
+            public.async_messages
+        ));
     }
 
     // The holder.
@@ -302,8 +334,13 @@ pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPr
         }
     }
     match ha.get(&e.gate).map(|b| GateState::decode(b)) {
-        Some(Ok(GateState::Holder { secret, pending: None })) if secret == e.secret => {}
-        other => bad.push(format!("the holder's gate state after is {other:?}, expected an idle Holder with its secret")),
+        Some(Ok(GateState::Holder {
+            secret,
+            pending: None,
+        })) if secret == e.secret => {}
+        other => bad.push(format!(
+            "the holder's gate state after is {other:?}, expected an idle Holder with its secret"
+        )),
     }
     let programs: std::collections::BTreeSet<&Bytes32> = hb.keys().chain(ha.keys()).collect();
     for p in programs {
@@ -316,22 +353,31 @@ pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPr
     }
     // The payer's balance: at most the fee lower, at most its claimed credits higher
     // (b - max_fee <= a <= b + credit). Anyone else's: never lower, at most its credits higher.
-    let fee_check = |before: &States, after: &States, credit: u128, who: &str, bad: &mut Vec<String>| match (balance(before), balance(after)) {
+    let fee_check = |before: &States,
+                     after: &States,
+                     credit: u128,
+                     who: &str,
+                     bad: &mut Vec<String>| {
+        match (balance(before), balance(after)) {
         (Some(b), Some(a)) if a <= b.saturating_add(credit) && a >= b.saturating_sub(e.max_fee) => {}
         (b, a) => bad.push(format!(
             "{who}'s balance {b:?} -> {a:?} is not a fee of at most {} (claimable credits {credit})",
             e.max_fee
         )),
+    }
     };
     match &private.payer {
         None => fee_check(hb, ha, e.holder_credit, "the holder", &mut bad),
         Some((pb, pa)) => {
             match (balance(hb), balance(ha)) {
                 (Some(b), Some(a)) if a >= b && a <= b.saturating_add(e.holder_credit) => {}
-                _ => bad.push("the holder's balance changed though another account pays".to_owned()),
+                _ => {
+                    bad.push("the holder's balance changed though another account pays".to_owned())
+                }
             }
             fee_check(pb, pa, e.payer_credit, "the payer", &mut bad);
-            let programs: std::collections::BTreeSet<&Bytes32> = pb.keys().chain(pa.keys()).collect();
+            let programs: std::collections::BTreeSet<&Bytes32> =
+                pb.keys().chain(pa.keys()).collect();
             for p in programs {
                 if *p != NATIVE_TOKEN_PROGRAM && pb.get(p) != pa.get(p) {
                     bad.push(format!("the payer's actor under {} changed", hex(p)));
@@ -339,7 +385,11 @@ pub fn outcome_check(e: &Expected, public: &ObservedPublic, private: &ObservedPr
             }
         }
     }
-    if bad.is_empty() { Ok(()) } else { Err(bad) }
+    if bad.is_empty() {
+        Ok(())
+    } else {
+        Err(bad)
+    }
 }
 
 /// Pre-check 1 (§4.4): enough memory to prove. `total_bytes` from the OS.
