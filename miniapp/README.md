@@ -1,4 +1,4 @@
-# Members' door: the token-gating mini-app
+# Logos Pioneers: the LP-0001 app
 
 The LP-0001 reference token-gating application, built in two forms (not yet deployed on official
 testnet 0.4):

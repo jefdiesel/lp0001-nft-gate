@@ -1,13 +1,13 @@
-# Members' door (Basecamp mini-app)
+# Logos Pioneers (Basecamp mini-app)
 
-Members' door lets you prove you hold an NFT of a collection without showing which NFT or
+Logos Pioneers lets you prove you hold an NFT of a collection without showing which NFT or
 which account holds it. Names Wallet makes the proof and returns a pass id; this app never
 sees a key, an account, or a balance, and checks returned off-chain proofs itself against
 the network RPC. It is the LP-0001 reference app (testnet only).
 
 | | |
 |---|---|
-| Basecamp name | `members_door_ui`, shown as "Members' door" |
+| Basecamp name | `members_door_ui`, shown as "Logos Pioneers" |
 | Author | `lns:names` |
 | Type | `ui_qml` (`qml/Main.qml`, icon `src/icons/icon.svg`) |
 | Dependency | `names >= 0.25.0` (called via `NamesWallet.qml`, reads `zone.zone_id`) |

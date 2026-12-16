@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Members' door, Basecamp app logic: wallet-contract helpers, status state machine,
+// Logos Pioneers, Basecamp app logic: wallet-contract helpers, status state machine,
 // and re-exported QML-safe verifier primitives from ./verify.mjs.
 // QML-safe JavaScript: no BigInt, no TextEncoder, no WebCrypto, no optional chaining,
 // no nullish coalescing, no Java reserved words.

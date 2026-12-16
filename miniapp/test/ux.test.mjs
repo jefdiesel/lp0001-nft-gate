@@ -576,7 +576,7 @@ test('Progress wording, pass card, guide, sanitizeProof, formatters and PendingG
 });
 
 // LP-0001 privacy: the app proves membership without ever asking for account access.
-test("Members' door never asks the wallet for account access", () => {
+test("Logos Pioneers never asks the wallet for account access", () => {
   const qml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
   for (const forbidden of [
     'wallet.connect',
@@ -588,7 +588,7 @@ test("Members' door never asks the wallet for account access", () => {
     'request_nft_access',
     'granted_nfts',
   ]) {
-    assert.ok(!qml.includes(forbidden), `${forbidden} must not appear in Members' door Main.qml`);
+    assert.ok(!qml.includes(forbidden), `${forbidden} must not appear in Logos Pioneers Main.qml`);
   }
 });
 

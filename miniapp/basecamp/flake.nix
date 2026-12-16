@@ -1,5 +1,5 @@
 {
-  description = "Members' door for Basecamp (LP-0001): prove NFT collection membership through Names Wallet with no account access";
+  description = "Logos Pioneers for Basecamp (LP-0001): prove NFT collection membership through Names Wallet with no account access";
 
   nixConfig = {
     extra-substituters = [ "https://cache.nix.logos.co/public" ];
