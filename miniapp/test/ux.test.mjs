@@ -575,9 +575,9 @@ test('Progress wording, pass card, guide, sanitizeProof, formatters and PendingG
   assert.equal(guard.take('alice'), true);
 });
 
-// LP-0001 privacy: the app proves membership without ever asking for account access.
-test("Logos Pioneers never asks the wallet for account access", () => {
-  const qml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+// LP-0001 privacy: the standalone SDK proof view proves membership without ever asking for account access.
+test("SdkProofView never asks the wallet for account access", () => {
+  const qml = readFileSync(new URL('../basecamp/qml/SdkProofView.qml', import.meta.url), 'utf8');
   for (const forbidden of [
     'wallet.connect',
     'wallet.check',
@@ -588,7 +588,7 @@ test("Logos Pioneers never asks the wallet for account access", () => {
     'request_nft_access',
     'granted_nfts',
   ]) {
-    assert.ok(!qml.includes(forbidden), `${forbidden} must not appear in Logos Pioneers Main.qml`);
+    assert.ok(!qml.includes(forbidden), `${forbidden} must not appear in SdkProofView.qml`);
   }
 });
 
@@ -615,19 +615,25 @@ function stripComments(source) {
     .replace(/(^|\s)\/\/.*$/gm, '$1');
 }
 
-test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, verify.mjs, networks.mjs, metadata.json and flake.nix', () => {
+test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml, pioneers_ui.mjs, logic.mjs, verify.mjs, networks.mjs, metadata.json and flake.nix', () => {
   const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  const sdkProofQml = readFileSync(new URL('../basecamp/qml/SdkProofView.qml', import.meta.url), 'utf8');
+  const pioneersUiMjs = readFileSync(new URL('../basecamp/qml/pioneers_ui.mjs', import.meta.url), 'utf8');
   const logicMjs = readFileSync(new URL('../basecamp/qml/logic.mjs', import.meta.url), 'utf8');
   const verifyMjs = readFileSync(new URL('../basecamp/qml/verify.mjs', import.meta.url), 'utf8');
   const networksMjs = readFileSync(new URL('../basecamp/qml/networks.mjs', import.meta.url), 'utf8');
   const metaRaw = readFileSync(new URL('../basecamp/metadata.json', import.meta.url), 'utf8');
   const flakeNix = readFileSync(new URL('../basecamp/flake.nix', import.meta.url), 'utf8');
+  const coreMetaRaw = readFileSync(new URL('../basecamp/core/metadata.json', import.meta.url), 'utf8');
+  const coreFlakeNix = readFileSync(new URL('../basecamp/core/flake.nix', import.meta.url), 'utf8');
   const iconSvg = readFileSync(new URL('../basecamp/src/icons/icon.svg', import.meta.url), 'utf8');
 
   const javaReservedDecl = /\b(?:function|var|property\s+\w+)\s+(?:short|int|char|long|byte|float|double|final|abstract|boolean|goto|native|synchronized|throws|transient|volatile|package)\b/;
 
   for (const [name, src] of [
     ['qml/Main.qml', mainQml],
+    ['qml/SdkProofView.qml', sdkProofQml],
+    ['qml/pioneers_ui.mjs', pioneersUiMjs],
     ['qml/logic.mjs', logicMjs],
     ['qml/verify.mjs', verifyMjs],
     ['qml/networks.mjs', networksMjs],
@@ -640,36 +646,49 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, verif
   }
 
   // No hard-coded base58 program/collection IDs in app logic (they belong only in networks.mjs).
-  for (const [name, src] of [['qml/Main.qml', mainQml], ['qml/logic.mjs', logicMjs], ['qml/verify.mjs', verifyMjs]]) {
+  for (const [name, src] of [
+    ['qml/Main.qml', mainQml],
+    ['qml/pioneers_ui.mjs', pioneersUiMjs],
+    ['qml/logic.mjs', logicMjs],
+    ['qml/verify.mjs', verifyMjs],
+  ]) {
     assert.ok(!/"[1-9A-HJ-NP-Za-km-z]{32,44}"/.test(src), `${name} must not hard-code a base58 ID`);
   }
 
   // Left-aligned column next to Basecamp's menu, never centred.
   assert.ok(mainQml.includes('look.edge') && mainQml.includes('look.pageWidth'));
   assert.ok(!mainQml.includes('anchors.horizontalCenter'));
+  assert.ok(sdkProofQml.includes('look.edge') && sdkProofQml.includes('look.pageWidth'));
+  assert.ok(!sdkProofQml.includes('anchors.horizontalCenter'));
 
-  // Main.qml must invoke the real verifier (verifyOffchainOnceXhr) and never use raw Math.random directly.
+  // Main.qml must not use XMLHttpRequest (Basecamp QML sandbox denies network) and must have
+  // a separate proof approval ("Prove and enter") and zero forbidden product words.
   const mainCode = stripComments(mainQml);
-  assert.ok(mainCode.includes('Verify.verifyOffchainOnceXhr'), 'Main.qml must verify returned proofs via Verify.verifyOffchainOnceXhr');
-  assert.ok(mainCode.includes('Verify.createNonceGenerator'), 'Main.qml must use Verify.createNonceGenerator');
-  assert.ok(!mainCode.includes('Math.random'), 'Main.qml must not call Math.random directly');
-  assert.ok(!/replay protection/i.test(mainCode), 'Main.qml must not claim cryptographic replay protection on screen');
+  assert.ok(!mainCode.includes('XMLHttpRequest'), 'Main.qml must use module transport, never XMLHttpRequest');
+  assert.ok(mainQml.includes('Prove and enter'), 'Main.qml must include the separate proof approval button');
+  assert.ok(mainQml.includes('Back up this folder to keep your Pioneer.'), 'Main.qml must include wallet backup notice');
+  for (const banned of [/\bdemo\b/i, /\bdoor\b/i, /\bspike\b/i]) {
+    assert.ok(!banned.test(mainQml), `Main.qml must not contain ${banned}`);
+    assert.ok(!banned.test(pioneersUiMjs), `pioneers_ui.mjs must not contain ${banned}`);
+    assert.ok(!banned.test(metaRaw), `metadata.json must not contain ${banned}`);
+    assert.ok(!banned.test(coreMetaRaw), `core/metadata.json must not contain ${banned}`);
+  }
 
-  // Exactly one collection input field in Main.qml (no duplicate collectionOverride fields).
-  const collectionFieldMatches = mainQml.match(/text:\s*root\.collectionOverride/g) || [];
-  assert.equal(collectionFieldMatches.length, 1, 'Main.qml must have exactly one collection field');
+  // Preserved SdkProofView.qml keeps the real off-chain verifier path intact.
+  const sdkProofCode = stripComments(sdkProofQml);
+  assert.ok(sdkProofCode.includes('Verify.verifyOffchainOnceXhr'), 'SdkProofView.qml must verify returned proofs via Verify.verifyOffchainOnceXhr');
+  assert.ok(sdkProofCode.includes('Verify.createNonceGenerator'), 'SdkProofView.qml must use Verify.createNonceGenerator');
+  assert.ok(!sdkProofCode.includes('Math.random'), 'SdkProofView.qml must not call Math.random directly');
+  assert.ok(!/replay protection/i.test(sdkProofCode), 'SdkProofView.qml must not claim cryptographic replay protection on screen');
 
-  // Main.qml must not use the nonexistent `phase` or `error_code` fields.
-  assert.ok(!mainCode.includes('record.phase'));
-  assert.ok(!mainCode.includes('error_code'));
-
-  // Every Text in Main.qml and every kit component sets textFormat: Text.PlainText.
+  // Every Text in Main.qml, SdkProofView.qml and every kit component sets textFormat: Text.PlainText.
   const kitFiles = [
     'Action.qml', 'BackButton.qml', 'FactRow.qml', 'Field.qml',
     'Link.qml', 'Look.qml', 'PageHeader.qml', 'RunsOn.qml', 'TechDetails.qml',
   ];
   for (const [name, src] of [
     ['qml/Main.qml', mainQml],
+    ['qml/SdkProofView.qml', sdkProofQml],
     ...kitFiles.map((f) => [`qml/kit/${f}`, readFileSync(new URL(`../basecamp/qml/kit/${f}`, import.meta.url), 'utf8')]),
   ]) {
     for (const block of extractTextBlocks(src)) {
@@ -677,20 +696,33 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, logic.mjs, verif
     }
   }
 
-  // Packaging checks: version 0.2.0, names >=0.25.0 dependency, and flake input restored.
+  // Packaging checks for Logos Pioneers UI (`logos_pioneers`) and Core (`logos_pioneers_core`).
   assert.ok(!/\bofficial\b/i.test(metaRaw));
   assert.ok(!/\bofficial\b/i.test(flakeNix));
+  assert.ok(!/\bofficial\b/i.test(coreMetaRaw));
+  assert.ok(!/\bofficial\b/i.test(coreFlakeNix));
   const meta = JSON.parse(metaRaw);
-  assert.equal(meta.version, '0.2.0');
+  assert.equal(meta.name, 'logos_pioneers');
+  assert.equal(meta.display_name, 'Logos Pioneers');
+  assert.equal(meta.version, '0.3.0');
   assert.equal(meta.author, 'lns:names');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
   assert.equal(meta.icon, 'src/icons/icon.svg');
-  assert.deepEqual(meta.dependencies, [{ name: 'names', version: '>=0.25.0' }]);
+  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.1.0' }]);
+  assert.deepEqual(meta.optional_dependencies, ['names']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
   assert.ok(flakeNix.includes('mkLogosQmlModule'));
   assert.ok(flakeNix.includes('configFile = ./metadata.json'));
-  assert.ok(flakeNix.includes('names.url = "path:../names"'));
-  assert.ok(flakeNix.includes('names.inputs.logos-module-builder.follows = "logos-module-builder"'));
+  assert.ok(flakeNix.includes('logos_pioneers_core.url = "path:./core"'));
+  assert.ok(flakeNix.includes('logos_pioneers_core.inputs.logos-module-builder.follows = "logos-module-builder"'));
+
+  const coreMeta = JSON.parse(coreMetaRaw);
+  assert.equal(coreMeta.name, 'logos_pioneers_core');
+  assert.equal(coreMeta.type, 'core');
+  assert.equal(coreMeta.category, 'wallet');
+  assert.equal(coreMeta.codegen.rust.crate, 'rust-lib');
+  assert.equal(coreMeta.codegen.rust.trait, 'LogosPioneersCoreModule');
+  assert.ok(coreFlakeNix.includes('mkLogosModule'));
   assert.ok(iconSvg.includes('<svg') && iconSvg.includes('</svg>'));
 });

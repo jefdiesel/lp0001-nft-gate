@@ -1,1125 +1,1737 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Logos Pioneers (LP-0001): Basecamp QML view.
-// Works with zero account access: calls only get_config and the membership-proof methods of
-// Names Wallet (`provider_proof.rs` contract). Never connects to or reads user accounts or balances.
-// Checks returned off-chain proofs itself over the network RPC via verify.mjs (QML-safe JS + XHR).
-// Styled with the Names Wallet / Vest kit (./kit): left-aligned column next to Basecamp's menu,
-// at most 680 px wide, readable type, one strong action, immediate feedback on every press.
+// Talks to its wallet ONLY through the Names Wallet SDK 1.1 (`NamesWalletSDK.mjs`, unchanged):
+// checks for Names Wallet (`names`) first and falls back to the built-in wallet
+// (`logos_pioneers_core`) using the same SDK path. All chain reads and faucet requests go
+// through `logos_pioneers_core` (Basecamp's QML sandbox denies direct network access).
+// Supports plain `qml` preview via `stubMode` ("empty", "funded", "claimed", "entered",
+// "names_wallet", "not_deployed", "prover_missing").
 
 import QtQuick
 import QtQuick.Layouts
 import Logos.Theme
-import "logic.mjs" as Logic
+import "NamesWalletSDK.mjs" as SDK
 import "networks.mjs" as Networks
-import "verify.mjs" as Verify
 import "chunk.mjs" as Chunk
+import "pioneers_ui.mjs" as Ui
+import "StubModule.mjs" as Stub
 import "kit"
 
 Item {
     id: root
+    objectName: "logosPioneers.root"
     property Look look: Look {}
 
-    // ── Wallet: find the wallet and read its config only (no account access) ────────
-    NamesWallet {
-        id: wallet
-        app: "members_door_ui"
-        bridge: typeof logos !== "undefined" ? logos : null
-        onUpdated: if (wallet.status === "choose") root.checkingWallet = false
-        Component.onCompleted: root.initWallet(false)
-    }
+    // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "names_wallet",
+    // "not_deployed", "prover_missing") to render screen states in plain `qml`.
+    property string stubMode: ""
+    property var activeBridge: null
+    property var sdkInst: null
 
-    property var activeNetwork: null
-    property bool configLoaded: false
-    property string walletZoneLabel: ""
-    property string collectionOverride: ""
-    property string consumerOverride: ""
-    property string submissionIdOverride: ""
-    readonly property var resolved: Networks.resolveConfig(activeNetwork, {
-        collection: collectionOverride,
-        consumer: consumerOverride,
-        submissionId: submissionIdOverride
-    })
-    readonly property var artTargetConfig: configLoaded
-        ? resolved
-        : Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {
-            collection: collectionOverride
-        })
+    // ── Wallet & module state ────────────────────────────────────────────────
+    property string activeWalletModule: Ui.CORE_MODULE
+    property bool usingNamesWallet: false
+    property bool namesWalletAvailable: false
+    property string walletStatus: "checking"
+    property string walletProblem: ""
+    property bool walletConnected: false
+    property string activePublicAccount: ""
+    property string activePrivateAccount: ""
+    property string publicBalance: "0"
+    property string privateBalance: "0"
+    property string runCostNeeded: Ui.COST_ESTIMATE.fullRunNeeded
 
-    // ── Collection art state (loaded straight from LEZ via ChunkTech CID) ───────────
-    property string artState: "loading"   // loading | ready | error
+    // Built-in core status
+    property var coreStatus: null
+    property bool deployed: false
+    property bool proverReady: false
+    property bool proverInstallConfigured: false
+    property string proverMessage: ""
+    property string walletDir: ""
+    property string builtinPublicAccount: ""
+    property string builtinPublicInitialKey: ""
+    property string builtinPrivateAccount: ""
+    property bool holdsNft: false
+    property bool roomEntered: false
+    property int myEntryNumber: 0
+
+    // Network & program IDs (from core status, falling back to networks.mjs)
+    property string networkLabel: "Logos LEZ testnet 0.4.1"
+    property string nftProgram: ""
+    property string gateProgram: ""
+    property string mintProgram: ""
+    property string roomProgram: ""
+    property string roomState: ""
+    property string collectionId: ""
+    property string submissionId: ""
+    property string artCid: ""
+    property string faucetUrl: ""
+    property string faucetDefaultUrl: ""
+    property bool faucetCustom: false
+
+    // ── Collection art state (loaded via logos_pioneers_core.read transport) ──
+    property string artState: "loading"
     property string artDataUrl: ""
     property string artError: ""
-    property string artSource: ""         // "chain" | "pinned" | ""
     property string artSourceLabel: ""
     property string artCidLoaded: ""
-    property string artProgram: ""
-    property string artMetaLine: ""
-    property string artCollectionName: ""
-    property string artCollectionUri: ""
-    property string artLoadKey: ""
-    property real artLoadSeq: 0
 
-    onCollectionOverrideChanged: {
-        var trimmed = collectionOverride.trim()
-        if (trimmed === "" || Networks.isBase58Id(trimmed)) {
-            refreshArt(false)
+    // ── Faucet UI state ──────────────────────────────────────────────────────
+    property string faucetFieldAddress: ""
+    property string faucetState: ""         // "" | asking | waiting | arrived | error
+    property string faucetLine: ""
+    property bool faucetRequestedOnce: false
+    property string faucetBalanceBefore: "0"
+    property string faucetSettingDraft: ""
+    property string faucetSettingLine: ""
+    property bool showRecoveryNote: false
+    property string copyFeedback: ""
+
+    // ── In-app approval sheets (for built-in wallet SDK requests) ────────────
+    property var pendingAccessRequest: null
+    property var pendingClaimRequest: null
+    property var pendingProofRequest: null
+    property string pendingProofMessage: ""
+    property var pendingEnterCallRequest: null
+
+    // ── Claim & Enter live status ────────────────────────────────────────────
+    property bool claimBusy: false
+    property var activeClaimReq: null
+    property string claimLine: ""
+    property bool claimIsProblem: false
+    property bool claimOfferBuiltin: false
+
+    property string roomMessage: ""
+    property bool enterBusy: false
+    property var activeProofReq: null
+    property var activeEnterReq: null
+    property string enterLine: ""
+    property bool enterIsProblem: false
+    property bool enterOfferBuiltin: false
+    property bool installingProver: false
+    property string installJobId: ""
+    property string installLine: ""
+
+    // ── Room entries list (newest-last by number) ────────────────────────────
+    property bool roomLoading: false
+    property var roomEntries: []
+    property int roomTotal: 0
+    property string roomError: ""
+
+    readonly property var messageCheck: Ui.validateRoomMessage(roomMessage)
+    readonly property bool anyBusy: claimBusy || enterBusy || installingProver
+
+    // Hidden TextEdit used only to copy plain text to the system clipboard cleanly.
+    TextEdit {
+        id: clipHelper
+        visible: false
+        readOnly: false
+    }
+
+    function copyToClipboard(text) {
+        clipHelper.text = String(text || "")
+        clipHelper.selectAll()
+        clipHelper.copy()
+        copyFeedback = "Copied."
+        copyResetTimer.restart()
+    }
+
+    Timer {
+        id: copyResetTimer
+        interval: 2000
+        repeat: false
+        onTriggered: root.copyFeedback = ""
+    }
+
+    Timer {
+        id: faucetPollTimer
+        interval: 15000
+        repeat: true
+        running: root.faucetState === "waiting"
+        onTriggered: root.refreshBalancesAfterFaucet()
+    }
+
+    Timer {
+        id: proofPollTimer
+        interval: 2000
+        repeat: true
+        running: root.activeProofReq !== null && root.enterBusy && root.pendingProofRequest === null
+        onTriggered: root.pollMembershipProof()
+    }
+
+    Timer {
+        id: installPollTimer
+        interval: 2000
+        repeat: true
+        running: root.installingProver && root.installJobId !== ""
+        onTriggered: root.pollInstallJob()
+    }
+
+    Component {
+        id: oneShotTimer
+        Timer {
+            property var thenFn: null
+            onTriggered: {
+                var fn = thenFn
+                thenFn = null
+                destroy()
+                if (fn) fn()
+            }
         }
     }
 
-    Component.onCompleted: refreshArt(false)
+    // ── Bridge & SDK bootstrap ───────────────────────────────────────────────
 
-    // ── Request, nonce & verification state (all ms timestamps use `real`) ──────────
-    property var nonceGen: null
-    property var activeRequest: null
-    property string requestId: ""
-    property string activeMode: ""        // "offchain" | "onchain" | ""
-    property string statusKind: ""        // "" | preparing | waiting | checking | proving | sending | sent | verifying | valid | unverified | refused
-    property string statusBadge: ""
-    property string stage: ""
-    property string statusReadWarning: ""
-    property string nonce: ""
-    property bool busy: false
-    property bool verifying: false
-    property bool provingBegan: false
-    property bool checkingWallet: false
-    property bool walletFeedbackPending: false
-    property bool cancelling: false
-    property bool canCancel: false
-    property real ttlMs: 3600000
-    property real startedAtMs: 0
-    property real phaseAnchorMs: 0
-    property real elapsedSeconds: 0
-    property var lastProof: null
-    property var lastVerdict: null
-
-    readonly property bool hasBridge: typeof logos !== "undefined" && (!!logos.callModuleAsync || !!logos.callModule)
-    readonly property bool bridgeReady: hasBridge && !!wallet.current && wallet.status !== "missing" && wallet.status !== "none" && wallet.status !== "choose"
-    readonly property bool networkReady: configLoaded && resolved.known && resolved.nftProgramValid
-    readonly property bool requestActive: poll.running || busy || verifying
-    readonly property bool proofChecked: (statusKind === "valid" || (statusKind === "refused" && lastVerdict !== null)) && lastProof !== null
-    readonly property bool proofReturned: (proofChecked || statusKind === "unverified") && lastProof !== null
-    readonly property string walletLabel: wallet.current && wallet.current.display_name ? wallet.current.display_name : "Names Wallet"
-    readonly property string collectionLabel: resolved.collectionName !== "" ? resolved.collectionName : (resolved.collection !== "" ? Logic.shortId(resolved.collection) : "")
-    readonly property var passInfo: proofReturned
-        ? Logic.describePass(
-            lastProof,
-            activeRequest && activeRequest.collectionLabel ? activeRequest.collectionLabel : collectionLabel,
-            lastVerdict,
-            activeRequest && activeRequest.rpc ? activeRequest.rpc : resolved.rpc
-        )
-        : null
-
-    // ── Guide state ─────────────────────────────────────────────────────────────────
-    property bool guideOpen: true
-    property bool guideDone: false
-    readonly property bool showGuide: guideOpen || !guideDone
-    readonly property int step: Logic.doorStep({
-        proofChecked: proofChecked,
-        proofReturned: proofReturned,
-        waiting: poll.running,
-        busy: busy,
-        verifying: verifying
-    })
-
-    function ensureNonceGen() {
-        if (!nonceGen) {
-            nonceGen = Verify.createNonceGenerator()
+    function resolveBridge() {
+        if (activeBridge) return activeBridge
+        if (stubMode !== "" || typeof logos === "undefined" || !logos) {
+            activeBridge = Stub.createStubBridge(stubMode !== "" ? stubMode : "empty")
+            return activeBridge
         }
-        return nonceGen
+        activeBridge = logos
+        return activeBridge
     }
 
-    function nextNonce() {
-        return ensureNonceGen().next()
+    function callModule(moduleName, method, args, callback, timeoutMs) {
+        var b = resolveBridge()
+        if (!b) return false
+        var strArgs = SDK.textArgs(args || [])
+        if (b.callModuleAsync) {
+            b.callModuleAsync(moduleName, method, strArgs, callback, timeoutMs || 30000)
+            return true
+        }
+        if (b.callModule) {
+            Qt.callLater(function() {
+                var raw = ""
+                try { raw = b.callModule(moduleName, method, strArgs) } catch (e) { raw = "" }
+                if (callback) callback(raw)
+            })
+            return true
+        }
+        return false
     }
 
-    function refreshArt(force) {
-        if (configLoaded && !resolved.known) {
-            artLoadSeq += 1
-            artLoadKey = "unknown"
-            artState = "error"
-            artDataUrl = ""
-            artSource = ""
-            artSourceLabel = "Network not set up"
-            artCidLoaded = ""
-            artProgram = ""
-            artMetaLine = ""
-            artCollectionName = ""
-            artCollectionUri = ""
-            artError = "Collection art is not loaded because this network is not set up yet."
-            return
-        }
-        var cfg = artTargetConfig
-        if (!cfg || !cfg.rpc) {
-            artLoadSeq += 1
-            artLoadKey = ""
-            artState = "error"
-            artDataUrl = ""
-            artSource = ""
-            artSourceLabel = "No RPC configured"
-            artError = "No LEZ RPC URL is configured for this network."
-            return
-        }
-        var key = cfg.rpc + "|" + cfg.nftProgram + "|" + cfg.collection + "|" + cfg.artCid
-        if (!force && key === artLoadKey && (artState === "loading" || artState === "ready")) {
-            return
-        }
-        artLoadKey = key
-        artLoadSeq += 1
-        var seq = artLoadSeq
-        artState = "loading"
-        artDataUrl = ""
-        artError = ""
-        artSource = ""
-        artSourceLabel = ""
-        artCidLoaded = ""
-        artProgram = ""
-        artMetaLine = ""
-        artCollectionName = ""
-        artCollectionUri = ""
+    function ensureSdk() {
+        if (sdkInst) return sdkInst
+        sdkInst = SDK.create({
+            wallets: Ui.CANDIDATE_WALLETS,
+            call: function(moduleName, method, args, cb, ms) {
+                return root.callModule(moduleName, method, args, cb, ms)
+            },
+            later: function(fn, ms) {
+                var t = oneShotTimer.createObject(root, { interval: Math.max(1, ms) })
+                t.thenFn = fn
+                t.start()
+            },
+            open: function(appName) {
+                var b = resolveBridge()
+                if (b && b.request && appName && appName !== Ui.APP_NAME) {
+                    b.request("basecamp.apps.launch", { app: appName }, function() {})
+                }
+            },
+            changed: function(w) {
+                root.walletStatus = w.state
+                root.walletProblem = w.problem
+                root.walletConnected = w.state === "connected"
+                if (w.current && w.current.module) {
+                    root.activeWalletModule = w.current.module
+                    root.usingNamesWallet = w.current.module === Ui.NAMES_MODULE
+                }
+                root.applyGrantedAccounts(w.accounts || [])
+            }
+        })
+        return sdkInst
+    }
 
-        Chunk.loadCollectionArt({
-            rpcUrl: cfg.rpc,
-            nftProgram: cfg.nftProgram,
-            collection: cfg.collection,
-            fallbackCid: cfg.artCid,
-            programs: cfg.chunkPrograms
-        }, function(res) {
-            if (seq !== root.artLoadSeq) return
-            root.artSource = res && res.source ? res.source : ""
-            root.artSourceLabel = res && res.sourceLabel ? res.sourceLabel : ""
-            root.artCidLoaded = res && res.cid ? res.cid : ""
-            root.artProgram = res && res.program ? res.program : ""
-            root.artCollectionName = res && res.collectionName ? res.collectionName : ""
-            root.artCollectionUri = res && res.collectionUri ? res.collectionUri : ""
-            if (res && res.ok && res.dataUrl) {
-                var encWord = res.encoding === Chunk.ENCODING_ZSTD ? "zstd" : "raw"
-                var pieceWord = res.pieces === 1 ? "1 piece" : (res.pieces + " pieces")
-                root.artMetaLine = res.mime + " · " + res.size + " bytes · " + pieceWord
-                    + " · v" + res.version + " " + encWord + " · sha256 " + Logic.shortId(res.sha256)
-                root.artDataUrl = res.dataUrl
-                root.artError = ""
-                root.artState = "ready"
-            } else {
-                root.artDataUrl = ""
-                root.artMetaLine = ""
-                root.artError = (res && res.error) ? res.error : "Could not load the collection art from LEZ."
-                root.artState = "error"
+    function parseJson(raw) {
+        var cur = raw
+        for (var i = 0; i < 2 && typeof cur === "string"; i++) {
+            try { cur = JSON.parse(cur) } catch (e) { break }
+        }
+        return cur
+    }
+
+    function applyGrantedAccounts(list) {
+        var pub = ""
+        var priv = ""
+        for (var i = 0; i < list.length; i++) {
+            var a = list[i]
+            if (!a || !a.account) continue
+            if (a.account_kind === "public" || String(a.account).indexOf("Public/") === 0) {
+                if (!pub) pub = Ui.stripAccountPrefix(a.account)
+            } else if (a.account_kind === "private" || String(a.account).indexOf("Private/") === 0) {
+                if (!priv) priv = Ui.stripAccountPrefix(a.account)
+            }
+        }
+        if (pub !== "") {
+            activePublicAccount = pub
+            faucetFieldAddress = (!usingNamesWallet && builtinPublicInitialKey !== "") ? builtinPublicInitialKey : pub
+        }
+        if (priv !== "") {
+            activePrivateAccount = priv
+        }
+    }
+
+    function currentConfigObject() {
+        return {
+            nftProgram: nftProgram,
+            gate: gateProgram,
+            mintProgram: mintProgram,
+            roomProgram: roomProgram,
+            roomState: roomState,
+            pioneersCollection: collectionId,
+            submissionId: submissionId,
+            artCid: artCid
+        }
+    }
+
+    function startUp() {
+        var defNet = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {})
+        networkLabel = defNet.networkLabel
+        nftProgram = defNet.nftProgram
+        gateProgram = defNet.gate
+        mintProgram = defNet.mintProgram
+        roomProgram = defNet.roomProgram
+        roomState = defNet.roomState
+        collectionId = defNet.pioneersCollection
+        submissionId = defNet.submissionId
+        artCid = defNet.artCid
+        faucetUrl = defNet.faucetUrl
+        faucetDefaultUrl = defNet.faucetUrl
+        faucetSettingDraft = defNet.faucetUrl
+
+        // 1. Always ensure the built-in wallet is created on first open and load core status.
+        refreshCoreStatus(function() {
+            loadCollectionArt()
+            refreshRoomList()
+            // 2. Probe candidate wallets through Names Wallet SDK (`names` first, else built-in).
+            var s = ensureSdk()
+            s.listWallets(function(probed) {
+                var hasNames = false
+                for (var i = 0; i < probed.length; i++) {
+                    if (probed[i] && probed[i].module === Ui.NAMES_MODULE && SDK.speaks(probed[i].sdk_version)) {
+                        hasNames = true
+                    }
+                }
+                namesWalletAvailable = hasNames
+                var pick = Ui.pickStartupWallet(probed)
+                selectWalletModule(pick.module)
+            })
+        })
+    }
+
+    function selectWalletModule(moduleName) {
+        var s = ensureSdk()
+        s.forgetWallet()
+        s.wallets = Ui.CANDIDATE_WALLETS.map(function(w) {
+            return { module: w.name, display_name: w.display_name, app: w.name === Ui.NAMES_MODULE ? "names_ui" : Ui.APP_NAME }
+        })
+        s.chooseWallet(moduleName)
+        activeWalletModule = moduleName
+        usingNamesWallet = moduleName === Ui.NAMES_MODULE
+        claimOfferBuiltin = false
+        enterOfferBuiltin = false
+        pendingAccessRequest = null
+        pendingClaimRequest = null
+        pendingProofRequest = null
+        pendingEnterCallRequest = null
+        s.check({}, function(w) {
+            if (w.state === "connected") {
+                refreshActiveWalletBalances()
+            } else if (!usingNamesWallet && builtinPublicAccount !== "") {
+                activePublicAccount = builtinPublicAccount
+                activePrivateAccount = builtinPrivateAccount
+                faucetFieldAddress = builtinPublicInitialKey !== "" ? builtinPublicInitialKey : builtinPublicAccount
             }
         })
     }
 
-    function initWallet(fromUser) {
-        if (!hasBridge) return
-        checkingWallet = true
-        if (fromUser) walletFeedbackPending = true
-        wallet.getWallet(function(w) {
-            if (!w) {
-                checkingWallet = false
-                configLoaded = false
-                activeNetwork = null
-                walletZoneLabel = ""
-                if (walletFeedbackPending) {
-                    walletFeedbackPending = false
-                    statusKind = "refused"
-                    statusBadge = "Refused"
-                    stage = "Not done: " + (wallet.problem !== "" ? wallet.problem : "Names Wallet is not installed.")
+    function refreshCoreStatus(onDone) {
+        callModule(Ui.CORE_MODULE, "status", [], function(raw) {
+            var st = parseJson(raw)
+            if (st && st.ok === true) {
+                coreStatus = st
+                walletDir = String(st.wallet_dir || "")
+                if (st.network) {
+                    networkLabel = String(st.network.label || networkLabel)
+                    deployed = st.network.deployed === true
                 }
-                return
-            }
-            wallet.call("get_config", [], function(cfg) {
-                checkingWallet = false
-                configLoaded = true
-                wallet.config = cfg
-                activeNetwork = Networks.networkFor(cfg)
-                walletZoneLabel = Networks.describeUnknownZone(cfg)
-                refreshArt(false)
-                if (walletFeedbackPending) {
-                    walletFeedbackPending = false
-                    if (!activeNetwork) {
-                        statusKind = "refused"
-                        statusBadge = "Network not set up"
-                        stage = "This network is not set up in Logos Pioneers yet."
-                    } else {
-                        statusKind = ""
-                        statusBadge = ""
-                        stage = root.walletLabel + " is ready."
+                if (st.programs) {
+                    if (st.programs.nft_program) nftProgram = String(st.programs.nft_program)
+                    if (st.programs.gate) gateProgram = String(st.programs.gate)
+                    mintProgram = String(st.programs.mint_program || "")
+                    roomProgram = String(st.programs.room_program || "")
+                    roomState = String(st.programs.room_state || "")
+                    collectionId = String(st.programs.collection || "")
+                    if (st.programs.submission_id) submissionId = String(st.programs.submission_id)
+                    if (st.programs.art_cid) artCid = String(st.programs.art_cid)
+                }
+                if (st.accounts) {
+                    builtinPublicAccount = String(st.accounts.public || "")
+                    builtinPublicInitialKey = String(st.accounts.public_initial_key || "")
+                    builtinPrivateAccount = String(st.accounts.private || "")
+                    if (!usingNamesWallet && builtinPublicAccount !== "") {
+                        activePublicAccount = builtinPublicAccount
+                        activePrivateAccount = builtinPrivateAccount
+                        faucetFieldAddress = builtinPublicInitialKey !== "" ? builtinPublicInitialKey : builtinPublicAccount
                     }
                 }
-            }, function(r) {
-                checkingWallet = false
-                configLoaded = false
-                activeNetwork = null
-                walletZoneLabel = ""
-                if (walletFeedbackPending) {
-                    walletFeedbackPending = false
-                    statusKind = "refused"
-                    statusBadge = "Refused"
-                    stage = "Not done: " + (r && r.error ? r.error : "Names Wallet is not answering.")
+                if (st.balances && !usingNamesWallet) {
+                    publicBalance = Ui.normalizeDigits(st.balances.public)
+                    privateBalance = Ui.normalizeDigits(st.balances.private)
+                    if (st.balances.full_run_needed) runCostNeeded = Ui.normalizeDigits(st.balances.full_run_needed)
+                }
+                if (st.holding && !usingNamesWallet) {
+                    holdsNft = st.holding.holds_nft === true
+                }
+                if (st.room && typeof st.room === "object") {
+                    roomEntered = st.room.entered === true
+                    myEntryNumber = Number(st.room.entry_number || 0)
+                    roomTotal = Number(st.room.total || roomTotal)
+                }
+                faucetUrl = String(st.faucet_url || "")
+                faucetDefaultUrl = String(st.faucet_default_url || "")
+                faucetCustom = st.faucet_custom === true
+                if (faucetSettingDraft === "" || !faucetCustom) faucetSettingDraft = faucetUrl
+                if (st.prover) {
+                    proverReady = st.prover.ready === true
+                    proverInstallConfigured = st.prover.install_configured === true
+                    proverMessage = String(st.prover.message || "")
+                }
+            }
+            if (onDone) onDone()
+        })
+    }
+
+    function refreshActiveWalletBalances() {
+        var s = ensureSdk()
+        if (!walletConnected) {
+            if (!usingNamesWallet) refreshCoreStatus(null)
+            return
+        }
+        s.balances(function(list) {
+            for (var i = 0; i < list.length; i++) {
+                var row = list[i]
+                if (!row) continue
+                if (row.account_kind === "public") publicBalance = Ui.normalizeDigits(row.balance)
+                if (row.account_kind === "private") privateBalance = Ui.normalizeDigits(row.balance)
+            }
+            if (faucetState === "waiting" && Ui.compareDecimalStrings(publicBalance, faucetBalanceBefore) > 0) {
+                faucetState = "arrived"
+                faucetLine = Ui.faucetStatusLine(faucetUrl, "arrived", null)
+            }
+        }, function() {
+            if (!usingNamesWallet) refreshCoreStatus(null)
+        })
+    }
+
+    function refreshBalancesAfterFaucet() {
+        if (usingNamesWallet) {
+            refreshActiveWalletBalances()
+        } else {
+            refreshCoreStatus(function() {
+                if (faucetState === "waiting" && Ui.compareDecimalStrings(publicBalance, faucetBalanceBefore) > 0) {
+                    faucetState = "arrived"
+                    faucetLine = Ui.faucetStatusLine(faucetUrl, "arrived", null)
+                }
+            })
+        }
+    }
+
+    // ── Collection art via logos_pioneers_core.read transport ────────────────
+
+    function moduleRpcCall(method, params, onDone) {
+        var transport = Ui.makeModuleRpcTransport(function(m, pJson, cb) {
+            callModule(Ui.CORE_MODULE, "read", [m, pJson], cb, 15000)
+        })
+        transport(method, params, onDone)
+    }
+
+    function loadCollectionArt() {
+        artState = "loading"
+        artError = ""
+        var defNet = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {})
+        Chunk.loadCollectionArt({
+            rpcUrl: "",
+            rpcCall: moduleRpcCall,
+            nftProgram: nftProgram,
+            collection: collectionId,
+            fallbackCid: artCid || defNet.artCid,
+            programs: defNet.chunkPrograms
+        }, function(res) {
+            if (res && res.ok) {
+                artState = "ready"
+                artDataUrl = res.dataUrl || ""
+                artSourceLabel = res.sourceLabel || ""
+                artCidLoaded = res.cid || ""
+                artError = ""
+            } else {
+                artState = "error"
+                artError = (res && res.error) ? String(res.error) : "Could not load collection art."
+            }
+        })
+    }
+
+    function refreshRoomList() {
+        if (!roomProgram) {
+            roomEntries = []
+            roomError = ""
+            return
+        }
+        roomLoading = true
+        roomError = ""
+        Ui.loadRoomEntries(moduleRpcCall, roomProgram, function(res) {
+            roomLoading = false
+            if (res && res.ok) {
+                roomEntries = res.entries || []
+                roomTotal = res.total || 0
+                roomError = ""
+            } else {
+                roomError = (res && res.error) ? String(res.error) : "Could not read the room."
+            }
+        })
+    }
+
+    // ── Connect wallet via SDK (with in-app approval for built-in wallet) ────
+
+    function connectWalletForAction(reason, onConnected) {
+        var s = ensureSdk()
+        if (walletConnected && activePublicAccount !== "") {
+            onConnected()
+            return
+        }
+        s.connect(reason, {}, {
+            waiting: function(req) {
+                if (!usingNamesWallet && req && req.request) {
+                    pendingAccessRequest = {
+                        id: req.request,
+                        reason: reason,
+                        onApproved: onConnected
+                    }
+                }
+            },
+            done: function(req) {
+                if (req && req.state === "approved") {
+                    pendingAccessRequest = null
+                    refreshActiveWalletBalances()
+                    onConnected()
+                }
+            },
+            failed: function(err) {
+                walletProblem = String((err && err.error) || "Could not connect wallet.")
+            }
+        })
+    }
+
+    function approvePendingAccess() {
+        if (!pendingAccessRequest) return
+        var req = pendingAccessRequest
+        pendingAccessRequest = null
+        callModule(Ui.CORE_MODULE, "approve_request", [req.id, ""], function(raw) {
+            var res = SDK.reply(raw)
+            if (res.ok) {
+                ensureSdk().check({}, function() {
+                    refreshActiveWalletBalances()
+                    if (req.onApproved) req.onApproved()
+                })
+            } else {
+                walletProblem = res.error
+            }
+        })
+    }
+
+    function rejectPendingAccess() {
+        if (!pendingAccessRequest) return
+        var id = pendingAccessRequest.id
+        pendingAccessRequest = null
+        callModule(Ui.CORE_MODULE, "reject_request", [id], function() {})
+    }
+
+    // ── Faucet claim (active wallet's public account -> /faucet/pioneers) ────
+
+    function requestTestLez() {
+        if (faucetUrl === "") {
+            faucetState = "error"
+            faucetLine = "The faucet isn't set up yet."
+            return
+        }
+        var target = faucetFieldAddress.trim() || activePublicAccount
+        if (target === "") {
+            faucetState = "error"
+            faucetLine = "Connect your wallet first so we have your public address."
+            return
+        }
+        faucetState = "asking"
+        faucetLine = Ui.faucetStatusLine(faucetUrl, "asking", null)
+        faucetBalanceBefore = publicBalance
+        var payload = JSON.stringify({ url: faucetUrl, account: target })
+        callModule(Ui.CORE_MODULE, "faucet", [payload], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true) {
+                faucetRequestedOnce = true
+                faucetState = "waiting"
+                faucetLine = Ui.faucetStatusLine(faucetUrl, "waiting", res)
+                refreshBalancesAfterFaucet()
+            } else {
+                faucetState = "error"
+                faucetLine = String((res && res.error) || "Could not claim from the faucet.")
+            }
+        }, 25000)
+    }
+
+    function saveCustomFaucetUrl() {
+        var check = Ui.validateFaucetUrl(faucetSettingDraft)
+        if (!check.ok) {
+            faucetSettingLine = check.error
+            return
+        }
+        callModule(Ui.CORE_MODULE, "set_faucet_url", [check.url], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true) {
+                faucetUrl = String(res.faucet_url || "")
+                faucetCustom = res.custom === true
+                faucetSettingDraft = faucetUrl
+                faucetSettingLine = "Using " + faucetUrl
+            } else {
+                faucetSettingLine = String((res && res.error) || "Could not save faucet address.")
+            }
+        })
+    }
+
+    function resetDefaultFaucetUrl() {
+        callModule(Ui.CORE_MODULE, "set_faucet_url", [""], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true) {
+                faucetUrl = String(res.faucet_url || "")
+                faucetCustom = false
+                faucetSettingDraft = faucetUrl
+                faucetSettingLine = faucetUrl !== "" ? ("Reset to " + faucetUrl) : "Reset to default."
+            }
+        })
+    }
+
+    // ── Claim your Pioneer (via SDK propose_private_call) ────────────────────
+
+    function startClaim() {
+        claimIsProblem = false
+        claimOfferBuiltin = false
+        connectWalletForAction("Claim a free Logos Pioneers NFT into your private account", function() {
+            if (!activePrivateAccount) {
+                claimIsProblem = true
+                claimLine = "No private account was shared by this wallet."
+                if (usingNamesWallet) claimOfferBuiltin = true
+                return
+            }
+            claimBusy = true
+            claimLine = "Preparing your claim…"
+            var callObj = Ui.buildClaimPrivateCall(currentConfigObject())
+            var privId = "Private/" + Ui.stripAccountPrefix(activePrivateAccount)
+            ensureSdk().proposePrivateCall(privId, callObj, "Claim a free Logos Pioneers NFT", {
+                sent: function(req) {
+                    activeClaimReq = req
+                    claimLine = Ui.claimStatusLine(req, usingNamesWallet)
+                    if (!usingNamesWallet && req && req.state === "pending") {
+                        pendingClaimRequest = req
+                    }
+                },
+                update: function(req) {
+                    activeClaimReq = req
+                    claimLine = Ui.claimStatusLine(req, usingNamesWallet)
+                },
+                done: function(req) {
+                    activeClaimReq = req
+                    pendingClaimRequest = null
+                    claimBusy = false
+                    claimLine = Ui.claimStatusLine(req, usingNamesWallet)
+                    claimIsProblem = req.state !== "done"
+                    if (req.state === "done") {
+                        holdsNft = true
+                        refreshCoreStatus(null)
+                        refreshActiveWalletBalances()
+                    } else if (usingNamesWallet) {
+                        claimOfferBuiltin = true
+                    }
+                },
+                failed: function(err) {
+                    pendingClaimRequest = null
+                    claimBusy = false
+                    claimIsProblem = true
+                    claimLine = String((err && err.error) || "Could not start claim.")
+                    if (usingNamesWallet) claimOfferBuiltin = true
                 }
             })
         })
     }
 
-    function retryWallet() {
-        if (!hasBridge || checkingWallet) return
-        activeMode = ""
-        statusReadWarning = ""
-        statusKind = "preparing"
-        statusBadge = "Waiting"
-        stage = "Looking for Names Wallet…"
-        wallet.forgetWallet()
-        initWallet(true)
+    function approveClaimSheet() {
+        if (!pendingClaimRequest) return
+        var id = pendingClaimRequest.request
+        pendingClaimRequest = null
+        claimLine = "Moving LEZ to your private account…"
+        callModule(Ui.CORE_MODULE, "approve_request", [id, ""], function(raw) {
+            var res = SDK.reply(raw)
+            if (!res.ok) {
+                claimBusy = false
+                claimIsProblem = true
+                claimLine = res.error
+            }
+        })
     }
 
-    function currentSession() {
-        return {
-            polling: poll.running,
-            verifying: verifying,
-            needsVerification: false,
-            provingBegan: provingBegan,
-            statusKind: statusKind,
-            statusBadge: statusBadge,
-            stage: stage,
-            canCancel: canCancel,
-            elapsedSeconds: elapsedSeconds,
-            lastProof: lastProof,
-            lastVerdict: lastVerdict,
-            statusReadWarning: statusReadWarning,
-            actionsEnabled: !poll.running && !busy && !verifying
-        }
+    function rejectClaimSheet() {
+        if (!pendingClaimRequest) return
+        var id = pendingClaimRequest.request
+        pendingClaimRequest = null
+        claimBusy = false
+        claimLine = "You declined the claim. Nothing was sent."
+        callModule(Ui.CORE_MODULE, "reject_request", [id], function() {})
     }
 
-    function applySession(next) {
-        provingBegan = next.provingBegan
-        verifying = next.verifying === true
-        statusKind = next.statusKind
-        statusBadge = next.statusBadge
-        stage = next.stage
-        canCancel = next.canCancel
-        elapsedSeconds = next.elapsedSeconds
-        lastProof = next.lastProof
-        lastVerdict = next.lastVerdict || null
-        statusReadWarning = next.statusReadWarning
-        if (!next.polling) {
-            busy = false
-            poll.stop()
-            clockTick.stop()
-        }
-        if (next.needsVerification && next.lastProof) {
-            verifyReturnedProof(next.lastProof)
-        }
-    }
+    // ── Enter the room (separate SDK membership proof + Room::Act call) ──────
 
-    function verifyReturnedProof(proof) {
-        var req = activeRequest
-        if (!req || req.mode !== "offchain") {
-            verifying = false
+    function startEnterRoom() {
+        enterIsProblem = false
+        enterOfferBuiltin = false
+        if (!messageCheck.ok) {
+            enterIsProblem = true
+            enterLine = messageCheck.error
             return
         }
-        verifying = true
-        Verify.verifyOffchainOnceXhr({
-            rpcUrl: req.rpc,
-            pinned: {
-                gate: req.gate,
-                nftProgram: req.nftProgram,
-                collection: req.collection,
-                zoneId: req.zoneId
-            },
-            proof: {
-                gate: proof.gate,
-                slot: proof.slot
-            },
-            use: {
-                callerIdentity: req.callerIdentity,
-                purpose: req.purpose,
-                nonce: req.nonce
-            },
-            nonceStore: ensureNonceGen()
-        }, function(res) {
-            var verdict = res && res.verdict ? res.verdict : null
-            var next = Logic.applyVerificationResult(currentSession(), proof, verdict)
-            applySession(next)
+        connectWalletForAction("Enter the Logos Pioneers room with your public account", function() {
+            enterBusy = true
+            enterLine = "Preparing membership proof…"
+            var reqObj = Ui.buildMembershipProofRequest(currentConfigObject(), activePublicAccount, roomMessage)
+            ensureSdk().call("request_membership_proof", [JSON.stringify(reqObj)], function(val) {
+                activeProofReq = val
+                enterLine = Ui.enterStatusLine(val, null, usingNamesWallet)
+                if (!usingNamesWallet && val && val.request) {
+                    pendingProofMessage = roomMessage
+                    pendingProofRequest = val
+                } else {
+                    ensureSdk().open()
+                }
+            }, function(err) {
+                enterBusy = false
+                enterIsProblem = true
+                var msg = String((err && err.error) || "Could not request membership proof.")
+                if (usingNamesWallet && Ui.isOnchainProofUnsupported(msg)) {
+                    enterLine = "Names Wallet doesn't support on-chain membership proofs yet. Switch to the built-in wallet to prove and enter the room."
+                    enterOfferBuiltin = true
+                } else {
+                    enterLine = msg
+                    if (usingNamesWallet) enterOfferBuiltin = true
+                }
+            })
         })
     }
 
-    function applyStatus(record) {
-        var nowMs = Date.now()
-        var nested = record && record.status && typeof record.status === "object" ? record.status : null
-        var hasWalletElapsed = nested && nested.state === "proving" && nested.elapsed_seconds !== undefined && nested.elapsed_seconds !== null && !isNaN(Number(nested.elapsed_seconds))
-        var fallbackElapsed = 0
-        if (hasWalletElapsed) {
-            fallbackElapsed = Math.max(0, Math.floor(Number(nested.elapsed_seconds)))
-            phaseAnchorMs = nowMs - fallbackElapsed * 1000
-        } else if (nested && nested.state === "proving") {
-            if (phaseAnchorMs <= 0) phaseAnchorMs = nowMs
-            fallbackElapsed = Math.max(0, Math.floor((nowMs - phaseAnchorMs) / 1000))
-        } else {
-            phaseAnchorMs = 0
-            fallbackElapsed = 0
-        }
-        var next = Logic.applyPollSuccess(currentSession(), record, fallbackElapsed, activeMode === "onchain")
-        applySession(next)
+    function approveProofAndEnterSheet() {
+        if (!pendingProofRequest) return
+        var id = pendingProofRequest.request
+        pendingProofRequest = null
+        enterLine = "Proving that you hold a Pioneer, without showing which account…"
+        callModule(Ui.CORE_MODULE, "approve_request", [id, ""], function(raw) {
+            var res = SDK.reply(raw)
+            if (!res.ok) {
+                enterBusy = false
+                enterIsProblem = true
+                enterLine = res.error
+            }
+        })
     }
 
-    function startRequest(onchain) {
-        if (!bridgeReady || !networkReady || busy || poll.running || verifying) return
-        busy = true
-        verifying = false
-        cancelling = false
-        provingBegan = false
-        statusReadWarning = ""
-        activeMode = onchain ? "onchain" : "offchain"
-        statusKind = "preparing"
-        statusBadge = "Waiting"
-        stage = "Preparing…"
-        lastProof = null
-        lastVerdict = null
-        canCancel = false
-        elapsedSeconds = 0
-        startedAtMs = Date.now()
-        phaseAnchorMs = 0
-        nonce = nextNonce()
+    function declineProofSheet() {
+        if (!pendingProofRequest) return
+        var id = pendingProofRequest.request
+        pendingProofRequest = null
+        activeProofReq = null
+        enterBusy = false
+        enterLine = "You declined the proof. Nothing was sent."
+        callModule(Ui.CORE_MODULE, "reject_request", [id], function() {})
+    }
 
-        var purposeText = onchain ? "Sign the members' book" : "Check in this app"
-        var reqSnapshot = {
-            mode: activeMode,
-            callerIdentity: "members_door_ui",
-            purpose: purposeText,
-            nonce: nonce,
-            rpc: resolved.rpc,
-            zoneId: resolved.zoneId,
-            gate: resolved.gate,
-            nftProgram: resolved.nftProgram,
-            collection: resolved.collection,
-            collectionLabel: collectionLabel
-        }
-        activeRequest = reqSnapshot
-
-        var built = Logic.buildProofRequest({
-            program: reqSnapshot.nftProgram,
-            collection: reqSnapshot.collection,
-            purpose: purposeText,
-            nonce: nonce,
-            ttl: ttlMs,
-            onchain: onchain,
-            consumer: resolved.consumer,
-            submissionId: resolved.submissionId
+    function pollMembershipProof() {
+        if (!activeProofReq || !activeProofReq.request) return
+        ensureSdk().call("membership_proof_status", [activeProofReq.request], function(val) {
+            activeProofReq = val
+            enterLine = Ui.enterStatusLine(val, activeEnterReq, usingNamesWallet)
+            var st = val && val.status ? String(val.status.state || "") : ""
+            if (st === "ready" && val.status.proof && val.status.proof.slot) {
+                var slotHex = String(val.status.proof.slot)
+                activeProofReq = null
+                submitRoomEnterCall(slotHex, pendingProofMessage || roomMessage)
+            } else if (st === "failed" || st === "rejected" || st === "cancelled" || st === "expired") {
+                activeProofReq = null
+                enterBusy = false
+                enterIsProblem = st === "failed"
+            }
+        }, function(err) {
+            enterLine = String((err && err.error) || "Waiting for proof status…")
         })
-        if (!built.ok) {
-            busy = false
-            statusKind = "refused"
-            statusBadge = "Refused"
-            stage = "Not done: " + built.error
+    }
+
+    function submitRoomEnterCall(slotHex, message) {
+        var callSpec
+        try {
+            callSpec = Ui.buildRoomEnterCall(currentConfigObject(), slotHex, message)
+        } catch (eEnc) {
+            enterBusy = false
+            enterIsProblem = true
+            enterLine = String(eEnc)
             return
         }
-
-        // No account access: only the membership-proof method is called.
-        wallet.call("request_membership_proof", [JSON.stringify(built.body)], function(v) {
-            busy = false
-            if (!v || !v.request) {
-                statusKind = "refused"
-                statusBadge = "Refused"
-                stage = "Not done: Names Wallet returned no request id. Nothing was sent."
-                return
+        enterLine = "Sending your room entry…"
+        ensureSdk().proposeCall(callSpec.programId, callSpec.accountsJson, callSpec.instructionHex, callSpec.summary, {
+            sent: function(req) {
+                activeEnterReq = req
+                enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
+                // User already clicked "Prove and enter" on the separate approval sheet.
+                if (!usingNamesWallet && req && req.state === "pending" && req.request) {
+                    callModule(Ui.CORE_MODULE, "approve_request", [req.request, ""], function() {})
+                }
+            },
+            update: function(req) {
+                activeEnterReq = req
+                enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
+            },
+            done: function(req) {
+                activeEnterReq = req
+                enterBusy = false
+                enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
+                enterIsProblem = req.state !== "done"
+                if (req.state === "done") {
+                    roomEntered = true
+                    if (req.result && req.result.number) myEntryNumber = Number(req.result.number)
+                    refreshCoreStatus(null)
+                    refreshActiveWalletBalances()
+                    refreshRoomList()
+                }
+            },
+            failed: function(err) {
+                enterBusy = false
+                enterIsProblem = true
+                enterLine = String((err && err.error) || "Could not enter the room.")
             }
-            requestId = String(v.request)
-            startedAtMs = Date.now()
-            phaseAnchorMs = 0
-            provingBegan = false
-            statusReadWarning = ""
-            statusKind = "waiting"
-            statusBadge = "Waiting"
-            stage = Logic.progressLine("awaiting-approval", 0)
-            canCancel = true
-            poll.start()
-            clockTick.start()
-            wallet.open()
-        }, function(r) {
-            busy = false
-            statusKind = "refused"
-            statusBadge = "Refused"
-            canCancel = false
-            if (r && r.busy) {
-                stage = "The wallet is busy. Try again in a moment."
-                return
-            }
-            if (r && r.uncertain) {
-                stage = r.error || Logic.UNKNOWN_FAILURE_LINE
-                return
-            }
-            if (r && r.missing) {
-                stage = "Not done: " + (r.error || "Names Wallet is not open.")
-                return
-            }
-            var plain = onchain
-                ? Logic.onchainRefusalMessage("", r ? r.error : "", { beforeId: true })
-                : Logic.plainError("", r ? r.error : "", { beforeId: true })
-            stage = plain === Logic.UNKNOWN_FAILURE_LINE ? plain : ("Not done: " + plain)
         })
     }
 
-    function pollOnce(manual) {
-        if (!requestId) return
-        if (manual) statusReadWarning = ""
-        // Quiet mode avoids trapping wallet.status in "missing" on a transient status read error.
-        // A failed status read is NOT a failed proof: keep polling and never re-enable actions.
-        wallet.call("membership_proof_status", [String(requestId)], function(s) {
-            applyStatus(s)
-        }, function(r) {
-            applySession(Logic.applyPollFailure(currentSession(), r))
-        }, { quiet: true })
-    }
-
-    function cancelActive() {
-        if (!requestId || cancelling) return
-        cancelling = true
-        statusReadWarning = ""
-        wallet.call("cancel_membership_proof", [String(requestId)], function(s) {
-            cancelling = false
-            applyStatus(s)
-        }, function(r) {
-            cancelling = false
-            if (r && r.busy) {
-                statusReadWarning = "Names Wallet is busy. Try cancelling again in a moment."
-                return
+    function startInstallProver() {
+        installingProver = true
+        installLine = "Downloading and checking the proving tools…"
+        callModule(Ui.CORE_MODULE, "start", ["install", "{}"], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && res.job_id) {
+                installJobId = String(res.job_id)
+            } else {
+                installingProver = false
+                installLine = String((res && res.error) || "Prover download is not configured yet.")
             }
-            if (r && r.error && /can't be cancelled/i.test(String(r.error))) {
-                statusReadWarning = "This proof has moved past the stage where it can be cancelled. Still checking its status."
-                return
+        })
+    }
+
+    function pollInstallJob() {
+        if (!installJobId) return
+        callModule(Ui.CORE_MODULE, "job", [installJobId], function(raw) {
+            var res = parseJson(raw)
+            if (!res || res.ok !== true) return
+            installLine = String(res.words || "")
+            if (res.state !== "running") {
+                installingProver = false
+                installJobId = ""
+                refreshCoreStatus(null)
             }
-            statusReadWarning = "Could not cancel the request. Still checking its status."
-        }, { quiet: true })
+        })
     }
 
-    // Status poll runs only while this app is active and in front.
-    Timer {
-        id: poll
-        interval: 5000
-        repeat: true
-        running: false
-        onTriggered: if (Qt.application.state === Qt.ApplicationActive) root.pollOnce(false)
+    Component.onCompleted: startUp()
+
+    // ── Layout (left-aligned shared kit column, never centred) ───────────────
+
+    Rectangle {
+        anchors.fill: parent
+        color: look.slate
     }
-
-    // Smooth 1-second display tick for elapsed time while proving.
-    Timer {
-        id: clockTick
-        interval: 1000
-        repeat: true
-        running: false
-        onTriggered: {
-            if (root.phaseAnchorMs <= 0) return
-            if (root.statusKind === "proving") {
-                root.elapsedSeconds = Math.max(0, Math.floor((Date.now() - root.phaseAnchorMs) / 1000))
-                root.stage = Logic.progressLine("proving", root.elapsedSeconds)
-            }
-        }
-    }
-
-    function finishGuide() {
-        guideOpen = false
-        guideDone = true
-    }
-
-    // ── Screen (left-aligned column next to Basecamp's menu, matching Vest & Names) ──
-
-    Rectangle { anchors.fill: parent; color: look.slate }
 
     Flickable {
-        id: page
+        id: flick
         anchors.fill: parent
-        contentHeight: column.implicitHeight + 80
+        contentWidth: width
+        contentHeight: mainCol.implicitHeight + look.edge * 2
         clip: true
-        boundsBehavior: Flickable.StopAtBounds
 
         ColumnLayout {
-            id: column
-            x: root.width >= 600 ? look.edge : 24
-            y: 40
-            width: Math.max(0, Math.min(root.width - 2 * x, look.pageWidth))
-            spacing: 16
+            id: mainCol
+            x: look.edge
+            y: look.edge
+            width: Math.max(320, Math.min(look.pageWidth, flick.width - look.edge * 2))
+            spacing: 22
+
+            // 1. Header + active wallet indicator + collection art
+            PageHeader {
+                look: root.look
+                title: "Logos Pioneers"
+                sentence: "Claim a free Logos Pioneers NFT, then enter the room. Posting order is bragging order."
+                network: root.networkLabel
+                networkDetail: Ui.walletBadgeLine(root.activeWalletModule)
+            }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 16
-                PageHeader {
-                    look: root.look
-                    title: "Logos Pioneers"
-                    sentence: "Prove you hold a Logos Pioneers NFT without showing which NFT or which account."
-                    runsOnPrefix: "Runs on"
-                    network: root.configLoaded ? root.resolved.networkLabel : "Checking network…"
-                    networkDetail: root.configLoaded && root.resolved.known ? (root.walletLabel + " · testnet only") : root.walletLabel
+                spacing: 12
+                visible: root.usingNamesWallet || root.namesWalletAvailable
+
+                Text {
+                    textFormat: Text.PlainText
+                    text: Ui.walletBadgeLine(root.activeWalletModule)
+                    color: look.dim
+                    font.family: look.sans
+                    font.pixelSize: look.px(14)
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
                 }
-                Link {
+
+                Action {
                     look: root.look
-                    Layout.alignment: Qt.AlignTop
-                    text: root.showGuide ? "Hide steps" : "Steps"
-                    onPressed: root.showGuide ? root.finishGuide() : root.guideOpen = true
+                    visible: root.usingNamesWallet
+                    label: "Use built-in wallet"
+                    enabledNow: !root.anyBusy
+                    onPressed: root.selectWalletModule(Ui.CORE_MODULE)
+                }
+
+                Action {
+                    look: root.look
+                    visible: !root.usingNamesWallet && root.namesWalletAvailable
+                    label: "Use Names Wallet"
+                    enabledNow: !root.anyBusy
+                    onPressed: root.selectWalletModule(Ui.NAMES_MODULE)
                 }
             }
 
-            // ── Collection art (loaded straight from LEZ via ChunkTech CID) ──────────
-            Card {
-                Heading {
-                    text: root.artCollectionName !== ""
-                        ? root.artCollectionName
-                        : (root.collectionLabel !== "" ? root.collectionLabel : "Collection art")
-                }
-                Body {
-                    visible: root.artState === "loading"
-                    text: "Loading the art from LEZ…"
-                }
-                Rectangle {
-                    visible: root.artState === "ready" && root.artDataUrl !== ""
-                    Layout.alignment: Qt.AlignLeft
-                    Layout.preferredWidth: Math.min(320, Math.max(160, column.width - 36))
-                    Layout.preferredHeight: Layout.preferredWidth
-                    radius: 6
-                    color: look.slate
-                    border.width: 1
-                    border.color: look.line
-                    clip: true
+            // Collection art card (loaded via logos_pioneers_core.read transport)
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: artCol.implicitHeight + 28
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: artCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                    spacing: 10
 
                     Image {
-                        id: collectionArtImage
-                        anchors.fill: parent
+                        visible: root.artState === "ready" && root.artDataUrl !== ""
                         source: root.artDataUrl
                         fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        asynchronous: false
-                        cache: false
-                        onStatusChanged: {
-                            if (status === Image.Error && root.artState === "ready") {
-                                root.artState = "error"
-                                root.artDataUrl = ""
-                                root.artError = "The collection art bytes from LEZ could not be decoded as an image."
-                            }
-                        }
-                    }
-                }
-                Body {
-                    visible: root.artState === "ready"
-                    text: root.artSource === "chain"
-                        ? "Loaded straight from LEZ (collection definition URI)."
-                        : "Loaded straight from LEZ (pinned ChunkTech CID)."
-                }
-                Body {
-                    visible: root.artState === "error"
-                    text: root.artError !== "" ? root.artError : "Could not load the collection art from LEZ."
-                    color: look.alarm
-                }
-                RowLayout {
-                    visible: root.artState === "error" && (!root.configLoaded || root.resolved.known)
-                    spacing: 12
-                    Link {
-                        look: root.look
-                        text: "Try loading art again"
-                        onPressed: root.refreshArt(true)
-                    }
-                }
-            }
-
-            // ── Wallet / bridge availability (real problems only) ────────────────────
-            Card {
-                visible: !root.hasBridge || wallet.status === "none" || wallet.status === "missing" || wallet.status === "choose"
-                Heading { text: wallet.status === "choose" ? "Choose a wallet" : "Before you start" }
-                Body {
-                    visible: !root.hasBridge
-                    text: "Open this app in Basecamp with Names Wallet installed."
-                    color: look.alarm
-                }
-                Body {
-                    visible: root.hasBridge && (wallet.status === "none" || wallet.status === "missing")
-                    text: wallet.problem !== "" ? wallet.problem : "Names Wallet is not open. Install or open Names in Basecamp, then try again."
-                    color: look.alarm
-                }
-                RowLayout {
-                    visible: root.hasBridge && (wallet.status === "none" || wallet.status === "missing")
-                    spacing: 12
-                    Action {
-                        look: root.look
-                        label: "Try again"
-                        busyLabel: "Checking…"
-                        busy: root.checkingWallet
-                        working: root.checkingWallet
-                        enabledNow: !root.checkingWallet
-                        onPressed: root.retryWallet()
-                    }
-                }
-                Body {
-                    visible: root.hasBridge && wallet.status === "choose"
-                    text: "More than one wallet is installed. Pick the one Logos Pioneers should ask for proofs."
-                }
-                Repeater {
-                    model: wallet.status === "choose" ? wallet.wallets : []
-                    delegate: Action {
-                        required property var modelData
-                        look: root.look
-                        label: "Use " + modelData.display_name
-                        onPressed: {
-                            root.activeMode = ""
-                            root.statusReadWarning = ""
-                            root.walletFeedbackPending = true
-                            root.statusKind = "preparing"
-                            root.statusBadge = "Waiting"
-                            root.stage = "Connecting to " + modelData.display_name + "…"
-                            wallet.chooseWallet(modelData.module)
-                        }
-                    }
-                }
-            }
-
-            // ── Unknown network notice (never falls back to a default) ───────────────
-            Card {
-                visible: root.bridgeReady && root.configLoaded && !root.resolved.known
-                Heading { text: "Network not set up" }
-                Body {
-                    text: root.walletZoneLabel !== ""
-                        ? ("This network (" + root.walletZoneLabel + ") is not set up in Logos Pioneers yet. Both actions are disabled. Switch Names Wallet to a supported test network, then try again.")
-                        : "This network is not set up in Logos Pioneers yet. Both actions are disabled. Switch Names Wallet to a supported test network, then try again."
-                    color: look.alarm
-                }
-                RowLayout {
-                    spacing: 12
-                    Action {
-                        look: root.look
-                        label: "Try again"
-                        busyLabel: "Checking…"
-                        busy: root.checkingWallet
-                        working: root.checkingWallet
-                        enabledNow: !root.checkingWallet && !root.requestActive
-                        onPressed: root.retryWallet()
-                    }
-                }
-            }
-
-            // ── Numbered steps (collapsible) ─────────────────────────────────────────
-            Card {
-                visible: root.showGuide
-                Heading { text: "How it works" }
-                Repeater {
-                    model: Logic.doorSteps(root.step)
-                    delegate: RowLayout {
-                        id: stepRow
-                        required property var modelData
-                        readonly property bool now: modelData.state === "now"
                         Layout.fillWidth: true
-                        Layout.topMargin: 4
+                        Layout.preferredHeight: 240
+                        asynchronous: true
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.artState === "loading"
+                        text: "Loading Logos Pioneers collection art from LEZ…"
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.artState === "error"
+                        text: root.artError
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.artState === "ready" && root.artSourceLabel !== ""
+                        text: "Art verified from LEZ · " + root.artSourceLabel
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
+            // Not deployed / prover-missing notices
+            Rectangle {
+                visible: !root.deployed
+                Layout.fillWidth: true
+                implicitHeight: notDepText.implicitHeight + 24
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                Text {
+                    id: notDepText
+                    textFormat: Text.PlainText
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                    text: "Logos Pioneers isn't deployed on this network yet. Program IDs will be filled in once the Mint and Room programs are deployed."
+                    color: look.ink
+                    font.family: look.sans
+                    font.pixelSize: look.px(15)
+                    wrapMode: Text.Wrap
+                }
+            }
+
+            Rectangle {
+                visible: !root.usingNamesWallet && !root.proverReady && root.proverMessage !== ""
+                Layout.fillWidth: true
+                implicitHeight: proverCol.implicitHeight + 24
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: proverCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                    spacing: 10
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: root.proverMessage
+                        color: look.alarm
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Action {
+                        look: root.look
+                        visible: root.proverInstallConfigured
+                        label: "Install proving tools"
+                        busyLabel: "Installing…"
+                        working: root.installingProver
+                        changes: true
+                        busy: root.anyBusy
+                        onPressed: root.startInstallProver()
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.installLine !== ""
+                        Layout.fillWidth: true
+                        text: root.installLine
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // In-app account access approval sheet (for built-in wallet SDK request_access)
+            Rectangle {
+                visible: root.pendingAccessRequest !== null
+                Layout.fillWidth: true
+                implicitHeight: accSheetCol.implicitHeight + 28
+                radius: 8
+                color: look.card
+                border.width: 2
+                border.color: look.brass
+
+                ColumnLayout {
+                    id: accSheetCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                    spacing: 10
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Approve wallet access"
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(18)
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: root.pendingAccessRequest ? root.pendingAccessRequest.reason : ""
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        spacing: 10
+                        Action {
+                            look: root.look
+                            strong: true
+                            label: "Approve access"
+                            onPressed: root.approvePendingAccess()
+                        }
+                        Action {
+                            look: root.look
+                            label: "Decline"
+                            onPressed: root.rejectPendingAccess()
+                        }
+                    }
+                }
+            }
+
+            // 2. Your wallet
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: walletCol.implicitHeight + 32
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: walletCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 10
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Your wallet"
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(20)
+                        font.weight: Font.DemiBold
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.activePublicAccount !== "" ? root.activePublicAccount : "Creating wallet…"
+                            color: look.ink
+                            font.family: look.mono
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.WrapAnywhere
+                        }
+
+                        Action {
+                            look: root.look
+                            label: root.copyFeedback !== "" ? root.copyFeedback : "Copy"
+                            enabledNow: root.activePublicAccount !== ""
+                            onPressed: root.copyToClipboard(root.activePublicAccount)
+                        }
+                    }
+
+                    FactRow {
+                        look: root.look
+                        key: "Public balance"
+                        value: Ui.formatLez(root.publicBalance)
+                    }
+
+                    FactRow {
+                        look: root.look
+                        key: "Private balance"
+                        value: Ui.formatLez(root.privateBalance)
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: Ui.balanceSummaryLine(root.publicBalance, root.privateBalance, root.runCostNeeded)
+                        color: (root.publicBalance === "0" && root.privateBalance === "0") ? look.dim : look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: Ui.COST_SUMMARY_LINE
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Action {
+                        look: root.look
+                        visible: root.usingNamesWallet && !root.walletConnected
+                        label: "Connect Names Wallet"
+                        onPressed: root.connectWalletForAction("Read your public address and balances for Logos Pioneers", function() {})
+                    }
+                }
+            }
+
+            // 3. Get test LEZ (faucet pre-filled with active wallet's public address)
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: faucetCol.implicitHeight + 32
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: faucetCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Get test LEZ"
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(20)
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: root.faucetUrl === ""
+                            ? "The faucet isn't set up yet."
+                            : "Each account can claim 25,000,000 test LEZ once from the Logos Pioneers faucet."
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Field {
+                        look: root.look
+                        Layout.fillWidth: true
+                        code: true
+                        hint: "Public initial key or account address"
+                        text: root.faucetFieldAddress
+                        onTextChanged: root.faucetFieldAddress = text
+                    }
+
+                    RowLayout {
                         spacing: 12
-                        Rectangle {
-                            Layout.alignment: Qt.AlignTop
-                            Layout.preferredWidth: look.px(24); Layout.preferredHeight: look.px(24); radius: width / 2
-                            color: stepRow.now ? look.brass : "transparent"
-                            border.width: 1
-                            border.color: stepRow.modelData.state === "later" ? look.line : look.brass
+
+                        Action {
+                            look: root.look
+                            strong: !root.holdsNft && root.publicBalance === "0" && root.privateBalance === "0"
+                            label: "Claim test LEZ"
+                            busyLabel: "Asking the faucet…"
+                            working: root.faucetState === "asking"
+                            enabledNow: root.faucetUrl !== "" && root.faucetFieldAddress.trim() !== "" && !root.faucetRequestedOnce
+                            onPressed: root.requestTestLez()
+                        }
+
+                        Action {
+                            look: root.look
+                            label: "Refresh balance"
+                            onPressed: root.refreshBalancesAfterFaucet()
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.faucetLine !== ""
+                        Layout.fillWidth: true
+                        text: root.faucetLine
+                        color: root.faucetState === "error" ? look.alarm : (root.faucetState === "arrived" ? look.good : look.ink)
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // 4. Claim your Pioneer
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: claimCol.implicitHeight + 32
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: claimCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Claim your Pioneer"
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(20)
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: root.holdsNft
+                            ? "You hold a Logos Pioneers NFT, in your private account."
+                            : ("Free mint (network fees only). " + Ui.PROVING_NOTE)
+                        color: root.holdsNft ? look.good : look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Separate in-app claim approval sheet (for built-in wallet)
+                    Rectangle {
+                        visible: root.pendingClaimRequest !== null
+                        Layout.fillWidth: true
+                        implicitHeight: claimSheetCol.implicitHeight + 24
+                        radius: 6
+                        color: look.raised
+                        border.width: 2
+                        border.color: look.brass
+
+                        ColumnLayout {
+                            id: claimSheetCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                            spacing: 8
+
                             Text {
-                                anchors.centerIn: parent
                                 textFormat: Text.PlainText
-                                text: stepRow.modelData.state === "done" ? "✓" : String(stepRow.modelData.n)
-                                color: stepRow.now ? look.slate : look.ink
+                                text: "Approve private claim"
+                                color: look.ink
                                 font.family: look.sans
-                                font.pixelSize: look.px(13)
+                                font.pixelSize: look.px(16)
                                 font.weight: Font.DemiBold
                             }
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 4
+
                             Text {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
-                                text: stepRow.modelData.text
-                                color: stepRow.modelData.state === "later" ? look.dim : look.ink
+                                text: "Moves needed test LEZ to your private account (if needed) and claims one Logos Pioneers NFT privately. Your private account ID is not published."
+                                color: look.dim
                                 font.family: look.sans
-                                font.pixelSize: look.px(16)
-                                font.weight: stepRow.now ? Font.DemiBold : Font.Normal
+                                font.pixelSize: look.px(14)
                                 wrapMode: Text.Wrap
                             }
-                            Body {
-                                visible: stepRow.now
-                                text: stepRow.modelData.n === 2 && poll.running
-                                    ? "Names Wallet is open with the request. Approve the proof there, then come back here."
-                                    : stepRow.modelData.detail
+
+                            RowLayout {
+                                spacing: 10
+                                Action {
+                                    look: root.look
+                                    strong: true
+                                    label: "Approve claim"
+                                    onPressed: root.approveClaimSheet()
+                                }
+                                Action {
+                                    look: root.look
+                                    label: "Decline"
+                                    onPressed: root.rejectClaimSheet()
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        spacing: 10
+
+                        Action {
+                            look: root.look
+                            strong: !root.holdsNft && (root.publicBalance !== "0" || root.privateBalance !== "0")
+                            label: "Claim your Pioneer"
+                            busyLabel: "Claiming…"
+                            working: root.claimBusy
+                            changes: true
+                            busy: root.anyBusy
+                            enabledNow: root.deployed && !root.holdsNft && (root.usingNamesWallet || root.proverReady)
+                            onPressed: root.startClaim()
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.claimOfferBuiltin && root.usingNamesWallet
+                            label: "Use built-in wallet"
+                            onPressed: root.selectWalletModule(Ui.CORE_MODULE)
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.claimLine !== ""
+                        Layout.fillWidth: true
+                        text: root.claimLine
+                        color: root.claimIsProblem ? look.alarm : (root.holdsNft ? look.good : look.ink)
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // 5. Enter the room (with SEPARATE proof approval sheet)
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: enterCol.implicitHeight + 32
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: enterCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Enter the room"
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(20)
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: root.roomEntered && root.myEntryNumber > 0
+                            ? ("You're #" + root.myEntryNumber + " in the room.")
+                            : ("Post a permanent message to the Logos Pioneers room. " + Ui.PROVING_NOTE)
+                        color: root.roomEntered ? look.good : look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Field {
+                        look: root.look
+                        Layout.fillWidth: true
+                        hint: "Write your message for the room (1 to 140 bytes)"
+                        text: root.roomMessage
+                        onTextChanged: root.roomMessage = text
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: root.messageCheck.bytes + " / 140 bytes" + (root.messageCheck.error !== "" && root.roomMessage !== "" ? (" · " + root.messageCheck.error) : "")
+                        color: (root.roomMessage !== "" && !root.messageCheck.ok) ? look.alarm : look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                    }
+
+                    // SEPARATE membership proof approval sheet (never bundled with claim)
+                    Rectangle {
+                        visible: root.pendingProofRequest !== null
+                        Layout.fillWidth: true
+                        implicitHeight: proofSheetCol.implicitHeight + 24
+                        radius: 6
+                        color: look.raised
+                        border.width: 2
+                        border.color: look.brass
+
+                        ColumnLayout {
+                            id: proofSheetCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                            spacing: 8
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "Approve membership proof"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(17)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: "What becomes public: your room account (" + root.activePublicAccount + "), your message (\"" + root.pendingProofMessage + "\"), and a fresh proof slot."
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: "What is not shown: which Logos Pioneers NFT you hold or which private account holds it."
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: Ui.PROVING_NOTE
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                wrapMode: Text.Wrap
+                            }
+
+                            RowLayout {
+                                spacing: 10
+                                Action {
+                                    look: root.look
+                                    strong: true
+                                    label: "Prove and enter"
+                                    onPressed: root.approveProofAndEnterSheet()
+                                }
+                                Action {
+                                    look: root.look
+                                    label: "Decline"
+                                    onPressed: root.declineProofSheet()
+                                }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        spacing: 10
+
+                        Action {
+                            look: root.look
+                            strong: root.holdsNft && !root.roomEntered
+                            label: "Enter the room"
+                            busyLabel: "Proving and entering…"
+                            working: root.enterBusy
+                            changes: true
+                            busy: root.anyBusy
+                            enabledNow: root.deployed && root.holdsNft && !root.roomEntered && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
+                            onPressed: root.startEnterRoom()
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.enterOfferBuiltin && root.usingNamesWallet
+                            label: "Use built-in wallet"
+                            onPressed: root.selectWalletModule(Ui.CORE_MODULE)
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.enterLine !== ""
+                        Layout.fillWidth: true
+                        text: root.enterLine
+                        color: root.enterIsProblem ? look.alarm : (root.roomEntered ? look.good : look.ink)
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // 6. The room (entries newest-last by number)
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: roomCol.implicitHeight + 32
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: roomCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "The room" + (root.roomTotal > 0 ? (" (" + root.roomTotal + ")") : "")
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(20)
+                            font.weight: Font.DemiBold
+                            Layout.fillWidth: true
+                        }
+                        Action {
+                            look: root.look
+                            label: "Refresh"
+                            busyLabel: "Refreshing…"
+                            working: root.roomLoading
+                            onPressed: root.refreshRoomList()
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.roomError !== ""
+                        Layout.fillWidth: true
+                        text: root.roomError
+                        color: look.alarm
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: !root.roomLoading && root.roomError === "" && root.roomEntries.length === 0
+                        Layout.fillWidth: true
+                        text: root.deployed ? "No entries in the room yet. Be #1." : "Room entries appear here once Logos Pioneers is deployed."
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Repeater {
+                        model: root.roomEntries
+                        delegate: Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: entryRowCol.implicitHeight + 18
+                            radius: 6
+                            color: look.slate
+                            border.width: 1
+                            border.color: look.line
+
+                            ColumnLayout {
+                                id: entryRowCol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                spacing: 4
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: "#" + modelData.number
+                                        color: look.brass
+                                        font.family: look.mono
+                                        font.pixelSize: look.px(14)
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: modelData.shortAccount
+                                        color: look.dim
+                                        font.family: look.mono
+                                        font.pixelSize: look.px(13)
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: modelData.date
+                                        color: look.dim
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(12)
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: modelData.message
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(15)
+                                    wrapMode: Text.Wrap
+                                }
                             }
                         }
                     }
                 }
-                RowLayout {
-                    visible: root.proofReturned
-                    Layout.topMargin: 4
-                    spacing: 16
-                    Action { look: root.look; label: "Got it"; onPressed: root.finishGuide() }
-                }
             }
 
-            // ── Primary use: Check in this app (off-chain proof, no account access) ──
-            Card {
-                Heading { text: "Check in this app" }
-                Body {
-                    visible: root.configLoaded && root.resolved.known && !root.resolved.nftProgramValid
-                    text: "No NFT program is set up for " + root.resolved.networkLabel + " yet. Both actions are disabled until one is configured in networks.mjs."
-                    color: look.alarm
-                }
-                Body {
-                    text: root.resolved.collectionValid
-                        ? "Ask Names Wallet to prove you hold an NFT of " + root.collectionLabel + ". No account access is requested."
-                        : "Enter the collection id below, then ask Names Wallet to prove you hold one of its NFTs. No account access is requested."
-                }
-                Field {
-                    Layout.fillWidth: true
-                    look: root.look
-                    code: true
-                    hint: root.activeNetwork && root.activeNetwork.collection
-                        ? "Override collection id (default: " + Logic.shortId(root.activeNetwork.collection) + ")"
-                        : "Collection id (base58)"
-                    text: root.collectionOverride
-                    onTextChanged: if (text !== root.collectionOverride) root.collectionOverride = text
-                    onAccepted: if (root.bridgeReady && root.networkReady && root.resolved.readyOffchain && !root.requestActive) root.startRequest(false)
-                }
-                Body {
-                    visible: root.collectionOverride.trim() !== "" && !root.resolved.collectionValid
-                    text: "That does not look like a base58 collection id (32 to 44 characters)."
-                    color: look.alarm
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-                    Action {
-                        look: root.look
-                        strong: true
-                        changes: true
-                        busy: root.requestActive
-                        working: root.activeMode === "offchain" && root.requestActive
-                        label: root.proofReturned ? "Check in again" : "Check in this app"
-                        busyLabel: Logic.buttonBusyLabel(root.statusKind, root.elapsedSeconds)
-                        enabledNow: root.bridgeReady && root.networkReady && root.resolved.readyOffchain && !root.requestActive
-                        onPressed: root.startRequest(false)
-                    }
-                }
-            }
-
-            // ── Live request & verification status ───────────────────────────────────
-            Card {
-                visible: root.stage !== "" || root.statusReadWarning !== ""
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
-                    Rectangle {
-                        visible: root.statusBadge !== ""
-                        implicitWidth: badgeText.implicitWidth + 18
-                        implicitHeight: 26
-                        radius: 13
-                        color: "transparent"
-                        border.width: 1
-                        border.color: root.statusKind === "valid" ? look.good
-                            : root.statusKind === "refused" ? look.alarm
-                            : root.statusKind === "unverified" ? look.line
-                            : look.brass
-                        Text {
-                            id: badgeText
-                            anchors.centerIn: parent
-                            textFormat: Text.PlainText
-                            text: root.statusBadge
-                            color: root.statusKind === "valid" ? look.good
-                                : root.statusKind === "refused" ? look.alarm
-                                : root.statusKind === "unverified" ? look.ink
-                                : look.brass
-                            font.family: look.sans
-                            font.pixelSize: look.px(13)
-                            font.weight: Font.DemiBold
-                        }
-                    }
-                    Heading {
-                        text: root.activeMode === "onchain" ? "On-chain proof status"
-                            : root.activeMode === "offchain" ? "Proof status"
-                            : "Status"
-                    }
-                }
-                Text {
-                    visible: root.stage !== ""
-                    textFormat: Text.PlainText
-                    Layout.fillWidth: true
-                    text: root.stage
-                    color: root.statusKind === "valid" ? look.good
-                        : (root.statusKind === "refused" || Logic.isProblem(root.stage)) ? look.alarm
-                        : look.ink
-                    font.family: look.sans
-                    font.pixelSize: look.px(16)
-                    font.weight: Font.Medium
-                    wrapMode: Text.Wrap
-                }
-                Body {
-                    visible: root.statusReadWarning !== ""
-                    text: root.statusReadWarning
-                    color: look.alarm
-                }
-                RowLayout {
-                    visible: poll.running
-                    Layout.topMargin: 2
-                    spacing: 18
-                    Link {
-                        look: root.look
-                        text: "Check status"
-                        onPressed: root.pollOnce(true)
-                    }
-                    Link {
-                        visible: root.canCancel && !root.cancelling
-                        look: root.look
-                        text: "Cancel request"
-                        onPressed: root.cancelActive()
-                    }
-                }
-            }
-
-            // ── Pass verification result card (shows real outcome code + trust note) ──
-            Card {
-                visible: root.proofReturned && root.passInfo !== null && root.passInfo.shapeValid
-                Heading {
-                    text: root.passInfo && root.passInfo.verified
-                        ? "Verified pass"
-                        : (root.passInfo && root.passInfo.outcomeCode !== ""
-                            ? ("Pass check: " + root.passInfo.outcomeCode)
-                            : "Pass returned by Names")
-                }
-                FactRow {
-                    look: root.look
-                    key: "Outcome"
-                    value: root.passInfo ? root.passInfo.statusLine : ""
-                    tone: root.passInfo && root.passInfo.verified
-                        ? look.good
-                        : (root.passInfo && root.passInfo.outcomeCode !== "" ? look.alarm : look.ink)
-                }
-                FactRow {
-                    visible: root.passInfo !== null && root.passInfo.establishes !== ""
-                    look: root.look
-                    key: "Establishes"
-                    value: root.passInfo ? root.passInfo.establishes : ""
-                }
-                FactRow { look: root.look; key: "Pass id"; value: root.passInfo ? root.passInfo.passIdShort : ""; monospace: true }
-                FactRow {
-                    visible: root.passInfo !== null && root.passInfo.windowLine !== ""
-                    look: root.look
-                    key: "Window"
-                    value: root.passInfo ? root.passInfo.windowLine : ""
-                }
-                FactRow {
-                    visible: root.passInfo !== null && root.passInfo.onchainLine !== ""
-                    look: root.look
-                    key: "On chain"
-                    value: root.passInfo ? root.passInfo.onchainLine : ""
-                }
-                FactRow { look: root.look; key: "Reveals"; value: root.passInfo ? root.passInfo.reveals : "" }
-                FactRow { look: root.look; key: "Does not reveal"; value: root.passInfo ? root.passInfo.doesNotReveal : "" }
-                Body { text: root.passInfo ? root.passInfo.trustNote : "" }
-            }
-
-            // ── Secondary use: On-chain ("Sign the members' book") ───────────────────
-            Card {
-                Heading { text: "On-chain use" }
-                Body {
-                    text: "Sign the members' book on chain using a private membership proof. When supported, you pick the public acting account inside Names Wallet."
-                }
-                Body {
-                    text: "Current Names Wallet builds refuse on-chain proof requests until the wallet adds the acting-account picker and pinned gate."
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-                    Action {
-                        look: root.look
-                        changes: true
-                        busy: root.requestActive
-                        working: root.activeMode === "onchain" && root.requestActive
-                        label: "Sign the members' book"
-                        busyLabel: Logic.buttonBusyLabel(root.statusKind, root.elapsedSeconds)
-                        enabledNow: root.bridgeReady && root.networkReady && root.resolved.readyOnchain && !root.requestActive
-                        onPressed: root.startRequest(true)
-                    }
-                }
-                Body {
-                    visible: !root.resolved.consumerValid || !root.resolved.submissionIdValid
-                    text: "Add a consumer program id and submission id in Technical details (or networks.mjs) to try an on-chain request."
-                }
-            }
-
-            // ── What a pass reveals and what it does not ─────────────────────────────
-            Card {
-                Heading { text: "What a pass reveals" }
-                FactRow {
-                    look: root.look
-                    key: "Reveals"
-                    value: "That you hold an NFT of this collection, a pass id, and when it starts and ends. Two apps shown the same pass id can tell it is the same holder, not who you are. On-chain use also names the public acting account you pick in Names."
-                }
-                FactRow {
-                    look: root.look
-                    key: "Does not reveal"
-                    value: "Which NFT you hold, which account holds it, your balances, or your other NFTs. This app never asks for account access."
-                }
-                FactRow {
-                    look: root.look
-                    key: "Limits"
-                    value: "Proving takes about 10 minutes on a 16 GB computer and holds about 5 million fee reserve (mostly returned). Testnet only."
-                }
-            }
-
-            // ── Technical details (per-network config & full ids) ────────────────────
+            // 7. Technical details (collapsed)
             TechDetails {
                 look: root.look
                 title: "Technical details"
-                summary: !root.resolved.known
-                    ? "Network not set up"
-                    : root.resolved.collectionValid
-                        ? root.resolved.networkId + " · Collection " + Logic.shortId(root.resolved.collection)
-                        : root.resolved.networkId + " · No collection set"
-                FactRow { look: root.look; key: "Network"; value: root.resolved.known ? (root.resolved.networkLabel + " (testnet only)") : "Not set up in networks.mjs" }
-                FactRow { look: root.look; key: "RPC"; value: root.resolved.rpc !== "" ? root.resolved.rpc : "Not set"; monospace: root.resolved.rpc !== "" }
-                FactRow { look: root.look; key: "Zone id"; value: root.resolved.zoneId !== "" ? root.resolved.zoneId : "Not set"; monospace: root.resolved.zoneId !== "" }
-                FactRow { look: root.look; key: "NFT program"; value: root.resolved.nftProgram !== "" ? root.resolved.nftProgram : "Not set in networks.mjs"; monospace: root.resolved.nftProgram !== "" }
-                FactRow { look: root.look; key: "Gate"; value: root.resolved.gate !== "" ? root.resolved.gate : "Not set in networks.mjs"; monospace: root.resolved.gate !== "" }
-                FactRow { look: root.look; key: "Gate image"; value: root.resolved.gateImageId !== "" ? root.resolved.gateImageId : "Not set in networks.mjs"; monospace: root.resolved.gateImageId !== "" }
-                FactRow { look: root.look; key: "Collection"; value: root.resolved.collection !== "" ? root.resolved.collection : "Not set"; monospace: root.resolved.collection !== "" }
-                FactRow {
-                    look: root.look
-                    key: "Art source"
-                    value: root.artSourceLabel !== "" ? root.artSourceLabel : (root.artState === "loading" ? "Loading from LEZ…" : "Not loaded")
-                }
-                FactRow {
-                    look: root.look
-                    key: "Art CID"
-                    value: root.artCidLoaded !== "" ? root.artCidLoaded : (root.artTargetConfig.artCid !== "" ? root.artTargetConfig.artCid : "Not set")
-                    monospace: root.artCidLoaded !== "" || root.artTargetConfig.artCid !== ""
-                }
-                FactRow {
-                    visible: root.artCollectionUri !== ""
-                    look: root.look
-                    key: "Collection URI"
-                    value: root.artCollectionUri
-                    monospace: true
-                }
-                FactRow {
-                    visible: root.artProgram !== ""
-                    look: root.look
-                    key: "Art program"
-                    value: root.artProgram
-                    monospace: true
-                }
-                FactRow {
-                    visible: root.artMetaLine !== ""
-                    look: root.look
-                    key: "Art file"
-                    value: root.artMetaLine
-                    monospace: true
-                }
-                FactRow { look: root.look; key: "Consumer"; value: root.resolved.consumer !== "" ? root.resolved.consumer : "Not set"; monospace: root.resolved.consumer !== "" }
-                FactRow { look: root.look; key: "Submission id"; value: root.resolved.submissionId !== "" ? root.resolved.submissionId : "Not set"; monospace: root.resolved.submissionId !== "" }
-                FactRow {
-                    visible: root.lastVerdict !== null && !!root.lastVerdict.name
-                    look: root.look
-                    key: "Outcome code"
-                    value: root.lastVerdict && root.lastVerdict.name ? String(root.lastVerdict.name) : ""
-                    monospace: true
-                }
-                FactRow {
-                    visible: root.lastVerdict !== null && root.lastVerdict.blockId !== null && root.lastVerdict.blockId !== undefined
-                    look: root.look
-                    key: "Block"
-                    value: root.lastVerdict && root.lastVerdict.blockId !== null && root.lastVerdict.blockId !== undefined ? String(root.lastVerdict.blockId) : ""
-                    monospace: true
-                }
-                FactRow {
-                    visible: root.passInfo !== null && root.passInfo.passIdFull !== ""
-                    look: root.look
-                    key: "Pass id"
-                    value: root.passInfo ? root.passInfo.passIdFull : ""
-                    monospace: true
-                }
-                FactRow {
-                    visible: root.lastProof !== null && !!root.lastProof.gate
-                    look: root.look
-                    key: "Returned gate"
-                    value: root.lastProof && root.lastProof.gate ? String(root.lastProof.gate) : ""
-                    monospace: true
-                }
-                FactRow {
-                    visible: root.lastProof !== null && !!root.lastProof.tx_hash
-                    look: root.look
-                    key: "Prove tx"
-                    value: root.lastProof && root.lastProof.tx_hash ? String(root.lastProof.tx_hash) : ""
-                    monospace: true
-                }
-                FactRow {
-                    visible: root.lastProof !== null && !!root.lastProof.act_tx_hash
-                    look: root.look
-                    key: "Act tx"
-                    value: root.lastProof && root.lastProof.act_tx_hash ? String(root.lastProof.act_tx_hash) : ""
-                    monospace: true
-                }
-                Body { text: "Consumer program id for on-chain use (defaults live in networks.mjs):" }
-                Field {
+                summary: root.networkLabel + " · " + Ui.walletBadgeLine(root.activeWalletModule)
+
+                FactRow { look: root.look; key: "Network"; value: root.networkLabel }
+                FactRow { look: root.look; key: "Wallet in use"; value: Ui.walletBadgeLine(root.activeWalletModule) }
+                FactRow { look: root.look; key: "Mint program"; value: root.mintProgram || "(not deployed yet)"; monospace: true }
+                FactRow { look: root.look; key: "Room program"; value: root.roomProgram || "(not deployed yet)"; monospace: true }
+                FactRow { look: root.look; key: "Gate program"; value: root.gateProgram || "(not set)"; monospace: true }
+                FactRow { look: root.look; key: "NFT program"; value: root.nftProgram || "(not set)"; monospace: true }
+                FactRow { look: root.look; key: "Collection"; value: root.collectionId || "(not deployed yet)"; monospace: true }
+                FactRow { look: root.look; key: "Art CID"; value: root.artCidLoaded || root.artCid || "(none)"; monospace: true }
+                FactRow { look: root.look; key: "Public account"; value: root.activePublicAccount || "(none)"; monospace: true }
+                FactRow { look: root.look; key: "Private account"; value: root.activePrivateAccount || "(none)"; monospace: true }
+                FactRow { look: root.look; key: "Wallet folder"; value: root.walletDir || "(created on first open)"; monospace: true }
+
+                Text {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true
-                    look: root.look
-                    code: true
-                    hint: "Consumer program id for on-chain use (base58)"
-                    text: root.consumerOverride
-                    onTextChanged: if (text !== root.consumerOverride) root.consumerOverride = text
+                    text: "Back up this folder to keep your Pioneer."
+                    color: look.dim
+                    font.family: look.sans
+                    font.pixelSize: look.px(13)
+                    wrapMode: Text.Wrap
                 }
-                Body {
-                    visible: root.consumerOverride.trim() !== "" && !root.resolved.consumerValid
-                    text: "That does not look like a base58 consumer program id (32 to 44 characters)."
-                    color: look.alarm
+
+                // Faucet URL override
+                Text {
+                    textFormat: Text.PlainText
+                    text: "Faucet address"
+                    color: look.ink
+                    font.family: look.sans
+                    font.pixelSize: look.px(14)
+                    font.weight: Font.DemiBold
                 }
-                Body { text: "Submission id for on-chain use (64 hex; defaults live in networks.mjs):" }
+
                 Field {
-                    Layout.fillWidth: true
                     look: root.look
+                    Layout.fillWidth: true
                     code: true
-                    hint: "Submission id for on-chain use (64 hex)"
-                    text: root.submissionIdOverride
-                    onTextChanged: if (text !== root.submissionIdOverride) root.submissionIdOverride = text
+                    hint: "https://lez.itsremi.app/faucet/pioneers"
+                    text: root.faucetSettingDraft
+                    onTextChanged: root.faucetSettingDraft = text
                 }
-                Body {
-                    visible: root.submissionIdOverride.trim() !== "" && !root.resolved.submissionIdValid
-                    text: "That does not look like a 64-character hex submission id."
-                    color: look.alarm
+
+                RowLayout {
+                    spacing: 10
+                    Action {
+                        look: root.look
+                        label: "Use this address"
+                        onPressed: root.saveCustomFaucetUrl()
+                    }
+                    Action {
+                        look: root.look
+                        label: "Use the default"
+                        onPressed: root.resetDefaultFaucetUrl()
+                    }
                 }
-                FactRow { look: root.look; key: "Proof"; value: "Runs in Names Wallet. This app asks for membership-proof only, never account access, and verifies off-chain proofs against the network RPC itself." }
+
+                Text {
+                    textFormat: Text.PlainText
+                    visible: root.faucetSettingLine !== ""
+                    Layout.fillWidth: true
+                    text: root.faucetSettingLine
+                    color: look.dim
+                    font.family: look.sans
+                    font.pixelSize: look.px(13)
+                    wrapMode: Text.Wrap
+                }
+
+                // Show recovery words (never served over module API)
+                Action {
+                    look: root.look
+                    label: root.showRecoveryNote ? "Hide recovery words info" : "Show recovery words"
+                    onPressed: root.showRecoveryNote = !root.showRecoveryNote
+                }
+
+                Text {
+                    textFormat: Text.PlainText
+                    visible: root.showRecoveryNote
+                    Layout.fillWidth: true
+                    text: "Recovery words and wallet keys are never returned over the module API so other apps cannot read them. Back up this folder to keep your Pioneer: " + (root.walletDir || "~/.config/logos-pioneers/wallet")
+                    color: look.dim
+                    font.family: look.sans
+                    font.pixelSize: look.px(13)
+                    wrapMode: Text.Wrap
+                }
             }
         }
-    }
-
-    // ── Parts of this screen (shared kit is in ./kit) ───────────────────────────────
-
-    component Card: Rectangle {
-        default property alias content: cardColumn.data
-        Layout.fillWidth: true
-        implicitHeight: cardColumn.implicitHeight + 36
-        radius: 8
-        color: root.look.card
-        border.width: 1
-        border.color: root.look.line
-        ColumnLayout {
-            id: cardColumn
-            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
-            spacing: 10
-        }
-    }
-
-    component Heading: Text {
-        textFormat: Text.PlainText
-        Layout.fillWidth: true
-        color: root.look.ink
-        font.family: root.look.sans
-        font.pixelSize: root.look.px(19)
-        font.weight: Font.DemiBold
-        wrapMode: Text.Wrap
-    }
-
-    component Body: Text {
-        textFormat: Text.PlainText
-        Layout.fillWidth: true
-        color: root.look.dim
-        font.family: root.look.sans
-        font.pixelSize: root.look.px(15)
-        lineHeight: 1.2
-        wrapMode: Text.Wrap
     }
 }

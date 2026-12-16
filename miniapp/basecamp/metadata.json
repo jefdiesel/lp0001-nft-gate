@@ -1,23 +1,25 @@
 {
-  "name": "members_door_ui",
+  "name": "logos_pioneers",
   "display_name": "Logos Pioneers",
   "author": "lns:names",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "ui_qml",
   "category": "social",
-  "description": "Prove you hold an NFT of a collection without showing which NFT or which account; uses your Names Wallet with no account access (testnet only)",
+  "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, and enter the Logos Pioneers room",
   "view": "qml/Main.qml",
   "icon": "src/icons/icon.svg",
   "dependencies": [
     {
-      "name": "names",
-      "version": ">=0.25.0"
+      "name": "logos_pioneers_core",
+      "version": ">=0.1.0"
     }
+  ],
+  "optional_dependencies": [
+    "names"
   ],
   "provides": [],
   "uses": [
-    { "intent": "basecamp.apps.launch" },
-    { "intent": "names.open" }
+    { "intent": "basecamp.apps.launch" }
   ],
   "nix": {
     "packages": {

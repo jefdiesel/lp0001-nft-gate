@@ -723,8 +723,16 @@ function errorMessage(e) {
     return String(e && e.message ? e.message : e)
 }
 
+function callRpc(rpcUrl, method, params, onDone, xhrOpts) {
+    if (xhrOpts && typeof xhrOpts.rpcCall === "function") {
+        xhrOpts.rpcCall(method, params, onDone)
+        return
+    }
+    rpcCallXhr(rpcUrl, method, params, onDone, xhrOpts)
+}
+
 function fetchVerifiedTx(rpcUrl, expectedHashHex, onDone, xhrOpts) {
-    rpcCallXhr(rpcUrl, "getTransaction", [expectedHashHex], function(err, result) {
+    callRpc(rpcUrl, "getTransaction", [expectedHashHex], function(err, result) {
         if (err) {
             onDone("Could not read transaction from LEZ (" + err + ").", null)
             return
@@ -785,7 +793,7 @@ export function loadChunkFile(rpcUrl, cid, onDone, opts) {
     var maxBytes = (typeof o.maxBytes === "number" && isFinite(o.maxBytes) && o.maxBytes > 0) ? o.maxBytes : APP_MAX_BYTES
     var maxPieces = (typeof o.maxPieces === "number" && isFinite(o.maxPieces) && o.maxPieces > 0) ? o.maxPieces : APP_MAX_PIECES
     var allowedMimes = Array.isArray(o.allowedMimes) ? o.allowedMimes : ALLOWED_IMAGE_MIMES
-    var xhrOpts = { createXhr: o.createXhr, timeoutMs: o.timeoutMs }
+    var xhrOpts = { createXhr: o.createXhr, timeoutMs: o.timeoutMs, rpcCall: o.rpcCall }
 
     function fail(msg, extra) {
         var ex = extra || {}
@@ -808,7 +816,7 @@ export function loadChunkFile(rpcUrl, cid, onDone, opts) {
         })
     }
 
-    if (!url) {
+    if (!url && typeof o.rpcCall !== "function") {
         fail("No LEZ RPC URL is configured for this network.")
         return
     }
@@ -964,14 +972,15 @@ export function loadCollectionArt(args, onDone) {
     var nftProgram = typeof a.nftProgram === "string" ? a.nftProgram.trim() : ""
     var collection = typeof a.collection === "string" ? a.collection.trim() : ""
     var fallbackCid = typeof a.fallbackCid === "string" ? a.fallbackCid.trim() : ""
-    var xhrOpts = { createXhr: a.createXhr, timeoutMs: a.timeoutMs }
+    var xhrOpts = { createXhr: a.createXhr, timeoutMs: a.timeoutMs, rpcCall: a.rpcCall }
     var loadOpts = {
         programs: a.programs,
         maxBytes: a.maxBytes,
         maxPieces: a.maxPieces,
         allowedMimes: a.allowedMimes,
         createXhr: a.createXhr,
-        timeoutMs: a.timeoutMs
+        timeoutMs: a.timeoutMs,
+        rpcCall: a.rpcCall
     }
 
     function loadWithSource(chosenCid, source, sourceLabel, colName, colUri) {
@@ -1008,7 +1017,7 @@ export function loadCollectionArt(args, onDone) {
         }, loadOpts)
     }
 
-    if (!rpcUrl) {
+    if (!rpcUrl && typeof a.rpcCall !== "function") {
         loadWithSource("", "none", "No RPC configured", "", "")
         return
     }
@@ -1029,7 +1038,7 @@ export function loadCollectionArt(args, onDone) {
     }
 
     var params = [{ account_id: collection, program_account_id: nftProgram }]
-    rpcCallXhr(rpcUrl, "getAccountView", params, function(err, account) {
+    callRpc(rpcUrl, "getAccountView", params, function(err, account) {
         if (err) {
             loadWithSource(fallbackCid, "pinned", "Pinned art CID (could not read collection definition)", "", "")
             return

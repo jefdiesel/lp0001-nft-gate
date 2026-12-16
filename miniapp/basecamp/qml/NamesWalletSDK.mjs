@@ -1,7 +1,7 @@
 // The Names Wallet SDK: the connector a Basecamp ui_qml app copies in to use the person's
 // wallet: Names Wallet, or any wallet that implements this SDK (docs/wallet/PROVIDER-SDK.md,
-// "Implementing the SDK in another wallet"). The app never names a wallet: `getWallet` finds
-// the one it uses among the installed packages, and every call goes there.
+// "Implementing the SDK in another wallet"). The app never names a wallet: `getWallet` uses
+// `host.wallets` when supplied, else Names (`names`) directly, and every call goes there.
 //
 // Copy this file and NamesWallet.qml (the small QML side: Basecamp's bridge, one timer per
 // wait, the remembered choice) into your app's qml/ folder, unchanged, as the design kit is
@@ -18,13 +18,13 @@
 // an app's own wording stays in the app. Every argument it sends is text: Basecamp's call
 // checker refuses a QML number for an integer parameter.
 
-export const VERSION = "1.0.0"
+export const VERSION = "1.1.0"
 /// The SDK's calls and reply shapes, as a wallet declares it implements them
 /// (`get_config().wallet_sdk.version`). A wallet speaking the same major version works.
 export const SDK_NAME = "names-wallet"
-export const SDK_VERSION = "1.0"
-/// The wallet used when it is installed and nothing else is chosen; also the one assumed when
-/// Basecamp's package list can't be read. Names 0.18 predates the declaration.
+export const SDK_VERSION = "1.1"
+/// The wallet used by default when the host supplies no candidate list (`host.wallets`).
+/// Names 0.18 predates the declaration.
 export const DEFAULT_WALLET = { module: "names", app: "names_ui", display_name: "Names" }
 
 /// Where the wallet stands for this app (`wallet.state`):
@@ -75,21 +75,6 @@ export function textArgs(args) {
         if (typeof a === "number" || typeof a === "boolean") return String(a)
         return JSON.stringify(a)
     })
-}
-
-/// Basecamp's installed packages (package_manager `getInstalledPackages`), out of whatever the
-/// host wrapped them in (JSON text, perhaps twice; `{success, value}`), or null when the answer
-/// isn't a list.
-export function installedRows(raw) {
-    var r = raw
-    for (var depth = 0; depth < 4; depth++) {
-        if (typeof r === "string") {
-            try { r = JSON.parse(r) } catch (e) { return null }
-        } else if (isObject(r) && !Array.isArray(r) && "value" in r) {
-            r = r.value
-        } else break
-    }
-    return Array.isArray(r) ? r : null
 }
 
 function rowName(row) { return String((row && (row.moduleName || row.name)) || "") }
@@ -153,7 +138,7 @@ export function reply(raw) {
 /// Whether a request is still open (keep reading it).
 export function requestOpen(request) {
     var s = (request || {}).state
-    return s === "pending" || s === "running"
+    return s === "pending" || s === "running" || s === "sent"
 }
 
 /// What a request's state means, in one line ("" while there is nothing to say). `what` is
@@ -161,11 +146,19 @@ export function requestOpen(request) {
 export function requestLine(request, what) {
     var r = request || {}
     var thing = what || "the request"
+    if (r.state === "pending" && r.check === "needs_prover") return "Waiting for you to download the proving tool in Names Wallet."
+    if (r.state === "pending" && r.check === "downloading_prover") return "Names Wallet is downloading the proving tool…"
     if (r.state === "pending") return "Waiting for you to approve " + thing + " in Names Wallet."
+    if (r.state === "running" && r.kind === "private_call") return "Names Wallet is proving and sending " + thing + "…"
     if (r.state === "running") return "Names Wallet is sending " + thing + "…"
+    if (r.state === "sent") return "Sent" + (r.tx ? " · transaction " + r.tx : "") + "; waiting for its block…"
+    if (r.state === "rejected" && r.error) return String(r.error).replace(/\.?$/, ".")
     if (r.state === "rejected") return "You declined " + thing + " in Names Wallet. Nothing was sent."
     if (r.state === "expired") return "Nobody approved " + thing + " within 10 minutes, so Names Wallet dropped it. Nothing was sent."
     if (r.state === "cancelled") return "You withdrew " + thing + ". Nothing was sent."
+    // A reason about the wallet's own setup comes whole ("Names Wallet needs an update to send this").
+    if (r.state === "failed" && /^Names Wallet /.test(String(r.error || ""))) return String(r.error).replace(/\.?$/, ".")
+    if (r.state === "failed" && (r.error_code === "fee_reserve" || r.code === "fee_reserve")) return "Names Wallet couldn't send " + thing + ": the paying account can't cover the network fee Names Wallet holds."
     if (r.state === "failed") return "Names Wallet couldn't send " + thing + (r.error ? ": " + r.error : "") + "."
     return ""
 }
@@ -225,10 +218,10 @@ export function create(host) {
 
     // ── Which wallet ───────────────────────────────────────────────────────────
 
-    /// The installed wallets: `done([{module, display_name, sdk_version, app}])`, each asked
+    /// The candidate wallets: `done([{module, display_name, sdk_version, app}])`, each asked
     /// what it implements (`get_config().wallet_sdk`); `sdk_version` is null for one that
-    /// didn't answer (installed, not running) or doesn't implement the SDK. When Basecamp's
-    /// package list can't be read, Names is assumed installed.
+    /// didn't answer (not running or not installed) or doesn't implement the SDK. Without an
+    /// explicit `host.wallets` list, Names (`names`) is probed directly.
     wallet.listWallets = function(done) {
         installed(function(list) {
             var left = list.length
@@ -248,11 +241,11 @@ export function create(host) {
     }
 
     function installed(done) {
-        var asked = h.call ? h.call("package_manager", "getInstalledPackages", [], function(raw) {
-            var rows = installedRows(raw)
-            done(rows === null ? [copy(DEFAULT_WALLET)] : walletRows(rows))
-        }, 15000) : false
-        if (asked === false) done([copy(DEFAULT_WALLET)])
+        if (Array.isArray(h.wallets)) {
+            done(walletRows(h.wallets))
+            return
+        }
+        done([copy(DEFAULT_WALLET)])
     }
 
     function copy(w) { return { module: w.module, display_name: w.display_name, app: w.app, sdk_version: w.sdk_version === undefined ? null : w.sdk_version } }
@@ -381,6 +374,22 @@ export function create(host) {
     /// metadata.json `uses`). The wallet shows your app again once the person answers.
     wallet.open = function() { if (h.open && wallet.current && wallet.current.app) h.open(wallet.current.app) }
 
+    /// Show the person a name, or an account with its name, in the wallet's own lookup:
+    /// Names comes forward on that name's card (the `names.open` intent, read only: nothing is
+    /// asked or changed). `nameOrAccount`: "jef", "jef.lez" or a base58 account ID.
+    /// done(r): {ok, error} once the wallet has it on screen ("unavailable" when it can't:
+    /// check has("show_name")). Declare `{ "intent": "names.open" }` in metadata.json `uses`;
+    /// Basecamp may ask the person once to let your app open it.
+    wallet.show = function(nameOrAccount, done) {
+        var text = String(nameOrAccount === undefined || nameOrAccount === null ? "" : nameOrAccount).trim()
+        var finish = function(r) { if (done) done(r) }
+        if (text === "") { finish({ ok: false, error: "bad_request" }); return }
+        if (!h.show) { finish({ ok: false, error: "unavailable" }); return }
+        h.show(text, function(res) {
+            finish(res && res.ok ? { ok: true, error: "" } : { ok: false, error: String(res && res.error || "failed") })
+        })
+    }
+
     /// Read `request` (its id, or the request) every POLL_MS until it is no longer open
     /// (options.status: another method to read it with, options.cancel: to withdraw it).
     /// handlers: update(request) each read while open, done(request) at the end (approved,
@@ -473,10 +482,28 @@ export function create(host) {
         }, function(r) { if (hs.failed) hs.failed(r) })
     }
 
-    /// A program call signed by an account the person picks (`propose_call`).
+    /// A program call signed by an account the person picks (`propose_call`). options.prefer
+    /// ("Public/<id>", Names 0.22): the account the app would like to sign, ticked first on the
+    /// sheet when the app was given it; sent with propose_call_with when Names has `call_prefer`,
+    /// else left out (the person picks, as before).
     wallet.proposeCall = function(program, accountsJson, instructionHex, summary, handlers, options) {
         var accounts = typeof accountsJson === "string" ? accountsJson : JSON.stringify(accountsJson || [])
-        wallet.propose("propose_call", [program, accounts, instructionHex, summary], handlers, options)
+        var prefer = options && typeof options.prefer === "string" ? options.prefer : ""
+        if (prefer !== "" && wallet.has("call_prefer"))
+            wallet.propose("propose_call_with", [program, accounts, instructionHex, summary, JSON.stringify({ prefer: prefer })], handlers, options)
+        else
+            wallet.propose("propose_call", [program, accounts, instructionHex, summary], handlers, options)
+    }
+
+    /// A private program call (`propose_private_call`): `account` is a granted "Private/<id>",
+    /// `call` is the call JSON (object or JSON text: `programs`, `accounts`, `instruction_hex`,
+    /// optional `signer` "Public/<id>", `fee_payer`, `declared`), `summary` is your app's own
+    /// short line. Watches `request_status`, so `handlers.update(request)` receives `check`
+    /// ("needs_prover", "downloading_prover", "checking", "ready", "failed") and `quote` once
+    /// simulated (for a public-signer call).
+    wallet.proposePrivateCall = function(account, call, summary, handlers, options) {
+        var callJson = typeof call === "string" ? call : JSON.stringify(call || {})
+        wallet.propose("propose_private_call", [account, callJson, summary || ""], handlers, options)
     }
 
     /// A payment (`propose_transfer`): `asset` "LEZ" (or a token definition), `amount` in base

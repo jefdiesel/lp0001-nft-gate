@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure QML-safe (Qt 6.11 V4) UI logic for Logos Pioneers.
+// No BigInt, no optional chaining (?.), no nullish coalescing (??), no async/await,
+// no generators, no TextEncoder/TextDecoder, no class fields, no Java reserved identifiers.
+
+import * as SDK from "./NamesWalletSDK.mjs"
+import * as Codec from "./pioneers_codec.mjs"
+import * as Verify from "./verify.mjs"
+
+export var CORE_MODULE = "logos_pioneers_core"
+export var NAMES_MODULE = "names"
+export var APP_NAME = "logos_pioneers"
+
+export var CANDIDATE_WALLETS = [
+    { name: NAMES_MODULE, type: "core", category: "wallet", display_name: "Names Wallet" },
+    { name: CORE_MODULE, type: "core", category: "wallet", display_name: "Logos Pioneers Wallet" }
+]
+
+// Measured costs on testnet (base fee 9/8): about 18M spent, 25M given once per account.
+export var COST_ESTIMATE = {
+    moveToPrivate: "5500000",
+    claimNet: "6300000",
+    claimOnHand: "10300000",
+    proveNet: "4600000",
+    proveOnHand: "8600000",
+    postNet: "1450000",
+    postOnHand: "1800000",
+    totalSpent: "18000000",
+    faucetAmount: "25000000",
+    fullRunNeeded: "25000000"
+}
+
+export var PROVING_NOTE =
+    "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
+
+export var COST_SUMMARY_LINE =
+    "A full run (move to private ~5.5M, claim ~6.3M, prove ~4.6M, post ~1.45M) spends about 18M test LEZ. The Logos Pioneers faucet sends 25M once per account."
+
+// ── Wallet choice at start-up (through Names Wallet SDK 1.1) ──────────────────
+
+/**
+ * Picks the start-up wallet from the SDK's `listWallets` probe result:
+ * - If Names Wallet (`names`) answered `get_config` with SDK 1.x (`SDK.speaks`), use it.
+ * - Otherwise fall back to the built-in wallet (`logos_pioneers_core`).
+ */
+export function pickStartupWallet(probedWallets) {
+    var list = Array.isArray(probedWallets) ? probedWallets : []
+    for (var i = 0; i < list.length; i++) {
+        var w = list[i]
+        if (w && w.module === NAMES_MODULE && SDK.speaks(w.sdk_version)) {
+            return {
+                module: NAMES_MODULE,
+                isNames: true,
+                label: "Wallet: Names Wallet"
+            }
+        }
+    }
+    return {
+        module: CORE_MODULE,
+        isNames: false,
+        label: "Wallet: built into Logos Pioneers"
+    }
+}
+
+export function walletBadgeLine(moduleName) {
+    if (moduleName === NAMES_MODULE) return "Wallet: Names Wallet"
+    return "Wallet: built into Logos Pioneers"
+}
+
+export function isOnchainProofUnsupported(errorText) {
+    var t = String(errorText || "").toLowerCase()
+    return t.indexOf("on-chain") >= 0 || t.indexOf("onchain") >= 0 || t.indexOf("gate_not_pinned") >= 0
+}
+
+// ── Account & decimal helpers (pure string math, zero BigInt) ────────────────
+
+export function stripAccountPrefix(acct) {
+    var s = String(acct || "").trim()
+    if (s.indexOf("Public/") === 0) return s.slice(7)
+    if (s.indexOf("Private/") === 0) return s.slice(8)
+    return s
+}
+
+export function shortAccount(acct) {
+    var s = stripAccountPrefix(acct)
+    if (s.length <= 14) return s
+    return s.slice(0, 6) + "…" + s.slice(s.length - 6)
+}
+
+export function normalizeDigits(raw) {
+    var s = String(raw === undefined || raw === null ? "0" : raw).trim()
+    if (!/^\d+$/.test(s)) return "0"
+    var stripped = s.replace(/^0+/, "")
+    return stripped === "" ? "0" : stripped
+}
+
+export function compareDecimalStrings(a, b) {
+    var da = normalizeDigits(a)
+    var db = normalizeDigits(b)
+    if (da.length !== db.length) return da.length < db.length ? -1 : 1
+    if (da === db) return 0
+    return da < db ? -1 : 1
+}
+
+export function addDecimalStrings(a, b) {
+    var da = normalizeDigits(a)
+    var db = normalizeDigits(b)
+    var i = da.length - 1
+    var j = db.length - 1
+    var carry = 0
+    var out = ""
+    while (i >= 0 || j >= 0 || carry > 0) {
+        var va = i >= 0 ? (da.charCodeAt(i) - 48) : 0
+        var vb = j >= 0 ? (db.charCodeAt(j) - 48) : 0
+        var sum = va + vb + carry
+        out = String(sum % 10) + out
+        carry = Math.floor(sum / 10)
+        i -= 1
+        j -= 1
+    }
+    return out
+}
+
+export function formatLez(raw) {
+    var d = normalizeDigits(raw)
+    var out = ""
+    var count = 0
+    for (var i = d.length - 1; i >= 0; i--) {
+        if (count > 0 && count % 3 === 0) out = "," + out
+        out = d.charAt(i) + out
+        count += 1
+    }
+    return out + " LEZ"
+}
+
+export function balanceSummaryLine(publicBal, privateBal, runCostNeeded) {
+    var pub = normalizeDigits(publicBal)
+    var priv = normalizeDigits(privateBal)
+    var total = addDecimalStrings(pub, priv)
+    var needed = normalizeDigits(runCostNeeded || COST_ESTIMATE.fullRunNeeded)
+    if (total === "0") {
+        return "No test LEZ yet."
+    }
+    if (compareDecimalStrings(total, needed) < 0) {
+        return "Balance is below what a full run needs (about " + formatLez(needed) + " upfront; about 18,000,000 LEZ spent)."
+    }
+    return "Ready for a full run (claim and enter)."
+}
+
+// ── UTF-8 byte counter & room message validation ─────────────────────────────
+
+export function utf8ByteLength(str) {
+    var s = String(str || "")
+    var n = 0
+    for (var i = 0; i < s.length; i++) {
+        var code = s.charCodeAt(i)
+        if (code <= 0x7f) {
+            n += 1
+        } else if (code <= 0x7ff) {
+            n += 2
+        } else if (code >= 0xd800 && code <= 0xdbff) {
+            if (i + 1 < s.length) {
+                var next = s.charCodeAt(i + 1)
+                if (next >= 0xdc00 && next <= 0xdfff) {
+                    n += 4
+                    i += 1
+                    continue
+                }
+            }
+            n += 3
+        } else {
+            n += 3
+        }
+    }
+    return n
+}
+
+export function hasControlChars(str) {
+    var s = String(str || "")
+    for (var i = 0; i < s.length; i++) {
+        var c = s.charCodeAt(i)
+        if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true
+    }
+    return false
+}
+
+export function validateRoomMessage(msg) {
+    var s = String(msg || "")
+    var bytes = utf8ByteLength(s)
+    var remaining = 140 - bytes
+    if (bytes === 0) {
+        return { ok: false, bytes: 0, remaining: 140, error: "Write a message (1 to 140 bytes)." }
+    }
+    if (bytes > 140) {
+        return { ok: false, bytes: bytes, remaining: remaining, error: "Message is " + bytes + " bytes; maximum is 140 bytes." }
+    }
+    if (hasControlChars(s)) {
+        return { ok: false, bytes: bytes, remaining: remaining, error: "Remove line breaks or control characters from your message." }
+    }
+    return { ok: true, bytes: bytes, remaining: remaining, error: "" }
+}
+
+// ── Faucet URL check & plain status words ────────────────────────────────────
+
+export function validateFaucetUrl(raw) {
+    var url = String(raw || "").trim()
+    if (url === "") return { ok: false, error: "The faucet isn't set up yet." }
+    if (/[\s\u0000-\u001f\u007f]/.test(url)) return { ok: false, error: "That faucet address is not valid." }
+    if (/^https:\/\/[^\/\s@]+/i.test(url)) return { ok: true, url: url, error: "" }
+    if (/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(\/|$)/i.test(url)) return { ok: true, url: url, error: "" }
+    return { ok: false, error: "Use https:// (or http://127.0.0.1 for local testing)." }
+}
+
+export function faucetStatusLine(faucetUrl, state, result) {
+    var url = String(faucetUrl || "").trim()
+    if (url === "") return "The faucet isn't set up yet."
+    if (state === "asking") return "Asking the faucet…"
+    if (state === "waiting") {
+        var amt = result && result.amount ? formatLez(result.amount) : "25,000,000 LEZ"
+        return "Sent " + amt + ". It arrives in about a minute."
+    }
+    if (state === "arrived") return "Test LEZ arrived."
+    if (state === "error") return String((result && result.error) || "Could not claim from the faucet.")
+    return ""
+}
+
+// ── Plain step words for Claim & Enter (through SDK requests) ────────────────
+
+export function claimStatusLine(req, isNamesWallet) {
+    if (!req) return ""
+    var s = String(req.state || "")
+    var phase = String(req.phase || "")
+    var where = isNamesWallet ? "Names Wallet" : "Logos Pioneers"
+    if (s === "pending") return "Waiting for you to approve the claim in " + where + "."
+    if (s === "running") {
+        if (phase === "shield") return "Moving LEZ to your private account…"
+        if (phase === "prove") return "Proving your claim on this computer (about 8 minutes)…"
+        if (phase === "submit") return "Sending your claim…"
+        if (phase === "confirm") return "Waiting for the block…"
+        return "Preparing your claim…"
+    }
+    if (s === "sent") return "Sent (" + (req.tx ? String(req.tx).slice(0, 12) + "…" : "tx") + "); waiting for the block…"
+    if (s === "done") return "You hold a Logos Pioneers NFT, in your private account."
+    if (s === "rejected") return "You declined the claim. Nothing was sent."
+    if (s === "cancelled") return "You withdrew the claim. Nothing was sent."
+    if (s === "expired") return "The claim request expired after 10 minutes. Nothing was sent."
+    if (s === "failed") return String(req.error || "Could not claim your Logos Pioneers NFT.")
+    return ""
+}
+
+export function enterStatusLine(proofReq, callReq, isNamesWallet) {
+    var where = isNamesWallet ? "Names Wallet" : "Logos Pioneers"
+    if (callReq) {
+        var cs = String(callReq.state || "")
+        if (cs === "pending") return "Waiting for you to approve posting to the room in " + where + "."
+        if (cs === "running") return "Sending your room entry and waiting for the block…"
+        if (cs === "sent") return "Room entry sent; waiting for the block…"
+        if (cs === "done") {
+            var num = callReq.result && callReq.result.number ? callReq.result.number : 0
+            return num > 0 ? ("You're #" + num + " in the room.") : "You entered the room."
+        }
+        if (cs === "rejected") return "You declined entering the room. Nothing was sent."
+        if (cs === "cancelled") return "You withdrew the room entry. Nothing was sent."
+        if (cs === "failed") return String(callReq.error || "Could not enter the room.")
+    }
+    if (proofReq) {
+        var st = proofReq.status && proofReq.status.state ? String(proofReq.status.state) : String(proofReq.state || "")
+        if (st === "awaiting-approval" || st === "pending") return "Review and approve the membership proof to continue."
+        if (st === "checking") return "Checking your Pioneer NFT and balance…"
+        if (st === "proving") {
+            var secs = proofReq.status && typeof proofReq.status.elapsed_seconds === "number" ? proofReq.status.elapsed_seconds : 0
+            return "Proving that you hold a Pioneer, without showing which account (" + formatElapsed(secs) + ", about 8 minutes)…"
+        }
+        if (st === "sending") return "Sending the proof…"
+        if (st === "waiting-for-block" || st === "sent") return "Waiting for the proof block…"
+        if (st === "ready") return "Proof ready. Sending your room entry…"
+        if (st === "rejected") return "You declined the proof. Nothing was sent."
+        if (st === "cancelled") return "You cancelled the proof. Nothing was sent."
+        if (st === "failed") {
+            return String((proofReq.status && proofReq.status.plain_message) || proofReq.error || "Could not prove membership.")
+        }
+    }
+    return ""
+}
+
+export function formatElapsed(totalSeconds) {
+    var s = Math.max(0, Math.floor(Number(totalSeconds) || 0))
+    var m = Math.floor(s / 60)
+    var rem = s % 60
+    return m + ":" + (rem < 10 ? "0" : "") + rem
+}
+
+export function formatUtcDate(ms) {
+    var n = Number(ms) || 0
+    if (n <= 0) return ""
+    var d = new Date(n)
+    function pad2(x) { return x < 10 ? "0" + x : String(x) }
+    return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) +
+        " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC"
+}
+
+export function proofApprovalSummary(publicAccount, message) {
+    var pub = stripAccountPrefix(publicAccount)
+    return {
+        whatBecomesPublic: [
+            "Your room account: " + (pub || "(public account)"),
+            "Your room message: \"" + String(message || "") + "\"",
+            "A fresh proof slot on chain (not linked to your private account)"
+        ],
+        whatStaysPrivate: [
+            "Which Logos Pioneers NFT you hold",
+            "Which private account holds it",
+            "Your private balance"
+        ],
+        provingNote: PROVING_NOTE
+    }
+}
+
+// ── SDK request payload builders (shared for Names Wallet & built-in wallet) ─
+
+export function buildClaimPrivateCall(cfg) {
+    var programs = []
+    if (cfg && cfg.mintProgram) programs.push(cfg.mintProgram)
+    if (cfg && cfg.nftProgram) programs.push(cfg.nftProgram)
+    if (cfg && cfg.roomProgram) programs.push(cfg.roomProgram)
+    return {
+        programs: programs,
+        action: "pioneers_claim",
+        collection: (cfg && cfg.pioneersCollection) || ""
+    }
+}
+
+export function buildMembershipProofRequest(cfg, publicAccount, message) {
+    return {
+        program: (cfg && cfg.nftProgram) || "",
+        collection: (cfg && cfg.pioneersCollection) || "",
+        purpose: "Enter the Logos Pioneers room",
+        onchain: {
+            consumer: (cfg && cfg.roomProgram) || "",
+            actor: stripAccountPrefix(publicAccount),
+            submission_id: (cfg && cfg.submissionId) || "",
+            message: String(message || "")
+        },
+        ttl: 3600000
+    }
+}
+
+export function buildRoomEnterCall(cfg, slotHex, message) {
+    var actBytes = Codec.encodeRoomAct(slotHex, message)
+    var hexStr = Verify.hex(actBytes)
+    return {
+        programId: (cfg && cfg.roomProgram) || "",
+        accountsJson: "[]",
+        instructionHex: hexStr,
+        summary: "Enter the Logos Pioneers room"
+    }
+}
+
+// ── Module-backed read-only RPC transport (bypasses Basecamp QML deny-all NAM) ──
+
+/**
+ * Wraps `logos_pioneers_core.read(method, params_json)` into the callback shape
+ * expected by `chunk.mjs` (`rpcCall(method, params, onDone)`).
+ */
+export function makeModuleRpcTransport(callCoreRead) {
+    return function(method, params, onDone) {
+        var paramsJson = JSON.stringify(params === undefined ? [] : params)
+        callCoreRead(method, paramsJson, function(raw) {
+            var parsed = raw
+            for (var i = 0; i < 2 && typeof parsed === "string"; i++) {
+                try { parsed = JSON.parse(parsed) } catch (e) { break }
+            }
+            if (!parsed || typeof parsed !== "object") {
+                onDone("Could not read reply from logos_pioneers_core.", null)
+                return
+            }
+            if (parsed.ok !== true) {
+                onDone(String(parsed.error || "RPC read failed."), null)
+                return
+            }
+            onDone(null, parsed.result)
+        })
+    }
+}
+
+/**
+ * Reads `RoomState` and all `EntryRecord`s (`1..=total`, newest-last) via `rpcCall`
+ * (`getAccountView`) and `pioneers_codec.mjs`.
+ */
+export function loadRoomEntries(rpcCall, roomProgram, onDone) {
+    var rp = String(roomProgram || "").trim()
+    if (!rp) {
+        onDone({ ok: true, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: "" })
+        return
+    }
+    var progBytes
+    var statePda
+    try {
+        progBytes = Verify.b58decode32(rp)
+        statePda = Verify.b58encode(Codec.roomStatePda(rp))
+    } catch (eId) {
+        onDone({ ok: false, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: String(eId) })
+        return
+    }
+
+    rpcCall("getAccountView", [{ account_id: statePda, program_account_id: rp }], function(err, account) {
+        if (err) {
+            onDone({ ok: false, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: String(err) })
+            return
+        }
+        var raw = Verify.actorStateFromAccount(account, progBytes)
+        var state = Codec.decodeRoomState(raw)
+        if (!state) {
+            onDone({ ok: true, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: "" })
+            return
+        }
+        var total = state.total
+        var entries = []
+        function readNext(n) {
+            if (n > total) {
+                onDone({
+                    ok: true,
+                    initialized: true,
+                    total: total,
+                    afterCutoff: state.afterCutoff,
+                    openingTimeMs: state.openingTimeMs,
+                    cutoffMs: state.cutoffMs,
+                    entries: entries,
+                    error: ""
+                })
+                return
+            }
+            var ep = Verify.b58encode(Codec.roomEntryPda(rp, n))
+            rpcCall("getAccountView", [{ account_id: ep, program_account_id: rp }], function(errE, accE) {
+                if (!errE && accE) {
+                    var eraw = Verify.actorStateFromAccount(accE, progBytes)
+                    var rec = Codec.decodeEntryRecord(eraw)
+                    if (rec) {
+                        entries.push({
+                            number: rec.number,
+                            account: rec.actor,
+                            shortAccount: shortAccount(rec.actor),
+                            slot: rec.slot,
+                            message: rec.message,
+                            blockTimeMs: rec.blockTimeMs,
+                            date: formatUtcDate(rec.blockTimeMs)
+                        })
+                    }
+                }
+                readNext(n + 1)
+            })
+        }
+        readNext(1)
+    })
+}

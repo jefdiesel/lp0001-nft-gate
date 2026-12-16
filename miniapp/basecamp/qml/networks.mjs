@@ -5,19 +5,32 @@
 
 export var DEFAULT_NETWORK = "testnet04"
 
-// ── Post-deploy constants for LEZ v0.4.1 testnet (fill these in after deploy) ──
+// ── Post-deploy constants for LEZ v0.4.1 testnet (gate/consumer verified on testnet) ──
 export var DEPLOYED_TESTNET04 = {
     gate: "2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je",
     gateImageId: "614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d",
     consumer: "DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw",
     submissionId: "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa",
     collection: "9XuNhcevJC8jh14aaHavtwVJPfGCKdWdpu62m5DEqE6b",
-    collectionName: "LP-0001 Members",
+    collectionName: "Logos Pioneers",
     artCid: "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw",
     chunkPrograms: [
         "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
         "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"
     ]
+}
+
+// ── Logos Pioneers Mint + Room deployment slots (fill in after deploying) ──
+export var PIONEERS_TESTNET04 = {
+    mintProgram: "",
+    mintSalt: "",
+    mintStaging: "",
+    roomProgram: "",
+    roomState: "",
+    collection: "",
+    faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
+    helperUrl: "",
+    proverUrl: ""
 }
 
 export var NETWORKS = {
@@ -36,7 +49,16 @@ export var NETWORKS = {
         collection: DEPLOYED_TESTNET04.collection,
         collectionName: DEPLOYED_TESTNET04.collectionName,
         artCid: DEPLOYED_TESTNET04.artCid,
-        chunkPrograms: DEPLOYED_TESTNET04.chunkPrograms
+        chunkPrograms: DEPLOYED_TESTNET04.chunkPrograms,
+        mintProgram: PIONEERS_TESTNET04.mintProgram,
+        mintSalt: PIONEERS_TESTNET04.mintSalt,
+        mintStaging: PIONEERS_TESTNET04.mintStaging,
+        roomProgram: PIONEERS_TESTNET04.roomProgram,
+        roomState: PIONEERS_TESTNET04.roomState,
+        pioneersCollection: PIONEERS_TESTNET04.collection,
+        faucetUrl: PIONEERS_TESTNET04.faucetUrl,
+        helperUrl: PIONEERS_TESTNET04.helperUrl,
+        proverUrl: PIONEERS_TESTNET04.proverUrl
     },
     rc3: {
         id: "rc3",
@@ -53,7 +75,16 @@ export var NETWORKS = {
         collection: "",
         collectionName: "",
         artCid: "",
-        chunkPrograms: []
+        chunkPrograms: [],
+        mintProgram: "",
+        mintSalt: "",
+        mintStaging: "",
+        roomProgram: "",
+        roomState: "",
+        pioneersCollection: "",
+        faucetUrl: "",
+        helperUrl: "",
+        proverUrl: ""
     }
 }
 
@@ -200,12 +231,22 @@ export function resolveConfig(network, overrides) {
     var zoneId = hasNet ? normalizeHex32(net.zoneId) : ""
     var channel = hasNet ? normalizeHex32(net.channel) : ""
     var rpc = hasNet ? String(net.rpc || "").trim() : ""
+    var mintProgram = String(ov.mintProgram !== undefined && String(ov.mintProgram).trim() !== "" ? ov.mintProgram : (net.mintProgram || "")).trim()
+    var mintSalt = normalizeHex32(ov.mintSalt !== undefined && String(ov.mintSalt).trim() !== "" ? ov.mintSalt : (net.mintSalt || ""))
+    var mintStaging = String(ov.mintStaging !== undefined && String(ov.mintStaging).trim() !== "" ? ov.mintStaging : (net.mintStaging || "")).trim()
+    var roomProgram = String(ov.roomProgram !== undefined && String(ov.roomProgram).trim() !== "" ? ov.roomProgram : (net.roomProgram || "")).trim()
+    var roomState = String(ov.roomState !== undefined && String(ov.roomState).trim() !== "" ? ov.roomState : (net.roomState || "")).trim()
+    var pioneersCollection = String(ov.pioneersCollection !== undefined && String(ov.pioneersCollection).trim() !== "" ? ov.pioneersCollection : (net.pioneersCollection || "")).trim()
+    var faucetUrl = String(ov.faucetUrl !== undefined && String(ov.faucetUrl).trim() !== "" ? ov.faucetUrl : (net.faucetUrl || "")).trim()
+    var helperUrl = String(ov.helperUrl !== undefined && String(ov.helperUrl).trim() !== "" ? ov.helperUrl : (net.helperUrl || "")).trim()
+    var proverUrl = String(ov.proverUrl !== undefined && String(ov.proverUrl).trim() !== "" ? ov.proverUrl : (net.proverUrl || "")).trim()
     var nftProgramValid = hasNet && isBase58Id(nftProgram)
     var gateValid = hasNet && isBase58Id(gate)
     var zoneIdValid = hasNet && isHex32(zoneId)
     var collectionValid = isBase58Id(collection)
     var consumerValid = isBase58Id(consumer)
     var submissionIdValid = isHex32(submissionIdRaw)
+    var pioneersDeployed = hasNet && nftProgramValid && gateValid && isBase58Id(mintProgram) && isBase58Id(roomProgram) && isBase58Id(pioneersCollection)
     return {
         known: hasNet,
         networkId: hasNet ? net.id : "unknown",
@@ -226,6 +267,16 @@ export function resolveConfig(network, overrides) {
         collectionName: collectionName,
         artCid: artCid,
         chunkPrograms: chunkPrograms,
+        mintProgram: mintProgram,
+        mintSalt: mintSalt,
+        mintStaging: mintStaging,
+        roomProgram: roomProgram,
+        roomState: roomState,
+        pioneersCollection: pioneersCollection,
+        faucetUrl: faucetUrl,
+        helperUrl: helperUrl,
+        proverUrl: proverUrl,
+        pioneersDeployed: pioneersDeployed,
         collectionValid: collectionValid,
         consumerValid: consumerValid,
         submissionIdValid: submissionIdValid,
