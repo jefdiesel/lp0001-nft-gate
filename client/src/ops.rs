@@ -1,0 +1,1499 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! High-level shared operations for Logos Pioneers (`pioneers-cli` and `logos_pioneers_core`).
+//!
+//! Single code path covering wallet initialization, balance/holding/room status reads, shielding
+//! native LEZ from public to private, 1-tx private Mode 3A `Mint::Claim`, on-chain
+//! `GateMessage::Prove` (with the fail-closed outcome guard), `RoomMessage::Act` entry,
+//! `NOT_SEEN_YET` waiting, and prover discovery.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{anyhow, bail, Context as _, Result};
+use common::{transaction::LeeTransaction, HashType};
+use gate_core::{Fact, GateState, Sha2};
+use gate_interface::{ConsumerState, GateMessage};
+use gate_wallet_rules::{ObservedPrivate, ObservedPublic, States, Step, WalletError};
+use lee::privacy_preserving_transaction::circuit::{Dependency, ProgramCatalog, ProgramKind};
+use lee_core::{
+    account::{Account, AccountId, Actor},
+    execution_state::BoundaryStep,
+    program::{PdaSeed, ProgramHeader, PROGRAM_LOADER_ACCOUNT_ID},
+};
+use mint_core::{
+    clock_wire::{clock_program_id, CLOCK_PROGRAM_ACCOUNT_ID},
+    config_pda, config_seed, master_seed, MintMessage, MintState,
+};
+use nft_core::NftState;
+use program_loader_core::LoaderActorState as _;
+use room_core::{
+    actor_marker_pda, actor_marker_seed, entry_pda, entry_seed, room_state_pda, room_state_seed,
+    slot_marker_seed, validate_message, EntryRecord, RoomMessage, RoomState,
+};
+use sequencer_service_rpc::SequencerClientBuilder;
+use serde::{Deserialize, Serialize};
+use wallet::{
+    account::{AccountIdWithPrivacy, Label},
+    config::{SequencerConnectionData, WalletConfigOverrides},
+    program_facades::{native_token_transfer::NativeTokenTransfer, CreditDelivery},
+    AccountIdentity, AsyncDelivery, DryRunReport, ExecutionFailureKind, WalletCore,
+    WalletSequencerClient as _,
+};
+
+use crate::guard::{GuardFn, GuardedClient};
+use crate::wait;
+
+pub type GuardedWallet = WalletCore<GuardedClient>;
+
+pub const PUBLIC_LABEL: &str = "public";
+pub const PRIVATE_LABEL: &str = "private";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalletAccounts {
+    pub public: String,
+    pub public_initial_key: String,
+    pub private: String,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppRoomSummary {
+    pub initialized: bool,
+    pub total: u64,
+    pub after_cutoff: u64,
+    pub opening_time_ms: u64,
+    pub cutoff_ms: u64,
+    pub entered: bool,
+    pub entry_number: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppWalletStatus {
+    pub public: String,
+    pub public_initial_key: String,
+    pub private: String,
+    pub public_balance: String,
+    pub private_balance: String,
+    pub pending_private_native: String,
+    pub holds_nft: bool,
+    pub holding_checked: bool,
+    pub room: Option<AppRoomSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShieldResult {
+    pub tx: String,
+    pub block: u64,
+    pub amount: String,
+    pub public_fee_paid: String,
+    pub private_before: String,
+    pub private_after: String,
+    pub dry_run_reserve: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PrivateClaimParams {
+    pub mint_program: AccountId,
+    pub nft_program: AccountId,
+    pub salt: Option<[u8; 32]>,
+    pub staging: Option<AccountId>,
+    pub mint_config: Option<AccountId>,
+    pub buyer_pay: AccountId,
+    pub buyer_hold: AccountId,
+    pub fee_payer: AccountId,
+    pub unpromoted: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimResult {
+    pub tx: String,
+    pub block: u64,
+    pub price: String,
+    pub treasury_delta: String,
+    pub pay_net_debit: String,
+    pub refund_pending: String,
+    pub new_nft_pending: usize,
+    pub holds_nft: bool,
+    pub dry_run_fee: String,
+    pub dry_run_reserve: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OnchainProveParams {
+    pub gate: AccountId,
+    pub gate_image_id: [u8; 32],
+    pub nft_program: AccountId,
+    pub collection: AccountId,
+    pub room_program: AccountId,
+    pub zone_id: [u8; 32],
+    pub submission_id: [u8; 32],
+    pub holder: AccountId,
+    pub payer: AccountId,
+    pub actor: AccountId,
+    pub ttl_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProveResult {
+    pub tx: String,
+    pub block: u64,
+    pub slot: String,
+    pub slot_pda: String,
+    pub actor: String,
+    pub nonce: u64,
+    pub not_before: u64,
+    pub expires_at: u64,
+    pub pay_net_debit: String,
+    pub refund_pending: String,
+    pub dry_run_fee: String,
+    pub dry_run_reserve: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoomEnterParams {
+    pub room_program: AccountId,
+    pub gate: AccountId,
+    pub actor: AccountId,
+    pub payer: AccountId,
+    pub slot: [u8; 32],
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnterResult {
+    pub tx: String,
+    pub block: u64,
+    pub number: u64,
+    pub actor: String,
+    pub slot: String,
+    pub block_time_ms: u64,
+    pub message: String,
+    pub fee_paid: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TxCheckResult {
+    pub hash: String,
+    pub found: bool,
+    pub block_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProverStatus {
+    pub dev_mode: bool,
+    pub has_prover: bool,
+    pub prover_path: Option<String>,
+    pub r0vm_version: Option<String>,
+}
+
+pub fn wallet_paths(home_dir: &Path) -> (PathBuf, PathBuf) {
+    (
+        home_dir.join("wallet_config.json"),
+        home_dir.join("storage.json"),
+    )
+}
+
+pub fn open_guarded_wallet(
+    sequencer: &str,
+    home_dir: &Path,
+    password: &str,
+    create_if_missing: bool,
+) -> Result<(GuardedWallet, GuardedClient, bool)> {
+    std::fs::create_dir_all(home_dir)
+        .with_context(|| format!("creating wallet dir {}", home_dir.display()))?;
+    let (config_path, storage_path) = wallet_paths(home_dir);
+    let url: url::Url = sequencer
+        .parse()
+        .with_context(|| format!("invalid sequencer URL '{sequencer}'"))?;
+    let overrides = WalletConfigOverrides {
+        sequencer: Some(SequencerConnectionData {
+            sequencer_addr: url.clone(),
+            basic_auth: None,
+        }),
+        seq_tx_poll_max_blocks: Some(60),
+        ..Default::default()
+    };
+    let rpc_client = SequencerClientBuilder::default().build(url.as_str())?;
+    let guarded = GuardedClient::new(rpc_client);
+    if storage_path.exists() {
+        let w = WalletCore::new_update_chain_with_client(
+            config_path,
+            storage_path,
+            Some(overrides),
+            password,
+            guarded.clone(),
+        )?;
+        Ok((w, guarded, false))
+    } else if create_if_missing {
+        let (w, _mnemonic) = WalletCore::new_init_storage_with_client(
+            config_path,
+            storage_path,
+            Some(overrides),
+            password,
+            guarded.clone(),
+        )?;
+        Ok((w, guarded, true))
+    } else {
+        bail!(
+            "wallet storage does not exist at {}",
+            storage_path.display()
+        );
+    }
+}
+
+/// Ensures the wallet exists in `home_dir` with one labeled public account (`public`) and one
+/// labeled private account (`private`). Never returns keys, passwords, or recovery words.
+pub async fn ensure_app_wallet(
+    sequencer: &str,
+    home_dir: &Path,
+    password: &str,
+) -> Result<WalletAccounts> {
+    let (mut wallet, _client, created) = open_guarded_wallet(sequencer, home_dir, password, true)?;
+    let mut dirty = created;
+    if created {
+        let _ = wallet.start_at_chain_tip().await;
+    }
+
+    let pub_label = Label::new(PUBLIC_LABEL);
+    let public_id = match wallet.storage().resolve_label(&pub_label) {
+        Some(AccountIdWithPrivacy::Public(id)) => id,
+        _ => {
+            let (id, _) = wallet.create_new_account_public(None);
+            wallet
+                .storage_mut()
+                .add_label(pub_label, AccountIdWithPrivacy::Public(id))?;
+            dirty = true;
+            id
+        }
+    };
+
+    let priv_label = Label::new(PRIVATE_LABEL);
+    let private_id = match wallet.storage().resolve_label(&priv_label) {
+        Some(AccountIdWithPrivacy::Private(id)) => id,
+        _ => {
+            let (id, _) = wallet.create_new_account_private(None);
+            wallet
+                .storage_mut()
+                .add_label(priv_label, AccountIdWithPrivacy::Private(id))?;
+            dirty = true;
+            id
+        }
+    };
+
+    if dirty {
+        wallet.store_persistent_data()?;
+    }
+
+    let public_initial_key = wallet
+        .get_account_initial_key(public_id)
+        .map(|k| k.to_string())
+        .unwrap_or_default();
+
+    Ok(WalletAccounts {
+        public: public_id.to_string(),
+        public_initial_key,
+        private: private_id.to_string(),
+        created,
+    })
+}
+
+pub fn resolve_app_accounts(wallet: &GuardedWallet) -> Result<(AccountId, AccountId)> {
+    let pub_id = match wallet.storage().resolve_label(&Label::new(PUBLIC_LABEL)) {
+        Some(AccountIdWithPrivacy::Public(id)) => id,
+        _ => bail!("wallet is missing its 'public' account"),
+    };
+    let priv_id = match wallet.storage().resolve_label(&Label::new(PRIVATE_LABEL)) {
+        Some(AccountIdWithPrivacy::Private(id)) => id,
+        _ => bail!("wallet is missing its 'private' account"),
+    };
+    Ok((pub_id, priv_id))
+}
+
+pub async fn read_balance(wallet: &mut GuardedWallet, account: AccountId) -> Result<u128> {
+    if wallet.resolve_private_account(account).is_some() {
+        let acc = wallet.get_account_private(account).unwrap_or_default();
+        return Ok(acc.data.native_balance().unwrap_or(0));
+    }
+    let view = wallet
+        .get_account_view(Actor::native_balance(account))
+        .await
+        .map_err(|e| anyhow!("get_account_view({account}): {e}"))?;
+    Ok(view.and_then(|a| a.data.native_balance().ok()).unwrap_or(0))
+}
+
+pub async fn public_actor_state(
+    wallet: &GuardedWallet,
+    account: AccountId,
+    program: AccountId,
+) -> Result<Vec<u8>> {
+    let view = wallet
+        .get_account_view(Actor::new(account, program))
+        .await
+        .map_err(|e| anyhow!("get_account_view({account}, {program}): {e}"))?;
+    Ok(view.map_or_else(Vec::new, |a| a.data.actor_state(program).to_vec()))
+}
+
+pub async fn read_app_status(
+    wallet: &mut GuardedWallet,
+    nft_program: Option<AccountId>,
+    collection: Option<AccountId>,
+    room_program: Option<AccountId>,
+) -> Result<AppWalletStatus> {
+    let (pub_id, priv_id) = resolve_app_accounts(wallet)?;
+    let _ = wallet.sync_to_latest_block().await;
+    let _ = wallet.store_persistent_data();
+
+    let public_balance = read_balance(wallet, pub_id).await.unwrap_or(0);
+    let private_balance = read_balance(wallet, priv_id).await.unwrap_or(0);
+
+    let pending_private_native: u128 = wallet
+        .owned_pending_messages()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| m.recipient.account_id() == priv_id)
+        .filter_map(|m| m.native_credit())
+        .sum();
+
+    let (holds_nft, holding_checked) = match (nft_program, collection) {
+        (Some(nft), Some(col)) => {
+            let state_bytes = wallet
+                .get_account_private(priv_id)
+                .map(|a| a.data.actor_state(nft).to_vec())
+                .unwrap_or_default();
+            let member = match (!state_bytes.is_empty())
+                .then(|| borsh::from_slice::<NftState>(&state_bytes).ok())
+                .flatten()
+            {
+                Some(NftState::Copy(c)) => c.definition_id == col && c.owned,
+                Some(NftState::Master(m)) => {
+                    gate_core::MASTER_COUNTS && m.definition_id == col && m.print_balance >= 1
+                }
+                _ => false,
+            };
+            (member, true)
+        }
+        _ => (false, false),
+    };
+
+    let room = if let Some(rp) = room_program {
+        let state_pda = room_state_pda(&rp);
+        let raw = public_actor_state(wallet, state_pda, rp)
+            .await
+            .unwrap_or_default();
+        if let Some(s) = RoomState::decode(&raw) {
+            let marker = public_actor_state(wallet, actor_marker_pda(&rp, &pub_id), rp)
+                .await
+                .unwrap_or_default();
+            let entered = !marker.is_empty();
+            let mut entry_number = None;
+            if entered {
+                for n in 1..=s.total {
+                    let eraw = public_actor_state(wallet, entry_pda(&rp, n), rp)
+                        .await
+                        .unwrap_or_default();
+                    if let Some(entry) = EntryRecord::decode(&eraw) {
+                        if entry.actor == pub_id {
+                            entry_number = Some(entry.number);
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(AppRoomSummary {
+                initialized: true,
+                total: s.total,
+                after_cutoff: s.after_cutoff,
+                opening_time_ms: s.opening_time_ms,
+                cutoff_ms: s.cutoff_ms,
+                entered,
+                entry_number,
+            })
+        } else {
+            Some(AppRoomSummary {
+                initialized: false,
+                total: 0,
+                after_cutoff: 0,
+                opening_time_ms: 0,
+                cutoff_ms: 0,
+                entered: false,
+                entry_number: None,
+            })
+        }
+    } else {
+        None
+    };
+
+    let public_initial_key = wallet
+        .get_account_initial_key(pub_id)
+        .map(|k| k.to_string())
+        .unwrap_or_default();
+
+    Ok(AppWalletStatus {
+        public: pub_id.to_string(),
+        public_initial_key,
+        private: priv_id.to_string(),
+        public_balance: public_balance.to_string(),
+        private_balance: private_balance.to_string(),
+        pending_private_native: pending_private_native.to_string(),
+        holds_nft,
+        holding_checked,
+        room,
+    })
+}
+
+pub async fn finish_guarded(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    hash: HashType,
+) -> Result<u64> {
+    let budget = wait::wait_budget_from_env()?;
+    let interval = Duration::from_millis(wait::DEFAULT_POLL_INTERVAL_MS);
+    let inner = client.inner.clone();
+    let (tx, block_id) = wait::wait_for_inclusion(
+        hash,
+        wallet.poll_transaction(hash),
+        move |h| {
+            let rpc = inner.clone();
+            async move { rpc.get_transaction(h).await }
+        },
+        budget,
+        interval,
+    )
+    .await?;
+    let block = wallet
+        .get_block(block_id)
+        .await?
+        .ok_or_else(|| anyhow!("block {block_id} missing"))?;
+    let reverted = block
+        .body
+        .transactions
+        .iter()
+        .position(|t| t.hash() == hash)
+        .is_some_and(|i| block.body.is_reverted(i));
+    if let LeeTransaction::PrivacyPreserving(ptx) = &tx {
+        let key_chain = wallet.storage_mut().key_chain_mut();
+        let mut index = key_chain.build_latest_nullifier_index();
+        key_chain.follow_transaction(&ptx.message, reverted, false, &mut index);
+        wallet.store_persistent_data()?;
+    }
+    if reverted {
+        bail!("{hash} included in block {block_id} but REVERTED");
+    }
+    if let Err(e) = wallet.sync_to_latest_block().await {
+        eprintln!("warning: sync_to_latest_block after tx {hash} failed: {e}");
+    }
+    let _ = wallet.store_persistent_data();
+    Ok(block_id)
+}
+
+pub async fn shield_funds(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    from_public: AccountId,
+    to_private: AccountId,
+    amount: u128,
+) -> Result<ShieldResult> {
+    if amount == 0 {
+        bail!("shield amount must be greater than zero");
+    }
+    wallet.sync_to_latest_block().await?;
+    let sender = AccountIdentity::Public(from_public);
+    let recipient = wallet
+        .resolve_private_account(to_private)
+        .ok_or_else(|| anyhow!("{to_private} is not a private account of this wallet"))?;
+
+    let pub_before = read_balance(wallet, from_public).await?;
+    let priv_before = read_balance(wallet, to_private).await?;
+
+    // Dry run to measure shield fee reserve and fail fast if insufficient funds.
+    wallet.set_dry_run(true);
+    let sim = NativeTokenTransfer(wallet)
+        .transfer(
+            sender.clone(),
+            recipient.clone(),
+            amount,
+            CreditDelivery::Automatic,
+        )
+        .await;
+    wallet.set_dry_run(false);
+    let dry_run_reserve = match sim {
+        Err(ExecutionFailureKind::DryRun(report)) => match *report {
+            DryRunReport::Public { fee, .. } => Some(fee.max_fee.to_string()),
+            DryRunReport::Private {
+                fee,
+                headroom_reserve,
+                ..
+            } => Some(headroom_reserve.max(fee.reserve).to_string()),
+        },
+        Err(e) => bail!("shield dry-run failed: {e}"),
+        Ok(_) => bail!("shield dry-run unexpectedly sent a transaction"),
+    };
+
+    let (hash, _) = NativeTokenTransfer(wallet)
+        .transfer(sender, recipient, amount, CreditDelivery::Automatic)
+        .await
+        .map_err(|e| anyhow!("shield transfer failed: {e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+
+    let pub_after = read_balance(wallet, from_public).await?;
+    let priv_after = read_balance(wallet, to_private).await?;
+    let total_pub_delta = pub_before.saturating_sub(pub_after);
+    let public_fee_paid = total_pub_delta.saturating_sub(amount);
+
+    Ok(ShieldResult {
+        tx: hash.to_string(),
+        block,
+        amount: amount.to_string(),
+        public_fee_paid: public_fee_paid.to_string(),
+        private_before: priv_before.to_string(),
+        private_after: priv_after.to_string(),
+        dry_run_reserve,
+    })
+}
+
+async fn build_catalog(wallet: &GuardedWallet, programs: &[AccountId]) -> Result<ProgramCatalog> {
+    use wallet::program_facades::program_loader::ProgramLoader;
+    let mut catalog = ProgramCatalog::default();
+    for &program in programs {
+        if catalog.programs.contains_key(&program) {
+            continue;
+        }
+        let deployed = ProgramLoader(wallet)
+            .program(program)
+            .await?
+            .ok_or_else(|| anyhow!("{program} is not a deployed program"))?;
+        catalog.programs.insert(
+            program,
+            Dependency {
+                program: deployed,
+                kind: ProgramKind::Disclosed,
+            },
+        );
+    }
+    Ok(catalog)
+}
+
+fn clone_async_delivery(d: &AsyncDelivery) -> AsyncDelivery {
+    AsyncDelivery {
+        recoveries: d.recoveries.clone(),
+        seals: d.seals.clone(),
+        clear_messages: d.clear_messages.clone(),
+        promotions: wallet::Promotions {
+            public: d.promotions.public.clone(),
+            private: d.promotions.private.clone(),
+            listed_only: d.promotions.listed_only,
+        },
+    }
+}
+
+/// Extracts a plain-English closed-claims message when dry-run reports `mint: closed`.
+pub fn parse_closed_claim_reason(text: &str) -> Option<String> {
+    if text.contains("mint: closed") {
+        return Some(
+            "Claims are closed for this Logos Pioneers collection (the claim window and minimum room entries have been reached).".to_owned(),
+        );
+    }
+    if text.contains("mint: not open yet") {
+        return Some("Claims are not open yet for this Logos Pioneers collection.".to_owned());
+    }
+    if text.contains("sold out") {
+        return Some("All Logos Pioneers NFTs in this collection have been claimed.".to_owned());
+    }
+    if text.contains("recipient already holds an NFT") {
+        return Some("You already hold a Logos Pioneers NFT in your private account.".to_owned());
+    }
+    None
+}
+
+pub async fn claim_private_nft(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: PrivateClaimParams,
+) -> Result<ClaimResult> {
+    wallet.sync_to_latest_block().await?;
+    let pay_identity = wallet
+        .resolve_private_account(params.buyer_pay)
+        .ok_or_else(|| {
+            anyhow!(
+                "{} is not a private account of this wallet",
+                params.buyer_pay
+            )
+        })?;
+    let hold_identity = wallet
+        .resolve_private_account(params.buyer_hold)
+        .ok_or_else(|| {
+            anyhow!(
+                "{} is not a private account of this wallet",
+                params.buyer_hold
+            )
+        })?;
+    let _ = wallet
+        .resolve_private_account(params.fee_payer)
+        .ok_or_else(|| {
+            anyhow!(
+                "{} is not a private account of this wallet",
+                params.fee_payer
+            )
+        })?;
+
+    let (salt, staging, cfg) = match (params.salt, params.staging, params.mint_config) {
+        (Some(s), Some(st), _) => (s, st, config_pda(&params.mint_program, &s, &st)),
+        (_, _, Some(cfg_id)) => {
+            let raw = public_actor_state(wallet, cfg_id, params.mint_program).await?;
+            let st =
+                MintState::decode(&raw).ok_or_else(|| anyhow!("mint config {cfg_id} is empty"))?;
+            (st.salt, st.staging, cfg_id)
+        }
+        _ => bail!("claim requires either (salt + staging) or mint_config"),
+    };
+
+    let cfg_raw = public_actor_state(wallet, cfg, params.mint_program).await?;
+    let state = MintState::decode(&cfg_raw).ok_or_else(|| anyhow!("mint config {cfg} is empty"))?;
+
+    let opening_hold = random32()?;
+    let hold_alias = params.buyer_hold.blinded(&opening_hold);
+    let opening_pay = (state.price > 0).then(random32).transpose()?;
+    let payer_alias = opening_pay.map_or(hold_alias, |o| params.buyer_pay.blinded(&o));
+
+    let mut hold_mention = if params.unpromoted {
+        hold_identity
+            .select_program_actor_state(params.nft_program)
+            .without_authorization()
+    } else {
+        hold_identity.select_program_actor_state(params.nft_program)
+    };
+    hold_mention.address_openings.insert(opening_hold);
+
+    let mut accounts = vec![
+        AccountIdentity::PublicPda {
+            program: params.mint_program,
+            seed: config_seed(&salt, &staging),
+        }
+        .select_program_actor_state(params.mint_program)
+        .without_authorization(),
+        AccountIdentity::PublicNoSign(CLOCK_PROGRAM_ACCOUNT_ID)
+            .select_program_actor_state(clock_program_id())
+            .without_authorization(),
+        AccountIdentity::PublicNoSign(state.room_state)
+            .select_program_actor_state(state.room_program)
+            .without_authorization(),
+        AccountIdentity::PublicNoSign(state.definition)
+            .select_program_actor_state(params.nft_program)
+            .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.mint_program,
+            seed: master_seed(&salt, &staging),
+        }
+        .select_program_actor_state(params.nft_program)
+        .without_authorization(),
+    ];
+    if let Some(opening_pay) = opening_pay {
+        let mut pay_mention = pay_identity.balance();
+        pay_mention.address_openings.insert(opening_pay);
+        accounts.push(
+            AccountIdentity::PublicNoSign(state.treasury)
+                .balance()
+                .without_authorization(),
+        );
+        accounts.push(pay_mention);
+    }
+
+    let async_delivery = if params.unpromoted {
+        let (_, delivery) = wallet
+            .async_destination(hold_mention)
+            .map_err(|e| anyhow!("async_destination: {e}"))?;
+        delivery
+    } else {
+        accounts.push(hold_mention);
+        AsyncDelivery::default()
+    };
+
+    let bytes = borsh::to_vec(&MintMessage::Claim {
+        payer: payer_alias,
+        to: hold_alias,
+    })?;
+    let prog_catalog = build_catalog(
+        wallet,
+        &[
+            params.mint_program,
+            params.nft_program,
+            state.room_program,
+            clock_program_id(),
+        ],
+    )
+    .await?;
+
+    wallet.set_dry_run(true);
+    let sim = wallet
+        .send_tx_with_pre_check(
+            accounts.clone(),
+            0,
+            bytes.clone(),
+            &prog_catalog,
+            None,
+            clone_async_delivery(&async_delivery),
+            Some(params.fee_payer),
+            |_| Ok(()),
+        )
+        .await;
+    wallet.set_dry_run(false);
+
+    let (dry_run_fee, dry_run_reserve) = match sim {
+        Err(ExecutionFailureKind::DryRun(report)) => {
+            let text = report.to_string();
+            if text.contains("action REVERTS:") {
+                if let Some(plain) = parse_closed_claim_reason(&text) {
+                    bail!("{plain}");
+                }
+                bail!("claim refused in simulation: {text}");
+            }
+            match *report {
+                DryRunReport::Private {
+                    fee,
+                    headroom_reserve,
+                    ..
+                } => (fee.reserve, headroom_reserve.max(fee.reserve)),
+                DryRunReport::Public { fee, .. } => (fee.max_fee, fee.max_fee),
+            }
+        }
+        Err(e) => {
+            let text = e.to_string();
+            if let Some(plain) = parse_closed_claim_reason(&text) {
+                bail!("{plain}");
+            }
+            bail!("claim simulation failed: {text}");
+        }
+        Ok(_) => bail!("dry run unexpectedly sent tx"),
+    };
+
+    if params.dry_run {
+        return Ok(ClaimResult {
+            tx: String::new(),
+            block: 0,
+            price: state.price.to_string(),
+            treasury_delta: "0".to_owned(),
+            pay_net_debit: "0".to_owned(),
+            refund_pending: "0".to_owned(),
+            new_nft_pending: 0,
+            holds_nft: false,
+            dry_run_fee: dry_run_fee.to_string(),
+            dry_run_reserve: dry_run_reserve.to_string(),
+        });
+    }
+
+    let treasury_before = read_balance(wallet, state.treasury).await?;
+    let pay_before = read_balance(wallet, params.fee_payer).await?;
+    let pending_before: BTreeSet<u64> = wallet
+        .owned_pending_messages()
+        .await?
+        .into_iter()
+        .map(|m| m.position)
+        .collect();
+
+    let (hash, _) = wallet
+        .send_tx_with_pre_check(
+            accounts,
+            0,
+            bytes,
+            &prog_catalog,
+            None,
+            async_delivery,
+            Some(params.fee_payer),
+            |_| Ok(()),
+        )
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+
+    let treasury_after = read_balance(wallet, state.treasury).await?;
+    let pay_after = read_balance(wallet, params.fee_payer).await?;
+    let pending_after = wallet.owned_pending_messages().await?;
+    let new_pending: Vec<_> = pending_after
+        .iter()
+        .filter(|m| !pending_before.contains(&m.position))
+        .collect();
+    let refund_credit: u128 = new_pending
+        .iter()
+        .filter(|m| m.recipient.account_id() == params.fee_payer)
+        .filter_map(|m| m.native_credit())
+        .sum();
+    let new_nft_pending = new_pending
+        .iter()
+        .filter(|m| m.body.to.program_account_id == params.nft_program)
+        .count();
+    let hold_state = wallet
+        .get_account_private(params.buyer_hold)
+        .map(|a| a.data.actor_state(params.nft_program).to_vec())
+        .unwrap_or_default();
+    let holds_nft = matches!(
+        (!hold_state.is_empty())
+            .then(|| borsh::from_slice::<NftState>(&hold_state).ok())
+            .flatten(),
+        Some(NftState::Copy(c)) if c.definition_id == state.definition && c.owned
+    );
+
+    Ok(ClaimResult {
+        tx: hash.to_string(),
+        block,
+        price: state.price.to_string(),
+        treasury_delta: treasury_after.saturating_sub(treasury_before).to_string(),
+        pay_net_debit: pay_before.saturating_sub(pay_after).to_string(),
+        refund_pending: refund_credit.to_string(),
+        new_nft_pending,
+        holds_nft,
+        dry_run_fee: dry_run_fee.to_string(),
+        dry_run_reserve: dry_run_reserve.to_string(),
+    })
+}
+
+fn step_from_boundary(s: &BoundaryStep) -> Step {
+    let actor = |a: &Actor| (*a.account_id.value(), *a.program_account_id.value());
+    match s {
+        BoundaryStep::PrivateToPublic(d) => Step::PrivateToPublic {
+            to: actor(&d.envelope.to),
+            message: d.envelope.message.clone(),
+        },
+        BoundaryStep::PublicToPrivate(d) => Step::PublicToPrivate {
+            to: actor(&d.envelope.to),
+            message: d.envelope.message.clone(),
+        },
+        BoundaryStep::EndPrivateSubtree => Step::EndPrivateSubtree,
+        BoundaryStep::EndPublicSubtree => Step::EndPublicSubtree,
+    }
+}
+
+fn states_of(account: &Account) -> States {
+    account
+        .data
+        .actor_states
+        .iter()
+        .map(|(p, s)| (*p.value(), s.to_vec()))
+        .collect::<BTreeMap<_, _>>()
+}
+
+fn words(bytes: &[u8; 32]) -> [u32; 8] {
+    let mut out = [0u32; 8];
+    for (i, chunk) in bytes.chunks_exact(4).enumerate() {
+        out[i] = u32::from_le_bytes(chunk.try_into().unwrap());
+    }
+    out
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+async fn read_header(
+    wallet: &GuardedWallet,
+    program: AccountId,
+) -> Result<([u32; 8], bool, AccountId)> {
+    let account = wallet
+        .get_account_view(Actor::new(program, PROGRAM_LOADER_ACCOUNT_ID))
+        .await?
+        .ok_or_else(|| anyhow!("{program} has no header"))?;
+    let header =
+        ProgramHeader::from_loader_actor_state(account.data.actor_state(PROGRAM_LOADER_ACCOUNT_ID))
+            .ok_or_else(|| anyhow!("{program} is not a program header"))?;
+    Ok((
+        header.image_id,
+        header.immutable,
+        header.program_first_segment,
+    ))
+}
+
+async fn latest_timestamp(wallet: &GuardedWallet) -> Result<u64> {
+    let id = wallet.get_last_block_id().await?;
+    let block = wallet
+        .get_block(id)
+        .await?
+        .ok_or_else(|| anyhow!("last block {id} missing"))?;
+    Ok(block.header.timestamp)
+}
+
+async fn consumer_nonce(
+    wallet: &GuardedWallet,
+    actor: AccountId,
+    consumer: AccountId,
+) -> Result<u64> {
+    let state = public_actor_state(wallet, actor, consumer).await?;
+    if state.is_empty() {
+        return Ok(0);
+    }
+    let s: ConsumerState = borsh::from_slice(&state).context("unreadable room actor state")?;
+    Ok(s.nonce)
+}
+
+pub async fn prove_onchain_room(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: OnchainProveParams,
+) -> Result<ProveResult> {
+    let holder_identity = wallet
+        .resolve_private_account(params.holder)
+        .ok_or_else(|| anyhow!("{} is not a private account of this wallet", params.holder))?;
+    let _ = wallet
+        .resolve_private_account(params.payer)
+        .ok_or_else(|| anyhow!("{} is not a private account of this wallet", params.payer))?;
+
+    // Check pinned gate header & immutability.
+    let (image, immutable, _) = read_header(wallet, params.gate)
+        .await
+        .context("RPC_UNREACHABLE: reading the gate header")?;
+    gate_wallet_rules::gate_is_pinned(
+        &image,
+        immutable,
+        &words(&params.gate_image_id),
+        params.nft_program.value(),
+        params.nft_program.value(),
+    )
+    .map_err(|e| anyhow!("GATE_NOT_PINNED: {e}"))?;
+
+    wallet.sync_to_latest_block().await?;
+    let holder_account = wallet
+        .get_account_private(params.holder)
+        .unwrap_or_default();
+
+    let nft_state = holder_account.data.actor_state(params.nft_program);
+    let member = match (!nft_state.is_empty())
+        .then(|| borsh::from_slice::<NftState>(nft_state.as_ref()).ok())
+        .flatten()
+    {
+        Some(NftState::Copy(c)) => c.definition_id == params.collection && c.owned,
+        Some(NftState::Master(m)) => {
+            gate_core::MASTER_COUNTS && m.definition_id == params.collection && m.print_balance >= 1
+        }
+        _ => false,
+    };
+    if !member {
+        bail!(
+            "{}: your private account does not hold a Logos Pioneers NFT yet",
+            WalletError::NotAMember.code()
+        );
+    }
+
+    let wall_now = now_ms();
+    let last_block_ms = latest_timestamp(wallet).await.ok();
+    let plan = gate_wallet_rules::plan_for_submission(wall_now, last_block_ms, params.ttl_ms)
+        .ok_or_else(|| anyhow!("ttl_ms is above the largest TTL class"))?;
+    let not_before = plan.not_before;
+    let ttl_class = plan.ttl_class;
+    let expires_at =
+        not_before.saturating_add(*gate_core::TTL_MS.get(usize::from(ttl_class)).unwrap_or(&0));
+
+    let (secret, slot_secret) =
+        match GateState::decode(holder_account.data.actor_state(params.gate).as_ref()) {
+            Err(gate_core::DecodeError::Empty) => {
+                let s = random32()?;
+                (s, Some(s))
+            }
+            Ok(GateState::Holder {
+                secret,
+                pending: None,
+            }) => (secret, None),
+            other => bail!("holder gate state is {other:?}; refusing"),
+        };
+    let slot = gate_core::slot::<Sha2>(&secret);
+    let pda = AccountId::new(gate_core::slot_pda::<Sha2>(params.gate.value(), &slot));
+
+    let nonce = consumer_nonce(wallet, params.actor, params.room_program).await?;
+    let context = gate_core::context_onchain::<Sha2>(
+        &params.zone_id,
+        params.gate.value(),
+        params.room_program.value(),
+        &params.submission_id,
+        params.actor.value(),
+        nonce,
+    );
+    let binding = gate_core::binding::<Sha2>(
+        params.nft_program.value(),
+        params.collection.value(),
+        &context,
+    );
+
+    let message = GateMessage::Prove {
+        collection: params.collection,
+        context,
+        not_before,
+        ttl_class,
+        slot_secret,
+    };
+    let bytes = borsh::to_vec(&message)?;
+
+    let build_accounts = || {
+        vec![
+            holder_identity
+                .clone()
+                .select_program_actor_state(params.gate),
+            holder_identity
+                .clone()
+                .select_program_actor_state(params.nft_program)
+                .without_authorization(),
+            AccountIdentity::PublicPda {
+                program: params.gate,
+                seed: PdaSeed::new(slot),
+            }
+            .select_program_actor_state(params.gate)
+            .without_authorization(),
+        ]
+    };
+
+    let catalog = build_catalog(wallet, &[params.gate, params.nft_program]).await?;
+
+    wallet.set_dry_run(true);
+    let sim = wallet
+        .send_tx_with_pre_check(
+            build_accounts(),
+            0,
+            bytes.clone(),
+            &catalog,
+            None,
+            AsyncDelivery::default(),
+            Some(params.payer),
+            |_| Ok(()),
+        )
+        .await;
+    wallet.set_dry_run(false);
+
+    let (dry_run_fee, reserve) = match sim {
+        Err(ExecutionFailureKind::DryRun(report)) => match *report {
+            DryRunReport::Private {
+                fee,
+                headroom_reserve,
+                ..
+            } => (fee.reserve, headroom_reserve.max(fee.reserve)),
+            DryRunReport::Public { .. } => {
+                bail!("simulation priced a public transaction: holder is not private")
+            }
+        },
+        Err(e) => bail!("prove simulation failed: {e}"),
+        Ok(_) => bail!("dry run unexpectedly sent tx"),
+    };
+
+    let pending_before_list = wallet
+        .owned_pending_messages()
+        .await
+        .map_err(|e| anyhow!("RPC_UNREACHABLE: pending messages: {e}"))?;
+    let pending_before: BTreeSet<u64> = pending_before_list.iter().map(|m| m.position).collect();
+    let credit_to = |id: AccountId| -> u128 {
+        pending_before_list
+            .iter()
+            .filter(|m| m.recipient.account_id() == id)
+            .filter_map(|m| m.native_credit())
+            .sum()
+    };
+
+    let payer_balance = wallet
+        .get_account_private(params.payer)
+        .and_then(|acc| acc.data.native_balance().ok())
+        .unwrap_or(0);
+    let payer_available = payer_balance.saturating_add(credit_to(params.payer));
+    if !gate_wallet_rules::covers_reserve(payer_available, reserve) {
+        bail!(
+            "{}: private balance is {payer_balance} (+ {} pending refund), fee reserve needed is {reserve}",
+            WalletError::FeeReserve.code(),
+            credit_to(params.payer)
+        );
+    }
+
+    // Arm fail-closed outcome check before proving.
+    let expected = gate_wallet_rules::Expected {
+        gate: *params.gate.value(),
+        nft_program: *params.nft_program.value(),
+        slot,
+        fact: Fact {
+            binding,
+            not_before,
+            expires_at,
+        },
+        secret,
+        fee_inbox: *system_accounts::fee_inbox_account_id().value(),
+        max_fee: reserve,
+        holder_credit: credit_to(params.holder),
+        payer_credit: if params.payer == params.holder {
+            0
+        } else {
+            credit_to(params.payer)
+        },
+    };
+    let key_chain = wallet.storage().key_chain().clone();
+    let holder_account_post = wallet
+        .get_account_private(params.holder)
+        .unwrap_or_default();
+    let holder_before = states_of(&holder_account_post);
+    let payer_before = (params.payer != params.holder)
+        .then(|| states_of(&wallet.get_account_private(params.payer).unwrap_or_default()));
+    let holder_id = params.holder;
+    let payer_id = params.payer;
+    let check: GuardFn = Box::new(move |tx: &LeeTransaction| {
+        let LeeTransaction::PrivacyPreserving(ptx) = tx else {
+            return Err("not a privacy-preserving transaction".to_owned());
+        };
+        let m = &ptx.message;
+        let e = &m.execution;
+        let public = ObservedPublic {
+            public_root: e.public_root.is_some(),
+            public_actors: m
+                .public_context
+                .actors
+                .keys()
+                .map(|x| (*x.account_id.value(), *x.program_account_id.value()))
+                .collect(),
+            boundary: e.boundary.iter().map(step_from_boundary).collect(),
+            window: (e.validity.timestamps.start(), e.validity.timestamps.end()),
+            async_messages: e.async_messages.len(),
+        };
+        let mut kc = key_chain.clone();
+        let mut index = kc.build_latest_nullifier_index();
+        kc.follow_transaction(m, false, false, &mut index);
+        let holder_after = kc
+            .private_account(holder_id)
+            .map(|f| states_of(f.account))
+            .ok_or("holder is not in the key chain")?;
+        let payer = payer_before.as_ref().map(|before| {
+            (
+                before.clone(),
+                kc.private_account(payer_id)
+                    .map(|f| states_of(f.account))
+                    .unwrap_or_default(),
+            )
+        });
+        gate_wallet_rules::outcome_check(
+            &expected,
+            &public,
+            &ObservedPrivate {
+                holder_before: holder_before.clone(),
+                holder_after,
+                payer,
+            },
+        )
+        .map_err(|v| v.join("; "))
+    });
+    client.set_guard(Some(check));
+
+    let pay_before = read_balance(wallet, params.payer).await?;
+    let holder_nft_before = holder_account_post
+        .data
+        .actor_state(params.nft_program)
+        .to_vec();
+    let nft_prog = params.nft_program;
+    let sent = wallet
+        .send_tx_with_pre_check(
+            build_accounts(),
+            0,
+            bytes,
+            &catalog,
+            None,
+            AsyncDelivery::default(),
+            Some(params.payer),
+            |pre| {
+                for row in pre {
+                    if row.selector == Actor::new(holder_id, nft_prog)
+                        && row.data.as_ref() != holder_nft_before.as_slice()
+                    {
+                        return Err(ExecutionFailureKind::AccountDataError(holder_id));
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await;
+    client.set_guard(None);
+    let (hash, _) = sent.map_err(|e| anyhow!("{e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+
+    let pay_after = read_balance(wallet, params.payer).await?;
+    let pending_after = wallet.owned_pending_messages().await.unwrap_or_default();
+    let refund_credit: u128 = pending_after
+        .iter()
+        .filter(|m| !pending_before.contains(&m.position))
+        .filter(|m| m.recipient.account_id() == params.payer)
+        .filter_map(|m| m.native_credit())
+        .sum();
+
+    let swept_credit: u128 = pending_before_list
+        .iter()
+        .filter(|m| m.recipient.account_id() == params.payer)
+        .filter(|m| !pending_after.iter().any(|a| a.position == m.position))
+        .filter_map(|m| m.native_credit())
+        .sum();
+    let upfront_debit = pay_before
+        .saturating_add(swept_credit)
+        .saturating_sub(pay_after);
+
+    Ok(ProveResult {
+        tx: hash.to_string(),
+        block,
+        slot: gate_verify::hex(&slot),
+        slot_pda: pda.to_string(),
+        actor: params.actor.to_string(),
+        nonce,
+        not_before,
+        expires_at,
+        pay_net_debit: upfront_debit.to_string(),
+        refund_pending: refund_credit.to_string(),
+        dry_run_fee: dry_run_fee.to_string(),
+        dry_run_reserve: reserve.to_string(),
+    })
+}
+
+pub async fn enter_room(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: RoomEnterParams,
+) -> Result<EnterResult> {
+    validate_message(&params.message).map_err(|e| anyhow!("invalid message: {e}"))?;
+
+    let state_pda = room_state_pda(&params.room_program);
+    let state_raw = public_actor_state(wallet, state_pda, params.room_program).await?;
+    let current_total = RoomState::decode(&state_raw).map_or(0, |s| s.total);
+    let next_number = current_total
+        .checked_add(1)
+        .ok_or_else(|| anyhow!("room total overflow"))?;
+
+    let accounts = vec![
+        AccountIdentity::Public(params.actor).select_program_actor_state(params.room_program),
+        AccountIdentity::PublicNoSign(CLOCK_PROGRAM_ACCOUNT_ID)
+            .select_program_actor_state(clock_program_id())
+            .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.gate,
+            seed: PdaSeed::new(params.slot),
+        }
+        .select_program_actor_state(params.gate)
+        .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.room_program,
+            seed: slot_marker_seed(&params.slot),
+        }
+        .select_program_actor_state(params.room_program)
+        .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.room_program,
+            seed: actor_marker_seed(&params.actor),
+        }
+        .select_program_actor_state(params.room_program)
+        .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.room_program,
+            seed: room_state_seed(),
+        }
+        .select_program_actor_state(params.room_program)
+        .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.room_program,
+            seed: entry_seed(next_number),
+        }
+        .select_program_actor_state(params.room_program)
+        .without_authorization(),
+    ];
+    let bytes = borsh::to_vec(&RoomMessage::Act {
+        slot: params.slot,
+        message: params.message.clone(),
+    })?;
+
+    wallet.set_dry_run(true);
+    let sim = wallet
+        .send_pub_tx_paid_by(accounts.clone(), 0, bytes.clone(), Some(params.payer))
+        .await;
+    wallet.set_dry_run(false);
+    match sim {
+        Err(ExecutionFailureKind::DryRun(report)) => {
+            let text = report.to_string();
+            if text.contains("action REVERTS:") {
+                if text.contains("room: actor already entered")
+                    || text.contains("room: slot already entered")
+                {
+                    bail!("You are already in the room.");
+                }
+                bail!("room enter refused in simulation: {text}");
+            }
+        }
+        Err(e) => bail!("room enter dry-run failed: {e}"),
+        Ok(_) => bail!("room enter dry-run unexpectedly sent tx"),
+    }
+
+    let payer_before = read_balance(wallet, params.payer).await?;
+    let hash = wallet
+        .send_pub_tx_paid_by(accounts, 0, bytes, Some(params.payer))
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+    let payer_after = read_balance(wallet, params.payer).await?;
+    let fee_paid = payer_before.saturating_sub(payer_after);
+
+    let entry_raw = public_actor_state(
+        wallet,
+        entry_pda(&params.room_program, next_number),
+        params.room_program,
+    )
+    .await?;
+    let entry = EntryRecord::decode(&entry_raw);
+    let block_time_ms = entry.as_ref().map_or(0, |e| e.block_time_ms);
+
+    Ok(EnterResult {
+        tx: hash.to_string(),
+        block,
+        number: next_number,
+        actor: params.actor.to_string(),
+        slot: gate_verify::hex(&params.slot),
+        block_time_ms,
+        message: params.message,
+        fee_paid: fee_paid.to_string(),
+    })
+}
+
+pub async fn check_tx(sequencer: &str, hash_hex: &str) -> Result<TxCheckResult> {
+    let url: url::Url = sequencer
+        .parse()
+        .with_context(|| format!("invalid sequencer URL '{sequencer}'"))?;
+    let rpc = SequencerClientBuilder::default().build(url.as_str())?;
+    let hash: HashType = hash_hex
+        .trim()
+        .parse()
+        .map_err(|e| anyhow!("invalid tx hash '{hash_hex}': {e}"))?;
+    match rpc.get_transaction(hash).await? {
+        Some((_, block_id)) => Ok(TxCheckResult {
+            hash: hash.to_string(),
+            found: true,
+            block_id: Some(block_id),
+        }),
+        None => Ok(TxCheckResult {
+            hash: hash.to_string(),
+            found: false,
+            block_id: None,
+        }),
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+pub fn prover_status(binary_path: Option<&Path>) -> ProverStatus {
+    let dev_mode = std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1");
+    let mut found: Option<PathBuf> = None;
+    if let Some(env_path) = std::env::var_os("RISC0_SERVER_PATH") {
+        let p = PathBuf::from(env_path);
+        if is_executable(&p) {
+            found = Some(p);
+        }
+    }
+    if found.is_none() {
+        let exe = binary_path
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_exe().ok());
+        if let Some(exe) = exe {
+            let canon = exe.canonicalize().unwrap_or(exe);
+            if let Some(dir) = canon.parent() {
+                let candidate = dir.join("r0vm");
+                if is_executable(&candidate) {
+                    found = Some(candidate);
+                }
+            }
+        }
+    }
+    let r0vm_version = found.as_ref().and_then(|p| {
+        let out = ProcessCommand::new(p)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    });
+    ProverStatus {
+        dev_mode,
+        has_prover: dev_mode || found.is_some(),
+        prover_path: found.map(|p| p.display().to_string()),
+        r0vm_version,
+    }
+}
+
+fn random32() -> Result<[u8; 32]> {
+    let mut out = [0u8; 32];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")
+            .context("opening /dev/urandom")?
+            .read_exact(&mut out)
+            .context("reading 32 random bytes")?;
+    }
+    #[cfg(not(unix))]
+    {
+        bail!("unsupported platform for random32");
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_claim_reasons_translate_plainly() {
+        assert!(
+            parse_closed_claim_reason("action REVERTS: mint: closed (now >= cutoff)")
+                .unwrap()
+                .contains("Claims are closed")
+        );
+        assert!(
+            parse_closed_claim_reason("action REVERTS: mint: not open yet")
+                .unwrap()
+                .contains("not open yet")
+        );
+        assert!(parse_closed_claim_reason("recipient already holds an NFT")
+            .unwrap()
+            .contains("already hold"));
+        assert!(parse_closed_claim_reason("some other error").is_none());
+    }
+
+    #[test]
+    fn prover_status_detects_executable_r0vm_sibling() {
+        let dir = std::env::temp_dir().join(format!("pioneers-prover-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("pioneers");
+        let r0vm = dir.join("r0vm");
+        std::fs::write(&helper, "#!/bin/sh\necho ok\n").unwrap();
+        std::fs::write(&r0vm, "#!/bin/sh\necho 'r0vm 3.1.0'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&r0vm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let st = prover_status(Some(&helper));
+        assert!(st.has_prover);
+        assert_eq!(st.r0vm_version.as_deref(), Some("r0vm 3.1.0"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wallet_paths_are_under_home_dir() {
+        let (cfg, store) = wallet_paths(Path::new("/tmp/pioneers-home"));
+        assert_eq!(cfg, PathBuf::from("/tmp/pioneers-home/wallet_config.json"));
+        assert_eq!(store, PathBuf::from("/tmp/pioneers-home/storage.json"));
+    }
+}

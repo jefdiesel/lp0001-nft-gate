@@ -5,3 +5,4 @@ node_modules/
 !js/gate-verify/fixtures/*.wasm
 /out/
 /e2e-run/
+neon-job/

@@ -15,10 +15,7 @@
 //! - Network profiles (`--network lez-testnet` default with pinned zone/channel, or
 //!   `--network local` which enforces loopback-only RPC safety and enables `--test-*` switches).
 
-mod guard;
-mod network;
-mod wait;
-mod zone;
+use pioneers_client::{guard, network, wait, zone};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

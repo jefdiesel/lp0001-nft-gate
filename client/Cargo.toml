@@ -9,6 +9,10 @@ license = "MIT OR Apache-2.0"
 
 [workspace]
 
+[lib]
+name = "pioneers_client"
+path = "src/lib.rs"
+
 [[bin]]
 name = "gate-cli"
 path = "src/main.rs"

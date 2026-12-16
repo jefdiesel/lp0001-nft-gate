@@ -5,10 +5,7 @@
 //! post-submission inclusion polling (`NOT_SEEN_YET` exit code 3 on slow transactions, never
 //! reporting a sent transaction as failed).
 
-#[path = "../network.rs"]
-mod network;
-#[path = "../wait.rs"]
-mod wait;
+use pioneers_client::{network, ops, wait};
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -81,6 +78,96 @@ enum Command {
     },
     /// List pending async messages owned by this wallet.
     ListPending,
+    /// Report whether RISC Zero's `r0vm` prover (or dev mode) is available.
+    ProverStatus,
+    /// Machine-readable JSON subcommands used by `logos_pioneers_core` (shared client library).
+    App {
+        #[command(subcommand)]
+        cmd: AppCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AppCommand {
+    /// Ensure wallet exists with one public and one private account; outputs JSON (no secrets).
+    EnsureWallet {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+    },
+    /// Read wallet accounts, balances, private NFT holding, and room entry status as JSON.
+    Status {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        nft_program: Option<String>,
+        #[arg(long)]
+        collection: Option<String>,
+        #[arg(long)]
+        room_program: Option<String>,
+    },
+    /// Shield native LEZ from the wallet's public account to its private account; outputs JSON.
+    Shield {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        amount: u128,
+    },
+    /// Claim one Logos Pioneers NFT privately (Mode 3A 1-tx, folded InitializeHolding); outputs JSON.
+    Claim {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        mint_program: String,
+        #[arg(long)]
+        nft_program: String,
+        #[arg(long)]
+        salt: Option<String>,
+        #[arg(long)]
+        staging: Option<String>,
+        #[arg(long)]
+        mint_config: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Prove private membership on-chain for the wallet's public account; outputs JSON.
+    Prove {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        gate: String,
+        #[arg(long)]
+        gate_image_id: String,
+        #[arg(long)]
+        nft_program: String,
+        #[arg(long)]
+        collection: String,
+        #[arg(long)]
+        room_program: String,
+        #[arg(long)]
+        zone_id: String,
+        #[arg(long)]
+        submission_id: String,
+        #[arg(long, default_value_t = 3_600_000)]
+        ttl_ms: u64,
+    },
+    /// Enter the Logos Pioneers room with a proven slot and message; outputs JSON.
+    Enter {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        room_program: String,
+        #[arg(long)]
+        gate: String,
+        #[arg(long)]
+        slot: String,
+        #[arg(long)]
+        message: String,
+    },
+    /// Check whether a previously submitted transaction hash is on chain; outputs JSON.
+    CheckTx {
+        #[arg(long)]
+        hash: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -270,6 +357,23 @@ async fn main() {
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
 
+    if matches!(cli.command, Command::ProverStatus) {
+        let status = ops::prover_status(None);
+        println!("{}", serde_json::to_string(&status)?);
+        return Ok(());
+    }
+
+    if let Command::App { cmd } = cli.command {
+        let profile = NetworkProfile::load(&cli.network)?;
+        let rpc_str = cli
+            .sequencer
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&profile.rpc);
+        let url = profile.validate_rpc(rpc_str)?;
+        return handle_app(url.as_str(), cmd).await;
+    }
+
     // Handle offline PDA computation before opening wallet or RPC if base58 IDs are given directly.
     match &cli.command {
         Command::Mint {
@@ -368,6 +472,191 @@ async fn real_main() -> Result<()> {
         }
         Command::Mint { cmd } => handle_mint(&mut wallet, &fallback_rpc, &profile, cmd).await,
         Command::Room { cmd } => handle_room(&mut wallet, &fallback_rpc, &profile, cmd).await,
+        Command::ProverStatus | Command::App { .. } => unreachable!("handled above"),
+    }
+}
+
+async fn handle_app(sequencer: &str, cmd: AppCommand) -> Result<()> {
+    let password = std::env::var(wallet::PASSWORD_ENV_VAR).unwrap_or_default();
+    match cmd {
+        AppCommand::EnsureWallet { wallet_dir } => {
+            let accounts = ops::ensure_app_wallet(sequencer, &wallet_dir, &password).await?;
+            println!("{}", serde_json::to_string(&accounts)?);
+            Ok(())
+        }
+        AppCommand::Status {
+            wallet_dir,
+            nft_program,
+            collection,
+            room_program,
+        } => {
+            let _ = ops::ensure_app_wallet(sequencer, &wallet_dir, &password).await?;
+            let (mut wallet, _client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let nft_id = nft_program
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.parse::<AccountId>()
+                        .map_err(|e| anyhow!("nft_program: {e}"))
+                })
+                .transpose()?;
+            let col_id = collection
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.parse::<AccountId>()
+                        .map_err(|e| anyhow!("collection: {e}"))
+                })
+                .transpose()?;
+            let room_id = room_program
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.parse::<AccountId>()
+                        .map_err(|e| anyhow!("room_program: {e}"))
+                })
+                .transpose()?;
+            let status = ops::read_app_status(&mut wallet, nft_id, col_id, room_id).await?;
+            println!("{}", serde_json::to_string(&status)?);
+            Ok(())
+        }
+        AppCommand::Shield { wallet_dir, amount } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let res = ops::shield_funds(&mut wallet, &client, pub_id, priv_id, amount).await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::Claim {
+            wallet_dir,
+            mint_program,
+            nft_program,
+            salt,
+            staging,
+            mint_config,
+            dry_run,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (_pub_id, priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let mint_id = mint_program
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("mint_program: {e}"))?;
+            let nft_id = nft_program
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("nft_program: {e}"))?;
+            let salt_bytes = salt
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(unhex32)
+                .transpose()?;
+            let staging_id = staging
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.parse::<AccountId>().map_err(|e| anyhow!("staging: {e}")))
+                .transpose()?;
+            let config_id = mint_config
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.parse::<AccountId>()
+                        .map_err(|e| anyhow!("mint_config: {e}"))
+                })
+                .transpose()?;
+            let res = ops::claim_private_nft(
+                &mut wallet,
+                &client,
+                ops::PrivateClaimParams {
+                    mint_program: mint_id,
+                    nft_program: nft_id,
+                    salt: salt_bytes,
+                    staging: staging_id,
+                    mint_config: config_id,
+                    buyer_pay: priv_id,
+                    buyer_hold: priv_id,
+                    fee_payer: priv_id,
+                    unpromoted: false,
+                    dry_run,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::Prove {
+            wallet_dir,
+            gate,
+            gate_image_id,
+            nft_program,
+            collection,
+            room_program,
+            zone_id,
+            submission_id,
+            ttl_ms,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let res = ops::prove_onchain_room(
+                &mut wallet,
+                &client,
+                ops::OnchainProveParams {
+                    gate: gate.parse().map_err(|e| anyhow!("gate: {e}"))?,
+                    gate_image_id: unhex32(&gate_image_id)?,
+                    nft_program: nft_program
+                        .parse()
+                        .map_err(|e| anyhow!("nft_program: {e}"))?,
+                    collection: collection.parse().map_err(|e| anyhow!("collection: {e}"))?,
+                    room_program: room_program
+                        .parse()
+                        .map_err(|e| anyhow!("room_program: {e}"))?,
+                    zone_id: unhex32(&zone_id)?,
+                    submission_id: unhex32(&submission_id)?,
+                    holder: priv_id,
+                    payer: priv_id,
+                    actor: pub_id,
+                    ttl_ms,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::Enter {
+            wallet_dir,
+            room_program,
+            gate,
+            slot,
+            message,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let res = ops::enter_room(
+                &mut wallet,
+                &client,
+                ops::RoomEnterParams {
+                    room_program: room_program
+                        .parse()
+                        .map_err(|e| anyhow!("room_program: {e}"))?,
+                    gate: gate.parse().map_err(|e| anyhow!("gate: {e}"))?,
+                    actor: pub_id,
+                    payer: pub_id,
+                    slot: unhex32(&slot)?,
+                    message,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::CheckTx { hash } => {
+            let res = ops::check_tx(sequencer, &hash).await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
     }
 }
 
