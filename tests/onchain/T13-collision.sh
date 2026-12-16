@@ -5,7 +5,8 @@
 # Two copies of the throwaway wallet home, started together (one wallet home must never be
 # used twice at once). Pass: exactly one of the two applied.
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/lib.sh" T13
-rm -rf $G/wallet-t13 && cp -R $G/wallet $G/wallet-t13
+WDIR=${LEE_WALLET_HOME_DIR:-$G/wallet}
+rm -rf "$G/wallet-t13" && cp -R "$WDIR" "$G/wallet-t13"
 ( $CLI prove --holder h1 --payer h1 --caller-identity t13 --purpose T13 --app-nonce $(nonce32) > $O/prove.out 2>&1; echo $? > $O/prove.rc ) &
 ( LEE_WALLET_HOME_DIR=$G/wallet-t13 $CLI wallet auth-transfer send --from h1 --to "Public/$(acct pay)" --amount 1 > $O/send.out 2>&1; echo $? > $O/send.rc ) &
 wait

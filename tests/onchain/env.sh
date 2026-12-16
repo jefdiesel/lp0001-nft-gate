@@ -26,8 +26,8 @@ export GATE_CONFIG=$G/gate-config.json
 # Optional settings with generic (non-private) defaults.
 export PATH="${LP0001_EXTRA_PATH:-}:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.cargo/bin"
 CLI=${LP0001_CLI:-$G/out/gate-cli}
-# Deployed lez_nft v3 program on official LEZ v0.4.1 testnet (override LP0001_NFT for local chains).
-NFT=${LP0001_NFT:-7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po}
+# Deployed Logos reference NFT program on official LEZ v0.4.1 testnet (override LP0001_NFT for local chains).
+NFT=${LP0001_NFT:-DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w}
 export GATE_NFT_PROGRAM=$NFT
 
 if command -v r0vm >/dev/null 2>&1; then echo "STOP: r0vm is on PATH (brief §6)"; exit 1; fi

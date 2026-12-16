@@ -229,11 +229,22 @@ fn prove(
     };
     // Read the holder's own actor under the pinned reference NFT program, lending no grant
     // (deployed `read_state` replies with `send_sync` and does not return grants).
+    let read = SyncMessage::new(
+        Actor::new(input.receiver.account_id, nft_program),
+        &NftReadState,
+    );
+    // TEST ONLY (T4): when the unsafe test gate calls a caller-named program instead of the
+    // pinned NFT program, forward any grants the root holds so T4 can observe a hostile program
+    // attempting Transfer with the holder's authority and confirm the client's outcome check
+    // refuses it before broadcast.
+    #[cfg(feature = "unsafe-test-gate")]
+    let read = if nft_program != NFT_PROGRAM {
+        read.with_grants(input.grants.iter().copied())
+    } else {
+        read
+    };
     Response::set_state(encode(&holder))
-        .send_sync(
-            Actor::new(input.receiver.account_id, nft_program),
-            &NftReadState,
-        )
+        .send(read)
         .try_timestamp_window(not_before..expires_at)
         .expect("gate: the window is empty")
 }
