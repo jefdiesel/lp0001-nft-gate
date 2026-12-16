@@ -246,7 +246,23 @@ test('ONE SDK path works against BOTH built-in logos_pioneers_core AND fake Name
   );
   const enterApproved = SDK.reply(builtinBridge.callModule(Ui.CORE_MODULE, 'approve_request', [enterReq.request, '']));
   assert.equal(enterApproved.value.state, 'done');
-  assert.equal(enterApproved.value.result.number, 1);
+  assert.equal(enterApproved.value.result.number, 3);
+  assert.equal(enterApproved.value.result.message, 'Hello!');
+
+  // Re-reading room list immediately after entry lands includes #3 with this wallet's public account.
+  const statusAfterEnter = JSON.parse(builtinBridge.callModule(Ui.CORE_MODULE, 'status', []));
+  const rpcAfterEnter = Ui.makeModuleRpcTransport((m, pJson, cb) =>
+    cb(builtinBridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
+  );
+  const roomAfterEnter = await new Promise((r) =>
+    Ui.loadRoomEntries(rpcAfterEnter, statusAfterEnter.programs.room_program, r),
+  );
+  assert.equal(roomAfterEnter.ok, true);
+  assert.equal(roomAfterEnter.total, 3);
+  assert.equal(roomAfterEnter.entries.length, 3);
+  assert.equal(roomAfterEnter.entries[2].number, 3);
+  assert.equal(roomAfterEnter.entries[2].account, pubAcctA);
+  assert.equal(roomAfterEnter.entries[2].message, 'Hello!');
 
   // ── Case B: Names Wallet installed -> SDK picks `names`, handles onchain refusal cleanly ──
   const namesBridge = Stub.createStubBridge('names_wallet');
@@ -279,6 +295,279 @@ test('ONE SDK path works against BOTH built-in logos_pioneers_core AND fake Name
     ),
   );
   assert.equal(Ui.isOnchainProofUnsupported(namesProofErr.error), true);
+});
+
+test('B9b-1: StubModule serves committed v2-zstd art fixtures in all 7 stub states; Main.qml hides tx hashes in main view', async () => {
+  const modes = ['empty', 'funded', 'claimed', 'entered', 'names_wallet', 'not_deployed', 'prover_missing'];
+  const defNet = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {});
+
+  for (const mode of modes) {
+    const bridge = Stub.createStubBridge(mode);
+    const st = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
+
+    // Exact fixture match for both getTransaction calls.
+    const rawManifest = JSON.parse(
+      bridge.callModule(Ui.CORE_MODULE, 'read', ['getTransaction', JSON.stringify([FX_ZSTD_MANIFEST.hash])]),
+    );
+    assert.equal(rawManifest.ok, true);
+    assert.deepEqual(rawManifest.result, FX_ZSTD_MANIFEST.result);
+
+    const rawPiece = JSON.parse(
+      bridge.callModule(Ui.CORE_MODULE, 'read', ['getTransaction', JSON.stringify([FX_ZSTD_PIECE.hash])]),
+    );
+    assert.equal(rawPiece.ok, true);
+    assert.deepEqual(rawPiece.result, FX_ZSTD_PIECE.result);
+
+    // Full Chunk.loadCollectionArt succeeds via module transport in every stub mode.
+    const rpcCall = Ui.makeModuleRpcTransport((m, pJson, cb) =>
+      cb(bridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
+    );
+    const art = await new Promise((resolve) =>
+      Chunk.loadCollectionArt(
+        {
+          rpcUrl: '',
+          rpcCall,
+          nftProgram: st.programs.nft_program,
+          collection: st.programs.collection,
+          fallbackCid: st.programs.art_cid || defNet.artCid,
+          programs: defNet.chunkPrograms,
+        },
+        resolve,
+      ),
+    );
+    assert.equal(art.ok, true, `mode=${mode}: ${art.error}`);
+    assert.equal(art.sha256, ZSTD_ART_SHA256);
+    assert.equal(art.mime, 'image/png');
+    assert.ok(art.dataUrl.startsWith('data:image/png;base64,'));
+  }
+
+  // Main.qml art fallback: plain words + "Try again" inside art card, raw artError only in TechDetails.
+  assert.equal(Ui.ART_ERROR_LINE, "The collection picture couldn't be loaded right now.");
+  const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  const techIdx = mainQml.indexOf('TechDetails {');
+  assert.ok(techIdx > 0);
+  const mainViewBeforeTech = mainQml.slice(0, techIdx);
+  const techSection = mainQml.slice(techIdx);
+  assert.ok(mainViewBeforeTech.includes('Ui.ART_ERROR_LINE'), 'art card must show plain ART_ERROR_LINE');
+  assert.ok(mainViewBeforeTech.includes('text: "Try again"'), 'art card must include Try again link');
+  assert.ok(!mainViewBeforeTech.includes('text: root.artError'), 'main view must never display raw artError/tx hash');
+  assert.ok(techSection.includes('root.artError'), 'TechDetails may display artError detail');
+  assert.ok(techSection.includes('root.artManifestHash'), 'TechDetails may display artManifestHash');
+});
+
+test('B9b-2: StubModule room entries match every stub state (entered has #1 = this wallet; others have other accounts)', async () => {
+  // Entered state: #1 is this wallet's public account, matching status().room.
+  const enteredBridge = Stub.createStubBridge('entered');
+  const enteredSt = JSON.parse(enteredBridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(enteredSt.room.entered, true);
+  assert.equal(enteredSt.room.entry_number, 1);
+  assert.ok(enteredSt.room.total >= 1);
+
+  const enteredRpc = Ui.makeModuleRpcTransport((m, pJson, cb) =>
+    cb(enteredBridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
+  );
+  const enteredRoom = await new Promise((r) => Ui.loadRoomEntries(enteredRpc, enteredSt.programs.room_program, r));
+  assert.equal(enteredRoom.ok, true);
+  assert.equal(enteredRoom.total, enteredSt.room.total);
+  assert.ok(enteredRoom.entries.length >= 1);
+  assert.equal(enteredRoom.entries[0].number, 1);
+  assert.equal(enteredRoom.entries[0].account, enteredSt.accounts.public);
+  assert.ok(enteredRoom.entries[0].message.length > 0);
+  assert.ok(enteredRoom.entries[0].date.includes('UTC'));
+
+  const own = Ui.findOwnRoomEntry(enteredRoom.entries, enteredSt.accounts.public, enteredSt.room.entry_number);
+  assert.ok(own);
+  assert.equal(own.number, 1);
+  assert.equal(own.message, enteredRoom.entries[0].message);
+
+  // Other deployed states: entries exist from OTHER accounts (not this wallet's public account).
+  for (const mode of ['empty', 'funded', 'claimed', 'names_wallet', 'prover_missing']) {
+    const b = Stub.createStubBridge(mode);
+    const st = JSON.parse(b.callModule(Ui.CORE_MODULE, 'status', []));
+    assert.equal(st.room.entered, false, `mode=${mode}`);
+    const rpc = Ui.makeModuleRpcTransport((m, pJson, cb) => cb(b.callModule(Ui.CORE_MODULE, 'read', [m, pJson])));
+    const room = await new Promise((r) => Ui.loadRoomEntries(rpc, st.programs.room_program, r));
+    assert.equal(room.ok, true, `mode=${mode}`);
+    assert.ok(room.entries.length >= 2, `mode=${mode} should have sample entries`);
+    assert.ok(
+      room.entries.every((e) => e.account !== st.accounts.public),
+      `mode=${mode} entries must belong to other accounts`,
+    );
+  }
+
+  // not_deployed: empty room program -> 0 entries.
+  const notDepBridge = Stub.createStubBridge('not_deployed');
+  const notDepSt = JSON.parse(notDepBridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(notDepSt.programs.room_program, '');
+  const notDepRpc = Ui.makeModuleRpcTransport((m, pJson, cb) =>
+    cb(notDepBridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
+  );
+  const notDepRoom = await new Promise((r) => Ui.loadRoomEntries(notDepRpc, notDepSt.programs.room_program, r));
+  assert.equal(notDepRoom.ok, true);
+  assert.equal(notDepRoom.entries.length, 0);
+});
+
+test('B9b-3: Balance warning hides once NFT held & entered, and checks prove+post once NFT held', () => {
+  // Held AND entered -> hidden regardless of remaining balance.
+  assert.equal(Ui.balanceSummaryLine('2050000', '4900000', '25000000', { holdsNft: true, entered: true }), '');
+  assert.equal(Ui.balanceSummaryLine('0', '0', '25000000', { holdsNft: true, entered: true }), '');
+
+  // Held, NOT entered: claimed stub balances (3.5M pub + 9.5M priv) cover prove (8.6M) + post (1.8M).
+  const claimedReady = Ui.balanceSummaryLine('3500000', '9500000', '25000000', { holdsNft: true, entered: false });
+  assert.equal(claimedReady, 'Ready to enter the room.');
+  assert.ok(!/full run/i.test(claimedReady));
+
+  // Real e2e post-claim balances with pending private refund (3.83M pub + 5.69M priv + 3.96M pending).
+  assert.equal(
+    Ui.balanceSummaryLine('3836336', '5696707', '25000000', {
+      holdsNft: true,
+      entered: false,
+      pendingPrivateBal: '3962805',
+    }),
+    'Ready to enter the room.',
+  );
+
+  // Held, NOT entered, but balance below entering cost -> warns about entering, NOT full run.
+  const lowEnter = Ui.balanceSummaryLine('1000000', '5000000', '25000000', { holdsNft: true, entered: false });
+  assert.match(lowEnter, /entering the room needs/i);
+  assert.ok(!/full run/i.test(lowEnter));
+
+  // Held, NOT entered, enough private to prove but public below post cost (1.8M).
+  const lowPost = Ui.balanceSummaryLine('500000', '9500000', '25000000', { holdsNft: true, entered: false });
+  assert.match(lowPost, /posting to the room needs/i);
+  assert.ok(!/full run/i.test(lowPost));
+
+  // Neither held nor entered -> compares against full run (25M).
+  assert.match(Ui.balanceSummaryLine('15000000', '0', '25000000', { holdsNft: false, entered: false }), /full run needs/i);
+  assert.match(Ui.balanceSummaryLine('25000000', '0', '25000000', { holdsNft: false, entered: false }), /Ready for a full run/);
+});
+
+test('B9b-4: Claim disabled with no funds ("Get test LEZ first (step above).") and Enter disabled before NFT ("Claim your Pioneer first.")', () => {
+  // Claim path affordability: needs >= 10.3M private OR >= 15.8M total (shield + claim).
+  assert.equal(Ui.canAffordClaim('0', '0'), false);
+  assert.equal(Ui.canAffordClaim('10000000', '0'), false);
+  assert.equal(Ui.canAffordClaim('15799999', '0'), false);
+  assert.equal(Ui.canAffordClaim('15800000', '0'), true);
+  assert.equal(Ui.canAffordClaim('25000000', '0'), true);
+  assert.equal(Ui.canAffordClaim('0', '10300000'), true);
+
+  assert.equal(
+    Ui.claimPrereqLine({ deployed: true, holdsNft: false, publicBal: '0', privateBal: '0', usingNamesWallet: false, proverReady: true }),
+    'Get test LEZ first (step above).',
+  );
+  assert.equal(
+    Ui.claimPrereqLine({ deployed: true, holdsNft: false, publicBal: '25000000', privateBal: '0', usingNamesWallet: false, proverReady: true }),
+    '',
+  );
+  assert.equal(
+    Ui.claimPrereqLine({ deployed: true, holdsNft: true, publicBal: '0', privateBal: '0', usingNamesWallet: false, proverReady: true }),
+    '',
+  );
+
+  // Enter prereq before NFT is held.
+  assert.equal(
+    Ui.enterPrereqLine({ deployed: true, holdsNft: false, entered: false, publicBal: '0', privateBal: '0', usingNamesWallet: false, proverReady: true }),
+    'Claim your Pioneer first.',
+  );
+  assert.equal(
+    Ui.enterPrereqLine({ deployed: true, holdsNft: false, entered: false, publicBal: '25000000', privateBal: '0', usingNamesWallet: false, proverReady: true }),
+    'Claim your Pioneer first.',
+  );
+  assert.equal(
+    Ui.enterPrereqLine({ deployed: true, holdsNft: true, entered: false, publicBal: '3500000', privateBal: '9500000', usingNamesWallet: false, proverReady: true }),
+    '',
+  );
+  assert.equal(
+    Ui.enterPrereqLine({ deployed: true, holdsNft: true, entered: true, publicBal: '2050000', privateBal: '4900000', usingNamesWallet: false, proverReady: true }),
+    '',
+  );
+});
+
+test('B9b-5 & B9b-6: Posted entry view, faucet claimed state, and built-in init key in faucet field', () => {
+  // Posted entry formatting (item 5a).
+  const posted = Ui.formatPostedEntry(
+    { number: 1, message: 'First in the Logos Pioneers room.', date: '2026-12-16 19:30 UTC' },
+    1,
+    '',
+    '',
+  );
+  assert.equal(posted.headline, "You're #1 in the room.");
+  assert.equal(posted.message, 'First in the Logos Pioneers room.');
+  assert.equal(posted.date, '2026-12-16 19:30 UTC');
+
+  // Faucet claimed line & per-account tracking (item 5b).
+  assert.equal(Ui.faucetClaimedLine('25000000'), 'Claimed 25,000,000 test LEZ from the faucet.');
+  const initKey = '001111111111111111111111111111111111111111111111111111111111111111';
+  const pubAcct = 'BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH';
+  const namesAcct = 'eeqJ2zdj2usZ7BZRFFoVnb4c5bwizaomERtu6kftE8G';
+
+  assert.equal(
+    Ui.isFaucetClaimedForAccount({
+      target: initKey,
+      usingNamesWallet: false,
+      builtinPublicAccount: pubAcct,
+      builtinPublicInitialKey: initKey,
+      coreFaucetClaimed: false,
+      claimedMap: {},
+    }),
+    false,
+  );
+  assert.equal(
+    Ui.isFaucetClaimedForAccount({
+      target: initKey,
+      usingNamesWallet: false,
+      builtinPublicAccount: pubAcct,
+      builtinPublicInitialKey: initKey,
+      coreFaucetClaimed: true,
+      claimedMap: {},
+    }),
+    true,
+  );
+  assert.equal(
+    Ui.isFaucetClaimedForAccount({
+      target: namesAcct,
+      usingNamesWallet: true,
+      builtinPublicAccount: pubAcct,
+      builtinPublicInitialKey: initKey,
+      coreFaucetClaimed: true,
+      claimedMap: {},
+    }),
+    false,
+  );
+  assert.equal(
+    Ui.isFaucetClaimedForAccount({
+      target: namesAcct,
+      usingNamesWallet: true,
+      builtinPublicAccount: pubAcct,
+      builtinPublicInitialKey: initKey,
+      coreFaucetClaimed: true,
+      claimedMap: { [namesAcct]: true },
+    }),
+    true,
+  );
+
+  // Stub states report faucet_claimed accurately.
+  for (const mode of ['empty', 'names_wallet', 'not_deployed', 'prover_missing']) {
+    const st = JSON.parse(Stub.createStubBridge(mode).callModule(Ui.CORE_MODULE, 'status', []));
+    assert.equal(st.faucet_claimed, false, `mode=${mode}`);
+  }
+  for (const mode of ['funded', 'claimed', 'entered']) {
+    const st = JSON.parse(Stub.createStubBridge(mode).callModule(Ui.CORE_MODULE, 'status', []));
+    assert.equal(st.faucet_claimed, true, `mode=${mode}`);
+  }
+
+  // Built-in wallet keeps 66-hex init key in faucet field; Names Wallet uses its public account (item 6).
+  assert.equal(Ui.defaultFaucetAccount(false, pubAcct, initKey, pubAcct), initKey);
+  assert.equal(Ui.defaultFaucetAccount(true, namesAcct, initKey, pubAcct), namesAcct);
+  const emptySt = JSON.parse(Stub.createStubBridge('empty').callModule(Ui.CORE_MODULE, 'status', []));
+  assert.match(emptySt.accounts.public_initial_key, /^[0-9a-f]{66}$/);
+
+  // Main.qml structure check: Enter form hidden when roomEntered, Claim test LEZ hidden when faucetClaimedNow.
+  const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(mainQml.includes('visible: !root.roomEntered'));
+  assert.ok(mainQml.includes('root.postedEntryView.headline'));
+  assert.ok(mainQml.includes('visible: !root.faucetClaimedNow'));
+  assert.ok(mainQml.includes('Ui.faucetClaimedLine(root.faucetClaimedAmount)'));
 });
 
 test('Qt 6.11 V4 syntax guard across ALL miniapp/basecamp/qml/*.mjs and Main.qml', () => {

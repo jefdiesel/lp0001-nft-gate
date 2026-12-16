@@ -39,6 +39,7 @@ Item {
     property string activePrivateAccount: ""
     property string publicBalance: "0"
     property string privateBalance: "0"
+    property string pendingPrivateBalance: "0"
     property string runCostNeeded: Ui.COST_ESTIMATE.fullRunNeeded
 
     // Built-in core status
@@ -54,6 +55,8 @@ Item {
     property bool holdsNft: false
     property bool roomEntered: false
     property int myEntryNumber: 0
+    property string myEntryMessage: ""
+    property string myEntryDate: ""
 
     // Network & program IDs (from core status, falling back to networks.mjs)
     property string networkLabel: "Logos LEZ testnet 0.4.1"
@@ -73,6 +76,7 @@ Item {
     property string artState: "loading"
     property string artDataUrl: ""
     property string artError: ""
+    property string artManifestHash: ""
     property string artSourceLabel: ""
     property string artCidLoaded: ""
 
@@ -81,6 +85,9 @@ Item {
     property string faucetState: ""         // "" | asking | waiting | arrived | error
     property string faucetLine: ""
     property bool faucetRequestedOnce: false
+    property bool coreFaucetClaimed: false
+    property string faucetClaimedAmount: Ui.COST_ESTIMATE.faucetAmount
+    property var faucetClaimedMap: ({})
     property string faucetBalanceBefore: "0"
     property string faucetSettingDraft: ""
     property string faucetSettingLine: ""
@@ -120,6 +127,42 @@ Item {
 
     readonly property var messageCheck: Ui.validateRoomMessage(roomMessage)
     readonly property bool anyBusy: claimBusy || enterBusy || installingProver
+    readonly property bool canAffordClaimNow: Ui.canAffordClaim(publicBalance, privateBalance, pendingPrivateBalance)
+    readonly property bool canAffordEnterNow: Ui.canAffordEnter(publicBalance, privateBalance, pendingPrivateBalance)
+    readonly property string balanceLine: Ui.balanceSummaryLine(publicBalance, privateBalance, runCostNeeded, {
+        holdsNft: holdsNft,
+        entered: roomEntered,
+        pendingPrivateBal: pendingPrivateBalance
+    })
+    readonly property string claimPrereq: Ui.claimPrereqLine({
+        deployed: deployed,
+        holdsNft: holdsNft,
+        publicBal: publicBalance,
+        privateBal: privateBalance,
+        pendingPrivateBal: pendingPrivateBalance,
+        usingNamesWallet: usingNamesWallet,
+        proverReady: proverReady
+    })
+    readonly property string enterPrereq: Ui.enterPrereqLine({
+        deployed: deployed,
+        holdsNft: holdsNft,
+        entered: roomEntered,
+        publicBal: publicBalance,
+        privateBal: privateBalance,
+        pendingPrivateBal: pendingPrivateBalance,
+        usingNamesWallet: usingNamesWallet,
+        proverReady: proverReady
+    })
+    readonly property bool faucetClaimedNow: Ui.isFaucetClaimedForAccount({
+        target: faucetFieldAddress,
+        usingNamesWallet: usingNamesWallet,
+        builtinPublicAccount: builtinPublicAccount,
+        builtinPublicInitialKey: builtinPublicInitialKey,
+        coreFaucetClaimed: coreFaucetClaimed,
+        claimedMap: faucetClaimedMap
+    })
+    readonly property var ownRoomEntry: Ui.findOwnRoomEntry(roomEntries, activePublicAccount, usingNamesWallet ? 0 : myEntryNumber)
+    readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate)
 
     // Hidden TextEdit used only to copy plain text to the system clipboard cleanly.
     TextEdit {
@@ -251,6 +294,48 @@ Item {
         return cur
     }
 
+    function setFaucetFieldAddress(addr) {
+        var next = String(addr || "")
+        faucetFieldAddress = next
+        if (typeof faucetAddressField !== "undefined" && faucetAddressField && faucetAddressField.text !== next) {
+            faucetAddressField.text = next
+        }
+    }
+
+    function markFaucetClaimed(target, amount) {
+        var key = String(target || "").trim()
+        var nextMap = {}
+        var keys = Object.keys(faucetClaimedMap || {})
+        for (var i = 0; i < keys.length; i++) {
+            nextMap[keys[i]] = faucetClaimedMap[keys[i]]
+        }
+        if (key !== "") nextMap[key] = true
+        if (!usingNamesWallet) {
+            coreFaucetClaimed = true
+            if (builtinPublicInitialKey !== "") nextMap[builtinPublicInitialKey] = true
+            if (builtinPublicAccount !== "") nextMap[builtinPublicAccount] = true
+        }
+        faucetClaimedMap = nextMap
+        if (amount && Ui.normalizeDigits(amount) !== "0") {
+            faucetClaimedAmount = Ui.normalizeDigits(amount)
+        }
+    }
+
+    function syncOwnRoomEntry() {
+        var found = Ui.findOwnRoomEntry(roomEntries, activePublicAccount, usingNamesWallet ? 0 : myEntryNumber)
+        if (found) {
+            roomEntered = true
+            myEntryNumber = Number(found.number || 0)
+            myEntryMessage = String(found.message || "")
+            myEntryDate = String(found.date || "")
+        } else if (usingNamesWallet) {
+            roomEntered = false
+            myEntryNumber = 0
+            myEntryMessage = ""
+            myEntryDate = ""
+        }
+    }
+
     function applyGrantedAccounts(list) {
         var pub = ""
         var priv = ""
@@ -265,7 +350,8 @@ Item {
         }
         if (pub !== "") {
             activePublicAccount = pub
-            faucetFieldAddress = (!usingNamesWallet && builtinPublicInitialKey !== "") ? builtinPublicInitialKey : pub
+            setFaucetFieldAddress(Ui.defaultFaucetAccount(usingNamesWallet, pub, builtinPublicInitialKey, builtinPublicAccount))
+            syncOwnRoomEntry()
         }
         if (priv !== "") {
             activePrivateAccount = priv
@@ -338,11 +424,14 @@ Item {
         s.check({}, function(w) {
             if (w.state === "connected") {
                 refreshActiveWalletBalances()
+                if (!usingNamesWallet) refreshCoreStatus(null)
             } else if (!usingNamesWallet && builtinPublicAccount !== "") {
                 activePublicAccount = builtinPublicAccount
                 activePrivateAccount = builtinPrivateAccount
-                faucetFieldAddress = builtinPublicInitialKey !== "" ? builtinPublicInitialKey : builtinPublicAccount
+                setFaucetFieldAddress(Ui.defaultFaucetAccount(false, builtinPublicAccount, builtinPublicInitialKey, builtinPublicAccount))
+                refreshCoreStatus(null)
             }
+            syncOwnRoomEntry()
         })
     }
 
@@ -373,25 +462,36 @@ Item {
                     if (!usingNamesWallet && builtinPublicAccount !== "") {
                         activePublicAccount = builtinPublicAccount
                         activePrivateAccount = builtinPrivateAccount
-                        faucetFieldAddress = builtinPublicInitialKey !== "" ? builtinPublicInitialKey : builtinPublicAccount
+                        setFaucetFieldAddress(Ui.defaultFaucetAccount(false, builtinPublicAccount, builtinPublicInitialKey, builtinPublicAccount))
                     }
                 }
                 if (st.balances && !usingNamesWallet) {
                     publicBalance = Ui.normalizeDigits(st.balances.public)
                     privateBalance = Ui.normalizeDigits(st.balances.private)
+                    pendingPrivateBalance = Ui.normalizeDigits(st.balances.pending_private_native)
                     if (st.balances.full_run_needed) runCostNeeded = Ui.normalizeDigits(st.balances.full_run_needed)
                 }
                 if (st.holding && !usingNamesWallet) {
                     holdsNft = st.holding.holds_nft === true
                 }
                 if (st.room && typeof st.room === "object") {
-                    roomEntered = st.room.entered === true
-                    myEntryNumber = Number(st.room.entry_number || 0)
                     roomTotal = Number(st.room.total || roomTotal)
+                    if (!usingNamesWallet) {
+                        roomEntered = st.room.entered === true
+                        myEntryNumber = Number(st.room.entry_number || 0)
+                        if (st.room.entry_message) myEntryMessage = String(st.room.entry_message)
+                        if (st.room.entry_block_time_ms) myEntryDate = Ui.formatUtcDate(st.room.entry_block_time_ms)
+                    }
                 }
                 faucetUrl = String(st.faucet_url || "")
                 faucetDefaultUrl = String(st.faucet_default_url || "")
                 faucetCustom = st.faucet_custom === true
+                if (st.faucet_claimed === true) {
+                    coreFaucetClaimed = true
+                    if (st.faucet_claimed_amount && Ui.normalizeDigits(st.faucet_claimed_amount) !== "0") {
+                        faucetClaimedAmount = Ui.normalizeDigits(st.faucet_claimed_amount)
+                    }
+                }
                 if (faucetSettingDraft === "" || !faucetCustom) faucetSettingDraft = faucetUrl
                 if (st.prover) {
                     proverReady = st.prover.ready === true
@@ -414,7 +514,10 @@ Item {
                 var row = list[i]
                 if (!row) continue
                 if (row.account_kind === "public") publicBalance = Ui.normalizeDigits(row.balance)
-                if (row.account_kind === "private") privateBalance = Ui.normalizeDigits(row.balance)
+                if (row.account_kind === "private") {
+                    privateBalance = Ui.normalizeDigits(row.balance)
+                    pendingPrivateBalance = Ui.normalizeDigits(row.pending_native || "0")
+                }
             }
             if (faucetState === "waiting" && Ui.compareDecimalStrings(publicBalance, faucetBalanceBefore) > 0) {
                 faucetState = "arrived"
@@ -450,6 +553,7 @@ Item {
     function loadCollectionArt() {
         artState = "loading"
         artError = ""
+        artManifestHash = ""
         var defNet = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {})
         Chunk.loadCollectionArt({
             rpcUrl: "",
@@ -459,6 +563,7 @@ Item {
             fallbackCid: artCid || defNet.artCid,
             programs: defNet.chunkPrograms
         }, function(res) {
+            artManifestHash = (res && res.manifestHash) ? String(res.manifestHash) : ""
             if (res && res.ok) {
                 artState = "ready"
                 artDataUrl = res.dataUrl || ""
@@ -486,6 +591,7 @@ Item {
                 roomEntries = res.entries || []
                 roomTotal = res.total || 0
                 roomError = ""
+                syncOwnRoomEntry()
             } else {
                 roomError = (res && res.error) ? String(res.error) : "Could not read the room."
             }
@@ -569,6 +675,7 @@ Item {
             var res = parseJson(raw)
             if (res && res.ok === true) {
                 faucetRequestedOnce = true
+                markFaucetClaimed(target, res.amount)
                 faucetState = "waiting"
                 faucetLine = Ui.faucetStatusLine(faucetUrl, "waiting", res)
                 refreshBalancesAfterFaucet()
@@ -802,9 +909,13 @@ Item {
                 if (req.state === "done") {
                     roomEntered = true
                     if (req.result && req.result.number) myEntryNumber = Number(req.result.number)
+                    if (req.result && req.result.message) myEntryMessage = String(req.result.message)
+                    else if (pendingProofMessage !== "") myEntryMessage = pendingProofMessage
+                    else if (roomMessage !== "") myEntryMessage = roomMessage
+                    if (req.result && req.result.block_time_ms) myEntryDate = Ui.formatUtcDate(req.result.block_time_ms)
+                    refreshRoomList()
                     refreshCoreStatus(null)
                     refreshActiveWalletBalances()
-                    refreshRoomList()
                 }
             },
             failed: function(err) {
@@ -927,28 +1038,52 @@ Item {
                         fillMode: Image.PreserveAspectFit
                         Layout.fillWidth: true
                         Layout.preferredHeight: 240
-                        asynchronous: true
+                        asynchronous: false
                     }
 
-                    Text {
-                        textFormat: Text.PlainText
-                        visible: root.artState === "loading"
-                        text: "Loading Logos Pioneers collection art from LEZ…"
-                        color: look.dim
-                        font.family: look.sans
-                        font.pixelSize: look.px(14)
-                        wrapMode: Text.Wrap
-                    }
-
-                    Text {
-                        textFormat: Text.PlainText
-                        visible: root.artState === "error"
-                        text: root.artError
-                        color: look.dim
-                        font.family: look.sans
-                        font.pixelSize: look.px(14)
-                        wrapMode: Text.Wrap
+                    Rectangle {
+                        visible: root.artState !== "ready" || root.artDataUrl === ""
                         Layout.fillWidth: true
+                        implicitHeight: Math.max(120, artFallbackCol.implicitHeight + 32)
+                        radius: 6
+                        color: look.slate
+                        border.width: 1
+                        border.color: look.line
+
+                        ColumnLayout {
+                            id: artFallbackCol
+                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 16 }
+                            spacing: 8
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.artState === "loading"
+                                text: "Loading Logos Pioneers collection picture from LEZ…"
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.artState === "error"
+                                text: Ui.ART_ERROR_LINE
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+
+                            Link {
+                                look: root.look
+                                visible: root.artState === "error"
+                                text: "Try again"
+                                onPressed: root.loadCollectionArt()
+                            }
+                        }
                     }
 
                     Text {
@@ -1144,8 +1279,9 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
+                        visible: root.balanceLine !== ""
                         Layout.fillWidth: true
-                        text: Ui.balanceSummaryLine(root.publicBalance, root.privateBalance, root.runCostNeeded)
+                        text: root.balanceLine
                         color: (root.publicBalance === "0" && root.privateBalance === "0") ? look.dim : look.ink
                         font.family: look.sans
                         font.pixelSize: look.px(14)
@@ -1154,6 +1290,7 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
+                        visible: !(root.holdsNft && root.roomEntered)
                         Layout.fillWidth: true
                         text: Ui.COST_SUMMARY_LINE
                         color: look.dim
@@ -1196,6 +1333,7 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
+                        visible: !root.faucetClaimedNow
                         Layout.fillWidth: true
                         text: root.faucetUrl === ""
                             ? "The faucet isn't set up yet."
@@ -1207,24 +1345,38 @@ Item {
                     }
 
                     Field {
+                        id: faucetAddressField
                         look: root.look
                         Layout.fillWidth: true
                         code: true
                         hint: "Public initial key or account address"
                         text: root.faucetFieldAddress
-                        onTextChanged: root.faucetFieldAddress = text
+                        onTextChanged: if (text !== root.faucetFieldAddress) root.faucetFieldAddress = text
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.faucetClaimedNow
+                        Layout.fillWidth: true
+                        text: Ui.faucetClaimedLine(root.faucetClaimedAmount)
+                        color: look.good
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
                     }
 
                     RowLayout {
                         spacing: 12
+                        visible: !root.faucetClaimedNow || root.faucetState === "waiting"
 
                         Action {
                             look: root.look
+                            visible: !root.faucetClaimedNow
                             strong: !root.holdsNft && root.publicBalance === "0" && root.privateBalance === "0"
                             label: "Claim test LEZ"
                             busyLabel: "Asking the faucet…"
                             working: root.faucetState === "asking"
-                            enabledNow: root.faucetUrl !== "" && root.faucetFieldAddress.trim() !== "" && !root.faucetRequestedOnce
+                            enabledNow: root.faucetUrl !== "" && root.faucetFieldAddress.trim() !== "" && !root.faucetClaimedNow
                             onPressed: root.requestTestLez()
                         }
 
@@ -1237,7 +1389,7 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.faucetLine !== ""
+                        visible: root.faucetLine !== "" && (!root.faucetClaimedNow || root.faucetState === "waiting")
                         Layout.fillWidth: true
                         text: root.faucetLine
                         color: root.faucetState === "error" ? look.alarm : (root.faucetState === "arrived" ? look.good : look.ink)
@@ -1334,18 +1486,29 @@ Item {
                         }
                     }
 
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.claimPrereq !== ""
+                        Layout.fillWidth: true
+                        text: root.claimPrereq
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
                     RowLayout {
                         spacing: 10
 
                         Action {
                             look: root.look
-                            strong: !root.holdsNft && (root.publicBalance !== "0" || root.privateBalance !== "0")
+                            strong: root.deployed && !root.holdsNft && root.canAffordClaimNow && (root.usingNamesWallet || root.proverReady)
                             label: "Claim your Pioneer"
                             busyLabel: "Claiming…"
                             working: root.claimBusy
                             changes: true
                             busy: root.anyBusy
-                            enabledNow: root.deployed && !root.holdsNft && (root.usingNamesWallet || root.proverReady)
+                            enabledNow: root.deployed && !root.holdsNft && root.canAffordClaimNow && (root.usingNamesWallet || root.proverReady)
                             onPressed: root.startClaim()
                         }
 
@@ -1393,37 +1556,99 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
+                    // Posted entry view after entering (one entry per account, no second form)
+                    Rectangle {
+                        visible: root.roomEntered
+                        Layout.fillWidth: true
+                        implicitHeight: postedEntryCol.implicitHeight + 24
+                        radius: 6
+                        color: look.slate
+                        border.width: 1
+                        border.color: look.line
+
+                        ColumnLayout {
+                            id: postedEntryCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                            spacing: 6
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: root.postedEntryView.headline
+                                color: look.good
+                                font.family: look.sans
+                                font.pixelSize: look.px(16)
+                                font.weight: Font.DemiBold
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.postedEntryView.message !== ""
+                                Layout.fillWidth: true
+                                text: root.postedEntryView.message
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(15)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.postedEntryView.date !== ""
+                                Layout.fillWidth: true
+                                text: root.postedEntryView.date
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
                     Text {
                         textFormat: Text.PlainText
+                        visible: !root.roomEntered
                         Layout.fillWidth: true
-                        text: root.roomEntered && root.myEntryNumber > 0
-                            ? ("You're #" + root.myEntryNumber + " in the room.")
-                            : ("Post a permanent message to the Logos Pioneers room. " + Ui.PROVING_NOTE)
-                        color: root.roomEntered ? look.good : look.dim
+                        text: "Post a permanent message to the Logos Pioneers room. " + Ui.PROVING_NOTE
+                        color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
 
                     Field {
+                        visible: !root.roomEntered
                         look: root.look
                         Layout.fillWidth: true
                         hint: "Write your message for the room (1 to 140 bytes)"
                         text: root.roomMessage
-                        onTextChanged: root.roomMessage = text
+                        onTextChanged: if (text !== root.roomMessage) root.roomMessage = text
                     }
 
                     Text {
                         textFormat: Text.PlainText
+                        visible: !root.roomEntered
                         text: root.messageCheck.bytes + " / 140 bytes" + (root.messageCheck.error !== "" && root.roomMessage !== "" ? (" · " + root.messageCheck.error) : "")
                         color: (root.roomMessage !== "" && !root.messageCheck.ok) ? look.alarm : look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(13)
                     }
 
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: !root.roomEntered && root.enterPrereq !== ""
+                        Layout.fillWidth: true
+                        text: root.enterPrereq
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
                     // SEPARATE membership proof approval sheet (never bundled with claim)
                     Rectangle {
-                        visible: root.pendingProofRequest !== null
+                        visible: !root.roomEntered && root.pendingProofRequest !== null
                         Layout.fillWidth: true
                         implicitHeight: proofSheetCol.implicitHeight + 24
                         radius: 6
@@ -1493,17 +1718,18 @@ Item {
                     }
 
                     RowLayout {
+                        visible: !root.roomEntered
                         spacing: 10
 
                         Action {
                             look: root.look
-                            strong: root.holdsNft && !root.roomEntered
+                            strong: root.deployed && root.holdsNft && !root.roomEntered && root.canAffordEnterNow && (root.usingNamesWallet || root.proverReady)
                             label: "Enter the room"
                             busyLabel: "Proving and entering…"
                             working: root.enterBusy
                             changes: true
                             busy: root.anyBusy
-                            enabledNow: root.deployed && root.holdsNft && !root.roomEntered && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
+                            enabledNow: root.deployed && root.holdsNft && !root.roomEntered && root.canAffordEnterNow && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
                             onPressed: root.startEnterRoom()
                         }
 
@@ -1517,7 +1743,7 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.enterLine !== ""
+                        visible: !root.roomEntered && root.enterLine !== ""
                         Layout.fillWidth: true
                         text: root.enterLine
                         color: root.enterIsProblem ? look.alarm : (root.roomEntered ? look.good : look.ink)
@@ -1656,6 +1882,8 @@ Item {
                 FactRow { look: root.look; key: "NFT program"; value: root.nftProgram || "(not set)"; monospace: true }
                 FactRow { look: root.look; key: "Collection"; value: root.collectionId || "(not deployed yet)"; monospace: true }
                 FactRow { look: root.look; key: "Art CID"; value: root.artCidLoaded || root.artCid || "(none)"; monospace: true }
+                FactRow { look: root.look; visible: root.artManifestHash !== ""; key: "Art manifest tx"; value: root.artManifestHash; monospace: true }
+                FactRow { look: root.look; visible: root.artError !== ""; key: "Art load detail"; value: root.artError; monospace: true }
                 FactRow { look: root.look; key: "Public account"; value: root.activePublicAccount || "(none)"; monospace: true }
                 FactRow { look: root.look; key: "Private account"; value: root.activePrivateAccount || "(none)"; monospace: true }
                 FactRow { look: root.look; key: "Wallet folder"; value: root.walletDir || "(created on first open)"; monospace: true }

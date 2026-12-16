@@ -21,14 +21,23 @@ export var COST_ESTIMATE = {
     moveToPrivate: "5500000",
     claimNet: "6300000",
     claimOnHand: "10300000",
+    claimPathWithShield: "15800000",
     proveNet: "4600000",
     proveOnHand: "8600000",
     postNet: "1450000",
     postOnHand: "1800000",
+    enterNet: "6050000",
+    enterOnHand: "10400000",
+    enterWithShield: "15900000",
     totalSpent: "18000000",
     faucetAmount: "25000000",
     fullRunNeeded: "25000000"
 }
+
+export var ART_ERROR_LINE = "The collection picture couldn't be loaded right now."
+export var CLAIM_NEED_FUNDS_LINE = "Get test LEZ first (step above)."
+export var ENTER_NEED_NFT_LINE = "Claim your Pioneer first."
+export var FAUCET_CLAIMED_LINE = "Claimed 25,000,000 test LEZ from the faucet."
 
 export var PROVING_NOTE =
     "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
@@ -133,10 +142,51 @@ export function formatLez(raw) {
     return out + " LEZ"
 }
 
-export function balanceSummaryLine(publicBal, privateBal, runCostNeeded) {
+export function canAffordClaim(publicBal, privateBal, pendingPrivateBal) {
     var pub = normalizeDigits(publicBal)
-    var priv = normalizeDigits(privateBal)
+    var priv = addDecimalStrings(privateBal, pendingPrivateBal || "0")
+    if (compareDecimalStrings(priv, COST_ESTIMATE.claimOnHand) >= 0) {
+        return true
+    }
     var total = addDecimalStrings(pub, priv)
+    return compareDecimalStrings(total, COST_ESTIMATE.claimPathWithShield) >= 0
+}
+
+export function canAffordEnter(publicBal, privateBal, pendingPrivateBal) {
+    var pub = normalizeDigits(publicBal)
+    var priv = addDecimalStrings(privateBal, pendingPrivateBal || "0")
+    if (compareDecimalStrings(priv, COST_ESTIMATE.proveOnHand) >= 0) {
+        return compareDecimalStrings(pub, COST_ESTIMATE.postOnHand) >= 0
+    }
+    var total = addDecimalStrings(pub, priv)
+    return compareDecimalStrings(total, COST_ESTIMATE.enterWithShield) >= 0
+}
+
+export function balanceSummaryLine(publicBal, privateBal, runCostNeeded, opts) {
+    var o = opts || {}
+    var holdsNft = o.holdsNft === true
+    var entered = o.entered === true
+    if (holdsNft && entered) {
+        return ""
+    }
+    var pub = normalizeDigits(publicBal)
+    var priv = addDecimalStrings(privateBal, o.pendingPrivateBal || "0")
+    var total = addDecimalStrings(pub, priv)
+    if (holdsNft && !entered) {
+        if (canAffordEnter(pub, priv, "0")) {
+            return "Ready to enter the room."
+        }
+        if (total === "0") {
+            return "No test LEZ left to enter the room (entering needs about " + formatLez(COST_ESTIMATE.enterOnHand) + " upfront; about " + formatLez(COST_ESTIMATE.enterNet) + " spent)."
+        }
+        if (compareDecimalStrings(priv, COST_ESTIMATE.proveOnHand) >= 0 && compareDecimalStrings(pub, COST_ESTIMATE.postOnHand) < 0) {
+            return "Public balance is below what posting to the room needs (about " + formatLez(COST_ESTIMATE.postOnHand) + " upfront; about " + formatLez(COST_ESTIMATE.postNet) + " spent)."
+        }
+        if (compareDecimalStrings(total, COST_ESTIMATE.enterOnHand) < 0) {
+            return "Balance is below what entering the room needs (about " + formatLez(COST_ESTIMATE.enterOnHand) + " upfront for prove and post; about " + formatLez(COST_ESTIMATE.enterNet) + " spent)."
+        }
+        return "Balance is below what entering the room needs (about " + formatLez(COST_ESTIMATE.enterWithShield) + " including moving LEZ to your private account)."
+    }
     var needed = normalizeDigits(runCostNeeded || COST_ESTIMATE.fullRunNeeded)
     if (total === "0") {
         return "No test LEZ yet."
@@ -145,6 +195,91 @@ export function balanceSummaryLine(publicBal, privateBal, runCostNeeded) {
         return "Balance is below what a full run needs (about " + formatLez(needed) + " upfront; about 18,000,000 LEZ spent)."
     }
     return "Ready for a full run (claim and enter)."
+}
+
+export function claimPrereqLine(opts) {
+    var o = opts || {}
+    if (!o.deployed || o.holdsNft === true) return ""
+    if (!o.usingNamesWallet && o.proverReady === false) return ""
+    if (!canAffordClaim(o.publicBal, o.privateBal, o.pendingPrivateBal)) {
+        return CLAIM_NEED_FUNDS_LINE
+    }
+    return ""
+}
+
+export function enterPrereqLine(opts) {
+    var o = opts || {}
+    if (!o.deployed || o.entered === true) return ""
+    if (o.holdsNft !== true) {
+        return ENTER_NEED_NFT_LINE
+    }
+    if (!o.usingNamesWallet && o.proverReady === false) return ""
+    if (!canAffordEnter(o.publicBal, o.privateBal, o.pendingPrivateBal)) {
+        return "Balance is below what entering the room needs (prove and post)."
+    }
+    return ""
+}
+
+export function defaultFaucetAccount(usingNamesWallet, activePublicAccount, builtinPublicInitialKey, builtinPublicAccount) {
+    if (usingNamesWallet) {
+        return stripAccountPrefix(activePublicAccount)
+    }
+    var initKey = String(builtinPublicInitialKey || "").trim()
+    if (initKey !== "") return initKey
+    return stripAccountPrefix(activePublicAccount || builtinPublicAccount)
+}
+
+export function faucetClaimedLine(amount) {
+    var d = normalizeDigits(amount || COST_ESTIMATE.faucetAmount)
+    if (d === "0") d = COST_ESTIMATE.faucetAmount
+    var formatted = formatLez(d).replace(/ LEZ$/, "")
+    return "Claimed " + formatted + " test LEZ from the faucet."
+}
+
+export function isFaucetClaimedForAccount(opts) {
+    var o = opts || {}
+    var target = String(o.target || "").trim()
+    var map = o.claimedMap && typeof o.claimedMap === "object" ? o.claimedMap : {}
+    if (target !== "" && map[target] === true) return true
+    if (!o.usingNamesWallet && o.coreFaucetClaimed === true) {
+        var ik = String(o.builtinPublicInitialKey || "").trim()
+        var bp = stripAccountPrefix(o.builtinPublicAccount)
+        if (target === "" || target === ik || target === bp) return true
+    }
+    return false
+}
+
+export function findOwnRoomEntry(entries, publicAccount, entryNumber) {
+    var list = Array.isArray(entries) ? entries : []
+    var pub = stripAccountPrefix(publicAccount)
+    if (pub !== "") {
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && stripAccountPrefix(list[i].account) === pub) {
+                return list[i]
+            }
+        }
+    }
+    var num = Number(entryNumber || 0)
+    if (num > 0) {
+        for (var j = 0; j < list.length; j++) {
+            if (list[j] && Number(list[j].number) === num) {
+                return list[j]
+            }
+        }
+    }
+    return null
+}
+
+export function formatPostedEntry(entry, fallbackNumber, fallbackMessage, fallbackDate) {
+    var num = entry && entry.number ? Number(entry.number) : Number(fallbackNumber || 0)
+    var msg = entry && entry.message !== undefined ? String(entry.message) : String(fallbackMessage || "")
+    var date = entry && entry.date ? String(entry.date) : String(fallbackDate || "")
+    return {
+        number: num,
+        headline: num > 0 ? ("You're #" + num + " in the room.") : "You're in the room.",
+        message: msg,
+        date: date
+    }
 }
 
 // ── UTF-8 byte counter & room message validation ─────────────────────────────
