@@ -29,9 +29,9 @@ use serde_json::{json, Value};
 pub struct Pinned {
     /// The gate program's account id.
     pub gate: Bytes32,
-    /// The `lez_nft` v3 program the gate is pinned to.
+    /// Logos's deployed reference NFT program (`DCRRy1...mw6w`) the gate is pinned to.
     pub nft_program: Bytes32,
-    /// The `lez_nft` v3 collection id (32 bytes) the app gates on.
+    /// The reference NFT `Definition` account id (32 bytes) the app gates on.
     pub collection: Bytes32,
     /// The zone id (RPC `getZoneId` — distinct from `channel_id` / `getChannelId`).
     pub zone_id: Bytes32,
@@ -168,7 +168,11 @@ pub trait ChainReader {
     /// The latest block's timestamp, Unix milliseconds.
     fn latest_timestamp(&self) -> Result<u64, String>;
     /// The Gated events of one transaction hash, from the LEZ indexer RPC.
-    fn gated_events(&self, tx_hash: &Bytes32, consumer: &Bytes32) -> Result<Vec<EventRecord>, String>;
+    fn gated_events(
+        &self,
+        tx_hash: &Bytes32,
+        consumer: &Bytes32,
+    ) -> Result<Vec<EventRecord>, String>;
     /// An Act transaction decoded from the sequencer's `getTransaction` (no indexer).
     /// `None` when it was not included; `applied` is false when the block reverted it.
     fn act_transaction(&self, tx_hash: &Bytes32) -> Result<Option<ActTransaction>, String>;
@@ -192,7 +196,10 @@ impl ChainReader for Prefetched {
         self.states
             .iter()
             .find(|((a, p), _)| a == account && p == program)
-            .map_or_else(|| Err("this actor state was not read".to_owned()), |(_, s)| s.clone())
+            .map_or_else(
+                || Err("this actor state was not read".to_owned()),
+                |(_, s)| s.clone(),
+            )
     }
     fn latest_timestamp(&self) -> Result<u64, String> {
         self.now.clone()
@@ -208,7 +215,13 @@ impl ChainReader for Prefetched {
 /// Step 1, off chain.
 #[must_use]
 pub fn offchain_context(pinned: &Pinned, u: &OffchainUse<'_>) -> Bytes32 {
-    gate_core::context_offchain::<Sha2>(&pinned.zone_id, &pinned.gate, u.caller_identity, u.purpose, &u.nonce)
+    gate_core::context_offchain::<Sha2>(
+        &pinned.zone_id,
+        &pinned.gate,
+        u.caller_identity,
+        u.purpose,
+        &u.nonce,
+    )
 }
 
 /// Step 1, on chain: the context a consumer rebuilt at `actor`/`nonce` (spec §3.1).
@@ -220,11 +233,23 @@ pub fn onchain_context(
     actor: &Bytes32,
     nonce: u64,
 ) -> Bytes32 {
-    gate_core::context_onchain::<Sha2>(&pinned.zone_id, &pinned.gate, consumer, submission_id, actor, nonce)
+    gate_core::context_onchain::<Sha2>(
+        &pinned.zone_id,
+        &pinned.gate,
+        consumer,
+        submission_id,
+        actor,
+        nonce,
+    )
 }
 
 /// Steps 2-4 for a context the app computed itself.
-pub fn verify_context(reader: &impl ChainReader, pinned: &Pinned, slot: &Bytes32, context: &Bytes32) -> Verdict {
+pub fn verify_context(
+    reader: &impl ChainReader,
+    pinned: &Pinned,
+    slot: &Bytes32,
+    context: &Bytes32,
+) -> Verdict {
     let expected = gate_core::binding::<Sha2>(&pinned.nft_program, &pinned.collection, context);
     let pda = gate_core::slot_pda::<Sha2>(&pinned.gate, slot);
     let unavailable = |error: String| Verdict {
@@ -243,12 +268,23 @@ pub fn verify_context(reader: &impl ChainReader, pinned: &Pinned, slot: &Bytes32
         Err(e) => return unavailable(e),
     };
     let (outcome, fact) = gate_core::check_detailed(&state, &expected, Some(now));
-    Verdict { outcome, fact, chain_time_ms: Some(now), slot_account: pda, error: None }
+    Verdict {
+        outcome,
+        fact,
+        chain_time_ms: Some(now),
+        slot_account: pda,
+        error: None,
+    }
 }
 
 /// The whole off-chain check of a proof object. A proof object for another gate than the
 /// pinned one is not looked at: `BINDING_MISMATCH` (the binding names the pinned gate).
-pub fn verify_offchain(reader: &impl ChainReader, pinned: &Pinned, proof: &ProofObject, u: &OffchainUse<'_>) -> Verdict {
+pub fn verify_offchain(
+    reader: &impl ChainReader,
+    pinned: &Pinned,
+    proof: &ProofObject,
+    u: &OffchainUse<'_>,
+) -> Verdict {
     if proof.gate != pinned.gate {
         return Verdict {
             outcome: Outcome::BindingMismatch,
@@ -286,7 +322,9 @@ pub fn verify_onchain_tx(
     let pda = gate_core::slot_pda::<Sha2>(&pinned.gate, &proof.slot);
     let act = match reader.act_transaction(&u.tx_hash) {
         Ok(Some(act)) => act,
-        Ok(None) => return refusal_at(pda, Outcome::NoFact, "the Act transaction was not included"),
+        Ok(None) => {
+            return refusal_at(pda, Outcome::NoFact, "the Act transaction was not included")
+        }
         Err(error) => return refusal_at(pda, Outcome::RpcUnavailable, &error),
     };
     if !act.applied {
@@ -296,7 +334,11 @@ pub fn verify_onchain_tx(
         return refusal_at(pda, Outcome::BindingMismatch, "another consumer's Act");
     }
     if act.slot != proof.slot {
-        return refusal_at(pda, Outcome::BindingMismatch, "the Act names a different pass");
+        return refusal_at(
+            pda,
+            Outcome::BindingMismatch,
+            "the Act names a different pass",
+        );
     }
     let state = match reader.actor_state(&act.actor, &u.consumer) {
         Ok(bytes) => bytes,
@@ -304,7 +346,13 @@ pub fn verify_onchain_tx(
     };
     let current = match decode_consumer_state(&state) {
         Some(s) => s.nonce,
-        None => return refusal_at(pda, Outcome::Malformed, "the consumer state does not decode"),
+        None => {
+            return refusal_at(
+                pda,
+                Outcome::Malformed,
+                "the consumer state does not decode",
+            )
+        }
     };
     let fact_bytes = match reader.actor_state(&pda, &pinned.gate) {
         Ok(bytes) => bytes,
@@ -320,13 +368,19 @@ pub fn verify_onchain_tx(
     let mut nonce = None;
     for n in (current.saturating_sub(1024)..current).rev() {
         let context = onchain_context(pinned, &u.consumer, &u.submission_id, &act.actor, n);
-        if gate_core::binding::<Sha2>(&pinned.nft_program, &pinned.collection, &context) == fact.binding {
+        if gate_core::binding::<Sha2>(&pinned.nft_program, &pinned.collection, &context)
+            == fact.binding
+        {
             nonce = Some(n);
             break;
         }
     }
     let Some(nonce) = nonce else {
-        return refusal_at(pda, Outcome::BindingMismatch, "no matching nonce in the last 1024 Acts by this account");
+        return refusal_at(
+            pda,
+            Outcome::BindingMismatch,
+            "no matching nonce in the last 1024 Acts by this account",
+        );
     };
     // If the indexer is also available, the two sources must agree.
     if let Ok(events) = reader.gated_events(&u.tx_hash, &u.consumer) {
@@ -337,13 +391,22 @@ pub fn verify_onchain_tx(
             {
                 if let Some(gated) = decode_gated_event(&event.data, &u.submission_id) {
                     if gated.actor != act.actor || gated.nonce != nonce || gated.slot != act.slot {
-                        return refusal_at(pda, Outcome::BindingMismatch, "the Gated event and the Act transaction disagree");
+                        return refusal_at(
+                            pda,
+                            Outcome::BindingMismatch,
+                            "the Gated event and the Act transaction disagree",
+                        );
                     }
                 }
             }
         }
     }
-    verify_context(reader, pinned, &proof.slot, &onchain_context(pinned, &u.consumer, &u.submission_id, &act.actor, nonce))
+    verify_context(
+        reader,
+        pinned,
+        &proof.slot,
+        &onchain_context(pinned, &u.consumer, &u.submission_id, &act.actor, nonce),
+    )
 }
 
 /// Re-check an on-chain use in app code, without a transaction (spec §5, "same proof,
@@ -384,20 +447,37 @@ pub fn verify_onchain_use(
             continue;
         };
         if gated.slot != proof.slot {
-            return refusal(Outcome::BindingMismatch, "the Gated event names a different pass");
+            return refusal(
+                Outcome::BindingMismatch,
+                "the Gated event names a different pass",
+            );
         }
-        let context = onchain_context(pinned, &u.consumer, &u.submission_id, &gated.actor, gated.nonce);
+        let context = onchain_context(
+            pinned,
+            &u.consumer,
+            &u.submission_id,
+            &gated.actor,
+            gated.nonce,
+        );
         // If a getTransaction decoder is available too, the sources must agree.
         if let Ok(Some(tx)) = reader.act_transaction(&u.tx_hash) {
-            if tx.actor != gated.actor || tx.slot != gated.slot
-                || tx.consumer != u.consumer || !tx.applied
+            if tx.actor != gated.actor
+                || tx.slot != gated.slot
+                || tx.consumer != u.consumer
+                || !tx.applied
             {
-                return refusal(Outcome::BindingMismatch, "the Gated event and the Act transaction disagree");
+                return refusal(
+                    Outcome::BindingMismatch,
+                    "the Gated event and the Act transaction disagree",
+                );
             }
         }
         return verify_context(reader, pinned, &proof.slot, &context);
     }
-    refusal(Outcome::NoFact, "no Gated event from this consumer for this transaction and submission id")
+    refusal(
+        Outcome::NoFact,
+        "no Gated event from this consumer for this transaction and submission id",
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -430,7 +510,8 @@ impl<T: RpcJson> JsonRpcReader<T> {
 
 impl<T: RpcJson> ChainReader for JsonRpcReader<T> {
     fn actor_state(&self, account: &Bytes32, program: &Bytes32) -> Result<Vec<u8>, String> {
-        let params = json!([{ "account_id": b58encode(account), "program_account_id": b58encode(program) }]);
+        let params =
+            json!([{ "account_id": b58encode(account), "program_account_id": b58encode(program) }]);
         let result = self.0.call("getAccountView", params)?;
         actor_state_from_account_json(&result, program)
     }
@@ -446,7 +527,11 @@ impl<T: RpcJson> ChainReader for JsonRpcReader<T> {
         block_timestamp_from_borsh(&b64decode(b64)?)
     }
 
-    fn gated_events(&self, tx_hash: &Bytes32, consumer: &Bytes32) -> Result<Vec<EventRecord>, String> {
+    fn gated_events(
+        &self,
+        tx_hash: &Bytes32,
+        consumer: &Bytes32,
+    ) -> Result<Vec<EventRecord>, String> {
         // LEZ indexer RPC `getEvents` with a tx-hash point query (LEZ rc3
         // `lez/indexer/service/rpc/src/lib.rs:113-116`, filter at
         // `lez/indexer/service/protocol/src/lib.rs:701-707`). Account ids are base58,
@@ -464,9 +549,18 @@ impl<T: RpcJson> ChainReader for JsonRpcReader<T> {
                 .get("program_account_id")
                 .and_then(Value::as_str)
                 .ok_or("getEvents: no program_account_id")?;
-            let selector_text = row.get("selector").and_then(Value::as_str).ok_or("getEvents: no selector")?;
-            let data_text = row.get("data").and_then(Value::as_str).ok_or("getEvents: no data")?;
-            let tx_text = row.get("tx_hash").and_then(Value::as_str).ok_or("getEvents: no tx_hash")?;
+            let selector_text = row
+                .get("selector")
+                .and_then(Value::as_str)
+                .ok_or("getEvents: no selector")?;
+            let data_text = row
+                .get("data")
+                .and_then(Value::as_str)
+                .ok_or("getEvents: no data")?;
+            let tx_text = row
+                .get("tx_hash")
+                .and_then(Value::as_str)
+                .ok_or("getEvents: no tx_hash")?;
             let mut selector = [0_u8; 8];
             let bytes = unhex(selector_text)?;
             if bytes.len() != 8 {
@@ -511,7 +605,11 @@ pub fn actor_state_from_account_json(result: &Value, program: &Bytes32) -> Resul
         .as_array()
         .ok_or("getAccountView: actor state is not a byte array")?
         .iter()
-        .map(|b| b.as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| "getAccountView: not a byte".to_owned()))
+        .map(|b| {
+            b.as_u64()
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| "getAccountView: not a byte".to_owned())
+        })
         .collect()
 }
 
@@ -520,7 +618,9 @@ pub fn actor_state_from_account_json(result: &Value, program: &Bytes32) -> Resul
 /// 32 bytes (8..40), `hash` 32 bytes (40..72), `timestamp u64` (72..80, little-endian) —
 /// confirmed live against LEZ v0.4.1 official testnet.
 pub fn block_timestamp_from_borsh(bytes: &[u8]) -> Result<u64, String> {
-    let ts = bytes.get(72..80).ok_or("getBlock: block shorter than its header")?;
+    let ts = bytes
+        .get(72..80)
+        .ok_or("getBlock: block shorter than its header")?;
     let mut buf = [0_u8; 8];
     buf.copy_from_slice(ts);
     Ok(u64::from_le_bytes(buf))
@@ -547,7 +647,12 @@ pub fn b58encode(bytes: &[u8]) -> String {
     }
     let mut out = String::with_capacity(zeros + digits.len());
     out.extend(std::iter::repeat('1').take(zeros));
-    out.extend(digits.iter().rev().map(|&d| char::from(B58[usize::from(d)])));
+    out.extend(
+        digits
+            .iter()
+            .rev()
+            .map(|&d| char::from(B58[usize::from(d)])),
+    );
     out
 }
 

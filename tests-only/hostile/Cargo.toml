@@ -6,8 +6,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
+[workspace]
+
 [dependencies]
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+nft_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9" }
 borsh = { version = "1.5.7", features = ["derive"] }
 gate_core = { path = "../../crates/gate_core" }
-gate_interface = { path = "../../crates/gate_interface" }

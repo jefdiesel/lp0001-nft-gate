@@ -8,7 +8,7 @@
 //! same bytes borsh would produce (checked in `gate_program`'s tests), so the off-chain
 //! library can read it with no borsh and no LEZ types.
 
-pub mod lez_nft;
+pub mod nft_ref;
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::account::AccountId;
@@ -18,28 +18,24 @@ use lee_core::account::AccountId;
 pub enum GateMessage {
     /// Transaction root only, on the holder's own gate actor. The holder must authorise it.
     ///
-    /// `deed_account` is the holder's shielded `lez_nft` v3 private deed PDA
-    /// (`for_private_pda(NFT_PROGRAM, deed_seed(token_id), npk, vpk)`).
-    /// `collection` is the 32-byte `lez_nft` v3 `CollectionId`.
+    /// `collection` is the `AccountId` of the reference NFT program's `Definition` actor.
     /// `slot_secret` is `Some` on the holder's first proof only (it becomes the secret kept
     /// in the shielded gate state) and `None` after.
     Prove {
-        deed_account: AccountId,
-        collection: [u8; 32],
+        collection: AccountId,
         context: [u8; 32],
         not_before: u64,
         ttl_class: u8,
         slot_secret: Option<[u8; 32]>,
     },
     /// From another program only: reply with this actor's state as a `StateReply`, when it is
-    /// a fact or empty. Same convention as `lez_nft` v3's `Message::ReadState`.
+    /// a fact or empty. Same convention as the reference NFT program's `Message::ReadState`.
     ReadState,
     /// TEST ONLY (feature `unsafe-test-gate` of `gate_program`; refused by the real gate):
     /// `Prove` with a caller-named NFT program and no authorisation assert. Tests T3 and T4.
     TestProve {
         nft_program: AccountId,
-        deed_account: AccountId,
-        collection: [u8; 32],
+        collection: AccountId,
         context: [u8; 32],
         not_before: u64,
         ttl_class: u8,
@@ -64,13 +60,21 @@ pub struct FactFields {
 
 impl From<gate_core::Fact> for FactFields {
     fn from(f: gate_core::Fact) -> Self {
-        Self { binding: f.binding, not_before: f.not_before, expires_at: f.expires_at }
+        Self {
+            binding: f.binding,
+            not_before: f.not_before,
+            expires_at: f.expires_at,
+        }
     }
 }
 
 impl From<FactFields> for gate_core::Fact {
     fn from(f: FactFields) -> Self {
-        Self { binding: f.binding, not_before: f.not_before, expires_at: f.expires_at }
+        Self {
+            binding: f.binding,
+            not_before: f.not_before,
+            expires_at: f.expires_at,
+        }
     }
 }
 

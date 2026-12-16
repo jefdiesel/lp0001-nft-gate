@@ -20,8 +20,15 @@ impl RpcJson for FakeRpc {
                 let id = params[0]["account_id"].as_str().unwrap().to_owned();
                 Ok(self.accounts.get(&id).cloned().unwrap_or(Value::Null))
             }
-            "getLastBlockId" => self.last_block.map(Value::from).ok_or_else(|| "connection refused".to_owned()),
-            "getBlock" => Ok(self.block_b64.clone().map(Value::from).unwrap_or(Value::Null)),
+            "getLastBlockId" => self
+                .last_block
+                .map(Value::from)
+                .ok_or_else(|| "connection refused".to_owned()),
+            "getBlock" => Ok(self
+                .block_b64
+                .clone()
+                .map(Value::from)
+                .unwrap_or(Value::Null)),
             "getEvents" => Ok(Value::Array(self.events.clone())),
             _ => Err("no such method".to_owned()),
         }
@@ -32,7 +39,11 @@ fn b64encode(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         for i in 0..4 {
             if i <= chunk.len() {
@@ -62,11 +73,20 @@ fn block_bytes(id: u64, timestamp: u64) -> Vec<u8> {
 const NB: u64 = 1_763_500_200_000;
 
 fn pinned() -> Pinned {
-    Pinned { gate: [0x6A; 32], nft_program: [0xAA; 32], collection: [0xC0; 32], zone_id: [0x2E; 32] }
+    Pinned {
+        gate: [0x6A; 32],
+        nft_program: [0xAA; 32],
+        collection: [0xC0; 32],
+        zone_id: [0x2E; 32],
+    }
 }
 
 fn use_() -> OffchainUse<'static> {
-    OffchainUse { caller_identity: b"basecamp:members-door", purpose: b"Check in this app", nonce: [7; 32] }
+    OffchainUse {
+        caller_identity: b"basecamp:members-door",
+        purpose: b"Check in this app",
+        nonce: [7; 32],
+    }
 }
 
 fn world(state: Option<Vec<u8>>, now: Option<u64>) -> (JsonRpcReader<FakeRpc>, ProofObject) {
@@ -86,7 +106,10 @@ fn world_events(
         let mut states = serde_json::Map::new();
         states.insert(b58encode(&p.gate), Value::from(s));
         states.insert(b58encode(&[0; 32]), Value::from(vec![9_u8; 16])); // native balance
-        accounts.insert(b58encode(&pda), json!({ "nonce": 0, "data": { "actor_states": states } }));
+        accounts.insert(
+            b58encode(&pda),
+            json!({ "nonce": 0, "data": { "actor_states": states } }),
+        );
     }
     let rpc = FakeRpc {
         accounts,
@@ -95,12 +118,24 @@ fn world_events(
         events,
         calls: RefCell::new(Vec::new()),
     };
-    let proof = ProofObject { gate: p.gate, slot: secret_slot, not_before: NB, expires_at: NB + 3_600_000, tx_hash: None };
+    let proof = ProofObject {
+        gate: p.gate,
+        slot: secret_slot,
+        not_before: NB,
+        expires_at: NB + 3_600_000,
+        tx_hash: None,
+    };
     (JsonRpcReader(rpc), proof)
 }
 
 /// One LEZ indexer EventRecord for a Gated event, in the JSON the RPC returns.
-fn gated_event(program: Bytes32, submission: Bytes32, slot: Bytes32, actor: Bytes32, nonce: u64) -> Value {
+fn gated_event(
+    program: Bytes32,
+    submission: Bytes32,
+    slot: Bytes32,
+    actor: Bytes32,
+    nonce: u64,
+) -> Value {
     gated_event_tx(program, [0x42; 32], submission, slot, actor, nonce)
 }
 
@@ -142,9 +177,13 @@ fn good_onchain_fact(context: Bytes32) -> Vec<u8> {
 fn good_fact() -> Vec<u8> {
     let p = pinned();
     let ctx = offchain_context(&p, &use_());
-    Fact { binding: gate_core::binding::<Sha2>(&p.nft_program, &p.collection, &ctx), not_before: NB, expires_at: NB + 3_600_000 }
-        .encode()
-        .to_vec()
+    Fact {
+        binding: gate_core::binding::<Sha2>(&p.nft_program, &p.collection, &ctx),
+        not_before: NB,
+        expires_at: NB + 3_600_000,
+    }
+    .encode()
+    .to_vec()
 }
 
 #[test]
@@ -153,15 +192,24 @@ fn a_current_fact_is_ok_and_only_reads() {
     let v = verify_offchain(&reader, &pinned(), &proof, &use_());
     assert_eq!(v.outcome, Outcome::Ok, "{v:?}");
     assert_eq!(v.chain_time_ms, Some(NB + 5));
-    assert_eq!(*reader.0.calls.borrow(), vec!["getAccountView", "getLastBlockId", "getBlock"]);
+    assert_eq!(
+        *reader.0.calls.borrow(),
+        vec!["getAccountView", "getLastBlockId", "getBlock"]
+    );
 }
 
 #[test]
 fn time_codes_come_from_the_chain_time() {
     let (reader, proof) = world(Some(good_fact()), Some(NB + 3_600_000));
-    assert_eq!(verify_offchain(&reader, &pinned(), &proof, &use_()).outcome, Outcome::Expired);
+    assert_eq!(
+        verify_offchain(&reader, &pinned(), &proof, &use_()).outcome,
+        Outcome::Expired
+    );
     let (reader, proof) = world(Some(good_fact()), Some(NB - 1));
-    assert_eq!(verify_offchain(&reader, &pinned(), &proof, &use_()).outcome, Outcome::NotYetValid);
+    assert_eq!(
+        verify_offchain(&reader, &pinned(), &proof, &use_()).outcome,
+        Outcome::NotYetValid
+    );
 }
 
 #[test]
@@ -169,20 +217,41 @@ fn another_nonce_or_purpose_or_caller_is_binding_mismatch() {
     let (reader, proof) = world(Some(good_fact()), Some(NB + 5));
     let p = pinned();
     for u in [
-        OffchainUse { nonce: [8; 32], ..use_() },
-        OffchainUse { purpose: b"Other", ..use_() },
-        OffchainUse { caller_identity: b"basecamp:another-app", ..use_() },
+        OffchainUse {
+            nonce: [8; 32],
+            ..use_()
+        },
+        OffchainUse {
+            purpose: b"Other",
+            ..use_()
+        },
+        OffchainUse {
+            caller_identity: b"basecamp:another-app",
+            ..use_()
+        },
     ] {
-        assert_eq!(verify_offchain(&reader, &p, &proof, &u).outcome, Outcome::BindingMismatch);
+        assert_eq!(
+            verify_offchain(&reader, &p, &proof, &u).outcome,
+            Outcome::BindingMismatch
+        );
     }
-    let other_collection = Pinned { collection: [0xC1; 32], ..p };
-    assert_eq!(verify_offchain(&reader, &other_collection, &proof, &use_()).outcome, Outcome::BindingMismatch);
+    let other_collection = Pinned {
+        collection: [0xC1; 32],
+        ..p
+    };
+    assert_eq!(
+        verify_offchain(&reader, &other_collection, &proof, &use_()).outcome,
+        Outcome::BindingMismatch
+    );
 }
 
 #[test]
 fn an_empty_slot_is_no_fact() {
     let (reader, proof) = world(None, Some(NB));
-    assert_eq!(verify_offchain(&reader, &pinned(), &proof, &use_()).outcome, Outcome::NoFact);
+    assert_eq!(
+        verify_offchain(&reader, &pinned(), &proof, &use_()).outcome,
+        Outcome::NoFact
+    );
 }
 
 #[test]
@@ -197,7 +266,10 @@ fn no_rpc_is_rpc_unavailable() {
 fn a_proof_for_another_gate_is_refused_without_reading() {
     let (reader, mut proof) = world(Some(good_fact()), Some(NB));
     proof.gate = [0x6B; 32];
-    assert_eq!(verify_offchain(&reader, &pinned(), &proof, &use_()).outcome, Outcome::BindingMismatch);
+    assert_eq!(
+        verify_offchain(&reader, &pinned(), &proof, &use_()).outcome,
+        Outcome::BindingMismatch
+    );
     assert!(reader.0.calls.borrow().is_empty());
 }
 
@@ -207,7 +279,10 @@ fn the_context_is_never_taken_from_the_proof_object() {
     let (reader, mut proof) = world(Some(good_fact()), Some(NB + 5));
     proof.not_before = 0;
     proof.expires_at = u64::MAX;
-    assert_eq!(verify_offchain(&reader, &pinned(), &proof, &use_()).outcome, Outcome::Ok);
+    assert_eq!(
+        verify_offchain(&reader, &pinned(), &proof, &use_()).outcome,
+        Outcome::Ok
+    );
 }
 
 #[test]
@@ -223,8 +298,15 @@ fn proof_times_and_tx_hash_are_ignored_the_chain_fact_decides() {
     assert_eq!(v.outcome, Outcome::Ok, "{v:?}");
     let fact = v.fact.expect("the verdict carries the chain fact");
     assert_eq!(fact.not_before, NB, "the fact's time, not the proof's");
-    assert_eq!(fact.expires_at, NB + 3_600_000, "the fact's time, not the proof's");
-    assert_eq!(*reader.0.calls.borrow(), vec!["getAccountView", "getLastBlockId", "getBlock"]);
+    assert_eq!(
+        fact.expires_at,
+        NB + 3_600_000,
+        "the fact's time, not the proof's"
+    );
+    assert_eq!(
+        *reader.0.calls.borrow(),
+        vec!["getAccountView", "getLastBlockId", "getBlock"]
+    );
 }
 
 #[test]
@@ -235,31 +317,52 @@ fn account_json_shape_is_lee_core_shape() {
     )
     .unwrap();
     assert_eq!(actor_state_from_account_json(&v, &[0; 32]).unwrap()[0], 9);
-    assert!(actor_state_from_account_json(&v, &[1; 32]).unwrap().is_empty());
-    assert!(actor_state_from_account_json(&Value::Null, &[0; 32]).unwrap().is_empty());
+    assert!(actor_state_from_account_json(&v, &[1; 32])
+        .unwrap()
+        .is_empty());
+    assert!(actor_state_from_account_json(&Value::Null, &[0; 32])
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
 fn base58_matches_the_vectors_and_the_chain() {
-    let v: Value = serde_json::from_str(include_str!("../../../vectors/gate-vectors.json")).unwrap();
-    for d in v["derivations"].as_array().unwrap().iter().filter(|d| d.get("pda_b58").is_some()) {
+    let v: Value =
+        serde_json::from_str(include_str!("../../../vectors/gate-vectors.json")).unwrap();
+    for d in v["derivations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d.get("pda_b58").is_some())
+    {
         let pda = unhex32(d["pda"].as_str().unwrap()).unwrap();
         assert_eq!(b58encode(&pda), d["pda_b58"].as_str().unwrap());
         assert_eq!(b58decode32(d["pda_b58"].as_str().unwrap()).unwrap(), pda);
     }
     let o = &v["observed_pda"];
-    assert_eq!(b58decode32(o["program_b58"].as_str().unwrap()).unwrap(), unhex32(o["program"].as_str().unwrap()).unwrap());
-    assert_eq!(b58encode(&unhex32(o["pda"].as_str().unwrap()).unwrap()), o["pda_b58"].as_str().unwrap());
+    assert_eq!(
+        b58decode32(o["program_b58"].as_str().unwrap()).unwrap(),
+        unhex32(o["program"].as_str().unwrap()).unwrap()
+    );
+    assert_eq!(
+        b58encode(&unhex32(o["pda"].as_str().unwrap()).unwrap()),
+        o["pda_b58"].as_str().unwrap()
+    );
     assert_eq!(b58encode(&[0; 32]), "11111111111111111111111111111111");
 }
 
 #[test]
 fn base64_round_trips() {
     for n in 0..20 {
-        let data: Vec<u8> = (0..n).map(|i| u8::try_from(i * 37 % 256).unwrap()).collect();
+        let data: Vec<u8> = (0..n)
+            .map(|i| u8::try_from(i * 37 % 256).unwrap())
+            .collect();
         assert_eq!(b64decode(&b64encode(&data)).unwrap(), data);
     }
-    assert_eq!(block_timestamp_from_borsh(&block_bytes(1, 1_763_500_000_123)).unwrap(), 1_763_500_000_123);
+    assert_eq!(
+        block_timestamp_from_borsh(&block_bytes(1, 1_763_500_000_123)).unwrap(),
+        1_763_500_000_123
+    );
 }
 
 fn onchain_case() -> (Pinned, Bytes32, Bytes32, Bytes32, Bytes32, Bytes32) {
@@ -279,9 +382,21 @@ fn a_gated_event_from_the_consumer_supplies_actor_and_nonce() {
     let context = onchain_context(&pinned, &consumer, &submission, &actor, 0);
     let event = gated_event(consumer, submission, slot, actor, 0);
     let (reader, proof) = world_events(Some(good_onchain_fact(context)), Some(NB + 1), vec![event]);
-    let verdict = verify_onchain_use(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let verdict = verify_onchain_use(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::Ok, "{verdict:?}");
-    assert_eq!(*reader.0.calls.borrow(), vec!["getEvents", "getAccountView", "getLastBlockId", "getBlock"]);
+    assert_eq!(
+        *reader.0.calls.borrow(),
+        vec!["getEvents", "getAccountView", "getLastBlockId", "getBlock"]
+    );
 }
 
 #[test]
@@ -289,8 +404,18 @@ fn a_gated_event_from_another_program_is_refused() {
     let (pinned, consumer, submission, tx_hash, actor, slot) = onchain_case();
     let context = onchain_context(&pinned, &consumer, &submission, &actor, 0);
     let forged = gated_event([0x99; 32], submission, slot, actor, 0);
-    let (reader, proof) = world_events(Some(good_onchain_fact(context)), Some(NB + 1), vec![forged]);
-    let verdict = verify_onchain_use(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let (reader, proof) =
+        world_events(Some(good_onchain_fact(context)), Some(NB + 1), vec![forged]);
+    let verdict = verify_onchain_use(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::NoFact, "{verdict:?}");
 }
 
@@ -299,8 +424,21 @@ fn an_event_from_another_transaction_is_refused_even_with_the_right_emitter() {
     let (pinned, consumer, submission, tx_hash, actor, slot) = onchain_case();
     let context = onchain_context(&pinned, &consumer, &submission, &actor, 0);
     let other_tx = gated_event_tx(consumer, [0x43; 32], submission, slot, actor, 0);
-    let (reader, proof) = world_events(Some(good_onchain_fact(context)), Some(NB + 1), vec![other_tx]);
-    let verdict = verify_onchain_use(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let (reader, proof) = world_events(
+        Some(good_onchain_fact(context)),
+        Some(NB + 1),
+        vec![other_tx],
+    );
+    let verdict = verify_onchain_use(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::NoFact, "{verdict:?}");
 }
 
@@ -310,14 +448,28 @@ fn a_forged_event_before_the_real_one_is_skipped() {
     let context = onchain_context(&pinned, &consumer, &submission, &actor, 0);
     let forged = gated_event([0x99; 32], submission, slot, [0xA2; 32], 9);
     let real = gated_event(consumer, submission, slot, actor, 0);
-    let (reader, proof) = world_events(Some(good_onchain_fact(context)), Some(NB + 1), vec![forged, real]);
-    let verdict = verify_onchain_use(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let (reader, proof) = world_events(
+        Some(good_onchain_fact(context)),
+        Some(NB + 1),
+        vec![forged, real],
+    );
+    let verdict = verify_onchain_use(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::Ok, "{verdict:?}");
 }
 
 #[test]
 fn a_shared_gated_event_vector_agrees_with_javascript() {
-    let v: Value = serde_json::from_str(include_str!("../../../vectors/gated-event-vector.json")).unwrap();
+    let v: Value =
+        serde_json::from_str(include_str!("../../../vectors/gated-event-vector.json")).unwrap();
     let unhexv = |k: &str| -> Bytes32 { unhex32(v[k].as_str().unwrap()).unwrap() };
     let pinned = Pinned {
         gate: unhexv("gate"),
@@ -332,16 +484,33 @@ fn a_shared_gated_event_vector_agrees_with_javascript() {
     let fact = v["fact"].as_array().unwrap();
     let state: Vec<u8> = fact.iter().map(|b| b.as_u64().unwrap() as u8).collect();
     let event: Value = serde_json::from_value(v["event"].clone()).unwrap();
-    let (reader, proof) = world_events(Some(state), Some(v["now_ms"].as_u64().unwrap()), vec![event]);
-    let verdict = verify_onchain_use(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
-    assert_eq!(verdict.outcome.name(), v["expected"].as_str().unwrap(), "{verdict:?}");
+    let (reader, proof) = world_events(
+        Some(state),
+        Some(v["now_ms"].as_u64().unwrap()),
+        vec![event],
+    );
+    let verdict = verify_onchain_use(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
+    assert_eq!(
+        verdict.outcome.name(),
+        v["expected"].as_str().unwrap(),
+        "{verdict:?}"
+    );
 }
 
 // -------------------------------------------------------------------------------------------
 // Job K: the no-indexer path (Act transaction + consumer state)
 // -------------------------------------------------------------------------------------------
 
-use crate::{ActTransaction, ConsumerStateView, decode_consumer_state};
+use crate::{decode_consumer_state, ActTransaction, ConsumerStateView};
 
 /// A reader with a stubbed Act transaction and consumer state, used for the no-indexer path.
 struct TxReader {
@@ -360,7 +529,11 @@ impl ChainReader for TxReader {
     fn latest_timestamp(&self) -> Result<u64, String> {
         self.inner.latest_timestamp()
     }
-    fn gated_events(&self, tx_hash: &Bytes32, consumer: &Bytes32) -> Result<Vec<EventRecord>, String> {
+    fn gated_events(
+        &self,
+        tx_hash: &Bytes32,
+        consumer: &Bytes32,
+    ) -> Result<Vec<EventRecord>, String> {
         self.inner.gated_events(tx_hash, consumer)
     }
     fn act_transaction(&self, _: &Bytes32) -> Result<Option<ActTransaction>, String> {
@@ -404,7 +577,16 @@ fn no_indexer_an_act_transaction_and_its_state_bump_verify() {
         act: Some(act_tx(true, consumer, slot)),
         consumer_state: Some(consumer_state_bytes(1)),
     };
-    let verdict = verify_onchain_tx(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let verdict = verify_onchain_tx(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::Ok, "{verdict:?}");
 }
 
@@ -417,7 +599,16 @@ fn no_indexer_a_later_second_act_keeps_the_first_transaction_applied() {
         act: Some(act_tx(true, consumer, slot)),
         consumer_state: Some(consumer_state_bytes(5)), // A has acted several times since
     };
-    let verdict = verify_onchain_tx(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let verdict = verify_onchain_tx(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     // The slot fact is still the one for nonce 0 in this stub: the Act at 0 is verified as
     // applied and A's nonce moved beyond it. A newer prove would replace the fact (freshness).
     assert_eq!(verdict.outcome, Outcome::Ok, "{verdict:?}");
@@ -432,7 +623,16 @@ fn no_indexer_a_reverted_transaction_is_refused() {
         act: Some(act_tx(false, consumer, slot)),
         consumer_state: Some(consumer_state_bytes(1)),
     };
-    let verdict = verify_onchain_tx(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let verdict = verify_onchain_tx(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::NoFact, "{verdict:?}");
 }
 
@@ -445,7 +645,16 @@ fn no_indexer_another_consumers_act_is_refused() {
         act: Some(act_tx(true, [0x99; 32], slot)),
         consumer_state: Some(consumer_state_bytes(1)),
     };
-    let verdict = verify_onchain_tx(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let verdict = verify_onchain_tx(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::BindingMismatch, "{verdict:?}");
 }
 
@@ -460,7 +669,16 @@ fn a_gated_event_that_disagrees_with_the_act_transaction_is_refused() {
         act: Some(act_tx(true, consumer, [0x99; 32])), // a different slot than the event
         consumer_state: Some(consumer_state_bytes(10)),
     };
-    let verdict = verify_onchain_use(&reader, &pinned, &proof, &OnchainUse { consumer, submission_id: submission, tx_hash });
+    let verdict = verify_onchain_use(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::BindingMismatch, "{verdict:?}");
 }
 
@@ -473,7 +691,8 @@ fn a_consumer_state_decodes_and_rejects_garbage() {
 
 #[test]
 fn a_shared_act_transaction_vector_agrees_with_javascript() {
-    let v: Value = serde_json::from_str(include_str!("../../../vectors/act-tx-vector.json")).unwrap();
+    let v: Value =
+        serde_json::from_str(include_str!("../../../vectors/act-tx-vector.json")).unwrap();
     let unhexv = |k: &str| -> Bytes32 { unhex32(v[k].as_str().unwrap()).unwrap() };
     let pinned = Pinned {
         gate: unhexv("gate"),
@@ -492,7 +711,12 @@ fn a_shared_act_transaction_vector_agrees_with_javascript() {
         applied: a["applied"].as_bool().unwrap(),
         block_id: Some(42),
     };
-    let fact: Vec<u8> = v["fact"].as_array().unwrap().iter().map(|b| b.as_u64().unwrap() as u8).collect();
+    let fact: Vec<u8> = v["fact"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b.as_u64().unwrap() as u8)
+        .collect();
     let (inner, proof) = world_events(
         Some(fact),
         Some(v["now_ms"].as_u64().unwrap()),
@@ -504,10 +728,20 @@ fn a_shared_act_transaction_vector_agrees_with_javascript() {
         consumer_state: Some(consumer_state_bytes(v["consumer_nonce"].as_u64().unwrap())),
     };
     let verdict = verify_onchain_tx(
-        &reader, &pinned, &proof,
-        &OnchainUse { consumer, submission_id: submission, tx_hash },
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
     );
-    assert_eq!(verdict.outcome.name(), v["expected"].as_str().unwrap(), "{verdict:?}");
+    assert_eq!(
+        verdict.outcome.name(),
+        v["expected"].as_str().unwrap(),
+        "{verdict:?}"
+    );
 }
 
 #[test]
@@ -539,9 +773,16 @@ fn the_bounded_search_finds_a_recent_nonce_and_refuses_a_distant_one() {
         act: Some(act_tx(true, consumer, slot)),
         consumer_state: Some(consumer_state_bytes(5000)),
     };
-    let verdict = verify_onchain_tx(&reader, &pinned, &proof, &OnchainUse {
-        consumer, submission_id: submission, tx_hash,
-    });
+    let verdict = verify_onchain_tx(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::Ok, "{verdict:?}");
     // current 5000, match at 3000: outside the window.
     let reader = TxReader {
@@ -549,9 +790,16 @@ fn the_bounded_search_finds_a_recent_nonce_and_refuses_a_distant_one() {
         act: Some(act_tx(true, consumer, slot)),
         consumer_state: Some(consumer_state_bytes(5000)),
     };
-    let verdict = verify_onchain_tx(&reader, &pinned, &proof, &OnchainUse {
-        consumer, submission_id: submission, tx_hash,
-    });
+    let verdict = verify_onchain_tx(
+        &reader,
+        &pinned,
+        &proof,
+        &OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    );
     assert_eq!(verdict.outcome, Outcome::BindingMismatch, "{verdict:?}");
     assert_eq!(
         verdict.error.as_deref(),
@@ -563,13 +811,19 @@ fn the_bounded_search_finds_a_recent_nonce_and_refuses_a_distant_one() {
 // gate-cli's prefetched reader (rc3 run 2026-11-20): verify after a successful Act
 // -------------------------------------------------------------------------------------------
 
-fn prefetched_after_act(consumer_state: Option<Vec<u8>>, fact_everywhere: bool) -> (crate::Prefetched, ProofObject, OnchainUse) {
+fn prefetched_after_act(
+    consumer_state: Option<Vec<u8>>,
+    fact_everywhere: bool,
+) -> (crate::Prefetched, ProofObject, OnchainUse) {
     let (pinned, consumer, submission, tx_hash, actor, slot) = onchain_case();
     let fact = good_onchain_fact(onchain_context(&pinned, &consumer, &submission, &actor, 0));
     let pda = gate_core::slot_pda::<Sha2>(&pinned.gate, &slot);
     let mut states = vec![((pda, pinned.gate), Ok(fact.clone()))];
     if let Some(s) = consumer_state {
-        states.push(((actor, consumer), Ok(if fact_everywhere { fact } else { s })));
+        states.push((
+            (actor, consumer),
+            Ok(if fact_everywhere { fact } else { s }),
+        ));
     }
     let reader = crate::Prefetched {
         states,
@@ -577,8 +831,22 @@ fn prefetched_after_act(consumer_state: Option<Vec<u8>>, fact_everywhere: bool) 
         events: Err("getEvents: Method not found".to_owned()),
         act: Ok(Some(act_tx(true, consumer, slot))),
     };
-    let proof = ProofObject { gate: pinned.gate, slot, not_before: 0, expires_at: 0, tx_hash: None };
-    (reader, proof, OnchainUse { consumer, submission_id: submission, tx_hash })
+    let proof = ProofObject {
+        gate: pinned.gate,
+        slot,
+        not_before: 0,
+        expires_at: 0,
+        tx_hash: None,
+    };
+    (
+        reader,
+        proof,
+        OnchainUse {
+            consumer,
+            submission_id: submission,
+            tx_hash,
+        },
+    )
 }
 
 #[test]

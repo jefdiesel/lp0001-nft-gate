@@ -27,10 +27,13 @@ gate_program = { path = "crates/gate_program" }
 consumer_program = { path = "crates/consumer_program" }
 gate_verify = { path = "crates/gate_verify" }
 gate_wallet_rules = { path = "crates/gate_wallet_rules" }
-# Pinned to LEZ v0.4.1 (commit 347821138182b9daf09b5a8472ef003d959f51b2) and RISC Zero 3.1.0,
-# matching networks/lez-versions.json and lez_nft v3.
+# Pinned to LEZ v0.4.1 (commit 347821138182b9daf09b5a8472ef003d959f51b2), RISC Zero 3.1.0,
+# and Logos's deployed reference NFT program (lez-programs @ 1a549ea9, DCRRy1...mw6w).
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
-risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
+# Dev/test only; guest crates must NOT depend on nft_core or nft_program.
+nft_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9" }
+nft_program = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9" }
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std"] }
 borsh = { version = "1.5.7", features = ["derive"] }
 sha2 = { version = "0.10", default-features = false }
 serde_json = "1"

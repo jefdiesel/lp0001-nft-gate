@@ -35,7 +35,8 @@ pub const TTL_MS: [u64; 3] = [3_600_000, 21_600_000, 86_400_000];
 /// The largest TTL.
 pub const MAX_TTL_MS: u64 = TTL_MS[2];
 
-/// Legacy `lez-programs` Master/Copy flag (unused when targeting `lez_nft` v3 `PrivateDeed`).
+/// Whether a master (`NftState::Master`, print balance >= 1) counts as holding the
+/// collection. OWNER DECISION Q2 (spec §9.2), default: yes.
 pub const MASTER_COUNTS: bool = true;
 
 /// Domain string of the slot derivation (spec §2.1).
@@ -158,7 +159,11 @@ pub fn context<H: Sha256>(
 
 /// `binding = sha256("lp0001-gate/v1/bind" ‖ nft_program ‖ collection ‖ context)`.
 #[must_use]
-pub fn binding<H: Sha256>(nft_program: &Bytes32, collection: &Bytes32, context: &Bytes32) -> Bytes32 {
+pub fn binding<H: Sha256>(
+    nft_program: &Bytes32,
+    collection: &Bytes32,
+    context: &Bytes32,
+) -> Bytes32 {
     H::hash(&[DOMAIN_BIND, nft_program, collection, context])
 }
 
@@ -268,8 +273,6 @@ pub struct Fact {
 /// A proof in flight, kept on the holder's shielded gate actor across the NFT reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pending {
-    /// The `lez_nft` v3 private deed PDA (`deed_address`) the gate queried with `ReadState`.
-    pub deed_account: Bytes32,
     pub collection: Bytes32,
     pub binding: Bytes32,
     pub not_before: u64,
@@ -280,7 +283,10 @@ pub struct Pending {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateState {
     /// On the gate actor of the holder's private account. Shielded.
-    Holder { secret: Bytes32, pending: Option<Pending> },
+    Holder {
+        secret: Bytes32,
+        pending: Option<Pending>,
+    },
     /// On the gate actor of a slot PDA. Public.
     Fact(Fact),
 }
@@ -330,7 +336,11 @@ impl Fact {
         binding.copy_from_slice(&bytes[2..34]);
         let not_before = read_u64(&bytes[34..42]);
         let expires_at = read_u64(&bytes[42..50]);
-        let fact = Self { binding, not_before, expires_at };
+        let fact = Self {
+            binding,
+            not_before,
+            expires_at,
+        };
         if !fact.is_gate_shaped() {
             return Err(DecodeError::BadTimes);
         }
@@ -348,7 +358,7 @@ impl Fact {
     }
 }
 
-const PENDING_LEN: usize = 32 + 32 + 32 + 8 + 8;
+const PENDING_LEN: usize = 32 + 32 + 8 + 8;
 /// Length of an encoded `Holder` with no pending proof.
 pub const HOLDER_LEN_IDLE: usize = 1 + 1 + 32 + 1;
 /// Length of an encoded `Holder` with a pending proof.
@@ -374,11 +384,10 @@ impl GateState {
                     }
                     Some(p) => {
                         out[34] = 1;
-                        out[35..67].copy_from_slice(&p.deed_account);
-                        out[67..99].copy_from_slice(&p.collection);
-                        out[99..131].copy_from_slice(&p.binding);
-                        out[131..139].copy_from_slice(&p.not_before.to_le_bytes());
-                        out[139..147].copy_from_slice(&p.expires_at.to_le_bytes());
+                        out[35..67].copy_from_slice(&p.collection);
+                        out[67..99].copy_from_slice(&p.binding);
+                        out[99..107].copy_from_slice(&p.not_before.to_le_bytes());
+                        out[107..115].copy_from_slice(&p.expires_at.to_le_bytes());
                         HOLDER_LEN_PENDING
                     }
                 }
@@ -401,22 +410,22 @@ impl GateState {
                 let mut secret = [0_u8; 32];
                 secret.copy_from_slice(&bytes[2..34]);
                 match bytes[34] {
-                    0 if bytes.len() == HOLDER_LEN_IDLE => Ok(Self::Holder { secret, pending: None }),
+                    0 if bytes.len() == HOLDER_LEN_IDLE => Ok(Self::Holder {
+                        secret,
+                        pending: None,
+                    }),
                     1 if bytes.len() == HOLDER_LEN_PENDING => {
-                        let mut deed_account = [0_u8; 32];
-                        deed_account.copy_from_slice(&bytes[35..67]);
                         let mut collection = [0_u8; 32];
-                        collection.copy_from_slice(&bytes[67..99]);
+                        collection.copy_from_slice(&bytes[35..67]);
                         let mut binding = [0_u8; 32];
-                        binding.copy_from_slice(&bytes[99..131]);
+                        binding.copy_from_slice(&bytes[67..99]);
                         Ok(Self::Holder {
                             secret,
                             pending: Some(Pending {
-                                deed_account,
                                 collection,
                                 binding,
-                                not_before: read_u64(&bytes[131..139]),
-                                expires_at: read_u64(&bytes[139..147]),
+                                not_before: read_u64(&bytes[99..107]),
+                                expires_at: read_u64(&bytes[107..115]),
                             }),
                         })
                     }
@@ -543,7 +552,11 @@ pub fn check(state: &[u8], expected: &Bytes32, now_ms: Option<u64>) -> Outcome {
 
 /// [`check`], also returning the decoded fact whenever the bytes are one.
 #[must_use]
-pub fn check_detailed(state: &[u8], expected: &Bytes32, now_ms: Option<u64>) -> (Outcome, Option<Fact>) {
+pub fn check_detailed(
+    state: &[u8],
+    expected: &Bytes32,
+    now_ms: Option<u64>,
+) -> (Outcome, Option<Fact>) {
     if state.is_empty() {
         return (Outcome::NoFact, None);
     }
@@ -600,7 +613,8 @@ mod unit {
 
     #[test]
     fn hex32_parses() {
-        const X: Bytes32 = hex32("00ff10AB00000000000000000000000000000000000000000000000000000001");
+        const X: Bytes32 =
+            hex32("00ff10AB00000000000000000000000000000000000000000000000000000001");
         assert_eq!(X[0..4], [0x00, 0xff, 0x10, 0xab]);
         assert_eq!(X[31], 1);
         assert_eq!(deploy_constant(None, [9; 32]), [9; 32]);
