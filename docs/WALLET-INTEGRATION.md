@@ -1,157 +1,215 @@
 # Wallet integration: the `membership-proof` capability
 
-For the wallet worker (Names Wallet, branch `names-nft` in their own repository: this repo does
-not edit it). This is the interface they should implement in
-the `names` module, in the style of their Provider SDK (`docs/wallet/PROVIDER-SDK.md` there:
-snake_case methods, the `{success, value, error, busy?}` envelope, requests polled by id).
-Spec: `LP0001-OWNERSHIP-PROOF-SPEC.md` §4. Names are proposals (the spec says so).
+This document describes the canonical wire protocol between a third-party dApp and the **Names
+Wallet** (`names` core module, branch `lp0001-wallet`, `docs/wallet/NFT.md` and
+`docs/wallet/PROVIDER-SDK.md`) for private LP-0001 collection-membership proofs.
 
-The dApp side is written and tested here: `js/wallet-shim` (`createMembershipClient`), 7 node
-tests against a fake module.
+The dApp-side client lives here in [js/wallet-shim/src/membership.mjs](../js/wallet-shim/src/membership.mjs)
+(`createMembershipClient`), tested in
+[js/wallet-shim/test/membership.test.mjs](../js/wallet-shim/test/membership.test.mjs) against the
+wallet's `app_view()` wire shapes.
 
-## 1. A capability of its own
+All module calls use the Names Wallet Provider SDK envelope
+`{ "success": bool, "value": ..., "error": string | null, "busy"?: true }` returned as JSON text
+over Basecamp's `logos.callModuleAsync("names", method, args, cb)`. Every app must retry on
+`busy: true`; `createMembershipClient` handles envelope parsing (up to 2 JSON-string layers) and
+busy retries automatically.
 
-- Grant: `membership-proof`, separate from `request_access` and from `request_nft_access`.
-  Neither of those gives it, and it gives neither of them.
-- Permissions list wording: **"May ask you to prove you hold an NFT of a collection. Learns a
-  pass id, nothing about your accounts."** Revocable per dApp.
-- Asking for a proof needs no account access. An app with only this grant cannot learn an
-  account, a balance, a holding or the token, cannot enumerate accounts, and cannot propose
-  transactions (prize line 43).
+## 1. A standalone capability (`membership_proof`)
+
+- Grant name: `membership_proof`, granted on the first approved proof and shown/revoked
+  individually per dApp, completely separate from `request_access`, `nft_list`, and
+  `nft_transfers`. Neither grants the other.
+- Requesting a membership proof requires **no account access**. An app holding only
+  `membership_proof` cannot learn any account address, balance, holding, token type, commitment, or
+  nullifier, cannot enumerate accounts or NFTs, and cannot propose transactions.
 
 ## 2. Module methods (for any app)
 
-| Method | What it does | Value |
+| Method | Arguments | Reply `value` |
 |---|---|---|
-| `request_membership_proof(request_json)` | Queues a proof request. `request_json`: `{collection, purpose, nonce, ttl, onchain?: {consumer}}` — collection base58, purpose 1–280 chars, nonce 64 lower-case hex (the app's 32 random bytes), ttl ms ≤ 86,400,000. Unknown fields are refused. There is no field for an account, an audience or a context. | a request (`kind: "membership_proof"`) |
-| `membership_proof_status(request_id)` | How it stands. Only the app that asked can read it. | a request |
-| `cancel_membership_proof(request_id)` | Withdraws it while pending, or while proving (cancel is allowed until sending). | a request, `state: "cancelled"` |
+| `request_membership_proof(request_json)` | JSON string `{ program, collection, purpose, nonce, ttl?, onchain? }` (rules below) | `{ "request": "<id>", "state": "awaiting-approval" }` |
+| `membership_proof_status(request_id)` | Request ID string (only the requesting app can read it; `nft_request_status(request_id)` also returns it) | Canonical `app_view()` record (below) |
+| `cancel_membership_proof(request_id)` | Request ID string; allowed while `awaiting-approval`, `checking`, or `proving` (until `sending`) | `app_view()` record with `state: "cancelled"` and `status: { "state": "cancelled" }` |
 
-A request record:
+### Request schema (`request_json`)
+
+- `program` (required): base58 32-byte account ID of a listed NFT program (on official LEZ v0.4.1
+  testnet `lez-testnet` home zone, Logos's deployed reference NFT program
+  `DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w` is built in automatically).
+- `collection` (required): base58 32-byte `Definition` account ID.
+- `purpose` (required): plain text, **1 to 120 characters** (`MAX_PURPOSE = 120`), no control
+  characters (`provider_proof.rs`, `js/wallet-shim`).
+- `nonce` (required): 64 lower-case hex characters (32 random bytes issued by the app for this
+  session).
+- `ttl` (optional in wallet, required in `js/wallet-shim`): positive integer milliseconds, default
+  `3_600_000` (1 h), at most `86_400_000` (24 h); mapped to `[1 h, 6 h, 24 h]`.
+- `onchain` (optional): `{ "consumer": "<base58>" }` when supported. **Currently refused by Names
+  Wallet** (`"on-chain use isn't built in this wallet yet: ask for an off-chain proof (no `onchain`)"`).
+- **No wallet-owned fields:** there is no field for an account, actor, audience, caller identity,
+  or context. Names Wallet refuses any unknown field; `js/wallet-shim` throws immediately on
+  `audience`, `callerIdentity`, `caller_identity`, `account`, `actor`, or `context`, and strips
+  other unknown keys before sending.
+
+### Canonical status record (`app_view()`)
+
+`membership_proof_status(request_id)` returns the nested `app_view()` structure produced by Names
+Wallet (`basecamp-module/rust-lib/src/provider_proof.rs`):
 
 ```json
-{ "request": "<32 hex>", "kind": "membership_proof",
-  "state": "pending | running | done | failed | rejected | expired | cancelled",
-  "phase": "check | simulate | prove | submit | act | confirm",   // while running
-  "elapsed_seconds": 312,                                         // while proving
-  "proof": { "gate": "<base58>", "slot": "<64 hex>", "not_before": 1763500200000,
-             "expires_at": 1763503800000, "tx_hash": "<64 hex>", "act_tx_hash": "<64 hex>" },
-  "error_code": "NOT_A_MEMBER | FEE_RESERVE | ACCOUNT_BUSY | OUT_OF_WINDOW | PROVER_OUT_OF_MEMORY | RPC_UNREACHABLE | GATE_NOT_PINNED | UNEXPECTED_OUTCOME",
-  "error": "plain words, never the wallet's own text" }
+{
+  "request": "<request id>",
+  "kind": "membership_proof",
+  "state": "pending | approved | done | failed | rejected | expired | cancelled",
+  "collection": "<base58>",
+  "status": {
+    "state": "awaiting-approval | checking | proving | sending | waiting-for-block | ready | failed | rejected | expired | cancelled",
+    "elapsed_seconds": 90,
+    "proof": {
+      "gate": "<base58>",
+      "slot": "<64 lowercase hex>",
+      "not_before": 1763500200000,
+      "expires_at": 1763503800000,
+      "tx_hash": "<64 lowercase hex>"
+    },
+    "code": "NOT_A_MEMBER | FEE_RESERVE | ACCOUNT_BUSY | OUT_OF_WINDOW | PROVER_OUT_OF_MEMORY | RPC_UNREACHABLE | GATE_NOT_PINNED | UNEXPECTED_OUTCOME",
+    "plain_message": "plain words, never the wallet's own text"
+  },
+  "created": 1763500200000,
+  "expires": 1763500800000
+}
 ```
 
-`proof` is present only when `done`; `act_tx_hash` only for an on-chain use. **Nothing returns
-an account id, a balance, a holding, an alias, a commitment or a nullifier.** The shim drops
-any other field and reports it (`sanitizeProof`); a wallet must never send one.
+Fields inside `status` depend on `status.state`:
 
-The shim maps states to the spec's statuses: `pending` → `awaiting-approval`; `running` with
-`check|simulate` → `checking`, `prove` → `proving {elapsedSeconds}`, `submit|act` →
-`sending`, `confirm` → `waiting-for-block`; `done` → `ready {proof}`; the rest → `failed
-{code, plainMessage}`.
+| Top-level `state` | `status` object | `js/wallet-shim` `toStatus()` output |
+|---|---|---|
+| `pending` | `{ "state": "awaiting-approval" }` | `{ status: "awaiting-approval" }` |
+| `approved` | `{ "state": "checking" }` | `{ status: "checking" }` |
+| `approved` | `{ "state": "proving", "elapsed_seconds": <n> }` | `{ status: "proving", elapsedSeconds: <n> }` |
+| `approved` | `{ "state": "sending" }` | `{ status: "sending" }` |
+| `approved` | `{ "state": "waiting-for-block" }` | `{ status: "waiting-for-block" }` |
+| `done` | `{ "state": "ready", "proof": { gate, slot, not_before, expires_at, tx_hash } }` | `{ status: "ready", proof }` (fails closed with `UNEXPECTED_OUTCOME` if any required proof field is missing or invalid; strips unexpected fields and reports them in `dropped`) |
+| `failed` | `{ "state": "failed", "code": "<CODE>", "plain_message": "..." }` | `{ status: "failed", code, plainMessage }` (unknown codes collapse to `UNEXPECTED_OUTCOME`) |
+| `rejected` | `{ "state": "rejected" }` | `{ status: "failed", code: "REJECTED", plainMessage }` |
+| `expired` | `{ "state": "expired" }` | `{ status: "failed", code: "EXPIRED", plainMessage }` |
+| `cancelled` | `{ "state": "cancelled" }` | `{ status: "failed", code: "CANCELLED", plainMessage }` |
 
-## 3. Names app only
+`proof` is present only when `status.state === "ready"` (an optional `act_tx_hash` is also allowed
+by `sanitizeProof` for future on-chain SDK support). **Nothing returned to the app reveals an
+account ID, handle, balance, holding, alias, commitment, or nullifier.**
 
-`pending_proof_requests()`, `approve_proof_request(id, holding_account, fee_payer, digest)`,
-`reject_proof_request(id)`, `proof_grants()` → `[{app, since, capability:
-"membership-proof", discloses: "a pass id, nothing about your accounts"}]`,
-`revoke_proof_capability(app)`. For an on-chain request the approval also names the acting
-public account (spec §4.1, owner question Q3 default: picked by the user inside the wallet).
+## 3. Names-app-only methods
 
-## 4. The audience: filled by the wallet
+These methods are callable only by the Names Wallet UI itself (not third-party apps):
 
-`audience = sha256(UTF-8 caller identity)` for an off-chain request (gate_core
-`audience_offchain`). The caller identity is the name Basecamp gives the calling module's
-credential, read from the call itself (`current_caller()`, as the Provider SDK already does for
-`request_access` and `app_secret`), never an argument. A dApp verifying off chain must use
-that same name as `callerIdentity`. UNVERIFIED (spec §2.4): that Basecamp's caller name cannot
-be chosen by another app; the Provider SDK doc states it is the module's metadata name.
+- `pending_nft_requests()` — lists waiting NFT and `membership_proof` requests.
+- `membership_proof_sheet(request_id)` — returns the structured approval sheet (`title`, `purpose`,
+  `public`, `not_shown`, `good_to_know`, `expires_at`, private `holdings`, private `payers` with
+  balances and `enough` flag, `fee_reserve_floor`, `public_only`, `live_passes`, `warnings`, and
+  Program Registry `checks` for both `nft_program` and `gate`).
+- `approve_membership_proof(request_id, holder, fee_payer)` — approves with a chosen private
+  `holder` and optional private `fee_payer` (empty string defaults to `holder`; public payers are
+  refused). Approval waits until Program Registry checks complete for both the NFT program and the
+  pinned gate.
+- `reject_nft_request(request_id)` — rejects a pending request.
+- `membership_passes()` — lists non-pending proof requests and live passes for the Names app's
+  Passes view.
+- `nft_grants()`, `revoke_nft_capability(app, "membership_proof")`, `revoke_app(app)` — inspect and
+  revoke per-app grants individually or completely.
 
-On-chain requests use the consumer's program id as the audience (the consumer pins it).
+## 4. Audience and `zone_id` binding
 
-## 5. Approval sheet (spec §4.2, wording to use)
+- **Audience:** for off-chain proofs, the wallet sets `audience = sha256(utf8(current_caller()))`,
+  where `current_caller()` is the requesting Basecamp module's `metadata.json` `name`, never an
+  argument supplied by the app. The app must pass that same module name (UTF-8 encoded) as
+  `use.callerIdentity` when verifying off chain.
+- **Zone ID (LEZ v0.4.1):** off-chain and on-chain contexts bind to the LEZ **zone ID**
+  (`getZoneId`, exposed on `get_config().zone.zone_id`; on official testnet
+  `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`), **never** `channel_id`
+  (`getChannelId`, `0404…0404`).
 
-Shown before any proving, visibly different from the account-access sheet:
+## 5. Approval sheet disclosures
 
-> **[App name] asks you to prove you hold an NFT of [collection name].**
->
-> **This becomes public on the chain:**
-> - That someone made a membership proof now. Not which collection, and not for which app.
-> - A pass id. It stays the same for this NFT's account. Apps you show it to can tell it is
->   the same holder as before. They cannot tell who you are.
-> - When the pass starts and ends: until [time].
-> - *(on-chain use only)* Your account [name, short id] will be shown as having acted as a
->   member of [collection name].
->
-> **This is not shown:** which NFT, which account holds it, your balances, your other NFTs.
->
-> **Good to know:**
-> - It takes about 10 minutes on this computer and uses most of its memory.
-> - It replaces your earlier pass for this NFT [made for App X, if one is live].
-> - This account cannot send anything until it is done.
-> - About 5 million is held as a fee reserve and mostly returned.
->
-> **Pay the fee from:** ( ) this NFT's account  ( ) [gas account]
->
-> Program checks: gate [verified / not verified], NFT program [verified / not verified].
->
-> [Prove] [Cancel]
+Before any proving begins, Names Wallet presents a dedicated proof-request sheet (visibly distinct
+from account-access and transfer sheets) stating:
 
-- Collection name: from the definition's inline metadata.
-- Two holdings of the collection: the user picks one; the dApp never sees the choice; never
-  rotate holdings on its own (that mints extra slots).
-- Verification status: the program registry (LP-0023).
-- Help text: the RPC used for membership paths sees the holder's and payer's commitments and
-  the caller's IP; prefer the user's own node (spec §4.6).
-- "Pay the fee from" offers the gas account only once test T5 passes (owner question Q5).
+- **Becomes public on chain:** that someone made a membership proof now (not which collection or
+  app); a pass id that stays the same for that NFT's holding account across re-proofs; and when the
+  pass starts and ends.
+- **Not shown:** which NFT, which account holds it, balances, or other NFTs.
+- **Good to know:** proving takes several minutes and significant memory; it replaces any earlier
+  live pass for that holding account; the account cannot send while proving; a fee reserve is held
+  and mostly returned.
+- **Private holding and private fee payer selection**, plus Program Registry verification status
+  and warnings for both the reference NFT program and the pinned immutable gate.
 
-## 6. What the wallet runs, in order (reuse `crates/gate_wallet_rules` and `client/`)
+## 6. Prover execution path (`CliGateClient` → `names module nft prove`)
 
-`client/src/main.rs` (`gate-cli prove`) is a working reference on the stock wallet crate.
+When the user approves a request in Names Wallet:
 
-1. Memory (`enough_memory`, 15 GiB) → `PROVER_OUT_OF_MEMORY`.
-2. Gate pinned: header image id and `immutable` match the pinned values (`gate_is_pinned`) →
-   `GATE_NOT_PINNED`.
-3. Lock the holding from now until inclusion → `ACCOUNT_BUSY` for another send.
-4. Own-note membership, then the wallet's dry run (simulation): a gate panic
-   `gate: NOT_A_MEMBER` → `NOT_A_MEMBER`.
-5. Payer covers the dry run's reserve alone (`covers_reserve`) → `FEE_RESERVE`.
-6. **Outcome check, fail closed** (`outcome_check`). The stock wallet crate proves and sends
-   in one call; the reference client wraps the sequencer client (`WalletSequencerClient`) and
-   runs the check on the proven transaction inside `send_transaction`, before it is forwarded
-   (see `client/src/guard.rs`). Any failure → `UNEXPECTED_OUTCOME`, nothing sent.
-7. Window: `plan(chain_now, ttl)` → `not_before = floor(now, 10 min)`, smallest TTL class.
-8. `slot_secret`: 32 random bytes on first use, kept only in the shielded gate state; re-read
-   from the wallet's own note after a restore.
-9. Default blinded presentation only; explicit private payer; `refund_to` unset; fund holdings
-   only by sealed transfer; private holdings only; do not collect refunds automatically.
-10. Errors from LEZ map with `classify(text)`.
+1. **Pre-checks in the module:** available RAM (`enough_memory` → `PROVER_OUT_OF_MEMORY`), account
+   busy check (`ACCOUNT_BUSY`), and gate pin lookup (`~/.config/logos-names/nft-programs.json["gates"][network][program]`,
+   falling back to the network profile's `membership_gates` map; accepts 64-hex LE-word `image_id`
+   or `[u32; 8]`). If no gate is pinned, the request fails closed with `GATE_NOT_PINNED` and
+   nothing is sent.
+2. **Window planning:** `plan_for_submission` floors `not_before` to the 10-minute `QUANT_MS` grid
+   with a 30-second clock-skew guard and chain-time sanity floor.
+3. **Subprocess proving:** `CliGateClient` invokes `names --nft-program=<id> module nft prove` with
+   the proof job on stdin and a temporary `cancel_file` path. The CLI:
+   - verifies `getZoneId` against the job's `zone_id`;
+   - reads the on-chain gate `ProgramHeader` and verifies `image_id` and `immutable == true`;
+   - syncs private wallet state and checks local ownership on `(holder, nft_program)`;
+   - constructs `GateMessage::Prove` with `(holder, nft_program).without_authorization()` and
+     runs `DryRunReport::Private`;
+   - arms `gate_wallet_rules::outcome_check` (accounting for swept pending native credits
+     `holder_credit`/`payer_credit`) and the `cancel_file` check inside the pre-broadcast
+     `WalletSequencerClient` guard (`UNEXPECTED_OUTCOME` stops broadcast);
+   - streams JSON stage updates (`checking` → `proving` → `sending` → `waiting-for-block`) and
+     outputs `{ "slot": "<64 hex>", "tx_hash": "<64 hex>" }`.
+4. **Cancellation and restart recovery:** cancelling during `checking` or `proving` writes the
+   cancel marker file and sends `SIGTERM` before `sending`. Restarting the wallet marks any
+   orphaned persisted in-flight proof `failed` (`ACCOUNT_BUSY`) so holders are never locked out.
 
-Progress (spec §4.5): "Preparing…" at once, then one stage line with a timer: Checking your NFT →
-Proving (about 10 minutes) → Sending → Waiting for the block → Ready. The dApp may close; the
-wallet keeps going and shows the result on a Passes page. Closing the wallet cancels and says so.
-No background polling, no silent auto-renew. Optional "Retire this pass" (a throwaway context at
-the shortest TTL). CLI mirror: `names proof request | status | list`.
-
-The wallet module must also ship an in-process executor for the simulation: the stock path
-needs an `r0vm` binary a user will not have (F §0; upstream ask 6).
+For a standalone CLI reference outside Basecamp, see `client/` (`gate-cli prove`, `gate-cli act`,
+`gate-cli verify`).
 
 ## 7. The dApp side (`js/wallet-shim`)
 
 ```js
 import { createMembershipClient } from '@lez-nft-gate/wallet-shim';
-import { verifyOffchain } from '@lez-nft-gate/gate-verify';
+import { verifyOffchain, b58decode32, hex, unhex } from '@lez-nft-gate/gate-verify';
 
-const transport = { call: (m, ...a) => new Promise((ok) => logos.callModuleAsync('names', m, a, ok)) };
+const enc = (s) => new TextEncoder().encode(s);
+const transport = {
+  call: (m, ...a) => new Promise((ok) => logos.callModuleAsync('names', m, a, ok)),
+};
 const mp = createMembershipClient(transport, { isVisible: () => appIsInFront });
-const nonce = randomHex32();
-const { requestId } = await mp.requestMembershipProof({ collection, purpose: 'Check in', nonce, ttl: 3_600_000 });
+
+const nonceBytes = crypto.getRandomValues(new Uint8Array(32));
+const nonce = hex(nonceBytes);
+const { requestId } = await mp.requestMembershipProof({
+  program: NFT_PROGRAM_B58,
+  collection: COLLECTION_B58,
+  purpose: 'Check in',
+  nonce,
+  ttl: 3_600_000,
+});
+
 const stop = mp.onProofStatus(requestId, async (s) => {
-  show(s);                                         // every status, at once, in plain words
-  if (s.status === 'ready') show(await verifyOffchain({ rpcUrl, pinned, proof: s.proof,
-    use: { callerIdentity: MY_MODULE_NAME, purpose: enc('Check in'), nonce: hexBytes(nonce) } }));
+  show(s);
+  if (s.status === 'ready') {
+    const verdict = await verifyOffchain({
+      rpcUrl,
+      pinned,
+      proof: { gate: b58decode32(s.proof.gate), slot: unhex(s.proof.slot) },
+      use: { callerIdentity: enc(MY_MODULE_NAME), purpose: enc('Check in'), nonce: nonceBytes },
+    });
+    show(verdict);
+  }
 });
 ```
 
-Busy replies are retried with backoff (the Provider SDK rule: every app retries on busy).
-Status is read only while the app is open and in front (default every 5 s, a local module
-call, not a network poll).
+`createMembershipClient` retries `busy` replies with exponential backoff, tolerates transient
+status-poll errors up to `maxPollErrors` (default 5) before failing, stops polling cleanly even if
+`stop()` is called during an in-flight poll, and skips polling while `isVisible()` is false.
