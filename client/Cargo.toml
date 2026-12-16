@@ -13,11 +13,16 @@ license = "MIT OR Apache-2.0"
 name = "gate-cli"
 path = "src/main.rs"
 
+[[bin]]
+name = "mint-cli"
+path = "src/bin/mint_cli.rs"
+
 [dependencies]
 gate_core = { path = "../crates/gate_core", features = ["sha2"] }
 gate_interface = { path = "../crates/gate_interface" }
 gate_verify = { path = "../crates/gate_verify" }
 gate_wallet_rules = { path = "../crates/gate_wallet_rules" }
+mint_core = { path = "../programs/mint/core" }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }

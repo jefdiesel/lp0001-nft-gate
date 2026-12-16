@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Standalone guest workspace for the LP-0001 S1 mint and room programs.
+# Build with LP0001_NFT_PROGRAM (64 hex) set, and optionally MINT_OPENING_TIME_MS /
+# MINT_OPEN_PERIOD_MS for the close-switch policy constants.
+[package]
+name = "lp0001-mint-guest"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[profile.release]
+debug = 0
+strip = "symbols"
+
+[[bin]]
+name = "lp0001-mint"
+path = "src/bin/mint.rs"
+
+[[bin]]
+name = "lp0001-room"
+path = "src/bin/room.rs"
+
+[dependencies]
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
+mint_program = { path = ".." }
+
+[patch.crates-io]
+keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }
