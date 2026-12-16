@@ -1036,7 +1036,8 @@ Item {
                         visible: root.artState === "ready" && root.artDataUrl !== ""
                         source: root.artDataUrl
                         fillMode: Image.PreserveAspectFit
-                        Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignLeft
+                        Layout.preferredWidth: 240
                         Layout.preferredHeight: 240
                         asynchronous: false
                     }
