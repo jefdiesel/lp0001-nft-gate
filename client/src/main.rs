@@ -17,6 +17,7 @@
 
 mod guard;
 mod network;
+mod wait;
 mod zone;
 
 use std::collections::BTreeMap;
@@ -376,6 +377,10 @@ fn now_ms() -> u64 {
 #[tokio::main]
 async fn main() {
     if let Err(e) = real_main().await {
+        if let Some(not_seen) = wait::find_not_seen_yet(&e) {
+            println!("{not_seen}");
+            std::process::exit(wait::EXIT_NOT_SEEN_YET);
+        }
         let text = format!("{e:#}");
         match gate_wallet_rules::classify(&text) {
             Some(code) => {
@@ -474,7 +479,7 @@ async fn real_main() -> Result<()> {
                 .or_else(|| (!profile.programs.nft.trim().is_empty()).then_some(profile.programs.nft.as_str()))
                 .ok_or_else(|| anyhow!("give --program (or GATE_NFT_PROGRAM, or use a profile with programs.nft)"))?;
             let program = resolve(&wallet, prog_str)?;
-            nft(&mut wallet, program, cmd).await
+            nft(&mut wallet, &client, program, cmd).await
         }
         Command::Prove(args) => {
             let cfg = load_config(cli.config.as_ref(), &profile, verified_zone, verified_channel)?;
@@ -482,7 +487,7 @@ async fn real_main() -> Result<()> {
         }
         Command::Act { actor, slot, payer } => {
             let cfg = load_config(cli.config.as_ref(), &profile, verified_zone, verified_channel)?;
-            act(&mut wallet, &cfg, &actor, &slot, payer.as_deref()).await
+            act(&mut wallet, &client, &cfg, &actor, &slot, payer.as_deref()).await
         }
         Command::Slot { holder, test_show_secret } => {
             if test_show_secret && !profile.loopback_only {
@@ -951,7 +956,7 @@ async fn prove(
     client.set_guard(None);
     let (hash, _) = sent.map_err(|e| anyhow!("{e}"))?;
     println!("check 6 outcome: passed; proved and submitted in {:.0?}", started.elapsed());
-    let block = finish(wallet, hash).await?;
+    let block = finish(wallet, client, hash).await?;
 
     // Read back what a verifier reads.
     let state = public_actor_state(wallet, pda, gate).await?;
@@ -1066,6 +1071,7 @@ async fn consumer_nonce(wallet: &Wallet, actor: AccountId, consumer: AccountId) 
 
 async fn act(
     wallet: &mut Wallet,
+    client: &GuardedClient,
     cfg: &GateConfig,
     actor: &str,
     slot: &str,
@@ -1088,7 +1094,7 @@ async fn act(
         .send_pub_tx_paid_by(accounts, 0, bytes, Some(payer))
         .await
         .map_err(|e| anyhow!("{e}"))?;
-    finish(wallet, hash).await?;
+    finish(wallet, client, hash).await?;
     let after = consumer_nonce(wallet, actor, consumer).await?;
     println!("gated: consumer nonce {before} -> {after}; tx {hash}");
     Ok(())
@@ -1289,7 +1295,12 @@ async fn gated(wallet: &Wallet, tx: &str) -> Result<()> {
 // nft setup (Logos reference NFT program, `lez-programs` commit `1a549ea9`)
 // ---------------------------------------------------------------------------------------------
 
-async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result<()> {
+async fn nft(
+    wallet: &mut Wallet,
+    client: &GuardedClient,
+    program: AccountId,
+    cmd: NftCommand,
+) -> Result<()> {
     let opt = |w: &Wallet, p: &Option<String>| p.as_deref().map(|x| resolve(w, x)).transpose();
     match cmd {
         NftCommand::NewDefinition {
@@ -1326,7 +1337,7 @@ async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result
                 identity(wallet, definition).select_program_actor_state(program),
                 identity(wallet, master).select_program_actor_state(program),
             ];
-            send(wallet, payer, vec![program], accounts, &message).await
+            send(wallet, client, payer, vec![program], accounts, &message).await
         }
         NftCommand::InitHolding { definition, from, payer } => {
             let (definition, from, payer) = (
@@ -1342,6 +1353,7 @@ async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result
             ];
             send(
                 wallet,
+                client,
                 payer,
                 vec![program],
                 accounts,
@@ -1361,7 +1373,7 @@ async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result
                     .select_program_actor_state(program)
                     .without_authorization(),
             ];
-            send(wallet, payer, vec![program], accounts, &NftMessage::PrintNft { to }).await
+            send(wallet, client, payer, vec![program], accounts, &NftMessage::PrintNft { to }).await
         }
         NftCommand::Transfer { from, to, payer } => {
             let (from, to, payer) = (
@@ -1375,7 +1387,7 @@ async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result
                     .select_program_actor_state(program)
                     .without_authorization(),
             ];
-            send(wallet, payer, vec![program], accounts, &NftMessage::Transfer { to }).await
+            send(wallet, client, payer, vec![program], accounts, &NftMessage::Transfer { to }).await
         }
         NftCommand::Burn { from, definition, amount, payer } => {
             let (from, payer) = (resolve(wallet, &from)?, opt(wallet, &payer)?);
@@ -1409,7 +1421,7 @@ async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result
                     .select_program_actor_state(program)
                     .without_authorization(),
             ];
-            send(wallet, payer, vec![program], accounts, &NftMessage::Burn { amount }).await
+            send(wallet, client, payer, vec![program], accounts, &NftMessage::Burn { amount }).await
         }
         NftCommand::Read { account } => {
             let account = resolve(wallet, &account)?;
@@ -1465,7 +1477,7 @@ async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result
                     )
                     .await
                     .map_err(|e| anyhow!("{e}"))?;
-                finish(wallet, hash).await?;
+                finish(wallet, client, hash).await?;
             }
             Ok(())
         }
@@ -1558,6 +1570,7 @@ async fn catalog(wallet: &Wallet, programs: &[AccountId]) -> Result<ProgramCatal
 
 async fn send<T: borsh::BorshSerialize>(
     wallet: &mut Wallet,
+    client: &GuardedClient,
     payer: Option<AccountId>,
     programs: Vec<AccountId>,
     accounts: Vec<AccountMention>,
@@ -1578,13 +1591,26 @@ async fn send<T: borsh::BorshSerialize>(
             .await
             .map_err(|e| anyhow!("{e}"))?
     };
-    finish(wallet, hash).await.map(|_| ())
+    finish(wallet, client, hash).await.map(|_| ())
 }
 
 /// Waits for inclusion, refuses a reverted transaction, follows a private one's notes.
-async fn finish(wallet: &mut Wallet, hash: HashType) -> Result<u64> {
+/// If `wallet.poll_transaction` gives up, keeps polling `getTransaction` up to `GATE_CLI_WAIT_MS`
+/// (default 45 min), returning [`wait::NotSeenYet`] (exit 3) rather than a failure if still unseen.
+async fn finish(wallet: &mut Wallet, client: &GuardedClient, hash: HashType) -> Result<u64> {
     println!("submitted {hash}");
-    let (tx, block_id) = wallet.poll_transaction(hash).await.context("not included")?;
+    let wait_budget = wait::wait_budget_from_env()?;
+    let (tx, block_id) = wait::wait_for_inclusion(
+        hash,
+        wallet.poll_transaction(hash),
+        |h| async move {
+            use wallet::WalletSequencerClient as _;
+            client.get_transaction(h).await
+        },
+        wait_budget,
+        std::time::Duration::from_millis(wait::DEFAULT_POLL_INTERVAL_MS),
+    )
+    .await?;
     let block = wallet
         .get_block(block_id)
         .await?
