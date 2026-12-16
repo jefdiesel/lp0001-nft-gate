@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! LP-0001 S1 spike programs:
-//! - [`mint`]: program-owned NFT master + atomic native LEZ payment + clock/room close switch.
-//! - [`room`]: tiny stand-in room counter program tracking `total` and `after_cutoff` entries.
+//! Logos Pioneers mint program: owns the collection's NFT master via an initializer-bound PDA,
+//! sells copies for native LEZ atomically, folds `InitializeHolding` for 1-tx private buyers,
+//! and enforces the room + clock close switch.
 
 pub mod mint;
-pub mod room;
 
 #[cfg(test)]
 mod tests;

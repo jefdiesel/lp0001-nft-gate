@@ -1,120 +1,72 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Shared types, PDA derivation, close-switch policy, and minimal wire codecs for the LP-0001
-//! S1 mint spike and its stand-in room counter program.
+//! Shared wire types, initializer-bound PDA derivations, close-switch policy, and NFT wire
+//! codecs for the Logos Pioneers mint program.
 
 use borsh::{BorshDeserialize, BorshSerialize};
-use lee_core::{
-    account::{AccountId, Actor},
-    program::{PdaSeed, SystemProgramName},
+use lee_core::{account::AccountId, program::PdaSeed};
+pub use room_core::{
+    clock_wire, deploy_constant_bytes32, deploy_constant_u64, sha256_parts, RoomMessage,
+    RoomReadReply, DEFAULT_CLOCK_GRANULARITY_MS, DEFAULT_OPEN_PERIOD_MS,
 };
 
-/// Default unconditional open window after `opening_time_ms`: 31 days in milliseconds.
-pub const DEFAULT_OPEN_PERIOD_MS: u64 = 31 * 24 * 60 * 60 * 1_000;
-/// Default minimum entries landed after day 31 required (with `DEFAULT_MIN_TOTAL`) to close.
+/// State version byte for [`MintState`].
+pub const MINT_STATE_VERSION: u8 = 1;
+
+/// Default minimum entries landed after cutoff required (with `DEFAULT_MIN_TOTAL`) to close claims.
 pub const DEFAULT_MIN_AFTER_CUTOFF: u64 = 20;
-/// Default minimum total entries required (with `DEFAULT_MIN_AFTER_CUTOFF`) to close.
+/// Default minimum total entries required (with `DEFAULT_MIN_AFTER_CUTOFF`) to close claims.
 pub const DEFAULT_MIN_TOTAL: u64 = 100;
-/// Default clock timestamp granularity (1 ms; coarse values like 60_000 ms can be chosen in prod).
-pub const DEFAULT_CLOCK_GRANULARITY_MS: u64 = 1;
+
+/// Logos Pioneers ChunkTech art CID URI (59 bytes; Logos reference NFT `MAX_URI_LEN` is 256).
+pub const PIONEERS_ART_URI: &str = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+
+/// PDA seed domain prefixes for the mint program.
+pub const DOMAIN_MINT_CONFIG: &[u8] = b"lp0001/pioneers/mint/config/v1:";
+pub const DOMAIN_MINT_DEFINITION: &[u8] = b"lp0001/pioneers/mint/definition/v1:";
+pub const DOMAIN_MINT_MASTER: &[u8] = b"lp0001/pioneers/mint/master/v1:";
 
 // ---------------------------------------------------------------------------------------------
-// Deploy-constant parsing helpers (const-compatible, mirrors gate_core::deploy_constant)
+// Initializer-bound PDA derivations for the mint program
 // ---------------------------------------------------------------------------------------------
 
-/// Parses a 64-hex-character deploy constant into 32 bytes, or returns `fallback` if `None`.
+/// Config PDA seed bound to `(salt, staging)` so nobody can front-run `Init` for our salt.
 #[must_use]
-pub const fn deploy_constant_bytes32(hex_opt: Option<&str>, fallback: [u8; 32]) -> [u8; 32] {
-    let Some(hex) = hex_opt else {
-        return fallback;
-    };
-    let bytes = hex.as_bytes();
-    assert!(bytes.len() == 64, "deploy constant must be 64 hex chars");
-    let mut out = [0_u8; 32];
-    let mut i = 0;
-    while i < 32 {
-        out[i] = (hex_nibble(bytes[i * 2]) << 4) | hex_nibble(bytes[i * 2 + 1]);
-        i += 1;
-    }
-    out
+pub fn config_seed(salt: &[u8; 32], staging: &AccountId) -> PdaSeed {
+    PdaSeed::new(sha256_parts(&[DOMAIN_MINT_CONFIG, salt, staging.value()]))
 }
 
-const fn hex_nibble(b: u8) -> u8 {
-    match b {
-        b'0'..=b'9' => b - b'0',
-        b'a'..=b'f' => b - b'a' + 10,
-        b'A'..=b'F' => b - b'A' + 10,
-        _ => panic!("invalid hex digit in deploy constant"),
-    }
-}
-
-/// Parses a decimal `u64` deploy constant, or returns `fallback` if `None`.
+/// NFT definition PDA seed bound to `(salt, staging)`.
 #[must_use]
-pub const fn deploy_constant_u64(dec_opt: Option<&str>, fallback: u64) -> u64 {
-    let Some(dec) = dec_opt else {
-        return fallback;
-    };
-    let bytes = dec.as_bytes();
-    assert!(!bytes.is_empty(), "u64 deploy constant must not be empty");
-    let mut out: u64 = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        assert!(b >= b'0' && b <= b'9', "u64 deploy constant must be decimal digits");
-        out = match out.checked_mul(10) {
-            Some(v) => match v.checked_add((b - b'0') as u64) {
-                Some(sum) => sum,
-                None => panic!("u64 deploy constant overflows"),
-            },
-            None => panic!("u64 deploy constant overflows"),
-        };
-        i += 1;
-    }
-    out
+pub fn definition_seed(salt: &[u8; 32], staging: &AccountId) -> PdaSeed {
+    PdaSeed::new(sha256_parts(&[
+        DOMAIN_MINT_DEFINITION,
+        salt,
+        staging.value(),
+    ]))
 }
 
-// ---------------------------------------------------------------------------------------------
-// PDA derivations for the mint program
-// ---------------------------------------------------------------------------------------------
-
-fn sha256_pair(domain: &[u8], salt: &[u8; 32]) -> [u8; 32] {
-    use risc0_zkvm::sha::{Impl, Sha256 as _};
-    let mut buf = Vec::with_capacity(domain.len() + 32);
-    buf.extend_from_slice(domain);
-    buf.extend_from_slice(salt);
-    let digest = Impl::hash_bytes(&buf);
-    let mut out = [0_u8; 32];
-    out.copy_from_slice(digest.as_bytes());
-    out
-}
-
+/// NFT master PDA seed bound to `(salt, staging)`.
 #[must_use]
-pub fn config_seed(salt: &[u8; 32]) -> PdaSeed {
-    PdaSeed::new(sha256_pair(b"lp0001/mint/config/v1:", salt))
+pub fn master_seed(salt: &[u8; 32], staging: &AccountId) -> PdaSeed {
+    PdaSeed::new(sha256_parts(&[DOMAIN_MINT_MASTER, salt, staging.value()]))
 }
 
+/// Config PDA account under `mint_program` for `(salt, staging)`.
 #[must_use]
-pub fn definition_seed(salt: &[u8; 32]) -> PdaSeed {
-    PdaSeed::new(sha256_pair(b"lp0001/mint/definition/v1:", salt))
+pub fn config_pda(mint_program: &AccountId, salt: &[u8; 32], staging: &AccountId) -> AccountId {
+    AccountId::for_public_pda(mint_program, &config_seed(salt, staging))
 }
 
+/// Collection (`Definition`) PDA account under `mint_program` for `(salt, staging)`.
 #[must_use]
-pub fn master_seed(salt: &[u8; 32]) -> PdaSeed {
-    PdaSeed::new(sha256_pair(b"lp0001/mint/master/v1:", salt))
+pub fn definition_pda(mint_program: &AccountId, salt: &[u8; 32], staging: &AccountId) -> AccountId {
+    AccountId::for_public_pda(mint_program, &definition_seed(salt, staging))
 }
 
+/// Program-owned NFT master PDA account under `mint_program` for `(salt, staging)`.
 #[must_use]
-pub fn config_pda(mint_program: &AccountId, salt: &[u8; 32]) -> AccountId {
-    AccountId::for_public_pda(mint_program, &config_seed(salt))
-}
-
-#[must_use]
-pub fn definition_pda(mint_program: &AccountId, salt: &[u8; 32]) -> AccountId {
-    AccountId::for_public_pda(mint_program, &definition_seed(salt))
-}
-
-#[must_use]
-pub fn master_pda(mint_program: &AccountId, salt: &[u8; 32]) -> AccountId {
-    AccountId::for_public_pda(mint_program, &master_seed(salt))
+pub fn master_pda(mint_program: &AccountId, salt: &[u8; 32], staging: &AccountId) -> AccountId {
+    AccountId::for_public_pda(mint_program, &master_seed(salt, staging))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -123,6 +75,13 @@ pub fn master_pda(mint_program: &AccountId, salt: &[u8; 32]) -> AccountId {
 
 pub mod nft_wire {
     use super::*;
+
+    /// Maximum NFT name length in UTF-8 bytes (from `nft_core::MAX_NAME_LEN`).
+    pub const MAX_NAME_LEN: usize = 64;
+    /// Maximum NFT metadata URI length in UTF-8 bytes (from `nft_core::MAX_URI_LEN`).
+    pub const MAX_URI_LEN: usize = 256;
+    /// Maximum NFT metadata creators length in UTF-8 bytes (from `nft_core::MAX_CREATORS_LEN`).
+    pub const MAX_CREATORS_LEN: usize = 256;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
     pub enum MetadataStandard {
@@ -163,134 +122,41 @@ pub mod nft_wire {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Minimal wire codecs for LEZ's built-in Clock system program (`clock_core`)
+// Close-switch policy
 // ---------------------------------------------------------------------------------------------
-
-pub mod clock_wire {
-    use super::*;
-
-    pub const CLOCK_PROGRAM_ACCOUNT_ID: AccountId =
-        AccountId::new(*b"/LEZ/ClockProgramAccount/0000000");
-
-    pub const CLOCK_NAME: SystemProgramName = SystemProgramName::new(b"clock");
-
-    #[must_use]
-    pub fn clock_program_id() -> AccountId {
-        AccountId::from_system_program_name(&CLOCK_NAME)
-    }
-
-    #[must_use]
-    pub fn clock_actor() -> Actor {
-        Actor::new(CLOCK_PROGRAM_ACCOUNT_ID, clock_program_id())
-    }
-
-    /// Exact wire-compatible mirror of `clock_core::Message`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-    pub enum ClockMessage {
-        Tick { timestamp: u64, block_id: u64 },
-        ReadBlockId { granularity: u64 },
-        ReadTimestamp { granularity: u64 },
-    }
-
-    /// Exact wire-compatible mirror of `clock_core::Reply`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-    pub enum ClockReply {
-        BlockId(u64),
-        Timestamp(u64),
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Stand-in Room program types (tracks total and after-day-31 entry counters)
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Debug, Default, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct RoomState {
-    pub total: u64,
-    pub after_cutoff: u64,
-    pub pending_bump: Option<PendingBump>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct PendingBump {
-    pub count: u64,
-    pub cutoff_ms: u64,
-}
-
-impl RoomState {
-    #[must_use]
-    pub fn decode(bytes: &[u8]) -> Self {
-        if bytes.is_empty() {
-            return Self::default();
-        }
-        borsh::from_slice(bytes).expect("room actor state must decode")
-    }
-
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
-        borsh::to_vec(self).expect("borsh serialization is infallible")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub enum RoomMessage {
-    /// Increment `total` by `count`, and (if chain block time >= `cutoff_ms`) also increment
-    /// `after_cutoff` by `count`. Requires authorization on the room actor.
-    Bump { count: u64, cutoff_ms: u64 },
-    /// Reply to the sender with this actor's raw state as `StateReply`.
-    ReadState,
-}
-
-// ---------------------------------------------------------------------------------------------
-// Close-switch policy (Q4 + CORRECTIONS.md 13:01)
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct ClosePolicy {
-    pub opening_time_ms: u64,
-    pub open_period_ms: u64,
-    pub min_after_cutoff: u64,
-    pub min_total: u64,
-    pub clock_granularity_ms: u64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseReason {
     /// Block timestamp is strictly before `opening_time_ms`.
     NotYetOpen,
-    /// Block timestamp is at or past `opening_time_ms + open_period_ms`, AND
-    /// `after_cutoff >= min_after_cutoff` AND `total >= min_total`.
+    /// Block timestamp is at or past `cutoff_ms`, AND `total >= min_total` AND
+    /// `after_cutoff >= min_after_cutoff`.
     ClosedAfterPeriod,
 }
 
-impl ClosePolicy {
-    #[must_use]
-    pub const fn cutoff_ms(&self) -> u64 {
-        self.opening_time_ms.saturating_add(self.open_period_ms)
+/// Evaluates the Logos Pioneers claim close rule:
+/// - Refused before `opening_time_ms` (`NotYetOpen`).
+/// - Open iff `now_ms < cutoff_ms || total < min_total || after_cutoff < min_after_cutoff`.
+/// - Closed once `now_ms >= cutoff_ms && total >= min_total && after_cutoff >= min_after_cutoff`.
+pub const fn check_claim_open(
+    now_ms: u64,
+    opening_time_ms: u64,
+    cutoff_ms: u64,
+    total: u64,
+    after_cutoff: u64,
+    min_total: u64,
+    min_after_cutoff: u64,
+) -> Result<(), CloseReason> {
+    if now_ms < opening_time_ms {
+        return Err(CloseReason::NotYetOpen);
     }
-
-    /// Returns `Ok(())` when `Claim` is open, or `Err(CloseReason)` when refused:
-    /// - Before `opening_time_ms`: refused (`NotYetOpen`).
-    /// - During `[opening_time_ms, opening_time_ms + open_period_ms)`: always open.
-    /// - At or after `opening_time_ms + open_period_ms`: refused once BOTH
-    ///   `after_cutoff >= min_after_cutoff` AND `total >= min_total`.
-    pub const fn check_claim_open(
-        &self,
-        now_ms: u64,
-        total: u64,
-        after_cutoff: u64,
-    ) -> Result<(), CloseReason> {
-        if now_ms < self.opening_time_ms {
-            return Err(CloseReason::NotYetOpen);
-        }
-        if now_ms < self.cutoff_ms() {
-            return Ok(());
-        }
-        if after_cutoff >= self.min_after_cutoff && total >= self.min_total {
-            return Err(CloseReason::ClosedAfterPeriod);
-        }
-        Ok(())
+    if now_ms < cutoff_ms {
+        return Ok(());
     }
+    if total >= min_total && after_cutoff >= min_after_cutoff {
+        return Err(CloseReason::ClosedAfterPeriod);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -300,18 +166,24 @@ impl ClosePolicy {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct PendingCheck {
     pub clock_ms: Option<u64>,
-    pub room: Option<(u64, u64)>,
+    pub room: Option<RoomReadReply>,
 }
 
+/// Immutable configuration + `minted` counter stored at `config_pda(mint_program, salt, staging)`.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct MintState {
+    pub version: u8,
     pub salt: [u8; 32],
+    pub staging: AccountId,
     pub definition: AccountId,
     pub master: AccountId,
     pub price: u128,
     pub treasury: AccountId,
-    pub room_actor: Actor,
-    pub opening_time_ms: u64,
+    pub room_program: AccountId,
+    pub room_state: AccountId,
+    pub name: String,
+    pub uri: String,
+    pub supply: u128,
     pub minted: u64,
     pub pending_check: Option<PendingCheck>,
 }
@@ -333,10 +205,9 @@ impl MintState {
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum MintMessage {
-    /// Root call on an authorized staging public account. Admits `config_pda(salt)`, creates the
-    /// collection `definition_pda(salt)`, and transfers master ownership to `master_pda(salt)` in
-    /// one transaction (unless `direct_master_pda` is true, which attempts direct
-    /// `NewDefinition { master: master_pda }` to demonstrate Q1's grant limitation).
+    /// Root call on an authorized staging public account. Admits `config_pda(salt, staging)`,
+    /// creates the collection `definition_pda(salt, staging)`, initializes `master_pda(salt, staging)`,
+    /// and transfers master custody from `staging` to `master_pda` in one atomic transaction.
     Init {
         salt: [u8; 32],
         name: String,
@@ -344,20 +215,14 @@ pub enum MintMessage {
         metadata: nft_wire::NftMetadata,
         price: u128,
         treasury: AccountId,
-        room_actor: Actor,
-        /// Used only when the guest's compile-time `MINT_OPENING_TIME_MS` is 0 (tests).
-        opening_time_ms: u64,
-        /// Q1 negative experiment switch: when `true`, sends `NewDefinition { master: master_pda }`
-        /// directly with `pda_seeds([def_seed, master_seed])`.
-        direct_master_pda: bool,
+        room_program: AccountId,
+        room_state: AccountId,
     },
-    /// Root call on `config_pda`. Reads LEZ clock + `room_actor`, checks the close policy,
-    /// charges `price` native LEZ from `payer` to `treasury`, and prints one copy from
-    /// `master_pda` to `to`, atomically.
-    Claim {
-        payer: AccountId,
-        to: AccountId,
-    },
+    /// Root call on `config_pda`. Reads LEZ clock + `room_state`, verifies the close rule,
+    /// transfers `price` native LEZ from `payer` to `treasury`, optionally initializes `to`'s
+    /// NFT holding when `Actor(to, NFT_PROGRAM)`'s grant is supplied (enabling 1-tx private
+    /// claims for brand-new accounts), and prints one copy from `master_pda` to `to`, atomically.
+    Claim { payer: AccountId, to: AccountId },
 }
 
 /// Internal messages sent only between actors of the mint program.
@@ -371,11 +236,10 @@ pub enum MintInternal {
         metadata: nft_wire::NftMetadata,
         price: u128,
         treasury: AccountId,
-        room_actor: Actor,
-        opening_time_ms: u64,
-        direct_master_pda: bool,
+        room_program: AccountId,
+        room_state: AccountId,
     },
-    /// Runs after both `clock` and `room` replies have arrived; asserts the close policy is open
-    /// and clears `pending_check`.
+    /// Runs after both `clock` and `room` replies have arrived; asserts the close rule is open,
+    /// clears `pending_check`, and increments `minted`.
     VerifyOpen,
 }

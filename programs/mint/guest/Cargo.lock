@@ -1237,7 +1237,7 @@ version = "0.1.0"
 dependencies = [
  "borsh",
  "lee_core",
- "risc0-zkvm",
+ "room_core",
 ]
 
 [[package]]
@@ -1247,6 +1247,7 @@ dependencies = [
  "borsh",
  "lee_core",
  "mint_core",
+ "room_core",
 ]
 
 [[package]]
@@ -1736,6 +1737,15 @@ dependencies = [
  "num_enum",
  "paste",
  "stability",
+]
+
+[[package]]
+name = "room_core"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "lee_core",
+ "risc0-zkvm",
 ]
 
 [[package]]

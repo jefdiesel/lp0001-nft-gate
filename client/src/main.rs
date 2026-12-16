@@ -49,7 +49,10 @@ use wallet::{
 type Wallet = WalletCore<GuardedClient>;
 
 #[derive(Parser)]
-#[command(name = "gate-cli", about = "LP-0001 private NFT membership proof (LEZ v0.4.1 / reference NFT): prove, act, verify")]
+#[command(
+    name = "gate-cli",
+    about = "LP-0001 private NFT membership proof (LEZ v0.4.1 / reference NFT): prove, act, verify"
+)]
 struct Cli {
     /// Network profile (`lez-testnet` default, `local` for loopback-only testing, or a JSON profile path).
     #[arg(long, env = "GATE_NETWORK", default_value = network::DEFAULT_NETWORK)]
@@ -94,7 +97,10 @@ enum Command {
     /// Print the chain's channel id (64 hex, RPC `getChannelId` — distinct from `zone-id`).
     ChannelId,
     /// Print a program's header: image id (hex), immutable flag, first segment.
-    Header { #[arg(long)] program: String },
+    Header {
+        #[arg(long)]
+        program: String,
+    },
     /// Make a membership proof: one private Prove rooted on the holder, reading the holder's own NFT actor.
     Prove(ProveArgs),
     /// The on-chain use: a public Act to the reference consumer, signed by `--actor`.
@@ -127,9 +133,15 @@ enum Command {
     /// Check a slot in app code (no transaction), for an off-chain or on-chain context.
     Verify(VerifyArgs),
     /// Show a gated action from its Act transaction: actor, slot, block time, reverted or not.
-    Gated { #[arg(long)] tx: String },
+    Gated {
+        #[arg(long)]
+        tx: String,
+    },
     /// Decode an included transaction field by field.
-    DecodeTx { #[arg(long)] hash: String },
+    DecodeTx {
+        #[arg(long)]
+        hash: String,
+    },
     /// Each private account of this wallet: id, commitment, next nullifier.
     Snapshot,
 }
@@ -314,11 +326,13 @@ fn load_config(
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).filter(|x| !x.is_empty());
     let id = |k: &str, fallback: &str| -> Result<Option<AccountId>> {
         let raw = s(k).or_else(|| (!fallback.trim().is_empty()).then_some(fallback));
-        raw.map(|t| parse_id(t)?.ok_or_else(|| anyhow!("{k}: not an account id"))).transpose()
+        raw.map(|t| parse_id(t)?.ok_or_else(|| anyhow!("{k}: not an account id")))
+            .transpose()
     };
     let h32 = |k: &str, fallback: &str| -> Result<Option<[u8; 32]>> {
         let raw = s(k).or_else(|| (!fallback.trim().is_empty()).then_some(fallback));
-        raw.map(|t| gate_verify::unhex32(t).map_err(|e| anyhow!("{k}: {e}"))).transpose()
+        raw.map(|t| gate_verify::unhex32(t).map_err(|e| anyhow!("{k}: {e}")))
+            .transpose()
     };
     let cfg_zone = h32("zone_id", &profile.zone_id)?;
     if let (Some(cz), Some(vz)) = (cfg_zone, verified_zone) {
@@ -330,9 +344,9 @@ fn load_config(
             );
         }
     }
-    let zone_id = cfg_zone
-        .or(verified_zone)
-        .ok_or_else(|| anyhow!("zone_id missing: set it in --config, --zone, or the network profile"))?;
+    let zone_id = cfg_zone.or(verified_zone).ok_or_else(|| {
+        anyhow!("zone_id missing: set it in --config, --zone, or the network profile")
+    })?;
 
     let cfg_channel = h32("channel_id", &profile.channel_id)?;
     if let (Some(cc), Some(vc)) = (cfg_channel, verified_channel) {
@@ -350,8 +364,9 @@ fn load_config(
         .flatten()
         .map(AccountId::new);
     Ok(GateConfig {
-        gate: id("gate", &profile.programs.gate)?
-            .ok_or_else(|| anyhow!("gate program id missing (set in --config or network profile)"))?,
+        gate: id("gate", &profile.programs.gate)?.ok_or_else(|| {
+            anyhow!("gate program id missing (set in --config or network profile)")
+        })?,
         gate_image_id: h32("gate_image_id", &profile.programs.gate_image_id)?,
         nft_program: id("nft_program", &profile.programs.nft)?
             .ok_or_else(|| anyhow!("nft_program missing (set in --config or network profile)"))?,
@@ -361,7 +376,10 @@ fn load_config(
         submission_id: h32("submission_id", "")?.unwrap_or([0; 32]),
         collection,
         unsafe_test_gate: id("unsafe_test_gate", "")?,
-        max_fee: s("max_fee").map(str::parse).transpose()?.unwrap_or(6_000_000),
+        max_fee: s("max_fee")
+            .map(str::parse)
+            .transpose()?
+            .unwrap_or(6_000_000),
     })
 }
 
@@ -476,24 +494,51 @@ async fn real_main() -> Result<()> {
             let prog_str = program
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| (!profile.programs.nft.trim().is_empty()).then_some(profile.programs.nft.as_str()))
-                .ok_or_else(|| anyhow!("give --program (or GATE_NFT_PROGRAM, or use a profile with programs.nft)"))?;
+                .or_else(|| {
+                    (!profile.programs.nft.trim().is_empty())
+                        .then_some(profile.programs.nft.as_str())
+                })
+                .ok_or_else(|| {
+                    anyhow!(
+                        "give --program (or GATE_NFT_PROGRAM, or use a profile with programs.nft)"
+                    )
+                })?;
             let program = resolve(&wallet, prog_str)?;
             nft(&mut wallet, &client, program, cmd).await
         }
         Command::Prove(args) => {
-            let cfg = load_config(cli.config.as_ref(), &profile, verified_zone, verified_channel)?;
+            let cfg = load_config(
+                cli.config.as_ref(),
+                &profile,
+                verified_zone,
+                verified_channel,
+            )?;
             prove(&mut wallet, &client, &profile, &cfg, args).await
         }
         Command::Act { actor, slot, payer } => {
-            let cfg = load_config(cli.config.as_ref(), &profile, verified_zone, verified_channel)?;
+            let cfg = load_config(
+                cli.config.as_ref(),
+                &profile,
+                verified_zone,
+                verified_channel,
+            )?;
             act(&mut wallet, &client, &cfg, &actor, &slot, payer.as_deref()).await
         }
-        Command::Slot { holder, test_show_secret } => {
+        Command::Slot {
+            holder,
+            test_show_secret,
+        } => {
             if test_show_secret && !profile.loopback_only {
-                bail!("--test-show-secret is only allowed under a loopback-only local test profile");
+                bail!(
+                    "--test-show-secret is only allowed under a loopback-only local test profile"
+                );
             }
-            let cfg = load_config(cli.config.as_ref(), &profile, verified_zone, verified_channel)?;
+            let cfg = load_config(
+                cli.config.as_ref(),
+                &profile,
+                verified_zone,
+                verified_channel,
+            )?;
             let holder = resolve(&wallet, &holder)?;
             wallet.sync_to_latest_block().await?;
             let account = wallet
@@ -516,7 +561,12 @@ async fn real_main() -> Result<()> {
             Ok(())
         }
         Command::ReadSlot { slot, gate } => {
-            let cfg = load_config(cli.config.as_ref(), &profile, verified_zone, verified_channel)?;
+            let cfg = load_config(
+                cli.config.as_ref(),
+                &profile,
+                verified_zone,
+                verified_channel,
+            )?;
             let gate = match gate {
                 Some(g) => resolve(&wallet, &g)?,
                 None => cfg.gate,
@@ -524,7 +574,11 @@ async fn real_main() -> Result<()> {
             let slot = gate_verify::unhex32(&slot).map_err(|e| anyhow!(e))?;
             let pda = AccountId::new(gate_core::slot_pda::<Sha2>(gate.value(), &slot));
             let state = public_actor_state(&wallet, pda, gate).await?;
-            println!("slot_account {pda}\nstate {} bytes {}", state.len(), gate_verify::hex(&state));
+            println!(
+                "slot_account {pda}\nstate {} bytes {}",
+                state.len(),
+                gate_verify::hex(&state)
+            );
             match Fact::decode(&state) {
                 Ok(f) => println!(
                     "fact binding {} not_before {} expires_at {}",
@@ -537,8 +591,21 @@ async fn real_main() -> Result<()> {
             Ok(())
         }
         Command::Verify(v) => {
-            let cfg = load_config(cli.config.as_ref(), &profile, verified_zone, verified_channel)?;
-            verify(&mut wallet, &cfg, v, &url, &client, cli.events_url.as_deref()).await
+            let cfg = load_config(
+                cli.config.as_ref(),
+                &profile,
+                verified_zone,
+                verified_channel,
+            )?;
+            verify(
+                &mut wallet,
+                &cfg,
+                v,
+                &url,
+                &client,
+                cli.events_url.as_deref(),
+            )
+            .await
         }
         Command::Gated { tx } => gated(&wallet, &tx).await,
         Command::DecodeTx { hash } => decode_tx(&wallet, &hash).await,
@@ -573,7 +640,8 @@ async fn prove(
         println!("!!! TEST ONLY switches are on: this is not a normal proof !!!");
     }
     let gate = if a.test_unsafe_gate {
-        cfg.unsafe_test_gate.ok_or_else(|| anyhow!("config: unsafe_test_gate missing"))?
+        cfg.unsafe_test_gate
+            .ok_or_else(|| anyhow!("config: unsafe_test_gate missing"))?
     } else {
         cfg.gate
     };
@@ -583,12 +651,14 @@ async fn prove(
     };
     let holder = resolve(wallet, &a.holder)?;
     let payer = resolve(wallet, &a.payer)?;
-    let holder_identity = wallet
-        .resolve_private_account(holder)
-        .ok_or_else(|| anyhow!("{holder} is not a private account of this wallet: private holdings only (spec §4.6)"))?;
-    wallet
-        .resolve_private_account(payer)
-        .ok_or_else(|| anyhow!("{payer}: the fee payer must be a private account of this wallet"))?;
+    let holder_identity = wallet.resolve_private_account(holder).ok_or_else(|| {
+        anyhow!(
+            "{holder} is not a private account of this wallet: private holdings only (spec §4.6)"
+        )
+    })?;
+    wallet.resolve_private_account(payer).ok_or_else(|| {
+        anyhow!("{payer}: the fee payer must be a private account of this wallet")
+    })?;
 
     // Pre-check 1: memory.
     if std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1") {
@@ -596,7 +666,11 @@ async fn prove(
     } else {
         let total = total_memory();
         if !gate_wallet_rules::enough_memory(total) {
-            bail!("{}: {} GiB here", WalletError::ProverOutOfMemory.code(), total >> 30);
+            bail!(
+                "{}: {} GiB here",
+                WalletError::ProverOutOfMemory.code(),
+                total >> 30
+            );
         }
         println!("check 1 memory: {} GiB, ok", total >> 30);
     }
@@ -607,8 +681,9 @@ async fn prove(
         let pinned = cfg
             .gate_image_id
             .ok_or_else(|| anyhow!("config: gate_image_id missing; cannot check the gate"))?;
-        let (image, immutable, _) =
-            read_header(wallet, gate).await.context("RPC_UNREACHABLE: reading the gate header")?;
+        let (image, immutable, _) = read_header(wallet, gate)
+            .await
+            .context("RPC_UNREACHABLE: reading the gate header")?;
         gate_wallet_rules::gate_is_pinned(
             &image,
             immutable,
@@ -631,7 +706,9 @@ async fn prove(
     let holder_account = wallet.get_account_private(holder).unwrap_or_default();
     let collection = match &a.collection {
         Some(c) => resolve(wallet, c)?,
-        None => cfg.collection.ok_or_else(|| anyhow!("give --collection (NFT definition account id or wallet label)"))?,
+        None => cfg.collection.ok_or_else(|| {
+            anyhow!("give --collection (NFT definition account id or wallet label)")
+        })?,
     };
 
     // The window: claimed from local wall-clock time (never solely from a stale last block),
@@ -651,8 +728,8 @@ async fn prove(
             (p.not_before, p.ttl_class)
         }
     };
-    let expires_at = not_before
-        .saturating_add(*gate_core::TTL_MS.get(usize::from(ttl_class)).unwrap_or(&0));
+    let expires_at =
+        not_before.saturating_add(*gate_core::TTL_MS.get(usize::from(ttl_class)).unwrap_or(&0));
 
     if a.test_skip_local_member_check {
         println!("own-note membership: SKIPPED (TEST ONLY)");
@@ -675,14 +752,18 @@ async fn prove(
         }
     }
 
-    let (secret, slot_secret) = match GateState::decode(holder_account.data.actor_state(gate).as_ref()) {
-        Err(gate_core::DecodeError::Empty) => {
-            let s = random32()?;
-            (s, Some(s))
-        }
-        Ok(GateState::Holder { secret, pending: None }) => (secret, None),
-        other => bail!("the holder's gate state is {other:?}; refusing"),
-    };
+    let (secret, slot_secret) =
+        match GateState::decode(holder_account.data.actor_state(gate).as_ref()) {
+            Err(gate_core::DecodeError::Empty) => {
+                let s = random32()?;
+                (s, Some(s))
+            }
+            Ok(GateState::Holder {
+                secret,
+                pending: None,
+            }) => (secret, None),
+            other => bail!("the holder's gate state is {other:?}; refusing"),
+        };
     let slot = gate_core::slot::<Sha2>(&secret);
     let pda = AccountId::new(gate_core::slot_pda::<Sha2>(gate.value(), &slot));
 
@@ -709,7 +790,9 @@ async fn prove(
             )
         }
         (None, Some(actor)) => {
-            let consumer = cfg.consumer.ok_or_else(|| anyhow!("config: consumer missing"))?;
+            let consumer = cfg
+                .consumer
+                .ok_or_else(|| anyhow!("config: consumer missing"))?;
             let actor = resolve(wallet, actor)?;
             let nonce = consumer_nonce(wallet, actor, consumer).await?;
             (
@@ -768,14 +851,21 @@ async fn prove(
         let mut v = vec![
             g,
             n,
-            AccountIdentity::PublicPda { program: gate, seed: PdaSeed::new(slot) }
-                .select_program_actor_state(gate)
-                .without_authorization(),
+            AccountIdentity::PublicPda {
+                program: gate,
+                seed: PdaSeed::new(slot),
+            }
+            .select_program_actor_state(gate)
+            .without_authorization(),
         ];
         if nft_program != cfg.nft_program {
             // T4: authorize and declare the real NFT actor on the holder so a hostile program's
             // Transfer attempt can succeed in simulation and be caught by the outcome check.
-            v.push(holder_identity.clone().select_program_actor_state(cfg.nft_program));
+            v.push(
+                holder_identity
+                    .clone()
+                    .select_program_actor_state(cfg.nft_program),
+            );
         }
         for x in &extra {
             v.push(
@@ -809,7 +899,11 @@ async fn prove(
     wallet.set_dry_run(false);
     let reserve = match sim {
         Err(ExecutionFailureKind::DryRun(report)) => match *report {
-            DryRunReport::Private { fee, headroom_reserve, .. } => {
+            DryRunReport::Private {
+                fee,
+                headroom_reserve,
+                ..
+            } => {
                 println!(
                     "check 5 simulation: passed; reserve {} (headroom {headroom_reserve}), payer {}",
                     fee.reserve, fee.payer
@@ -847,7 +941,11 @@ async fn prove(
             gate: *gate.value(),
             nft_program: *cfg.nft_program.value(),
             slot,
-            fact: Fact { binding, not_before, expires_at },
+            fact: Fact {
+                binding,
+                not_before,
+                expires_at,
+            },
             secret,
             fee_inbox: *system_accounts::fee_inbox_account_id().value(),
             max_fee: cfg.max_fee.max(reserve),
@@ -865,7 +963,10 @@ async fn prove(
                 .filter_map(|m| m.native_credit())
                 .sum()
         };
-        let (holder_credit, payer_credit) = (credit_to(holder), if payer == holder { 0 } else { credit_to(payer) });
+        let (holder_credit, payer_credit) = (
+            credit_to(holder),
+            if payer == holder { 0 } else { credit_to(payer) },
+        );
         expected.holder_credit = holder_credit;
         expected.payer_credit = payer_credit;
         println!("check 6 outcome: claimable credits holder {holder_credit} payer {payer_credit}");
@@ -873,8 +974,8 @@ async fn prove(
         // Re-read holder_account after owned_pending_messages() re-synced the wallet (R2-08).
         let holder_account = wallet.get_account_private(holder).unwrap_or_default();
         let holder_before = states_of(&holder_account);
-        let payer_before =
-            (payer != holder).then(|| states_of(&wallet.get_account_private(payer).unwrap_or_default()));
+        let payer_before = (payer != holder)
+            .then(|| states_of(&wallet.get_account_private(payer).unwrap_or_default()));
         let check: GuardFn = Box::new(move |tx: &LeeTransaction| {
             let LeeTransaction::PrivacyPreserving(ptx) = tx else {
                 return Err("not a privacy-preserving transaction".to_owned());
@@ -955,7 +1056,10 @@ async fn prove(
         .await;
     client.set_guard(None);
     let (hash, _) = sent.map_err(|e| anyhow!("{e}"))?;
-    println!("check 6 outcome: passed; proved and submitted in {:.0?}", started.elapsed());
+    println!(
+        "check 6 outcome: passed; proved and submitted in {:.0?}",
+        started.elapsed()
+    );
     let block = finish(wallet, client, hash).await?;
 
     // Read back what a verifier reads.
@@ -985,12 +1089,14 @@ async fn prove(
 fn step(s: &BoundaryStep) -> Step {
     let actor = |a: &Actor| (*a.account_id.value(), *a.program_account_id.value());
     match s {
-        BoundaryStep::PrivateToPublic(d) => {
-            Step::PrivateToPublic { to: actor(&d.envelope.to), message: d.envelope.message.clone() }
-        }
-        BoundaryStep::PublicToPrivate(d) => {
-            Step::PublicToPrivate { to: actor(&d.envelope.to), message: d.envelope.message.clone() }
-        }
+        BoundaryStep::PrivateToPublic(d) => Step::PrivateToPublic {
+            to: actor(&d.envelope.to),
+            message: d.envelope.message.clone(),
+        },
+        BoundaryStep::PublicToPrivate(d) => Step::PublicToPrivate {
+            to: actor(&d.envelope.to),
+            message: d.envelope.message.clone(),
+        },
         BoundaryStep::EndPrivateSubtree => Step::EndPrivateSubtree,
         BoundaryStep::EndPublicSubtree => Step::EndPublicSubtree,
     }
@@ -1017,7 +1123,12 @@ impl HolderLock {
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|_| anyhow!("ACCOUNT_BUSY: {holder} has a proof in progress ({})", path.display()))?;
+            .map_err(|_| {
+                anyhow!(
+                    "ACCOUNT_BUSY: {holder} has a proof in progress ({})",
+                    path.display()
+                )
+            })?;
         Ok(Self(path))
     }
 }
@@ -1050,8 +1161,16 @@ fn total_memory() -> u64 {
     {
         std::fs::read_to_string("/proc/meminfo")
             .ok()
-            .and_then(|m| m.lines().find(|l| l.starts_with("MemTotal:")).map(str::to_owned))
-            .and_then(|l| l.split_whitespace().nth(1).and_then(|k| k.parse::<u64>().ok()))
+            .and_then(|m| {
+                m.lines()
+                    .find(|l| l.starts_with("MemTotal:"))
+                    .map(str::to_owned)
+            })
+            .and_then(|l| {
+                l.split_whitespace()
+                    .nth(1)
+                    .and_then(|k| k.parse::<u64>().ok())
+            })
             .map_or(0, |kib| kib * 1024)
     }
 }
@@ -1065,7 +1184,8 @@ async fn consumer_nonce(wallet: &Wallet, actor: AccountId, consumer: AccountId) 
     if state.is_empty() {
         return Ok(0);
     }
-    let s: ConsumerState = borsh::from_slice(&state).context("the consumer state does not decode")?;
+    let s: ConsumerState =
+        borsh::from_slice(&state).context("the consumer state does not decode")?;
     Ok(s.nonce)
 }
 
@@ -1077,19 +1197,30 @@ async fn act(
     slot: &str,
     payer: Option<&str>,
 ) -> Result<()> {
-    let consumer = cfg.consumer.ok_or_else(|| anyhow!("config: consumer missing"))?;
+    let consumer = cfg
+        .consumer
+        .ok_or_else(|| anyhow!("config: consumer missing"))?;
     let actor = resolve(wallet, actor)?;
-    let payer = payer.map(|p| resolve(wallet, p)).transpose()?.unwrap_or(actor);
+    let payer = payer
+        .map(|p| resolve(wallet, p))
+        .transpose()?
+        .unwrap_or(actor);
     let slot = gate_verify::unhex32(slot).map_err(|e| anyhow!(e))?;
     let before = consumer_nonce(wallet, actor, consumer).await?;
     let accounts = vec![
         identity(wallet, actor).select_program_actor_state(consumer),
-        AccountIdentity::PublicPda { program: cfg.gate, seed: PdaSeed::new(slot) }
-            .select_program_actor_state(cfg.gate)
-            .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: cfg.gate,
+            seed: PdaSeed::new(slot),
+        }
+        .select_program_actor_state(cfg.gate)
+        .without_authorization(),
     ];
     let bytes = borsh::to_vec(&ConsumerMessage::Act { slot })?;
-    println!("Act by {actor} at consumer nonce {before} on slot {}", gate_verify::hex(&slot));
+    println!(
+        "Act by {actor} at consumer nonce {before} on slot {}",
+        gate_verify::hex(&slot)
+    );
     let hash = wallet
         .send_pub_tx_paid_by(accounts, 0, bytes, Some(payer))
         .await
@@ -1128,7 +1259,9 @@ async fn verify(
     let kind = match (&v.caller_identity, &v.tx_hash) {
         (Some(id), None) => {
             let nonce = gate_verify::unhex32(
-                v.app_nonce.as_deref().ok_or_else(|| anyhow!("give --app-nonce"))?,
+                v.app_nonce
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("give --app-nonce"))?,
             )
             .map_err(|e| anyhow!(e))?;
             Kind::Offchain(gate_verify::offchain_context(
@@ -1141,7 +1274,9 @@ async fn verify(
             ))
         }
         (None, Some(tx)) => {
-            let consumer = cfg.consumer.ok_or_else(|| anyhow!("config: consumer missing"))?;
+            let consumer = cfg
+                .consumer
+                .ok_or_else(|| anyhow!("config: consumer missing"))?;
             Kind::Onchain(gate_verify::OnchainUse {
                 consumer: *consumer.value(),
                 submission_id: cfg.submission_id,
@@ -1153,7 +1288,9 @@ async fn verify(
     let pda = AccountId::new(gate_core::slot_pda::<Sha2>(cfg.gate.value(), &slot));
     let mut states = vec![(
         (*pda.value(), *cfg.gate.value()),
-        public_actor_state(wallet, pda, cfg.gate).await.map_err(|e| e.to_string()),
+        public_actor_state(wallet, pda, cfg.gate)
+            .await
+            .map_err(|e| e.to_string()),
     )];
     let now = latest_timestamp(wallet).await.map_err(|e| e.to_string());
     let rpc_for_events = events_url.map(|s| url::Url::parse(s)).transpose()?;
@@ -1163,24 +1300,31 @@ async fn verify(
     };
     let events = match &kind {
         Kind::Offchain(_) => Ok(Vec::new()),
-        Kind::Onchain(u) => {
-            gate_verify::JsonRpcReader(ClientRpc(events_client)).gated_events(&u.tx_hash, &u.consumer)
-        }
+        Kind::Onchain(u) => gate_verify::JsonRpcReader(ClientRpc(events_client))
+            .gated_events(&u.tx_hash, &u.consumer),
     };
     let act = match &kind {
         Kind::Offchain(_) => Ok(None),
-        Kind::Onchain(u) => {
-            act_transaction(client, HashType(u.tx_hash)).await.map(Some).map_err(|e| e.to_string())
-        }
+        Kind::Onchain(u) => act_transaction(client, HashType(u.tx_hash))
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string()),
     };
     if let Ok(Some(a)) = &act {
         let (actor, consumer) = (AccountId::new(a.actor), AccountId::new(a.consumer));
         states.push((
             (a.actor, a.consumer),
-            public_actor_state(wallet, actor, consumer).await.map_err(|e| e.to_string()),
+            public_actor_state(wallet, actor, consumer)
+                .await
+                .map_err(|e| e.to_string()),
         ));
     }
-    let reader = gate_verify::Prefetched { states, now, events: events.clone(), act };
+    let reader = gate_verify::Prefetched {
+        states,
+        now,
+        events: events.clone(),
+        act,
+    };
     let proof = gate_verify::ProofObject {
         gate: pinned.gate,
         slot,
@@ -1191,18 +1335,30 @@ async fn verify(
     let verdict = match kind {
         Kind::Offchain(context) => gate_verify::verify_context(&reader, &pinned, &slot, &context),
         Kind::Onchain(u) if events.is_err() => {
-            println!("getEvents unavailable; verifying from the Act transaction and consumer state");
+            println!(
+                "getEvents unavailable; verifying from the Act transaction and consumer state"
+            );
             gate_verify::verify_onchain_tx(&reader, &pinned, &proof, &u)
         }
         Kind::Onchain(u) => gate_verify::verify_onchain_use(&reader, &pinned, &proof, &u),
     };
-    println!("outcome {} ({})", verdict.outcome.name(), verdict.outcome.plain());
-    println!("rpc {url} (trusted for this answer); chain time {:?}", verdict.chain_time_ms);
+    println!(
+        "outcome {} ({})",
+        verdict.outcome.name(),
+        verdict.outcome.plain()
+    );
+    println!(
+        "rpc {url} (trusted for this answer); chain time {:?}",
+        verdict.chain_time_ms
+    );
     if let Some(why) = &verdict.error {
         println!("reason {why}");
     }
     if let Some(f) = verdict.fact {
-        println!("fact not_before {} expires_at {}", f.not_before, f.expires_at);
+        println!(
+            "fact not_before {} expires_at {}",
+            f.not_before, f.expires_at
+        );
     }
     if verdict.outcome != Outcome::Ok {
         std::process::exit(2);
@@ -1211,7 +1367,10 @@ async fn verify(
 }
 
 /// Decode a public Act transaction from getTransaction, checking the block's reverted list.
-async fn act_transaction(client: &GuardedClient, hash: HashType) -> Result<gate_verify::ActTransaction> {
+async fn act_transaction(
+    client: &GuardedClient,
+    hash: HashType,
+) -> Result<gate_verify::ActTransaction> {
     use wallet::WalletSequencerClient as _;
     let (tx, block_id) = client
         .inner
@@ -1219,7 +1378,9 @@ async fn act_transaction(client: &GuardedClient, hash: HashType) -> Result<gate_
         .await
         .map_err(|e| anyhow!("{e}"))?
         .ok_or_else(|| anyhow!("not included"))?;
-    let LeeTransaction::Public(p) = tx else { bail!("not a public transaction") };
+    let LeeTransaction::Public(p) = tx else {
+        bail!("not a public transaction")
+    };
     let ConsumerMessage::Act { slot } =
         borsh::from_slice(&p.message().execution.root.message).context("not an Act")?;
     let block = client
@@ -1270,11 +1431,19 @@ impl gate_verify::RpcJson for ClientRpc {
 
 async fn gated(wallet: &Wallet, tx: &str) -> Result<()> {
     let hash = HashType(gate_verify::unhex32(tx).map_err(|e| anyhow!(e))?);
-    let (tx, block_id) = wallet.poll_transaction(hash).await.context("not included")?;
-    let LeeTransaction::Public(p) = tx else { bail!("not a public transaction") };
+    let (tx, block_id) = wallet
+        .poll_transaction(hash)
+        .await
+        .context("not included")?;
+    let LeeTransaction::Public(p) = tx else {
+        bail!("not a public transaction")
+    };
     let root = &p.message().execution.root;
     let ConsumerMessage::Act { slot } = borsh::from_slice(&root.message).context("not an Act")?;
-    let block = wallet.get_block(block_id).await?.ok_or_else(|| anyhow!("block {block_id} missing"))?;
+    let block = wallet
+        .get_block(block_id)
+        .await?
+        .ok_or_else(|| anyhow!("block {block_id} missing"))?;
     let reverted = block
         .body
         .transactions
@@ -1339,7 +1508,11 @@ async fn nft(
             ];
             send(wallet, client, payer, vec![program], accounts, &message).await
         }
-        NftCommand::InitHolding { definition, from, payer } => {
+        NftCommand::InitHolding {
+            definition,
+            from,
+            payer,
+        } => {
             let (definition, from, payer) = (
                 resolve(wallet, &definition)?,
                 resolve(wallet, &from)?,
@@ -1373,7 +1546,15 @@ async fn nft(
                     .select_program_actor_state(program)
                     .without_authorization(),
             ];
-            send(wallet, client, payer, vec![program], accounts, &NftMessage::PrintNft { to }).await
+            send(
+                wallet,
+                client,
+                payer,
+                vec![program],
+                accounts,
+                &NftMessage::PrintNft { to },
+            )
+            .await
         }
         NftCommand::Transfer { from, to, payer } => {
             let (from, to, payer) = (
@@ -1387,9 +1568,22 @@ async fn nft(
                     .select_program_actor_state(program)
                     .without_authorization(),
             ];
-            send(wallet, client, payer, vec![program], accounts, &NftMessage::Transfer { to }).await
+            send(
+                wallet,
+                client,
+                payer,
+                vec![program],
+                accounts,
+                &NftMessage::Transfer { to },
+            )
+            .await
         }
-        NftCommand::Burn { from, definition, amount, payer } => {
+        NftCommand::Burn {
+            from,
+            definition,
+            amount,
+            payer,
+        } => {
             let (from, payer) = (resolve(wallet, &from)?, opt(wallet, &payer)?);
             let definition = match definition {
                 Some(d) => resolve(wallet, &d)?,
@@ -1421,7 +1615,15 @@ async fn nft(
                     .select_program_actor_state(program)
                     .without_authorization(),
             ];
-            send(wallet, client, payer, vec![program], accounts, &NftMessage::Burn { amount }).await
+            send(
+                wallet,
+                client,
+                payer,
+                vec![program],
+                accounts,
+                &NftMessage::Burn { amount },
+            )
+            .await
         }
         NftCommand::Read { account } => {
             let account = resolve(wallet, &account)?;
@@ -1501,7 +1703,10 @@ fn resolve(wallet: &Wallet, raw: &str) -> Result<AccountId> {
 
 fn parse_id(raw: &str) -> Result<Option<AccountId>> {
     let t = raw.trim();
-    let t = t.strip_prefix("Public/").or_else(|| t.strip_prefix("Private/")).unwrap_or(t);
+    let t = t
+        .strip_prefix("Public/")
+        .or_else(|| t.strip_prefix("Private/"))
+        .unwrap_or(t);
     if let Some(h) = t.strip_prefix("0x") {
         return Ok(gate_verify::unhex32(h).ok().map(AccountId::new));
     }
@@ -1581,7 +1786,16 @@ async fn send<T: borsh::BorshSerialize>(
     let catalog = catalog(wallet, &programs).await?;
     let hash = if private {
         wallet
-            .send_tx_with_pre_check(accounts, 0, bytes, &catalog, None, AsyncDelivery::default(), payer, |_| Ok(()))
+            .send_tx_with_pre_check(
+                accounts,
+                0,
+                bytes,
+                &catalog,
+                None,
+                AsyncDelivery::default(),
+                payer,
+                |_| Ok(()),
+            )
             .await
             .map_err(|e| anyhow!("{e}"))?
             .0
@@ -1634,14 +1848,23 @@ async fn finish(wallet: &mut Wallet, client: &GuardedClient, hash: HashType) -> 
     Ok(block_id)
 }
 
-async fn public_actor_state(wallet: &Wallet, account: AccountId, program: AccountId) -> Result<Vec<u8>> {
-    let view = wallet.get_account_view(Actor::new(account, program)).await?;
+async fn public_actor_state(
+    wallet: &Wallet,
+    account: AccountId,
+    program: AccountId,
+) -> Result<Vec<u8>> {
+    let view = wallet
+        .get_account_view(Actor::new(account, program))
+        .await?;
     Ok(view.map_or_else(Vec::new, |found| found.data.actor_state(program).to_vec()))
 }
 
 async fn latest_timestamp(wallet: &Wallet) -> Result<u64> {
     let id = wallet.get_last_block_id().await?;
-    let block = wallet.get_block(id).await?.ok_or_else(|| anyhow!("block {id} missing"))?;
+    let block = wallet
+        .get_block(id)
+        .await?
+        .ok_or_else(|| anyhow!("block {id} missing"))?;
     Ok(block.header.timestamp)
 }
 
@@ -1651,9 +1874,14 @@ async fn read_header(wallet: &Wallet, program: AccountId) -> Result<([u32; 8], b
         .get_account_view(Actor::new(program, PROGRAM_LOADER_ACCOUNT_ID))
         .await?
         .ok_or_else(|| anyhow!("{program} has no header"))?;
-    let header = ProgramHeader::from_loader_actor_state(account.data.actor_state(PROGRAM_LOADER_ACCOUNT_ID))
-        .ok_or_else(|| anyhow!("{program} is not a program header"))?;
-    Ok((header.image_id, header.immutable, header.program_first_segment))
+    let header =
+        ProgramHeader::from_loader_actor_state(account.data.actor_state(PROGRAM_LOADER_ACCOUNT_ID))
+            .ok_or_else(|| anyhow!("{program} is not a program header"))?;
+    Ok((
+        header.image_id,
+        header.immutable,
+        header.program_first_segment,
+    ))
 }
 
 fn image_bytes(id: &[u32; 8]) -> [u8; 32] {
@@ -1667,7 +1895,12 @@ fn image_bytes(id: &[u32; 8]) -> [u8; 32] {
 fn words(bytes: &[u8; 32]) -> [u32; 8] {
     let mut out = [0_u32; 8];
     for (i, w) in out.iter_mut().enumerate() {
-        *w = u32::from_le_bytes([bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2], bytes[i * 4 + 3]]);
+        *w = u32::from_le_bytes([
+            bytes[i * 4],
+            bytes[i * 4 + 1],
+            bytes[i * 4 + 2],
+            bytes[i * 4 + 3],
+        ]);
     }
     out
 }
@@ -1729,9 +1962,17 @@ async fn run_wallet(args: Vec<String>, overrides: WalletConfigOverrides) -> Resu
 
 async fn decode_tx(wallet: &Wallet, hash: &str) -> Result<()> {
     let tx_hash = HashType(gate_verify::unhex32(hash).map_err(|e| anyhow!(e))?);
-    let (tx, block_id) = wallet.poll_transaction(tx_hash).await.context("not included")?;
-    let h = |label: &str, bytes: Vec<u8>| println!("{label} {} {}", bytes.len(), gate_verify::hex(&bytes));
-    println!("tx {hash} block {block_id} borsh_len {}", borsh::to_vec(&tx)?.len());
+    let (tx, block_id) = wallet
+        .poll_transaction(tx_hash)
+        .await
+        .context("not included")?;
+    let h = |label: &str, bytes: Vec<u8>| {
+        println!("{label} {} {}", bytes.len(), gate_verify::hex(&bytes))
+    };
+    println!(
+        "tx {hash} block {block_id} borsh_len {}",
+        borsh::to_vec(&tx)?.len()
+    );
     match &tx {
         LeeTransaction::Public(public) => {
             println!("kind public");
@@ -1745,7 +1986,10 @@ async fn decode_tx(wallet: &Wallet, hash: &str) -> Result<()> {
             let m = &private.message;
             let e = &m.execution;
             println!("public_context.actors {:?}", m.public_context.actors);
-            println!("public_context.authorized {:?}", m.public_context.authorized_accounts);
+            println!(
+                "public_context.authorized {:?}",
+                m.public_context.authorized_accounts
+            );
             h("admission_evidence", borsh::to_vec(&m.admission_evidence)?);
             println!(
                 "counts actions {} async {} recovery {} claims {} boundary {}",
@@ -1756,8 +2000,14 @@ async fn decode_tx(wallet: &Wallet, hash: &str) -> Result<()> {
                 e.boundary.len()
             );
             for (i, a) in e.private_actions.iter().enumerate() {
-                h(&format!("action[{i}].nullifier"), a.nullifier.to_byte_array().to_vec());
-                h(&format!("action[{i}].commitment"), a.commitment.to_byte_array().to_vec());
+                h(
+                    &format!("action[{i}].nullifier"),
+                    a.nullifier.to_byte_array().to_vec(),
+                );
+                h(
+                    &format!("action[{i}].commitment"),
+                    a.commitment.to_byte_array().to_vec(),
+                );
             }
             for (i, step) in e.boundary.iter().enumerate() {
                 println!("boundary[{i}] {step:?}");
@@ -1792,12 +2042,18 @@ async fn snapshot(wallet: &mut Wallet) -> Result<()> {
             .labels_for_account(AccountIdWithPrivacy::Private(id))
             .map(|l| l.to_string())
             .collect();
-        let Some(account) = wallet.private_account_state(id).cloned() else { continue };
+        let Some(account) = wallet.private_account_state(id).cloned() else {
+            continue;
+        };
         let commitment = lee_core::Commitment::new(&id, &account);
-        let next = wallet.storage().key_chain().managed_private_account(id).map(|m| {
-            let nsk = m.keys.nullifier_secret_key();
-            lee_core::Nullifier::for_account_update(&commitment, &nsk)
-        });
+        let next = wallet
+            .storage()
+            .key_chain()
+            .managed_private_account(id)
+            .map(|m| {
+                let nsk = m.keys.nullifier_secret_key();
+                lee_core::Nullifier::for_account_update(&commitment, &nsk)
+            });
         println!(
             "snap {id} labels {labels:?} commitment {} next_nullifier {}",
             gate_verify::hex(&commitment.to_byte_array()),

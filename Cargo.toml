@@ -13,6 +13,8 @@ members = [
     "crates/gate_wasm",
     "crates/gate_wallet_rules",
     "crates/storage_client",
+    "programs/room/core",
+    "programs/room",
     "programs/mint/core",
     "programs/mint",
 ]
@@ -29,6 +31,8 @@ gate_program = { path = "crates/gate_program" }
 consumer_program = { path = "crates/consumer_program" }
 gate_verify = { path = "crates/gate_verify" }
 gate_wallet_rules = { path = "crates/gate_wallet_rules" }
+room_core = { path = "programs/room/core" }
+room_program = { path = "programs/room" }
 mint_core = { path = "programs/mint/core" }
 # Pinned to LEZ v0.4.1 (commit 347821138182b9daf09b5a8472ef003d959f51b2), RISC Zero 3.1.0,
 # and Logos's deployed reference NFT program (lez-programs @ 1a549ea9, DCRRy1...mw6w).

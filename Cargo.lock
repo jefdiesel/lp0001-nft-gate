@@ -1786,7 +1786,7 @@ version = "0.1.0"
 dependencies = [
  "borsh",
  "lee_core",
- "risc0-zkvm",
+ "room_core",
 ]
 
 [[package]]
@@ -1795,10 +1795,15 @@ version = "0.1.0"
 dependencies = [
  "borsh",
  "clock_core",
+ "gate_core",
+ "gate_program",
  "lee_core",
  "mint_core",
  "nft_core",
  "nft_program",
+ "room_core",
+ "room_program",
+ "serde_json",
 ]
 
 [[package]]
@@ -2523,6 +2528,30 @@ dependencies = [
  "num_enum",
  "paste",
  "stability",
+]
+
+[[package]]
+name = "room_core"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "lee_core",
+ "risc0-zkvm",
+]
+
+[[package]]
+name = "room_program"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "clock_core",
+ "gate_core",
+ "gate_interface",
+ "gate_program",
+ "lee_core",
+ "risc0-zkvm",
+ "room_core",
+ "serde_json",
 ]
 
 [[package]]

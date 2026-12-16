@@ -75,7 +75,9 @@ impl NetworkProfile {
 
     /// Validates `rpc` against this profile's loopback safety rule.
     pub fn validate_rpc(&self, rpc: &str) -> Result<url::Url> {
-        let url: url::Url = rpc.parse().context("--sequencer / profile rpc is not a URL")?;
+        let url: url::Url = rpc
+            .parse()
+            .context("--sequencer / profile rpc is not a URL")?;
         if self.loopback_only {
             let host = url.host_str().unwrap_or_default();
             if !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
@@ -118,7 +120,10 @@ mod tests {
             "0404040404040404040404040404040404040404040404040404040404040404"
         );
         assert_ne!(p.zone_id, p.channel_id);
-        assert_eq!(p.programs.nft, "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w");
+        assert_eq!(
+            p.programs.nft,
+            "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w"
+        );
         assert!(p.validate_rpc(&p.rpc).is_ok());
     }
 

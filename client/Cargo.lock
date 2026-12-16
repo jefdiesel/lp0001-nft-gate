@@ -2411,6 +2411,7 @@ dependencies = [
  "risc0-circuit-rv32im",
  "risc0-groth16",
  "risc0-zkvm",
+ "room_core",
  "sequencer_service_protocol",
  "sequencer_service_rpc",
  "serde",
@@ -5448,7 +5449,7 @@ version = "0.1.0"
 dependencies = [
  "borsh",
  "lee_core",
- "risc0-zkvm",
+ "room_core",
 ]
 
 [[package]]
@@ -7341,6 +7342,15 @@ checksum = "ddb7af00d2b17dbd07d82c0063e25411959748ff03e8d4f96134c2ff41fce34f"
 dependencies = [
  "libc",
  "librocksdb-sys",
+]
+
+[[package]]
+name = "room_core"
+version = "0.1.0"
+dependencies = [
+ "borsh",
+ "lee_core",
+ "risc0-zkvm",
 ]
 
 [[package]]

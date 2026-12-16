@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "mint_program"
-description = "LP-0001 S1 spike: mint program (PDA-owned NFT master + atomic LEZ payment + clock/room close switch) and stand-in room counter program."
+description = "Logos Pioneers mint program: PDA-owned NFT master, atomic native LEZ payment, folded InitializeHolding, and room/clock close switch."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,9 +10,14 @@ license.workspace = true
 lee_core = { workspace = true }
 borsh = { workspace = true }
 mint_core = { workspace = true }
+room_core = { workspace = true }
 
 [dev-dependencies]
 lee_core = { workspace = true, features = ["host"] }
 nft_core = { workspace = true }
 nft_program = { workspace = true }
+room_program = { workspace = true }
+gate_core = { workspace = true, features = ["sha2"] }
+gate_program = { workspace = true }
 clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+serde_json = { workspace = true }

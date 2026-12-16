@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Standalone guest workspace for the LP-0001 S1 mint and room programs.
-# Build with LP0001_NFT_PROGRAM (64 hex) set, and optionally MINT_OPENING_TIME_MS /
-# MINT_OPEN_PERIOD_MS for the close-switch policy constants.
+# Standalone guest workspace for the Logos Pioneers mint program.
+# Build with LP0001_NFT_PROGRAM (64 hex) set (plus optional PIONEERS_MIN_TOTAL /
+# PIONEERS_MIN_AFTER_CUTOFF for local tests; production defaults are 100 / 20).
 [package]
 name = "lp0001-mint-guest"
 version = "0.1.0"
@@ -17,10 +17,6 @@ strip = "symbols"
 [[bin]]
 name = "lp0001-mint"
 path = "src/bin/mint.rs"
-
-[[bin]]
-name = "lp0001-room"
-path = "src/bin/room.rs"
 
 [dependencies]
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }

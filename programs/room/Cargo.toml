@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "room_program"
+description = "Logos Pioneers room program (LP-0001 consumer v2): gates one entry per slot and per actor, records numbered messages readable via getAccountView, and exposes ReadState for the mint close switch."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lee_core = { workspace = true }
+borsh = { workspace = true }
+risc0-zkvm = { workspace = true }
+gate_core = { workspace = true }
+gate_interface = { workspace = true }
+room_core = { workspace = true }
+
+[dev-dependencies]
+lee_core = { workspace = true, features = ["host"] }
+gate_core = { workspace = true, features = ["sha2"] }
+gate_program = { workspace = true }
+clock_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+serde_json = { workspace = true }

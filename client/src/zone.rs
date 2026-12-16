@@ -69,7 +69,11 @@ pub async fn verify_rpc_ids(
     use sequencer_service_rpc::{RpcClient as _, SequencerClientBuilder};
     let client = SequencerClientBuilder::default().build(rpc);
     let served_zone = match &client {
-        Ok(c) => c.get_zone_id().await.map(|z| z.0).map_err(|e| e.to_string()),
+        Ok(c) => c
+            .get_zone_id()
+            .await
+            .map(|z| z.0)
+            .map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     };
     let zone = if pinned_zone.is_some() || served_zone.is_ok() {
@@ -79,7 +83,11 @@ pub async fn verify_rpc_ids(
     };
     let channel = if pinned_channel.is_some() {
         let served_channel = match &client {
-            Ok(c) => c.get_channel_id().await.map(|id| id.0).map_err(|e| e.to_string()),
+            Ok(c) => c
+                .get_channel_id()
+                .await
+                .map(|id| id.0)
+                .map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
         check_channel(pinned_channel, served_channel, rpc)?
@@ -119,8 +127,13 @@ mod tests {
         assert_eq!(choose_zone(Some(A), Err("down".into()), "r").unwrap(), A);
         assert_eq!(choose_zone(None, Ok(B), "r").unwrap(), B);
         assert_eq!(choose_zone(Some(A), Ok(A), "r").unwrap(), A);
-        let refused = choose_zone(Some(A), Ok(B), "https://rpc").unwrap_err().to_string();
-        assert!(refused.contains("serves zone b2b2") && refused.contains("pins zone a1a1"), "{refused}");
+        let refused = choose_zone(Some(A), Ok(B), "https://rpc")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("serves zone b2b2") && refused.contains("pins zone a1a1"),
+            "{refused}"
+        );
         assert!(choose_zone(None, Err("down".into()), "r").is_err());
     }
 
@@ -135,6 +148,9 @@ mod tests {
         let table: serde_json::Value =
             serde_json::from_str(include_str!("../../networks/lez-versions.json")).unwrap();
         assert_eq!(table["build"], LEZ_VERSION);
-        assert_eq!(table["versions"][LEZ_VERSION]["signs_zone"] == true, cfg!(lez_signs_zone));
+        assert_eq!(
+            table["versions"][LEZ_VERSION]["signs_zone"] == true,
+            cfg!(lez_signs_zone)
+        );
     }
 }

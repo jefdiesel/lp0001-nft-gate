@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "room_core"
+description = "Logos Pioneers room program shared wire types, PDA derivations, and message validation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Do not enable `host` on lee_core here: guest builds depend on room_core.
+lee_core = { workspace = true }
+borsh = { workspace = true }
+risc0-zkvm = { workspace = true }

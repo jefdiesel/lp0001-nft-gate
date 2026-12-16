@@ -20,7 +20,9 @@ use common::{
     HashType, PageLimit,
 };
 use lee::{Account, AccountId, Actor, EncryptedNote, ProgramId, PublicationsPage};
-use lee_core::{account::Nonce, BlockId, Commitment, CommitmentPosition, CommitmentSetDigest, MembershipProof};
+use lee_core::{
+    account::Nonce, BlockId, Commitment, CommitmentPosition, CommitmentSetDigest, MembershipProof,
+};
 use sequencer_service_rpc::SequencerClient;
 use wallet::{ExecutionFailureKind, WalletSequencerClient};
 
@@ -38,11 +40,18 @@ pub struct GuardedClient {
 
 impl GuardedClient {
     pub fn new(inner: SequencerClient) -> Self {
-        Self { inner, guard: Arc::new(Mutex::new(None)), passed: Arc::new(Mutex::new(Vec::new())) }
+        Self {
+            inner,
+            guard: Arc::new(Mutex::new(None)),
+            passed: Arc::new(Mutex::new(Vec::new())),
+        }
     }
 
     pub fn set_guard(&self, guard: Option<GuardFn>) {
-        *self.guard.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = guard;
+        *self
+            .guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = guard;
     }
 }
 
@@ -81,80 +90,128 @@ impl WalletSequencerClient for GuardedClient {
 
     async fn send_transaction(&self, tx: LeeTransaction) -> R<HashType> {
         let verdict = {
-            let guard = self.guard.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = self
+                .guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.as_ref().map(|check| check(&tx))
         };
         if let Some(Err(why)) = verdict {
             return Err(GuardError::Refused(why));
         }
-        let hash = WalletSequencerClient::send_transaction(&self.inner, tx).await.map_err(GuardError::Client)?;
-        self.passed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(hash.to_string());
+        let hash = WalletSequencerClient::send_transaction(&self.inner, tx)
+            .await
+            .map_err(GuardError::Client)?;
+        self.passed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(hash.to_string());
         Ok(hash)
     }
 
     async fn get_zone_id(&self) -> R<[u8; 32]> {
-        WalletSequencerClient::get_zone_id(&self.inner).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_zone_id(&self.inner)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_block(&self, block_id: BlockId) -> R<Option<Block>> {
-        WalletSequencerClient::get_block(&self.inner, block_id).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_block(&self.inner, block_id)
+            .await
+            .map_err(GuardError::Client)
     }
 
-    async fn get_block_range(&self, start_block_id: BlockId, end_block_id: BlockId) -> R<Vec<Block>> {
-        WalletSequencerClient::get_block_range(&self.inner, start_block_id, end_block_id).await.map_err(GuardError::Client)
+    async fn get_block_range(
+        &self,
+        start_block_id: BlockId,
+        end_block_id: BlockId,
+    ) -> R<Vec<Block>> {
+        WalletSequencerClient::get_block_range(&self.inner, start_block_id, end_block_id)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_last_block_id(&self) -> R<BlockId> {
-        WalletSequencerClient::get_last_block_id(&self.inner).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_last_block_id(&self.inner)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_account_balance(&self, account_id: AccountId) -> R<u128> {
-        WalletSequencerClient::get_account_balance(&self.inner, account_id).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_account_balance(&self.inner, account_id)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_transaction(&self, tx_hash: HashType) -> R<Option<(LeeTransaction, BlockId)>> {
-        WalletSequencerClient::get_transaction(&self.inner, tx_hash).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_transaction(&self.inner, tx_hash)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_transaction_receipt(&self, tx_hash: HashType) -> R<Option<TransactionReceipt>> {
-        WalletSequencerClient::get_transaction_receipt(&self.inner, tx_hash).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_transaction_receipt(&self.inner, tx_hash)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_accounts_nonces(&self, account_ids: Vec<AccountId>) -> R<Vec<Nonce>> {
-        WalletSequencerClient::get_accounts_nonces(&self.inner, account_ids).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_accounts_nonces(&self.inner, account_ids)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_account_view(&self, actor_state_selector: Actor) -> R<Option<Account>> {
-        WalletSequencerClient::get_account_view(&self.inner, actor_state_selector).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_account_view(&self.inner, actor_state_selector)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_proofs_and_root(
         &self,
         commitments: Vec<Commitment>,
         message_positions: Vec<CommitmentPosition>,
-    ) -> R<(Vec<Option<MembershipProof>>, Vec<Option<MembershipProof>>, CommitmentSetDigest)> {
+    ) -> R<(
+        Vec<Option<MembershipProof>>,
+        Vec<Option<MembershipProof>>,
+        CommitmentSetDigest,
+    )> {
         WalletSequencerClient::get_proofs_and_root(&self.inner, commitments, message_positions)
             .await
             .map_err(GuardError::Client)
     }
 
     async fn get_fee_state(&self) -> R<sequencer_service_rpc::FeeStateQuote> {
-        WalletSequencerClient::get_fee_state(&self.inner).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_fee_state(&self.inner)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_account(&self, account_id: AccountId) -> R<Option<Account>> {
-        WalletSequencerClient::get_account(&self.inner, account_id).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_account(&self.inner, account_id)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_program_ids(&self) -> R<BTreeMap<String, ProgramId>> {
-        WalletSequencerClient::get_program_ids(&self.inner).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_program_ids(&self.inner)
+            .await
+            .map_err(GuardError::Client)
     }
 
-    async fn get_publications(&self, from_position: CommitmentPosition, limit: PageLimit) -> R<PublicationsPage> {
-        WalletSequencerClient::get_publications(&self.inner, from_position, limit).await.map_err(GuardError::Client)
+    async fn get_publications(
+        &self,
+        from_position: CommitmentPosition,
+        limit: PageLimit,
+    ) -> R<PublicationsPage> {
+        WalletSequencerClient::get_publications(&self.inner, from_position, limit)
+            .await
+            .map_err(GuardError::Client)
     }
 
     async fn get_recovery_binding(&self, address: AccountId) -> R<Option<EncryptedNote>> {
-        WalletSequencerClient::get_recovery_binding(&self.inner, address).await.map_err(GuardError::Client)
+        WalletSequencerClient::get_recovery_binding(&self.inner, address)
+            .await
+            .map_err(GuardError::Client)
     }
 }
