@@ -22,10 +22,18 @@ lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 system_accounts = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 sequencer_service_protocol = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 sequencer_service_rpc = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["client"] }
-risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
+nft_core = { git = "https://github.com/logos-blockchain/lez-programs.git", rev = "1a549ea9ef0044ca08f8b4926b85b28bdaf93010" }
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std"] }
+# Pin RISC Zero circuit crates to LEZ v0.4.1's exact Cargo.lock versions (`4.1.0` / `3.0.6`):
+# `4.2.0` changes recursion control IDs and produces real proofs rejected by LEZ v0.4.1 / r0vm 3.1.0.
+risc0-circuit-keccak = { version = "=4.1.0", default-features = false }
+risc0-circuit-recursion = { version = "=4.1.0", default-features = false }
+risc0-circuit-rv32im = { version = "=4.1.0", default-features = false }
+risc0-groth16 = { version = "=3.0.6", default-features = false }
 jsonrpsee = { version = "0.26.2", features = ["client"] }
 borsh = { version = "1.5.7", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

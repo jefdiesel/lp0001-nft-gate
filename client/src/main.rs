@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `gate-cli`: the LP-0001 client on the stock LEZ v0.4.1 wallet crate, targeting the deployed
-//! `lez_nft` v3 program (`7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po` on official testnet).
+//! `gate-cli`: the LP-0001 client on the stock LEZ v0.4.1 wallet crate, targeting Logos's
+//! deployed reference NFT program (`DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w` on official
+//! testnet, `lez-programs` commit `1a549ea9`).
 //!
 //! - `prove`: the pre-checks of spec §4.4, then one private `Prove` rooted on the holder,
-//!   reading the holder's shielded `lez_nft` v3 `PrivateDeed` PDA with an explicit fee payer,
-//!   and running the fail-closed outcome check on the proven transaction before it is sent
-//!   (see `guard.rs`).
+//!   reading the holder's own NFT actor with an explicit fee payer, and running the fail-closed
+//!   outcome check on the proven transaction before it is sent (see `guard.rs`).
 //! - `act`: the on-chain use, a public `Act` to the reference consumer.
 //! - `read-slot`, `verify`, `gated`: read a slot, check it in app code, show a gated action.
 //! - `zone-id`, `channel-id`: inspect the zone ID (`getZoneId`) and channel ID (`getChannelId`)
 //!   separately (on LEZ v0.4.1 they are distinct).
-//! - `nft ...`, `wallet ...`: `lez_nft` v3 collection/token/shield helpers and the LEZ wallet CLI.
+//! - `nft ...`, `wallet ...`: reference NFT program helpers (`new-definition`, `init-holding`,
+//!   `print`, `transfer`, `burn`, `read`, `pending`) and the LEZ wallet CLI.
 //! - Network profiles (`--network lez-testnet` default with pinned zone/channel, or
 //!   `--network local` which enforces loopback-only RPC safety and enables `--test-*` switches).
 
@@ -26,14 +27,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use clap::{Args, Parser, Subcommand};
 use common::{transaction::LeeTransaction, HashType};
 use gate_core::{Fact, GateState, Outcome, Sha2};
-use gate_interface::{
-    lez_nft::{
-        collection_seed, config_seed, deed_address, deed_seed, owner_tag, serial_token_id,
-        token_address, token_seed, CollectionRecord, Instruction as NftInstruction,
-        InstructionMessage as NftInstructionMessage, NftRecord, PrivateDeed,
-    },
-    ConsumerMessage, ConsumerState, GateMessage,
-};
+use gate_interface::{ConsumerMessage, ConsumerState, GateMessage};
 use gate_wallet_rules::{ObservedPrivate, ObservedPublic, States, Step, WalletError};
 use guard::{GuardFn, GuardedClient};
 use lee::privacy_preserving_transaction::circuit::{Dependency, ProgramCatalog, ProgramKind};
@@ -41,9 +35,9 @@ use lee_core::{
     account::{Account, AccountId, Actor},
     execution_state::BoundaryStep,
     program::{PdaSeed, ProgramHeader, PROGRAM_LOADER_ACCOUNT_ID},
-    PrivateAccountKind,
 };
 use network::NetworkProfile;
+use nft_core::{Message as NftMessage, MetadataStandard, NftMetadata, NftState};
 use wallet::{
     account::{AccountIdWithPrivacy, Label},
     config::{SequencerConnectionData, WalletConfigOverrides},
@@ -54,7 +48,7 @@ use wallet::{
 type Wallet = WalletCore<GuardedClient>;
 
 #[derive(Parser)]
-#[command(name = "gate-cli", about = "LP-0001 private NFT membership proof (LEZ v0.4.1 / lez_nft v3): prove, act, verify")]
+#[command(name = "gate-cli", about = "LP-0001 private NFT membership proof (LEZ v0.4.1 / reference NFT): prove, act, verify")]
 struct Cli {
     /// Network profile (`lez-testnet` default, `local` for loopback-only testing, or a JSON profile path).
     #[arg(long, env = "GATE_NETWORK", default_value = network::DEFAULT_NETWORK)]
@@ -86,9 +80,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// `lez_nft` v3 collection, token, and LP-0001 `PrivateDeed` shield/unshield helpers.
+    /// Logos reference NFT program helpers (`new-definition`, `init-holding`, `print`, `transfer`, `burn`, `read`, `pending`).
     Nft {
-        /// The `lez_nft` v3 program ID (defaults to the active network profile's `programs.nft`).
+        /// The reference NFT program ID (defaults to the active network profile's `programs.nft`).
         #[arg(long, env = "GATE_NFT_PROGRAM")]
         program: Option<String>,
         #[command(subcommand)]
@@ -100,7 +94,7 @@ enum Command {
     ChannelId,
     /// Print a program's header: image id (hex), immutable flag, first segment.
     Header { #[arg(long)] program: String },
-    /// Make a membership proof: one private Prove rooted on the holder, reading a shielded `PrivateDeed`.
+    /// Make a membership proof: one private Prove rooted on the holder, reading the holder's own NFT actor.
     Prove(ProveArgs),
     /// The on-chain use: a public Act to the reference consumer, signed by `--actor`.
     Act {
@@ -141,67 +135,37 @@ enum Command {
 
 #[derive(Subcommand)]
 enum NftCommand {
-    /// Open a free `lez_nft` v3 collection (`Instruction::CreateCollection`).
-    CreateCollection {
-        /// 32-byte collection ID (64 hex; random if omitted).
+    /// Create a collection: definition and master, both authorizing accounts of this wallet.
+    NewDefinition {
         #[arg(long)]
-        collection_id: Option<String>,
-        /// Collection content (JSON text).
-        #[arg(long, default_value = "{\"name\":\"LP-0001 collection\"}")]
-        content: String,
-        #[arg(long, default_value_t = 100)]
-        supply: u32,
-        /// Signing creator account (public or private).
+        definition: String,
+        #[arg(long)]
+        master: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        supply: u128,
+        #[arg(long, default_value = "")]
+        uri: String,
+        #[arg(long, default_value = "")]
+        creators: String,
+        /// Metadata standard: `simple` or `expanded`.
+        #[arg(long, default_value = "simple")]
+        standard: String,
+        #[arg(long)]
+        payer: Option<String>,
+    },
+    /// Open an empty holding of `--definition` on `--from` (public or private).
+    InitHolding {
+        #[arg(long)]
+        definition: String,
         #[arg(long)]
         from: String,
         #[arg(long)]
         payer: Option<String>,
     },
-    /// Mint the next serial from a free `lez_nft` v3 collection (`Instruction::MintFromCollection`).
-    Buy {
-        /// 32-byte collection ID (64 hex).
-        #[arg(long)]
-        collection: String,
-        #[arg(long)]
-        serial: u32,
-        /// Signing buyer account (public or private).
-        #[arg(long)]
-        from: String,
-        /// Optional recipient account (defaults to `--from`).
-        #[arg(long)]
-        to: Option<String>,
-        #[arg(long)]
-        payer: Option<String>,
-    },
-    /// Shield an unlinked `lez_nft` v3 token into a private LP-0001 `PrivateDeed` PDA (`Instruction::Shield`).
-    ShieldDeed {
-        /// 32-byte token ID (64 hex).
-        #[arg(long)]
-        token_id: String,
-        /// Token owner signing `Instruction::Shield`.
-        #[arg(long)]
-        holder: String,
-        /// Private account whose `(npk, vpk)` derives the deed PDA (defaults to `--holder` if private).
-        #[arg(long)]
-        deed_owner: Option<String>,
-        #[arg(long)]
-        payer: Option<String>,
-    },
-    /// Unshield a `lez_nft` v3 token from its `PrivateDeed` PDA (`Instruction::Unshield`).
-    UnshieldDeed {
-        #[arg(long)]
-        token_id: String,
-        #[arg(long)]
-        holder: String,
-        #[arg(long)]
-        deed_owner: Option<String>,
-        #[arg(long)]
-        payer: Option<String>,
-    },
-    /// Transfer an unlinked, unshielded `lez_nft` v3 token (`Instruction::Transfer`).
-    Transfer {
-        #[arg(long)]
-        token_id: String,
+    /// Print one copy from the master `--from` to an initialized holding `--to`.
+    Print {
         #[arg(long)]
         from: String,
         #[arg(long)]
@@ -209,35 +173,50 @@ enum NftCommand {
         #[arg(long)]
         payer: Option<String>,
     },
-    /// Inspect a `lez_nft` v3 public `NftRecord` (and optionally its shielded `PrivateDeed` PDA).
+    /// Move the whole NFT value at `--from` to an initialized empty holding `--to`.
+    Transfer {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        payer: Option<String>,
+    },
+    /// Burn `--amount` from `--from` (1 for an owned copy, up to `print_balance` for a master).
+    Burn {
+        #[arg(long)]
+        from: String,
+        /// Definition account id or label (auto-detected from `--from`'s state if omitted).
+        #[arg(long)]
+        definition: Option<String>,
+        #[arg(long, default_value_t = 1)]
+        amount: u128,
+        #[arg(long)]
+        payer: Option<String>,
+    },
+    /// Print `--account`'s NFT actor state (private note if owned by this wallet, else public).
     Read {
         #[arg(long)]
-        token_id: String,
-        /// Optional private account whose `PrivateDeed` PDA to inspect locally.
+        account: String,
+    },
+    /// Receive this wallet's pending async NFT credits (private holdings).
+    Pending {
         #[arg(long)]
-        deed_owner: Option<String>,
+        payer: Option<String>,
     },
 }
 
 #[derive(Args)]
 struct ProveArgs {
-    /// The private account holding the gate state (slot secret) and owning the shielded deed's keys.
+    /// The private account holding the NFT and the gate state (label or id).
     #[arg(long)]
     holder: String,
     /// The private account paying the fee. Always explicit (spec §4.3).
     #[arg(long)]
     payer: String,
-    /// The `lez_nft` v3 `CollectionId` (64 hex or base58). Default: the config's.
+    /// The collection (NFT definition account id or wallet label). Default: the config's.
     #[arg(long)]
     collection: Option<String>,
-    /// Optional 32-byte `lez_nft` v3 `token_id` (64 hex) to derive the shielded `PrivateDeed` PDA
-    /// from `--holder`'s `(npk, vpk)`. If omitted alongside `--deed`, auto-discovers a matching
-    /// shielded `PrivateDeed` PDA in this wallet.
-    #[arg(long, conflicts_with = "deed")]
-    token_id: Option<String>,
-    /// Optional explicit private `PrivateDeed` PDA account ID (base58 or 0x-hex).
-    #[arg(long)]
-    deed: Option<String>,
     /// The validity wanted, in ms; the wallet picks the smallest TTL class covering it.
     #[arg(long, default_value_t = 3_600_000)]
     ttl_ms: u64,
@@ -314,7 +293,7 @@ struct GateConfig {
     /// Optional channel ID pin (RPC `getChannelId`), distinct from `zone_id`.
     channel_id: Option<[u8; 32]>,
     submission_id: [u8; 32],
-    collection: Option<[u8; 32]>,
+    collection: Option<AccountId>,
     unsafe_test_gate: Option<AccountId>,
     max_fee: u128,
 }
@@ -367,7 +346,8 @@ fn load_config(
     let collection = s("collection")
         .map(parse_bytes32)
         .transpose()?
-        .flatten();
+        .flatten()
+        .map(AccountId::new);
     Ok(GateConfig {
         gate: id("gate", &profile.programs.gate)?
             .ok_or_else(|| anyhow!("gate program id missing (set in --config or network profile)"))?,
@@ -402,7 +382,12 @@ async fn main() {
                 eprintln!("FAILED {}: {}", code.code(), code.plain());
                 eprintln!("detail: {text}");
             }
-            None => eprintln!("FAILED: {text}"),
+            None => {
+                eprintln!("FAILED: {text}");
+                if text.contains("Circuit proving error") {
+                    eprintln!("debug: {e:?}");
+                }
+            }
         }
         std::process::exit(1);
     }
@@ -470,7 +455,7 @@ async fn real_main() -> Result<()> {
         Command::ChannelId => {
             use sequencer_service_rpc::RpcClient as _;
             let id = client.inner.get_channel_id().await?;
-            println!("{id}");
+            println!("{}", gate_verify::hex(&id.0));
             Ok(())
         }
         Command::Header { program } => {
@@ -557,7 +542,7 @@ async fn real_main() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// prove (LEZ v0.4.1 + lez_nft v3 PrivateDeed)
+// prove (LEZ v0.4.1 + Logos reference NFT program)
 // ---------------------------------------------------------------------------------------------
 
 async fn prove(
@@ -640,8 +625,8 @@ async fn prove(
     wallet.sync_to_latest_block().await?;
     let holder_account = wallet.get_account_private(holder).unwrap_or_default();
     let collection = match &a.collection {
-        Some(c) => parse_bytes32(c)?.ok_or_else(|| anyhow!("--collection: expected 64 hex or base58"))?,
-        None => cfg.collection.ok_or_else(|| anyhow!("give --collection (64-hex lez_nft v3 CollectionId)"))?,
+        Some(c) => resolve(wallet, c)?,
+        None => cfg.collection.ok_or_else(|| anyhow!("give --collection (NFT definition account id or wallet label)"))?,
     };
 
     // The window: claimed from local wall-clock time (never solely from a stale last block),
@@ -664,41 +649,23 @@ async fn prove(
     let expires_at = not_before
         .saturating_add(*gate_core::TTL_MS.get(usize::from(ttl_class)).unwrap_or(&0));
 
-    // Resolve the shielded `lez_nft` v3 `PrivateDeed` PDA to prove with.
-    let deed_pda = resolve_deed_pda(
-        wallet,
-        holder,
-        cfg.nft_program,
-        collection,
-        expires_at,
-        a.deed.as_deref(),
-        a.token_id.as_deref(),
-    )?;
-    let deed_identity = wallet
-        .resolve_private_account(deed_pda)
-        .ok_or_else(|| {
-            anyhow!(
-                "NOT_A_MEMBER: private deed PDA {deed_pda} is not in this wallet; shield a token first (`gate-cli nft shield-deed` or `lez-nft shield-deed`)"
-            )
-        })?;
-    let deed_account = wallet.get_account_private(deed_pda).unwrap_or_default();
-
     if a.test_skip_local_member_check {
         println!("own-note membership: SKIPPED (TEST ONLY)");
     } else {
-        let deed_state = deed_account.data.actor_state(cfg.nft_program);
-        let member = match PrivateDeed::decode_strict(deed_state.as_ref()) {
-            Some(deed) => {
-                deed.collection_id != [0_u8; 32]
-                    && deed.collection_id == collection
-                    && expires_at <= deed.expires
+        let nft_state = holder_account.data.actor_state(cfg.nft_program);
+        let member = match (!nft_state.is_empty())
+            .then(|| borsh::from_slice::<NftState>(nft_state.as_ref()).ok())
+            .flatten()
+        {
+            Some(NftState::Copy(c)) => c.definition_id == collection && c.owned,
+            Some(NftState::Master(m)) => {
+                gate_core::MASTER_COUNTS && m.definition_id == collection && m.print_balance >= 1
             }
-            None => false,
+            _ => false,
         };
         if !member {
             bail!(
-                "NOT_A_MEMBER: the wallet's own note at deed PDA {deed_pda} holds no valid shielded lez_nft v3 PrivateDeed for collection {} covering expires_at {expires_at}; nothing was sent",
-                gate_verify::hex(&collection)
+                "NOT_A_MEMBER: the wallet's own note for {holder} holds no NFT of collection {collection}; nothing was sent"
             );
         }
     }
@@ -754,9 +721,8 @@ async fn prove(
         }
         _ => bail!("give either --caller-identity (off-chain) or --onchain-actor (on-chain)"),
     };
-    let binding = gate_core::binding::<Sha2>(nft_program.value(), &collection, &context);
+    let binding = gate_core::binding::<Sha2>(nft_program.value(), collection.value(), &context);
     println!("request: {context_desc}");
-    println!("deed_pda: {deed_pda}");
     println!(
         "window [{not_before}, {expires_at}) ttl_class {ttl_class}; slot {} at {pda}",
         gate_verify::hex(&slot)
@@ -765,7 +731,6 @@ async fn prove(
     let message = if a.test_unsafe_gate {
         GateMessage::TestProve {
             nft_program,
-            deed_account: deed_pda,
             collection,
             context,
             not_before,
@@ -774,7 +739,6 @@ async fn prove(
         }
     } else {
         GateMessage::Prove {
-            deed_account: deed_pda,
             collection,
             context,
             not_before,
@@ -789,7 +753,7 @@ async fn prove(
     }
     let build_accounts = |w: &Wallet| -> Vec<AccountMention> {
         let mut g = holder_identity.clone().select_program_actor_state(gate);
-        let n = deed_identity
+        let n = holder_identity
             .clone()
             .select_program_actor_state(nft_program)
             .without_authorization();
@@ -804,8 +768,9 @@ async fn prove(
                 .without_authorization(),
         ];
         if nft_program != cfg.nft_program {
-            // T4: declare the real NFT actor on the queried deed PDA so a hostile program's attempt is visible.
-            v.push(deed_identity.clone().select_program_actor_state(cfg.nft_program));
+            // T4: authorize and declare the real NFT actor on the holder so a hostile program's
+            // Transfer attempt can succeed in simulation and be caught by the outcome check.
+            v.push(holder_identity.clone().select_program_actor_state(cfg.nft_program));
         }
         for x in &extra {
             v.push(
@@ -900,8 +865,9 @@ async fn prove(
         expected.payer_credit = payer_credit;
         println!("check 6 outcome: claimable credits holder {holder_credit} payer {payer_credit}");
         let key_chain = wallet.storage().key_chain().clone();
+        // Re-read holder_account after owned_pending_messages() re-synced the wallet (R2-08).
+        let holder_account = wallet.get_account_private(holder).unwrap_or_default();
         let holder_before = states_of(&holder_account);
-        let deed_before = (deed_pda != holder).then(|| states_of(&deed_account));
         let payer_before =
             (payer != holder).then(|| states_of(&wallet.get_account_private(payer).unwrap_or_default()));
         let check: GuardFn = Box::new(move |tx: &LeeTransaction| {
@@ -929,14 +895,6 @@ async fn prove(
                 .private_account(holder)
                 .map(|f| states_of(f.account))
                 .ok_or("the holder is not in the key chain")?;
-            let deed = deed_before.as_ref().map(|before| {
-                (
-                    before.clone(),
-                    kc.private_account(deed_pda)
-                        .map(|f| states_of(f.account))
-                        .unwrap_or_default(),
-                )
-            });
             let payer = payer_before.as_ref().map(|before| {
                 (
                     before.clone(),
@@ -951,7 +909,6 @@ async fn prove(
                 &ObservedPrivate {
                     holder_before: holder_before.clone(),
                     holder_after,
-                    deed,
                     payer,
                 },
             )
@@ -963,7 +920,12 @@ async fn prove(
 
     println!("proving on this computer...");
     let started = std::time::Instant::now();
-    let deed_nft_before = deed_account.data.actor_state(cfg.nft_program).to_vec();
+    let holder_nft_before = wallet
+        .get_account_private(holder)
+        .unwrap_or_default()
+        .data
+        .actor_state(cfg.nft_program)
+        .to_vec();
     let sent = wallet
         .send_tx_with_pre_check(
             build_accounts(wallet),
@@ -974,12 +936,12 @@ async fn prove(
             AsyncDelivery::default(),
             Some(payer),
             |pre| {
-                // The PrivateDeed PDA proven over is the one checked above.
+                // The holder's NFT actor state proven over is the one checked above.
                 for row in pre {
-                    if row.selector == Actor::new(deed_pda, cfg.nft_program)
-                        && row.data.as_ref() != deed_nft_before.as_slice()
+                    if row.selector == Actor::new(holder, cfg.nft_program)
+                        && row.data.as_ref() != holder_nft_before.as_slice()
                     {
-                        return Err(ExecutionFailureKind::AccountDataError(deed_pda));
+                        return Err(ExecutionFailureKind::AccountDataError(holder));
                     }
                 }
                 Ok(())
@@ -1013,53 +975,6 @@ async fn prove(
         bail!("the fact read back is {}", outcome.name());
     }
     Ok(())
-}
-
-/// Resolves the shielded `lez_nft` v3 `PrivateDeed` PDA from `--deed`, `--token-id`, or by
-/// scanning this wallet's private accounts for a matching `PrivateDeed`.
-fn resolve_deed_pda(
-    wallet: &Wallet,
-    holder: AccountId,
-    nft_program: AccountId,
-    collection: [u8; 32],
-    expires_at: u64,
-    explicit_deed: Option<&str>,
-    token_id_hex: Option<&str>,
-) -> Result<AccountId> {
-    if let Some(d) = explicit_deed {
-        return resolve(wallet, d);
-    }
-    if let Some(tid_hex) = token_id_hex {
-        let tid = gate_verify::unhex32(tid_hex).map_err(|e| anyhow!("--token-id: {e}"))?;
-        let found = wallet
-            .storage()
-            .key_chain()
-            .private_account(holder)
-            .ok_or_else(|| anyhow!("{holder} is not a private account of this wallet"))?;
-        let npk = found.key_chain.nullifier_public_key;
-        let vpk = &found.key_chain.viewing_public_key;
-        return Ok(deed_address::<Sha2>(&nft_program, &tid, &npk, vpk));
-    }
-    // Auto-discover a private account in this wallet holding a matching PrivateDeed.
-    let ids: Vec<AccountId> = wallet
-        .storage()
-        .key_chain()
-        .private_account_ids()
-        .map(|(id, _)| id)
-        .collect();
-    for id in ids {
-        if let Some(acc) = wallet.get_account_private(id) {
-            if let Some(deed) = PrivateDeed::decode_strict(acc.data.actor_state(nft_program).as_ref()) {
-                if deed.collection_id == collection && expires_at <= deed.expires {
-                    return Ok(id);
-                }
-            }
-        }
-    }
-    bail!(
-        "NOT_A_MEMBER: no shielded lez_nft v3 PrivateDeed for collection {} found in this wallet (shield one with `gate-cli nft shield-deed` or pass --token-id / --deed)",
-        gate_verify::hex(&collection)
-    )
 }
 
 fn step(s: &BoundaryStep) -> Step {
@@ -1191,13 +1106,13 @@ async fn verify(
 
     let slot = gate_verify::unhex32(&v.slot).map_err(|e| anyhow!(e))?;
     let collection = match &v.collection {
-        Some(c) => parse_bytes32(c)?.ok_or_else(|| anyhow!("--collection: expected 64 hex or base58"))?,
+        Some(c) => resolve(wallet, c)?,
         None => cfg.collection.ok_or_else(|| anyhow!("give --collection"))?,
     };
     let pinned = gate_verify::Pinned {
         gate: *cfg.gate.value(),
         nft_program: *cfg.nft_program.value(),
-        collection,
+        collection: *collection.value(),
         zone_id: cfg.zone_id,
     };
     enum Kind {
@@ -1326,11 +1241,20 @@ struct ClientRpc(jsonrpsee::http_client::HttpClient);
 
 impl gate_verify::RpcJson for ClientRpc {
     fn call(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
-        use jsonrpsee::core::client::ClientT as _;
+        use jsonrpsee::core::{client::ClientT as _, params::ArrayParams};
+        let mut rpc_params = ArrayParams::new();
+        match params {
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    rpc_params.insert(item).map_err(|e| e.to_string())?;
+                }
+            }
+            other => rpc_params.insert(other).map_err(|e| e.to_string())?,
+        }
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 self.0
-                    .request::<serde_json::Value, _>(method, jsonrpsee::rpc_params![params])
+                    .request::<serde_json::Value, _>(method, rpc_params)
                     .await
             })
         })
@@ -1362,195 +1286,186 @@ async fn gated(wallet: &Wallet, tx: &str) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// nft setup (`lez_nft` v3 messages)
+// nft setup (Logos reference NFT program, `lez-programs` commit `1a549ea9`)
 // ---------------------------------------------------------------------------------------------
-
-fn pda_mention(program: AccountId, seed: PdaSeed) -> AccountMention {
-    AccountIdentity::PublicPda { program, seed }
-        .select_program_actor_state(program)
-        .without_authorization()
-}
 
 async fn nft(wallet: &mut Wallet, program: AccountId, cmd: NftCommand) -> Result<()> {
     let opt = |w: &Wallet, p: &Option<String>| p.as_deref().map(|x| resolve(w, x)).transpose();
     match cmd {
-        NftCommand::CreateCollection { collection_id, content, supply, from, payer } => {
-            let cid = match collection_id {
-                Some(h) => gate_verify::unhex32(&h).map_err(|e| anyhow!("--collection-id: {e}"))?,
-                None => random32()?,
+        NftCommand::NewDefinition {
+            definition,
+            master,
+            name,
+            supply,
+            uri,
+            creators,
+            standard,
+            payer,
+        } => {
+            let (definition, master, payer) = (
+                resolve(wallet, &definition)?,
+                resolve(wallet, &master)?,
+                opt(wallet, &payer)?,
+            );
+            let standard = match standard.to_ascii_lowercase().as_str() {
+                "simple" => MetadataStandard::Simple,
+                "expanded" => MetadataStandard::Expanded,
+                other => bail!("--standard must be 'simple' or 'expanded', got '{other}'"),
             };
+            let message = NftMessage::NewDefinition {
+                name,
+                printable_supply: supply,
+                metadata: NftMetadata {
+                    standard,
+                    uri,
+                    creators,
+                },
+                master,
+            };
+            let accounts = vec![
+                identity(wallet, definition).select_program_actor_state(program),
+                identity(wallet, master).select_program_actor_state(program),
+            ];
+            send(wallet, payer, vec![program], accounts, &message).await
+        }
+        NftCommand::InitHolding { definition, from, payer } => {
+            let (definition, from, payer) = (
+                resolve(wallet, &definition)?,
+                resolve(wallet, &from)?,
+                opt(wallet, &payer)?,
+            );
+            let accounts = vec![
+                identity(wallet, from).select_program_actor_state(program),
+                mention(wallet, definition)
+                    .select_program_actor_state(program)
+                    .without_authorization(),
+            ];
+            send(
+                wallet,
+                payer,
+                vec![program],
+                accounts,
+                &NftMessage::InitializeHolding { definition },
+            )
+            .await
+        }
+        NftCommand::Print { from, to, payer } => {
+            let (from, to, payer) = (
+                resolve(wallet, &from)?,
+                resolve(wallet, &to)?,
+                opt(wallet, &payer)?,
+            );
+            let accounts = vec![
+                identity(wallet, from).select_program_actor_state(program),
+                mention(wallet, to)
+                    .select_program_actor_state(program)
+                    .without_authorization(),
+            ];
+            send(wallet, payer, vec![program], accounts, &NftMessage::PrintNft { to }).await
+        }
+        NftCommand::Transfer { from, to, payer } => {
+            let (from, to, payer) = (
+                resolve(wallet, &from)?,
+                resolve(wallet, &to)?,
+                opt(wallet, &payer)?,
+            );
+            let accounts = vec![
+                identity(wallet, from).select_program_actor_state(program),
+                mention(wallet, to)
+                    .select_program_actor_state(program)
+                    .without_authorization(),
+            ];
+            send(wallet, payer, vec![program], accounts, &NftMessage::Transfer { to }).await
+        }
+        NftCommand::Burn { from, definition, amount, payer } => {
             let (from, payer) = (resolve(wallet, &from)?, opt(wallet, &payer)?);
-            let instr = NftInstruction::CreateCollection {
-                collection_id: cid,
-                payee: None,
-                price: 0,
-                supply,
-                content: content.into_bytes(),
+            let definition = match definition {
+                Some(d) => resolve(wallet, &d)?,
+                None => {
+                    let state = if wallet.resolve_private_account(from).is_some() {
+                        wallet.sync_to_latest_block().await?;
+                        wallet
+                            .get_account_private(from)
+                            .map(|a| a.data.actor_state(program).to_vec())
+                            .unwrap_or_default()
+                    } else {
+                        public_actor_state(wallet, from, program).await?
+                    };
+                    match (!state.is_empty())
+                        .then(|| borsh::from_slice::<NftState>(&state).ok())
+                        .flatten()
+                    {
+                        Some(NftState::Copy(c)) => c.definition_id,
+                        Some(NftState::Master(m)) => m.definition_id,
+                        other => bail!(
+                            "cannot infer --definition from {from}'s NFT state ({other:?}); pass --definition explicitly"
+                        ),
+                    }
+                }
             };
             let accounts = vec![
                 identity(wallet, from).select_program_actor_state(program),
-                pda_mention(program, config_seed::<Sha2>()),
-                pda_mention(program, collection_seed::<Sha2>(&cid)),
+                mention(wallet, definition)
+                    .select_program_actor_state(program)
+                    .without_authorization(),
             ];
-            send(wallet, payer, vec![program], accounts, &NftInstructionMessage(instr)).await?;
-            println!("collection_id {}", gate_verify::hex(&cid));
-            Ok(())
+            send(wallet, payer, vec![program], accounts, &NftMessage::Burn { amount }).await
         }
-        NftCommand::Buy { collection, serial, from, to, payer } => {
-            let cid = gate_verify::unhex32(&collection).map_err(|e| anyhow!("--collection: {e}"))?;
-            let (from, to, payer) = (resolve(wallet, &from)?, opt(wallet, &to)?, opt(wallet, &payer)?);
-            let token_id = serial_token_id::<Sha2>(&cid, serial);
-            let owner = to.map(|acct| owner_tag::<Sha2>(&token_id, &acct));
-            let instr = NftInstruction::MintFromCollection {
-                collection_id: cid,
-                serial,
-                price: 0,
-                payee: None,
-                payee_opening: None,
-                owner,
-            };
-            let accounts = vec![
-                identity(wallet, from).select_program_actor_state(program),
-                pda_mention(program, collection_seed::<Sha2>(&cid)),
-                pda_mention(program, token_seed::<Sha2>(&token_id)),
-            ];
-            send(wallet, payer, vec![program], accounts, &NftInstructionMessage(instr)).await?;
-            println!("token_id {}", gate_verify::hex(&token_id));
-            Ok(())
-        }
-        NftCommand::ShieldDeed { token_id, holder, deed_owner, payer } => {
-            let tid = gate_verify::unhex32(&token_id).map_err(|e| anyhow!("--token-id: {e}"))?;
-            let holder = resolve(wallet, &holder)?;
-            let deed_holder = match deed_owner {
-                Some(ref s) => resolve(wallet, s)?,
-                None => holder,
-            };
-            let payer = opt(wallet, &payer)?;
-            let (npk, vpk) = {
-                let found = wallet
-                    .storage()
-                    .key_chain()
-                    .private_account(deed_holder)
-                    .ok_or_else(|| anyhow!("{deed_holder} is not a private account of this wallet"))?;
-                (found.key_chain.nullifier_public_key, found.key_chain.viewing_public_key.clone())
-            };
-            let seed = deed_seed::<Sha2>(&tid);
-            let deed_pda = deed_address::<Sha2>(&program, &tid, &npk, &vpk);
-            if wallet.resolve_private_account(deed_pda).is_none() {
+        NftCommand::Read { account } => {
+            let account = resolve(wallet, &account)?;
+            let state = if wallet.resolve_private_account(account).is_some() {
+                wallet.sync_to_latest_block().await?;
                 wallet
-                    .storage_mut()
-                    .key_chain_mut()
-                    .insert_private_account(
-                        deed_pda,
-                        PrivateAccountKind::Pda { account_id: program, seed },
-                        Account::default(),
-                    )?;
-                wallet.store_persistent_data()?;
-            }
-            let instr = NftInstruction::Shield { token_id: tid, deed_account: deed_pda };
-            let accounts = vec![
-                identity(wallet, holder).select_program_actor_state(program),
-                pda_mention(program, token_seed::<Sha2>(&tid)),
-                AccountIdentity::PrivateOwned(deed_pda)
-                    .select_program_actor_state(program)
-                    .without_authorization(),
-            ];
-            send(wallet, payer, vec![program], accounts, &NftInstructionMessage(instr)).await?;
-            println!("deed_account {deed_pda}");
-            Ok(())
-        }
-        NftCommand::UnshieldDeed { token_id, holder, deed_owner, payer } => {
-            let tid = gate_verify::unhex32(&token_id).map_err(|e| anyhow!("--token-id: {e}"))?;
-            let holder = resolve(wallet, &holder)?;
-            let deed_holder = match deed_owner {
-                Some(ref s) => resolve(wallet, s)?,
-                None => holder,
+                    .get_account_private(account)
+                    .map(|a| a.data.actor_state(program).to_vec())
+                    .unwrap_or_default()
+            } else {
+                public_actor_state(wallet, account, program).await?
             };
-            let payer = opt(wallet, &payer)?;
-            let (npk, vpk) = {
-                let found = wallet
-                    .storage()
-                    .key_chain()
-                    .private_account(deed_holder)
-                    .ok_or_else(|| anyhow!("{deed_holder} is not a private account of this wallet"))?;
-                (found.key_chain.nullifier_public_key, found.key_chain.viewing_public_key.clone())
-            };
-            let deed_pda = deed_address::<Sha2>(&program, &tid, &npk, &vpk);
-            let instr = NftInstruction::Unshield { token_id: tid, deed_account: deed_pda };
-            let accounts = vec![
-                identity(wallet, holder).select_program_actor_state(program),
-                pda_mention(program, token_seed::<Sha2>(&tid)),
-                AccountIdentity::PrivateOwned(deed_pda)
-                    .select_program_actor_state(program)
-                    .without_authorization(),
-            ];
-            send(wallet, payer, vec![program], accounts, &NftInstructionMessage(instr)).await?;
-            println!("unshielded {deed_pda}");
-            Ok(())
-        }
-        NftCommand::Transfer { token_id, from, to, payer } => {
-            let tid = gate_verify::unhex32(&token_id).map_err(|e| anyhow!("--token-id: {e}"))?;
-            let (from, to, payer) = (resolve(wallet, &from)?, resolve(wallet, &to)?, opt(wallet, &payer)?);
-            let instr = NftInstruction::Transfer {
-                token_id: tid,
-                new_owner: owner_tag::<Sha2>(&tid, &to),
-                sealed: None,
-                now: None,
-                linked_target: None,
-            };
-            let accounts = vec![
-                identity(wallet, from).select_program_actor_state(program),
-                pda_mention(program, token_seed::<Sha2>(&tid)),
-            ];
-            send(wallet, payer, vec![program], accounts, &NftInstructionMessage(instr)).await
-        }
-        NftCommand::Read { token_id, deed_owner } => {
-            let tid = gate_verify::unhex32(&token_id).map_err(|e| anyhow!("--token-id: {e}"))?;
-            let tok_addr = token_address::<Sha2>(&program, &tid);
-            let state = public_actor_state(wallet, tok_addr, program).await?;
-            let decoded: Option<NftRecord> =
-                (!state.is_empty()).then(|| borsh::from_slice(&state).ok()).flatten();
+            let decoded = (!state.is_empty())
+                .then(|| borsh::from_slice::<NftState>(&state).ok())
+                .flatten();
             println!(
-                "token {tok_addr}: {} bytes = {:?}",
+                "nft state of {account}: {} bytes {} = {:?}",
                 state.len(),
+                gate_verify::hex(&state),
                 decoded
             );
-            if let Some(owner_str) = deed_owner {
-                let owner = resolve(wallet, &owner_str)?;
-                wallet.sync_to_latest_block().await?;
-                let found = wallet
-                    .storage()
-                    .key_chain()
-                    .private_account(owner)
-                    .ok_or_else(|| anyhow!("{owner} is not a private account of this wallet"))?;
-                let deed_pda = deed_address::<Sha2>(
-                    &program,
-                    &tid,
-                    &found.key_chain.nullifier_public_key,
-                    &found.key_chain.viewing_public_key,
-                );
-                let deed_bytes = wallet
-                    .get_account_private(deed_pda)
-                    .map(|a| a.data.actor_state(program).to_vec())
-                    .unwrap_or_default();
-                println!(
-                    "deed {deed_pda}: {} bytes = {:?}",
-                    deed_bytes.len(),
-                    PrivateDeed::decode_strict(&deed_bytes)
-                );
+            Ok(())
+        }
+        NftCommand::Pending { payer } => {
+            let payer = opt(wallet, &payer)?;
+            if let Some(p) = payer {
+                let with_privacy = if wallet.resolve_private_account(p).is_some() {
+                    AccountIdWithPrivacy::Private(p)
+                } else {
+                    AccountIdWithPrivacy::Public(p)
+                };
+                wallet.set_fee_params(wallet::FeeParams {
+                    payer: Some(with_privacy),
+                    ..Default::default()
+                });
             }
-            if let Some(rec) = decoded {
-                if let Some((cid, _)) = rec.collection {
-                    let c_bytes = public_actor_state(
-                        wallet,
-                        gate_interface::lez_nft::collection_address::<Sha2>(&program, &cid),
-                        program,
+            let catalog = catalog(wallet, &[program]).await?;
+            let pending: Vec<_> = wallet
+                .owned_pending_messages()
+                .await?
+                .into_iter()
+                .filter(|m| m.body.to.program_account_id == program)
+                .collect();
+            println!("{} pending NFT message(s)", pending.len());
+            for message in pending {
+                let (hash, _) = wallet
+                    .receive_pending_message_with(
+                        message,
+                        Vec::new(),
+                        &catalog,
+                        None,
+                        AsyncDelivery::default(),
                     )
-                    .await?;
-                    let c_rec: Option<CollectionRecord> =
-                        (!c_bytes.is_empty()).then(|| borsh::from_slice(&c_bytes).ok()).flatten();
-                    println!("collection {}: {:?}", gate_verify::hex(&cid), c_rec);
-                }
+                    .await
+                    .map_err(|e| anyhow!("{e}"))?;
+                finish(wallet, hash).await?;
             }
             Ok(())
         }
@@ -1578,11 +1493,15 @@ fn parse_id(raw: &str) -> Result<Option<AccountId>> {
     if let Some(h) = t.strip_prefix("0x") {
         return Ok(gate_verify::unhex32(h).ok().map(AccountId::new));
     }
+    if t.len() == 64 {
+        if let Ok(b) = gate_verify::unhex32(t) {
+            return Ok(Some(AccountId::new(b)));
+        }
+    }
     Ok(gate_verify::b58decode32(t).ok().map(AccountId::new))
 }
 
-/// Parses a 32-byte value (e.g. `lez_nft` v3 `CollectionId`) given as 64 hex (with or without `0x`)
-/// or base58.
+/// Parses a 32-byte value given as 64 hex (with or without `0x`) or base58.
 fn parse_bytes32(raw: &str) -> Result<Option<[u8; 32]>> {
     let t = raw.trim();
     if t.is_empty() {
@@ -1701,6 +1620,7 @@ async fn latest_timestamp(wallet: &Wallet) -> Result<u64> {
 }
 
 async fn read_header(wallet: &Wallet, program: AccountId) -> Result<([u32; 8], bool, AccountId)> {
+    use program_loader_core::LoaderActorState as _;
     let account = wallet
         .get_account_view(Actor::new(program, PROGRAM_LOADER_ACCOUNT_ID))
         .await?
@@ -1791,7 +1711,7 @@ async fn decode_tx(wallet: &Wallet, hash: &str) -> Result<()> {
             println!("kind public");
             println!("actors {:?}", public.message().public_context.actors);
             println!("root {:?}", public.message().execution.root.to);
-            println!("fee {:?}", public.message().execution.fee);
+            println!("fee {:?}", public.message().fee);
             h("message", borsh::to_vec(public.message())?);
         }
         LeeTransaction::PrivacyPreserving(private) => {
@@ -1824,7 +1744,8 @@ async fn decode_tx(wallet: &Wallet, hash: &str) -> Result<()> {
                 e.validity.timestamps.end()
             );
             h("validity", borsh::to_vec(&e.validity)?);
-            h("fee", borsh::to_vec(&e.fee)?);
+            h("fee", borsh::to_vec(&m.fee)?);
+            h("proven_fee", borsh::to_vec(&e.proven_fee)?);
             h("witness_set", borsh::to_vec(&private.witness_set)?);
         }
     }

@@ -14,8 +14,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use common::{block::Block, transaction::LeeTransaction, HashType, PageLimit};
-use lee::{Account, AccountId, Actor, EncryptedNote, ProgramId, Publication};
+use common::{
+    block::{Block, TransactionReceipt},
+    transaction::LeeTransaction,
+    HashType, PageLimit,
+};
+use lee::{Account, AccountId, Actor, EncryptedNote, ProgramId, PublicationsPage};
 use lee_core::{account::Nonce, BlockId, Commitment, CommitmentPosition, CommitmentSetDigest, MembershipProof};
 use sequencer_service_rpc::SequencerClient;
 use wallet::{ExecutionFailureKind, WalletSequencerClient};
@@ -88,6 +92,10 @@ impl WalletSequencerClient for GuardedClient {
         Ok(hash)
     }
 
+    async fn get_zone_id(&self) -> R<[u8; 32]> {
+        WalletSequencerClient::get_zone_id(&self.inner).await.map_err(GuardError::Client)
+    }
+
     async fn get_block(&self, block_id: BlockId) -> R<Option<Block>> {
         WalletSequencerClient::get_block(&self.inner, block_id).await.map_err(GuardError::Client)
     }
@@ -106,6 +114,10 @@ impl WalletSequencerClient for GuardedClient {
 
     async fn get_transaction(&self, tx_hash: HashType) -> R<Option<(LeeTransaction, BlockId)>> {
         WalletSequencerClient::get_transaction(&self.inner, tx_hash).await.map_err(GuardError::Client)
+    }
+
+    async fn get_transaction_receipt(&self, tx_hash: HashType) -> R<Option<TransactionReceipt>> {
+        WalletSequencerClient::get_transaction_receipt(&self.inner, tx_hash).await.map_err(GuardError::Client)
     }
 
     async fn get_accounts_nonces(&self, account_ids: Vec<AccountId>) -> R<Vec<Nonce>> {
@@ -138,7 +150,7 @@ impl WalletSequencerClient for GuardedClient {
         WalletSequencerClient::get_program_ids(&self.inner).await.map_err(GuardError::Client)
     }
 
-    async fn get_publications(&self, from_position: CommitmentPosition, limit: PageLimit) -> R<Vec<(CommitmentPosition, Publication)>> {
+    async fn get_publications(&self, from_position: CommitmentPosition, limit: PageLimit) -> R<PublicationsPage> {
         WalletSequencerClient::get_publications(&self.inner, from_position, limit).await.map_err(GuardError::Client)
     }
 
