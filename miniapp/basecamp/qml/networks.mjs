@@ -10,6 +10,7 @@ export var DEPLOYED_TESTNET04 = {
     gate: "2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je",
     gateImageId: "614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d",
     consumer: "DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw",
+    submissionId: "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa",
     collection: "9XuNhcevJC8jh14aaHavtwVJPfGCKdWdpu62m5DEqE6b",
     collectionName: "LP-0001 Members"
 }
@@ -26,6 +27,7 @@ export var NETWORKS = {
         gate: DEPLOYED_TESTNET04.gate,
         gateImageId: DEPLOYED_TESTNET04.gateImageId,
         consumer: DEPLOYED_TESTNET04.consumer,
+        submissionId: DEPLOYED_TESTNET04.submissionId,
         collection: DEPLOYED_TESTNET04.collection,
         collectionName: DEPLOYED_TESTNET04.collectionName
     },
@@ -40,6 +42,7 @@ export var NETWORKS = {
         gate: "",
         gateImageId: "",
         consumer: "",
+        submissionId: "",
         collection: "",
         collectionName: ""
     }
@@ -171,6 +174,8 @@ export function resolveConfig(network, overrides) {
     var net = network || {}
     var collection = String(ov.collection !== undefined && String(ov.collection).trim() !== "" ? ov.collection : (net.collection || "")).trim()
     var consumer = String(ov.consumer !== undefined && String(ov.consumer).trim() !== "" ? ov.consumer : (net.consumer || "")).trim()
+    var submissionIdRaw = String(ov.submissionId !== undefined && String(ov.submissionId).trim() !== "" ? ov.submissionId : (net.submissionId || "")).trim()
+    var submissionId = normalizeHex32(submissionIdRaw)
     var collectionName = String(ov.collectionName !== undefined && String(ov.collectionName).trim() !== "" ? ov.collectionName : (net.collectionName || "")).trim()
     var nftProgram = hasNet ? String(net.nftProgram || "").trim() : ""
     var gate = hasNet ? String(net.gate || "").trim() : ""
@@ -183,6 +188,7 @@ export function resolveConfig(network, overrides) {
     var zoneIdValid = hasNet && isHex32(zoneId)
     var collectionValid = isBase58Id(collection)
     var consumerValid = isBase58Id(consumer)
+    var submissionIdValid = isHex32(submissionIdRaw)
     return {
         known: hasNet,
         networkId: hasNet ? net.id : "unknown",
@@ -198,12 +204,14 @@ export function resolveConfig(network, overrides) {
         gateValid: gateValid,
         gateImageId: gateImageId,
         consumer: consumer,
+        submissionId: submissionId,
         collection: collection,
         collectionName: collectionName,
         collectionValid: collectionValid,
         consumerValid: consumerValid,
+        submissionIdValid: submissionIdValid,
         readyOffchain: hasNet && nftProgramValid && collectionValid,
-        readyOnchain: hasNet && nftProgramValid && collectionValid && consumerValid,
+        readyOnchain: hasNet && nftProgramValid && collectionValid && consumerValid && submissionIdValid,
         canVerifyOffchain: hasNet && rpc !== "" && zoneIdValid && gateValid && nftProgramValid && collectionValid
     }
 }

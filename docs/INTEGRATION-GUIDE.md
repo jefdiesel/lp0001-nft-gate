@@ -60,10 +60,12 @@ In `vectors/gate-vectors.json`, derivation `slot-0` produces
 ## 1. Request and verify a private membership proof (no account access)
 
 Requesting a membership proof requires **no `request_access` and no `request_nft_access`**. The
-request body carries `{ program, collection, purpose, nonce, ttl }` and never includes an account,
-audience, or context: the wallet fills `audience = sha256(utf8(current_caller()))` from your app's
-Basecamp module name, picks the holder's private NFT account behind its own approval sheet, and
-returns only `{ gate, slot, not_before, expires_at, tx_hash }`.
+request body carries `{ program, collection, purpose, nonce, ttl }` (plus optional
+`onchain: { consumer, submission_id }` for on-chain use, where `submission_id` is the consumer's
+pinned 64-hex `SUBMISSION_ID`) and never includes an account, audience, or context: the wallet
+fills `audience = sha256(utf8(current_caller()))` from your app's Basecamp module name, picks the
+holder's private NFT account behind its own approval sheet, and returns only
+`{ gate, slot, not_before, expires_at, tx_hash }` (plus `act_tx_hash` for on-chain proofs).
 
 Key rules enforced in the snippet below:
 - Generate a fresh 32-byte `nonce` with `crypto.getRandomValues(new Uint8Array(32))` and encode it
@@ -164,10 +166,12 @@ const v = await verifyOnchain({
 show(v.name === 'OK' ? `Valid (${v.gated?.actor ?? 'no-indexer'})` : PLAIN[v.name]);
 ```
 
-**Wallet status for on-chain requests:** Names Wallet's `request_membership_proof` currently
-refuses non-null `onchain` fields (`provider_proof.rs`), so on-chain `Prove` + `Act` flows
-currently use `gate-cli prove` and `gate-cli act` (or a pasted proof / `Act` tx hash in
-`miniapp/web/`).
+**Requesting an on-chain proof from the wallet:** pass
+`onchain: { consumer: CONSUMER_B58, submission_id: SUBMISSION_ID_HEX }` to
+`membership.requestMembershipProof(...)`, where `submission_id` is the consumer's pinned 64-hex
+`SUBMISSION_ID` (normalised to lower-case by `js/wallet-shim`; no third field is accepted).
+Standalone CLI flows can also use `gate-cli prove` and `gate-cli act` (or paste a proof / `Act` tx
+hash into `miniapp/web/`).
 
 ## 3. Gating an action in your own LEZ program
 

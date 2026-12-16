@@ -257,7 +257,12 @@ export function buildProofRequest(opts) {
     if (o.onchain) {
         var consumer = String(o.consumer || "").trim()
         if (!isValidBase58Account(consumer)) return { ok: false, error: "Add a valid consumer program id before trying on-chain use. Nothing was sent." }
-        body.onchain = { consumer: consumer }
+        var submissionIdRaw = o.submissionId !== undefined && o.submissionId !== null
+            ? o.submissionId
+            : (o.submission_id !== undefined && o.submission_id !== null ? o.submission_id : "")
+        var submissionId = String(submissionIdRaw).trim().toLowerCase()
+        if (!HEX32_RE.test(submissionId)) return { ok: false, error: "Add a valid 64-hex submission id before trying on-chain use. Nothing was sent." }
+        body.onchain = { consumer: consumer, submission_id: submissionId }
     }
     return { ok: true, body: body }
 }

@@ -10,6 +10,20 @@ import {
 
 const HEX32 = /^[0-9a-f]{64}$/i;
 
+/** Default submission_id pinned by the deployed LP-0001 consumer: sha256("lp-0001:names-wallet"). */
+export const DEFAULT_SUBMISSION_ID = 'a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa';
+
+/** Build the `onchain` object `{ consumer, submission_id }` from deployment config or defaults. */
+export function buildOnchainRequest(raw) {
+  const subRaw = raw?.submission_id !== undefined && raw?.submission_id !== null && String(raw.submission_id).trim() !== ''
+    ? String(raw.submission_id).trim()
+    : DEFAULT_SUBMISSION_ID;
+  return {
+    consumer: raw?.consumer,
+    submission_id: subRaw.toLowerCase(),
+  };
+}
+
 /** 32 random bytes as hex: the app's nonce for one session. */
 export function newNonce(rand = (n) => crypto.getRandomValues(new Uint8Array(n))) {
   return hex(rand(32));

@@ -46,6 +46,7 @@ export const MAX_PURPOSE = 120;
 const PROOF_FIELDS = ['gate', 'slot', 'not_before', 'expires_at', 'tx_hash', 'act_tx_hash'];
 const B58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const HEX32 = /^[0-9a-f]{64}$/;
+const HEX32_ANY = /^[0-9a-fA-F]{64}$/;
 const MAX_TTL_MS = 86_400_000;
 const CONTROL_CHAR = /[\x00-\x1f\x7f-\x9f]/;
 
@@ -81,16 +82,21 @@ export function validateRequest(request) {
   }
   if (typeof nonce !== 'string' || !HEX32.test(nonce)) throw new Error('nonce: 32 random bytes as 64 lower-case hex');
   if (!Number.isInteger(ttl) || ttl <= 0 || ttl > MAX_TTL_MS) throw new Error('ttl: milliseconds, at most 24 hours');
+  let normalizedOnchain;
   if (onchain !== undefined) {
-    if (!onchain || !isValidB58AccountId(onchain.consumer)) {
+    if (!onchain || typeof onchain !== 'object' || Array.isArray(onchain) || !isValidB58AccountId(onchain.consumer)) {
       throw new Error('onchain.consumer: a program id in base58 (32 bytes)');
     }
-    const extra = Object.keys(onchain).filter((k) => k !== 'consumer');
+    if (typeof onchain.submission_id !== 'string' || !HEX32_ANY.test(onchain.submission_id)) {
+      throw new Error('onchain.submission_id: 32 bytes as 64 hex characters');
+    }
+    const extra = Object.keys(onchain).filter((k) => k !== 'consumer' && k !== 'submission_id');
     if (extra.length) throw new Error(`onchain: unknown field ${extra[0]} (the acting account is chosen in the wallet)`);
+    normalizedOnchain = { consumer: onchain.consumer, submission_id: onchain.submission_id.toLowerCase() };
   }
   // There is deliberately no field for an account, an audience or a context: the wallet picks
   // the holding, fills the audience from who is calling, and builds the context itself.
-  return { program, collection, purpose, nonce, ttl, ...(onchain ? { onchain: { consumer: onchain.consumer } } : {}) };
+  return { program, collection, purpose, nonce, ttl, ...(normalizedOnchain ? { onchain: normalizedOnchain } : {}) };
 }
 
 /** Keeps only the proof object's fields; reports anything else. */

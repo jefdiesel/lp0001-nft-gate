@@ -44,8 +44,11 @@ busy retries automatically.
   session).
 - `ttl` (optional in wallet, required in `js/wallet-shim`): positive integer milliseconds, default
   `3_600_000` (1 h), at most `86_400_000` (24 h); mapped to `[1 h, 6 h, 24 h]`.
-- `onchain` (optional): `{ "consumer": "<base58>" }` when supported. **Currently refused by Names
-  Wallet** (`"on-chain use isn't built in this wallet yet: ask for an off-chain proof (no `onchain`)"`).
+- `onchain` (optional): `{ "consumer": "<base58>", "submission_id": "<64 lowercase hex>" }`, where
+  `submission_id` is the consumer's pinned `SUBMISSION_ID` (part of the on-chain context and
+  binding). `js/wallet-shim` requires both fields, normalises `submission_id` to lower-case hex,
+  and refuses any third field (older wallet builds without on-chain support returned
+  `"on-chain use isn't built in this wallet yet: ask for an off-chain proof (no `onchain`)"`).
 - **No wallet-owned fields:** there is no field for an account, actor, audience, caller identity,
   or context. Names Wallet refuses any unknown field; `js/wallet-shim` throws immediately on
   `audience`, `callerIdentity`, `caller_identity`, `account`, `actor`, or `context`, and strips
@@ -96,7 +99,7 @@ Fields inside `status` depend on `status.state`:
 | `cancelled` | `{ "state": "cancelled" }` | `{ status: "failed", code: "CANCELLED", plainMessage }` |
 
 `proof` is present only when `status.state === "ready"` (an optional `act_tx_hash` is also allowed
-by `sanitizeProof` for future on-chain SDK support). **Nothing returned to the app reveals an
+by `sanitizeProof` for on-chain requests). **Nothing returned to the app reveals an
 account ID, handle, balance, holding, alias, commitment, or nullifier.**
 
 ## 3. Names-app-only methods

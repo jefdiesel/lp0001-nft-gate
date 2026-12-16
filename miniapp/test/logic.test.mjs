@@ -3,9 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  DEFAULT_SUBMISSION_ID, buildOnchainRequest,
   describeVerdict, progressLine, PendingGuard, withPendingGuard, NonceStore,
   verifyOffchainOnce, verifyGatedAction, gatedFromAct, bothWays, parseProofObject, newNonce,
 } from '../web/logic.mjs';
+import { validateRequest } from '../../js/wallet-shim/src/membership.mjs';
 import * as Q from '../basecamp/qml/logic.mjs';
 import * as g from '../../js/gate-verify/src/core.mjs';
 import { NO_INDEXER_NOTE } from '../../js/gate-verify/src/rpc.mjs';
@@ -117,9 +119,43 @@ test('R4-12: PendingGuard releases on every error path and app.mjs avoids innerH
   const appSrc = readFileSync(new URL('../web/app.mjs', import.meta.url), 'utf8');
   assert.ok(!appSrc.includes('innerHTML'), 'app.mjs must never assign innerHTML');
   assert.ok(appSrc.includes('program: raw.nft_program'), 'app.mjs must send the required program field');
+  assert.ok(appSrc.includes('onchain: buildOnchainRequest(raw)'), 'app.mjs must send consumer and submission_id for on-chain requests');
   const htmlSrc = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
   assert.ok(!htmlSrc.includes('7vU4ES'), 'index.html must not reference dropped lez_nft v3');
   assert.ok(!htmlSrc.includes('id="actnonce"'), 'dead #actnonce input removed');
+});
+
+test('web app buildOnchainRequest carries consumer and submission_id (config or default) accepted by wallet-shim', () => {
+  const PROG = 'DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w';
+  const COLL = '9XuNhcevJC8jh14aaHavtwVJPfGCKdWdpu62m5DEqE6b';
+  const CONS = 'DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw';
+  const NONCE = 'ab'.repeat(32);
+
+  assert.equal(DEFAULT_SUBMISSION_ID, 'a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa');
+
+  // Defaults to deployed consumer's submission_id when omitted from config.
+  const fromDefault = buildOnchainRequest({ consumer: CONS });
+  assert.deepEqual(fromDefault, { consumer: CONS, submission_id: DEFAULT_SUBMISSION_ID });
+  assert.deepEqual(
+    validateRequest({ program: PROG, collection: COLL, purpose: 'Sign', nonce: NONCE, ttl: 3600000, onchain: fromDefault }).onchain,
+    { consumer: CONS, submission_id: DEFAULT_SUBMISSION_ID },
+  );
+
+  // Explicit uppercase submission_id from config is normalised to lowercase.
+  const customSub = 'cd'.repeat(32);
+  const fromConfig = buildOnchainRequest({ consumer: CONS, submission_id: customSub.toUpperCase() });
+  assert.deepEqual(fromConfig, { consumer: CONS, submission_id: customSub });
+  assert.deepEqual(
+    validateRequest({ program: PROG, collection: COLL, purpose: 'Sign', nonce: NONCE, ttl: 3600000, onchain: fromConfig }).onchain,
+    { consumer: CONS, submission_id: customSub },
+  );
+
+  // Invalid explicit submission_id is rejected by wallet-shim (never silently replaced with default).
+  const bad = buildOnchainRequest({ consumer: CONS, submission_id: 'not-hex' });
+  assert.throws(
+    () => validateRequest({ program: PROG, collection: COLL, purpose: 'Sign', nonce: NONCE, ttl: 3600000, onchain: bad }),
+    /onchain\.submission_id/,
+  );
 });
 
 test('R4-13: verifyGatedAction decodes v0.4.1 Act, requires receipt & submission_id, never sends getEvents to sequencer', async () => {

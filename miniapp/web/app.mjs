@@ -5,6 +5,7 @@
 import { b58decode32, unhex } from '../../js/gate-verify/src/core.mjs';
 import { createMembershipClient } from '../../js/wallet-shim/src/membership.mjs';
 import {
+  DEFAULT_SUBMISSION_ID, buildOnchainRequest,
   describeVerdict, progressLine, PendingGuard, withPendingGuard, NonceStore,
   verifyOffchainOnce, verifyGatedAction, newNonce, parseProofObject,
 } from './logic.mjs';
@@ -79,7 +80,7 @@ async function request(onchain) {
         purpose: $('purpose').value,
         nonce,
         ttl: 3_600_000,
-        ...(onchain ? { onchain: { consumer: raw.consumer } } : {}),
+        ...(onchain ? { onchain: buildOnchainRequest(raw) } : {}),
       });
       const started = Date.now();
       mp.onProofStatus(requestId, (s) => {
@@ -145,19 +146,22 @@ async function gated() {
     const indexer = $('indexer')?.value.trim() || undefined;
     const txHashText = $('acttx').value.trim();
     if (!raw.consumer) throw new Error('deployment config is missing consumer');
+    const submissionIdHex = raw.submission_id && String(raw.submission_id).trim() !== ''
+      ? String(raw.submission_id).trim()
+      : DEFAULT_SUBMISSION_ID;
     const res = await verifyGatedAction({
       rpcUrl: rpc,
       eventsUrl: indexer,
       pinned,
       consumer: b58decode32(raw.consumer),
-      submissionIdHex: raw.submission_id,
+      submissionIdHex,
       txHashHex: txHashText,
     });
     const v = res.verdict;
     const gatedActor = v.gated?.actor ?? res.act.actor;
     const lines = [
       [elem('strong', 'Gated action'), ' by ', elem('code', gatedActor), ` in block ${res.act.blockId}`],
-      ['submission ', elem('code', raw.submission_id), ', pass ', elem('code', res.act.slot)],
+      ['submission ', elem('code', submissionIdHex), ', pass ', elem('code', res.act.slot)],
       ['Sequencer receipt: ', elem('strong', res.applied ? 'applied (success: true)' : 'reverted / missing')],
       ["Same pass checked in this page's code: ", elem('strong', v.name)],
     ];

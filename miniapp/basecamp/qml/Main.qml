@@ -32,9 +32,11 @@ Item {
     property string walletZoneLabel: ""
     property string collectionOverride: ""
     property string consumerOverride: ""
+    property string submissionIdOverride: ""
     readonly property var resolved: Networks.resolveConfig(activeNetwork, {
         collection: collectionOverride,
-        consumer: consumerOverride
+        consumer: consumerOverride,
+        submissionId: submissionIdOverride
     })
 
     // ── Request, nonce & verification state (all ms timestamps use `real`) ──────────
@@ -294,7 +296,8 @@ Item {
             nonce: nonce,
             ttl: ttlMs,
             onchain: onchain,
-            consumer: resolved.consumer
+            consumer: resolved.consumer,
+            submissionId: resolved.submissionId
         })
         if (!built.ok) {
             busy = false
@@ -766,8 +769,8 @@ Item {
                     }
                 }
                 Body {
-                    visible: !root.resolved.consumerValid
-                    text: "Add a consumer program id in Technical details (or networks.mjs) to try an on-chain request."
+                    visible: !root.resolved.consumerValid || !root.resolved.submissionIdValid
+                    text: "Add a consumer program id and submission id in Technical details (or networks.mjs) to try an on-chain request."
                 }
             }
 
@@ -808,6 +811,7 @@ Item {
                 FactRow { look: root.look; key: "Gate image"; value: root.resolved.gateImageId !== "" ? root.resolved.gateImageId : "Not set in networks.mjs"; monospace: root.resolved.gateImageId !== "" }
                 FactRow { look: root.look; key: "Collection"; value: root.resolved.collection !== "" ? root.resolved.collection : "Not set"; monospace: root.resolved.collection !== "" }
                 FactRow { look: root.look; key: "Consumer"; value: root.resolved.consumer !== "" ? root.resolved.consumer : "Not set"; monospace: root.resolved.consumer !== "" }
+                FactRow { look: root.look; key: "Submission id"; value: root.resolved.submissionId !== "" ? root.resolved.submissionId : "Not set"; monospace: root.resolved.submissionId !== "" }
                 FactRow {
                     visible: root.lastVerdict !== null && !!root.lastVerdict.name
                     look: root.look
@@ -862,6 +866,20 @@ Item {
                 Body {
                     visible: root.consumerOverride.trim() !== "" && !root.resolved.consumerValid
                     text: "That does not look like a base58 consumer program id (32 to 44 characters)."
+                    color: look.alarm
+                }
+                Body { text: "Submission id for on-chain use (64 hex; defaults live in networks.mjs):" }
+                Field {
+                    Layout.fillWidth: true
+                    look: root.look
+                    code: true
+                    hint: "Submission id for on-chain use (64 hex)"
+                    text: root.submissionIdOverride
+                    onTextChanged: if (text !== root.submissionIdOverride) root.submissionIdOverride = text
+                }
+                Body {
+                    visible: root.submissionIdOverride.trim() !== "" && !root.resolved.submissionIdValid
+                    text: "That does not look like a 64-character hex submission id."
                     color: look.alarm
                 }
                 FactRow { look: root.look; key: "Proof"; value: "Runs in Names Wallet. This app asks for membership-proof only, never account access, and verifies off-chain proofs against the network RPC itself." }

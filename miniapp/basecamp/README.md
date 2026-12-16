@@ -25,7 +25,7 @@ Network defaults live in one per-network file (`qml/networks.mjs`, testnet only)
 program id is hard-coded in `qml/Main.qml`, `qml/logic.mjs`, or `qml/verify.mjs`.
 The LEZ v0.4.1 testnet entry (`testnet04`) pins the RPC (`https://testnet.lez.logos.co`),
 `zoneId`, `channel`, and reference NFT program (`DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w`),
-with post-deploy placeholders (`gate`, `gateImageId`, `consumer`, `collection`, `collectionName`)
+with post-deploy constants (`gate`, `gateImageId`, `consumer`, `submissionId`, `collection`, `collectionName`)
 grouped in `DEPLOYED_TESTNET04` at the top of `qml/networks.mjs`.
 Network discovery matches `zone.zone_id` first, then `zone.channel` + sequencer URL
 (`zone.rpc`, falling back to top-level `config.sequencer`), and never falls back to a default
@@ -80,8 +80,9 @@ plain result.
   `program` (the network entry's `nftProgram`), `collection`, `purpose` (at most 120 chars),
   `nonce`, and `ttl`, with no account, audience, or context field, then verifies the returned
   pass on chain via `qml/verify.mjs`.
-- **On-chain use** ("Sign the members' book"): keeps the on-chain flow in the app and
-  maps Names' real on-chain refusal plainly while leaving unknown errors unknown.
+- **On-chain use** ("Sign the members' book"): sends `onchain: { consumer, submission_id }`
+  from the resolved config (requires both a valid `consumer` and a valid 64-hex `submissionId`)
+  and maps older wallet builds' on-chain refusal plainly while leaving unknown errors unknown.
 - **Live status**: follows Names' `app_view()` contract (`status.state`:
   `awaiting-approval`, `checking`, `proving` with `elapsed_seconds`, `sending`,
   `waiting-for-block`, `ready`, `failed` with `code`/`plain_message`, `cancelled`, plus

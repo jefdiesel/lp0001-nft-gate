@@ -401,6 +401,7 @@ test('Request contract: program is required and purpose is at most 120 character
   assert.deepEqual(Object.keys(off.body).sort(), ['collection', 'nonce', 'program', 'purpose', 'ttl']);
   assert.equal(off.body.program, VALID_ID_A);
 
+  const SUB_ID = DEPLOYED_TESTNET04.submissionId;
   const on = buildProofRequest({
     program: VALID_ID_A,
     collection: VALID_ID_C,
@@ -409,10 +410,11 @@ test('Request contract: program is required and purpose is at most 120 character
     ttl: 3600000,
     onchain: true,
     consumer: VALID_ID_B,
+    submissionId: SUB_ID.toUpperCase(),
   });
   assert.equal(on.ok, true);
   assert.deepEqual(Object.keys(on.body).sort(), ['collection', 'nonce', 'onchain', 'program', 'purpose', 'ttl']);
-  assert.deepEqual(on.body.onchain, { consumer: VALID_ID_B });
+  assert.deepEqual(on.body.onchain, { consumer: VALID_ID_B, submission_id: SUB_ID });
 
   // Missing or invalid program is refused plainly.
   const noProg = buildProofRequest({ collection: VALID_ID_C, purpose: 'Check in', nonce: VALID_HEX32, ttl: 3600000 });
@@ -431,7 +433,10 @@ test('Request contract: program is required and purpose is at most 120 character
   assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: 'zz', ttl: 3600000 }).ok, false);
   assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 90000000 }).ok, false);
   assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 1.5 }).ok, false);
-  assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 3600000, onchain: true, consumer: '' }).ok, false);
+  assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 3600000, onchain: true, consumer: '', submissionId: SUB_ID }).ok, false);
+  assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 3600000, onchain: true, consumer: VALID_ID_B, submissionId: '' }).ok, false);
+  assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 3600000, onchain: true, consumer: VALID_ID_B, submissionId: 'zz'.repeat(32) }).ok, false);
+  assert.equal(buildProofRequest({ program: VALID_ID_A, collection: VALID_ID_C, purpose: 'x', nonce: VALID_HEX32, ttl: 3600000, onchain: true, consumer: VALID_ID_B }).ok, false);
 });
 
 test('Unknown zone never falls back; testnet04 and rc3 recognition rules', () => {
@@ -472,9 +477,11 @@ test('Unknown zone never falls back; testnet04 and rc3 recognition rules', () =>
   assert.equal(emptyT04.nftProgramValid, true);
   assert.equal(emptyT04.zoneIdValid, true);
   assert.equal(emptyT04.gateValid, true); // gate deployed 2026-12-16 (DEPLOYED_TESTNET04)
-  // Deployed defaults (collection + consumer from DEPLOYED_TESTNET04) make a blank config ready.
+  // Deployed defaults (collection + consumer + submissionId from DEPLOYED_TESTNET04) make a blank config ready.
   assert.equal(emptyT04.collection, DEPLOYED_TESTNET04.collection);
   assert.equal(emptyT04.consumer, DEPLOYED_TESTNET04.consumer);
+  assert.equal(emptyT04.submissionId, 'a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa');
+  assert.equal(emptyT04.submissionIdValid, true);
   assert.equal(emptyT04.readyOffchain, true);
   assert.equal(emptyT04.readyOnchain, true);
 
@@ -483,12 +490,25 @@ test('Unknown zone never falls back; testnet04 and rc3 recognition rules', () =>
   assert.equal(offOnly.readyOffchain, true);
   assert.equal(offOnly.readyOnchain, true);
 
-  // Without a consumer (a network with no deployed consumer), on-chain use is not ready.
+  // Without a consumer or without a valid submissionId, on-chain use is not ready.
   const noConsumer = resolveConfig(Object.assign({}, NETWORKS.testnet04, { consumer: '' }), { collection: VALID_ID_C });
   assert.equal(noConsumer.readyOffchain, true);
   assert.equal(noConsumer.readyOnchain, false);
 
-  const both = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C, consumer: VALID_ID_B });
+  const noSubmissionId = resolveConfig(Object.assign({}, NETWORKS.testnet04, { submissionId: '' }), { collection: VALID_ID_C });
+  assert.equal(noSubmissionId.submissionIdValid, false);
+  assert.equal(noSubmissionId.readyOffchain, true);
+  assert.equal(noSubmissionId.readyOnchain, false);
+
+  const badSubmissionId = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C, submissionId: 'not-hex' });
+  assert.equal(badSubmissionId.submissionIdValid, false);
+  assert.equal(badSubmissionId.readyOffchain, true);
+  assert.equal(badSubmissionId.readyOnchain, false);
+
+  const customSub = 'cd'.repeat(32);
+  const both = resolveConfig(NETWORKS.testnet04, { collection: VALID_ID_C, consumer: VALID_ID_B, submissionId: customSub.toUpperCase() });
+  assert.equal(both.submissionId, customSub);
+  assert.equal(both.submissionIdValid, true);
   assert.equal(both.readyOffchain, true);
   assert.equal(both.readyOnchain, true);
 });

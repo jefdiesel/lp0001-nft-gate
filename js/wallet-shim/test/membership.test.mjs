@@ -10,6 +10,7 @@ const PROG = 'DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w';
 const COLL = '7yaKPERvgp931U3nPq5ZWnF82uVbfQo4DDH7spFGKCuY';
 const GATE = 'ErycMYqXUUtducaYmpHZjRgdbLXchrMiV4NZRnmRDNmu';
 const NONCE = 'ab'.repeat(32);
+const SUB_ID = 'a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa';
 const SLOT = '51'.repeat(32);
 const TX_HASH = '42'.repeat(32);
 const VALID_PROOF = {
@@ -103,7 +104,7 @@ test('bad requests never reach the wallet (program, purpose 1-120 no ctrl, 32-by
   assert.equal(isValidB58AccountId('z'.repeat(44)), false);
   assert.throws(() => validateRequest({ ...base, collection: 'z'.repeat(44) }), /collection/);
   assert.throws(() => validateRequest({ ...base, collection: 'not-base58!' }), /collection/);
-  assert.throws(() => validateRequest({ ...base, onchain: { consumer: 'z'.repeat(44) } }), /onchain\.consumer/);
+  assert.throws(() => validateRequest({ ...base, onchain: { consumer: 'z'.repeat(44), submission_id: SUB_ID } }), /onchain\.consumer/);
   // Purpose length (MAX_PURPOSE = 120) and control chars
   assert.equal(MAX_PURPOSE, 120);
   assert.ok(validateRequest({ ...base, purpose: 'a'.repeat(120) }));
@@ -111,12 +112,44 @@ test('bad requests never reach the wallet (program, purpose 1-120 no ctrl, 32-by
   assert.throws(() => validateRequest({ ...base, purpose: '' }), /purpose/);
   assert.throws(() => validateRequest({ ...base, purpose: 'line1\nline2' }), /purpose/);
   assert.throws(() => validateRequest({ ...base, purpose: 'nul\x00byte' }), /purpose/);
-  // Nonce, ttl, onchain extra fields
+  // Nonce, ttl, onchain (consumer + submission_id, normalised lowercase, no extra fields)
   assert.throws(() => validateRequest({ ...base, nonce: 'AB'.repeat(32) }), /nonce/);
   assert.throws(() => validateRequest({ ...base, nonce: 'ab' }), /nonce/);
   assert.throws(() => validateRequest({ ...base, ttl: 86400001 }), /ttl/);
-  assert.throws(() => validateRequest({ ...base, onchain: { consumer: COLL, actor: COLL } }), /acting account is chosen in the wallet/);
-  assert.deepEqual(validateRequest({ ...base, onchain: { consumer: COLL } }).onchain, { consumer: COLL });
+  assert.throws(() => validateRequest({ ...base, onchain: { consumer: COLL } }), /onchain\.submission_id/);
+  assert.throws(() => validateRequest({ ...base, onchain: { consumer: COLL, submission_id: '' } }), /onchain\.submission_id/);
+  assert.throws(() => validateRequest({ ...base, onchain: { consumer: COLL, submission_id: 'zz'.repeat(32) } }), /onchain\.submission_id/);
+  assert.throws(() => validateRequest({ ...base, onchain: { consumer: COLL, submission_id: 'ab'.repeat(31) } }), /onchain\.submission_id/);
+  assert.throws(() => validateRequest({ ...base, onchain: { consumer: COLL, submission_id: `0x${SUB_ID}` } }), /onchain\.submission_id/);
+  assert.throws(() => validateRequest({ ...base, onchain: { consumer: COLL, submission_id: 1234 } }), /onchain\.submission_id/);
+  assert.throws(
+    () => validateRequest({ ...base, onchain: { consumer: COLL, submission_id: SUB_ID, actor: COLL } }),
+    /acting account is chosen in the wallet/,
+  );
+  assert.deepEqual(
+    validateRequest({ ...base, onchain: { consumer: COLL, submission_id: SUB_ID } }).onchain,
+    { consumer: COLL, submission_id: SUB_ID },
+  );
+  assert.deepEqual(
+    validateRequest({ ...base, onchain: { consumer: COLL, submission_id: SUB_ID.toUpperCase() } }).onchain,
+    { consumer: COLL, submission_id: SUB_ID },
+  );
+});
+
+test('on-chain request passes consumer and normalised submission_id through to the wallet', async () => {
+  const w = fakeWallet({ [METHODS.request]: [ok({ request: 'r-on', state: 'awaiting-approval' })] });
+  const mp = createMembershipClient(w, opts);
+  const r = await mp.requestMembershipProof({
+    program: PROG,
+    collection: COLL,
+    purpose: "Sign the members' book",
+    nonce: NONCE,
+    ttl: 3600000,
+    onchain: { consumer: COLL, submission_id: SUB_ID.toUpperCase() },
+  });
+  assert.deepEqual(r, { requestId: 'r-on' });
+  const sent = JSON.parse(w.calls[0][1]);
+  assert.deepEqual(sent.onchain, { consumer: COLL, submission_id: SUB_ID });
 });
 
 test('canonical Names Wallet app_view() states map to spec statuses', () => {

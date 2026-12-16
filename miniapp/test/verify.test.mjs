@@ -543,6 +543,10 @@ test('networks.mjs recognizes realistic Names Wallet get_config() JSON (zone_id 
   assert.equal(Networks.DEPLOYED_TESTNET04.gate, profile.programs.gate);
   assert.equal(Networks.DEPLOYED_TESTNET04.gateImageId, profile.programs.gate_image_id);
   assert.equal(Networks.DEPLOYED_TESTNET04.consumer, profile.programs.consumer);
+  assert.equal(
+    Networks.DEPLOYED_TESTNET04.submissionId,
+    'a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa',
+  );
   assert.match(Networks.DEPLOYED_TESTNET04.gateImageId, /^[0-9a-f]{64}$/);
   assert.match(Networks.DEPLOYED_TESTNET04.collection, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
 
