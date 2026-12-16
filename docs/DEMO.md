@@ -1,3 +1,5 @@
+> **Notice:** This document is being rewritten for phase 2 (clean-clone LEZ v0.4.1 local-chain demo script); the legacy runbook below is superseded.
+
 # Reproducible demo
 
 The ordered commands from `RUN-AFTER-3AM.txt` and `tests/onchain/`, with what each should print.

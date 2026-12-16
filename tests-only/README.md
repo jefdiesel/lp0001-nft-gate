@@ -6,5 +6,5 @@ actor and answers with a forged "owned copy". It holds no NFT state and is not a
 it exists to show (a) whether LEZ admits a program acting with the holder's authority and
 (b) that the client's fail-closed outcome check stops the transaction before it is sent.
 
-It is not in the logic workspace, is never in any deploy list but T4's, and is deployed only
-on the throwaway chain at 127.0.0.1:3310.
+It is not in the logic workspace, is never in any deploy list except T04's, and is deployed only
+on a local standalone test sequencer.
