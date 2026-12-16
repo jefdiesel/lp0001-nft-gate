@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Row 36 (DRAFT): LP-0001 on-chain tests against a fresh LEZ v0.4.1 standalone sequencer.
-# The sequencer binary is built at the pinned tag and cached; programs are built with risc0 3.1.0.
+# LP-0001 on-chain tests against a fresh LEZ v0.4.1 standalone sequencer and Logos's reference
+# NFT program (`lez-programs` commit `1a549ea9`, deployed mutable as on official testnet).
 # Every private step uses development receipts (RISC0_DEV_MODE=1): no real proving, no secret.
 name: e2e
 
@@ -14,11 +14,9 @@ concurrency:
 env:
   LEZ_TAG: v0.4.1
   LEZ_COMMIT: "34782113"
+  LEZ_PROGRAMS_REPO: https://github.com/logos-blockchain/lez-programs.git
+  LEZ_PROGRAMS_REV: "1a549ea9ef0044ca08f8b4926b85b28bdaf93010"
   RISC0_VERSION: "3.1.0"
-  # Note: official v0.4.1 testnet uses deployed lez_nft v3 (7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po).
-  # Deploying on v0.4.1 requires either `wallet program-loader` or a SPEL build with v0.4.1 zone-bound signing (PR #309).
-  SPEL_REPO: https://github.com/logos-co/spel.git
-  SPEL_REV: ad0e023
 
 jobs:
   e2e:
@@ -26,6 +24,8 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.98.1
 
       - name: System libraries (the wallet's Keycard support and the RPC client)
         run: sudo apt-get update -q && sudo apt-get install -y -q libpcsclite-dev pkg-config
@@ -43,13 +43,13 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/lez-seq
-          key: lez-seq-standalone-${{ env.LEZ_COMMIT }}
-      - name: Build sequencer_service --features standalone at ${{ env.LEZ_TAG }}
+          key: lez-seq-standalone-prove-${{ env.LEZ_COMMIT }}
+      - name: Build sequencer_service --features standalone,prove at ${{ env.LEZ_TAG }}
         if: steps.seqcache.outputs.cache-hit != 'true'
         run: |
           git clone --quiet --depth 1 --branch "$LEZ_TAG" https://github.com/logos-blockchain/logos-execution-zone.git "$RUNNER_TEMP/lez"
           test "$(git -C "$RUNNER_TEMP/lez" rev-parse --short=8 HEAD)" = "$LEZ_COMMIT"
-          (cd "$RUNNER_TEMP/lez" && cargo build --release --features standalone -p sequencer_service)
+          (cd "$RUNNER_TEMP/lez" && cargo build --release --features standalone,prove -p sequencer_service)
           mkdir -p ~/lez-seq
           cp "$RUNNER_TEMP/lez/target/release/sequencer_service" ~/lez-seq/
           cp "$RUNNER_TEMP/lez/lez/sequencer/service/networks/local.json" ~/lez-seq/
@@ -59,17 +59,44 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/lez-seq
-          key: lez-seq-standalone-${{ env.LEZ_COMMIT }}
+          key: lez-seq-standalone-prove-${{ env.LEZ_COMMIT }}
 
-      - name: "Install the SPEL CLI (v0.4.1 zone-bound signing; verify rev or use wallet program-loader)"
+      - name: Restore Logos reference NFT guest and risc0-packager (per lez-programs commit)
+        id: nftcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/ref-nft
+          key: ref-nft-guest-native-${{ env.LEZ_PROGRAMS_REV }}-${{ env.RISC0_VERSION }}
+      - name: Build risc0-packager and Logos reference NFT guest at ${{ env.LEZ_PROGRAMS_REV }}
+        if: steps.nftcache.outputs.cache-hit != 'true'
         run: |
-          cargo install --locked --git "$SPEL_REPO" --rev "$SPEL_REV" spel
-          command -v spel   # its --help prints usage and exits 1
+          git init -q "$RUNNER_TEMP/lez-programs"
+          git -C "$RUNNER_TEMP/lez-programs" remote add origin "$LEZ_PROGRAMS_REPO"
+          git -C "$RUNNER_TEMP/lez-programs" fetch --quiet --depth 1 origin "$LEZ_PROGRAMS_REV"
+          git -C "$RUNNER_TEMP/lez-programs" checkout --quiet FETCH_HEAD
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/lez-programs/Cargo.toml" -p risc0-packager
+          US=$(printf '\037')
+          GUEST_FLAGS="-C${US}passes=lower-atomic${US}-C${US}link-arg=-Ttext=0x00200800${US}-C${US}link-arg=--fatal-warnings${US}-C${US}panic=abort${US}--cfg${US}getrandom_backend=\"custom\""
+          CARGO_ENCODED_RUSTFLAGS="$GUEST_FLAGS" cargo +risc0 build --release --locked \
+            --target riscv32im-risc0-zkvm-elf \
+            --manifest-path "$RUNNER_TEMP/lez-programs/programs/nft/methods/guest/Cargo.toml"
+          mkdir -p ~/ref-nft
+          cp "$RUNNER_TEMP/lez-programs/target/release/risc0-packager" ~/ref-nft/risc0-packager
+          ~/ref-nft/risc0-packager \
+            "$RUNNER_TEMP/lez-programs/programs/nft/methods/guest/target/riscv32im-risc0-zkvm-elf/release/nft" \
+            ~/ref-nft/nft.bin
+          rm -rf "$RUNNER_TEMP/lez-programs"
+      - name: Save Logos reference NFT guest and risc0-packager
+        if: steps.nftcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/ref-nft
+          key: ref-nft-guest-native-${{ env.LEZ_PROGRAMS_REV }}-${{ env.RISC0_VERSION }}
 
       - uses: Swatinem/rust-cache@v2
-      - name: Build gate-cli
+      - name: Build gate-cli (--features prove for in-process dev execution)
         run: |
-          cargo build --release --manifest-path client/Cargo.toml
+          cargo build --release --features prove --manifest-path client/Cargo.toml
           cp client/target/release/gate-cli "$RUNNER_TEMP/gate-cli"
 
       - name: On-chain tests (fresh local chain, development receipts)
@@ -77,14 +104,15 @@ jobs:
           SEQ_BIN: /home/runner/lez-seq/sequencer_service
           LOCAL_JSON: /home/runner/lez-seq/local.json
           CLI: ${{ runner.temp }}/gate-cli
-          SPEL: spel
-          # Supply a prebuilt lez_nft v3 guest binary (LEZ_NFT_BIN) or lez-nft checkout (LEZ_NFT_SRC)
-          LEZ_NFT_SRC: ${{ env.LEZ_NFT_SRC }}
+          PACKAGER: /home/runner/ref-nft/risc0-packager
+          REF_NFT_BIN: /home/runner/ref-nft/nft.bin
           RPC: http://127.0.0.1:3310
           GATE_NETWORK: local
           WORKSPACE: ${{ github.workspace }}
           E2E_DIR: ${{ runner.temp }}/lp0001-e2e
           RISC0_DEV_MODE: "1"
+          RISC0_PROVER: local
+          RISC0_EXECUTOR: local
         run: bash tests/onchain/ci-run.sh
 
       - name: Logs

@@ -42,12 +42,21 @@ PTX=$(tx_of prove)
 note "Prove tx $PTX block $(python3 -I -c "import json;print(json.load(open('$O/proof.json'))['block'])")"
 # 3. privacy search on the real Prove transaction
 curl -s -X POST $RPC -H content-type:application/json -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getTransaction\",\"params\":[\"$PTX\"]}" > $O/raw.json
-run slot $CLI slot --holder h1 --test-show-secret
-SECRET=$(awk '/^TEST ONLY secret/{print $4}' $O/slot.out)
-python3 -I "$R/tools/search_tx.py" $O/raw.json holder=$(b58hex $(acct h1)) payer=$(b58hex $(acct h1)) \
-  collection=$(b58hex $(acct defn)) secret=$SECRET > $O/search.txt
+SEARCH_ARGS=(holder=$(b58hex $(acct h1)) payer=$(b58hex $(acct h1)) collection=$(b58hex $(acct defn)))
+SEARCH_KEYS=(holder payer collection)
+if [ "${GATE_NETWORK:-}" = local ]; then
+  run slot $CLI slot --holder h1 --test-show-secret
+  SECRET=$(awk '/^TEST ONLY secret/{print $4}' $O/slot.out)
+  if [ -n "$SECRET" ]; then
+    SEARCH_ARGS+=(secret=$SECRET)
+    SEARCH_KEYS+=(secret)
+  fi
+else
+  note "skipping --test-show-secret on non-local profile (${GATE_NETWORK:-lez-testnet})"
+fi
+python3 -I "$R/tools/search_tx.py" $O/raw.json "${SEARCH_ARGS[@]}" > $O/search.txt
 cat $O/search.txt >> "$LOG"
-for k in holder payer collection secret; do grep -q "^$k: absent" $O/search.txt || { VERDICT=FAIL; note "$k is in the clear in the Prove tx"; }; done
+for k in "${SEARCH_KEYS[@]}"; do grep -q "^$k: absent" $O/search.txt || { VERDICT=FAIL; note "$k is in the clear in the Prove tx"; }; done
 run decode-prove $CLI decode-tx --hash $PTX
 # 2. the on-chain use (public transactions: no proof)
 run act-B $CLI act --actor actB --slot $SLOT

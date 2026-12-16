@@ -47,7 +47,7 @@ if [ "${PAYBAL:-0}" -lt 50000000 ]; then
 fi
 run bal-pay $W account get --account-id "Public/$PAY"
 has bal-pay "Balance [1-9]" || stop bal-pay "pay holds nothing"
-# 2. public: acting accounts (funded by initial key) and the lez_nft v3 collection
+# 2. public: acting accounts (funded by initial key) and the reference NFT collection
 for l in actA actB; do
   run "bal0-$l" $W account get --account-id "Public/$(acct $l)"
   if ! has "bal0-$l" "Balance [1-9]"; then
@@ -56,9 +56,12 @@ for l in actA actB; do
     run "fund-$l" $W auth-transfer send --from pay --to-initial-key "$L_INIT_KEY" --amount 10000000 || stop "fund-$l" "$l is unfunded"
   fi
 done
-run def $CLI nft create-collection --content '{"name":"LP0001 v0.4.1"}' --supply 8 --from pay --payer pay || stop def "no collection"
-COLL=$(awk '/^collection_id /{print $2}' "$O/def.out" | tail -1)
-note "collection $COLL"
+DEF=$(acct defn)
+run def-read $CLI nft read --account defn
+if ! grep -q "Definition" "$O/def-read.out"; then
+  run def $CLI nft new-definition --definition defn --master mstr --name "LP0001 v0.4.1" --supply 8 --payer pay || stop def "no collection"
+fi
+note "collection $DEF"
 [ "${SETUP_PUBLIC_ONLY:-0}" = 1 ] && { note "public part done (SETUP_PUBLIC_ONLY)"; finish_test; exit $?; }
 # 3. shield pay -> h1 (real proof 1)
 run bal0-h1 $W account get --account-id "Private/$H1"
@@ -67,12 +70,14 @@ if ! has bal0-h1 "Balance [1-9]"; then
   run bal-h1 $W account get --account-id "Private/$H1"
   has bal-h1 "Balance [1-9]" || stop bal-h1 "h1 holds nothing after the shield"
 fi
-# 4. mint serial 1 from lez_nft v3 collection and shield its LP-0001 PrivateDeed PDA (real proofs 2 and 3)
-prove_run buy-h1 $CLI nft buy --collection "$COLL" --serial 1 --from h1 --payer h1 || stop buy-h1 "h1 did not mint"
-TID=$(awk '/^token_id /{print $2}' "$O/buy-h1.out" | tail -1)
-prove_run shield-deed-h1 $CLI nft shield-deed --token-id "$TID" --holder h1 --payer h1 || stop shield-deed-h1 "h1 did not shield deed"
-run read-h1 $CLI nft read --token-id "$TID" --deed-owner h1
-expect_text read-h1 "PrivateDeed"
+# 4. holding and copy (real proofs 2 and 3)
+run read0-h1 $CLI nft read --account h1
+if ! has read0-h1 "owned: true"; then
+  has read0-h1 "Copy(" || { prove_run init-h1 $CLI nft init-holding --definition $DEF --from h1 --payer h1 || stop init-h1 "h1 has no holding"; }
+  prove_run print-h1 $CLI nft print --from mstr --to h1 --payer h1 || stop print-h1 "h1 owns no copy"
+fi
+run read-h1 $CLI nft read --account h1
+expect_text read-h1 "owned: true"
 run bal-end $W account get --account-id "Private/$H1"
 note "h1 $(grep -m1 -oE '^Balance [0-9]+' "$O/bal-end.out")"
 finish_test

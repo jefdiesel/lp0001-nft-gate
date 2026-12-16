@@ -24,7 +24,7 @@ IMAGE=$(awk '/^image_id/{print $2}' "$O/header.out")
 EXPECT_IMAGE=$("$SPEL" program-id "$G/out/gate.bin" | tr -d '[:space:]')
 [ "$IMAGE" = "$EXPECT_IMAGE" ] || note "header image $IMAGE differs from spel program-id $EXPECT_IMAGE (byte order?) - check before trusting check 4"
 SUB=$(python3 -I -c "import hashlib,sys;print(hashlib.sha256(sys.argv[1].encode()).hexdigest())" "${LP0001_SUBMISSION_LABEL:-lp0001-gate/test-submission/v041}")
-COLL=${LP0001_COLLECTION:-}
+COLL=${LP0001_COLLECTION:-$(acct defn)}
 python3 -I - "$GATE_CONFIG" <<PY
 import json,sys
 json.dump({"sequencer":"$RPC","gate":"$GATE","gate_image_id":"$IMAGE","nft_program":"$NFT",

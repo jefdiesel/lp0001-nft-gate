@@ -18,5 +18,5 @@ export LP0001_REAL_PROVING=1
 export LP0001_NO_TEST_PROGRAMS=1
 export LP0001_SUBMISSION_LABEL=${LP0001_SUBMISSION_LABEL:-lp0001-gate/submission/lez-testnet-v041}
 export LP0001_DEPLOY_NOTE=${LP0001_DEPLOY_NOTE:-"LEZ v0.4.1 official testnet deployment"}
-# Deployed lez_nft v3 program on official LEZ v0.4.1 testnet (see networks/lez-testnet.json).
-export LP0001_NFT=${LP0001_NFT:-7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po}
+# Deployed Logos reference NFT program on official LEZ v0.4.1 testnet (see networks/lez-testnet.json).
+export LP0001_NFT=${LP0001_NFT:-DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w}

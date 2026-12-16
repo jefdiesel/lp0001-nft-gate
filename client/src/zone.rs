@@ -79,11 +79,7 @@ pub async fn verify_rpc_ids(
     };
     let channel = if pinned_channel.is_some() {
         let served_channel = match &client {
-            Ok(c) => c
-                .get_channel_id()
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|id| gate_verify::unhex32(&id.to_string())),
+            Ok(c) => c.get_channel_id().await.map(|id| id.0).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
         check_channel(pinned_channel, served_channel, rpc)?

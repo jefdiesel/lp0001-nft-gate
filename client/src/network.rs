@@ -2,7 +2,8 @@
 //! Profile-based network configuration for `gate-cli`.
 //!
 //! Default profile: `lez-testnet` (official LEZ v0.4.1 testnet `https://testnet.lez.logos.co`,
-//! with zone ID and channel ID pinned and `lez_nft` v3 `7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po`).
+//! with zone ID and channel ID pinned and Logos's reference NFT program
+//! `DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w`).
 //! Local test mode: `--network local` (enforces loopback-only RPC safety).
 //! Custom profiles: pass a JSON file path to `--network <path>`.
 
@@ -117,7 +118,7 @@ mod tests {
             "0404040404040404040404040404040404040404040404040404040404040404"
         );
         assert_ne!(p.zone_id, p.channel_id);
-        assert_eq!(p.programs.nft, "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po");
+        assert_eq!(p.programs.nft, "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w");
         assert!(p.validate_rpc(&p.rpc).is_ok());
     }
 

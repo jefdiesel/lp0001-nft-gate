@@ -63,14 +63,14 @@ receive_private() { # label
 keys=$(keys_of gas); npk=$(echo "$keys" | sed -n 1p); vpk=$(echo "$keys" | sed -n 2p)
 [ ${#npk} = 64 ] || { VERDICT=FAIL; note "no npk for gas (got '$npk')"; finish_test; exit 1; }
 run seal-gas env LEE_WALLET_HOME_DIR=$LP0001_OPERATOR_WALLET $LP0001_NFT_DRIVE wallet \
-    --fee-payer "$OPERATOR_FEE_PAYER" auth-transfer send --from operator --to-npk "$npk" --to-vpk "$vpk" \
+    --fee-payer "Private/${OPERATOR_FEE_PAYER#Private/}" auth-transfer send --from operator --to-npk "$npk" --to-vpk "$vpk" \
     --amount 200000000 || stop seal-gas "gas is unfunded"
 receive_private gas
 GAS=$(acct gas)
 fund_private() { # label amount: sealed from pay, fee paid by gas (a private account of this wallet)
   local keys npk vpk
   keys=$(keys_of $1); npk=$(echo "$keys" | sed -n 1p); vpk=$(echo "$keys" | sed -n 2p)
-  run "seal-$1" $W --fee-payer "$GAS" auth-transfer send --from pay --to-npk "$npk" --to-vpk "$vpk" --amount $2 || stop "seal-$1" "$1 is unfunded"
+  run "seal-$1" $W --fee-payer "Private/$GAS" auth-transfer send --from pay --to-npk "$npk" --to-vpk "$vpk" --amount $2 || stop "seal-$1" "$1 is unfunded"
   receive_private $1
 }
 # Every private transaction costs about 5 million in fees and needs a reserve of about 8.4
@@ -84,19 +84,17 @@ for l in actA actB atk; do
   [ ${#L_INIT_KEY} = 66 ] || { VERDICT=FAIL; note "no 66-hex initial key for $l"; finish_test; exit 1; }
   run "fund-$l" $W auth-transfer send --from pay --to-initial-key "$L_INIT_KEY" --amount 50000000 || stop "fund-$l" "$l is unfunded"
 done
-# 4. the lez_nft v3 collection: supply 8, mint serials 1..4 to h1/h3/h4/h6 and shield their LP-0001 PrivateDeed PDAs.
-run def $CLI nft create-collection --content '{"name":"LP0001 test"}' --supply 8 --from pay --payer pay || stop def "no collection"
-COLL=$(awk '/^collection_id /{print $2}' "$O/def.out" | tail -1)
-[ ${#COLL} = 64 ] || stop def "no collection_id printed"
-serial=0
-for l in h1 h3 h4 h6; do
-  serial=$((serial + 1))
-  run "buy-$l" $CLI nft buy --collection "$COLL" --serial "$serial" --from "$l" --payer "$l" || stop "buy-$l" "$l did not mint"
-  TID=$(awk '/^token_id /{print $2}' "$O/buy-$l.out" | tail -1)
-  run "shield-$l" $CLI nft shield-deed --token-id "$TID" --holder "$l" --payer "$l" || stop "shield-$l" "$l did not shield deed"
-  run "read-$l" $CLI nft read --token-id "$TID" --deed-owner "$l"
-  expect_text "read-$l" "PrivateDeed"
-done
+# 4. the reference NFT collection: supply 8 (the master prints 7)
+run def $CLI nft new-definition --definition defn --master mstr --name "LP0001 test" --supply 8 --payer pay || stop def "no collection"
+DEF=$(acct defn)
+for l in h1 h2 h3 h4 h5 h6; do run "init-$l" $CLI nft init-holding --definition $DEF --from $l --payer $l || stop "init-$l" "$l has no holding"; done
+run init-atk $CLI nft init-holding --definition $DEF --from atk --payer pay || stop init-atk "atk has no holding"
+# A print to a private holding is a proven transaction: its payer must be private, so the recipient pays.
+for l in h1 h3 h4 h6; do run "print-$l" $CLI nft print --from mstr --to $l --payer $l || stop "print-$l" "$l owns no copy"; done
+run pending-nft $CLI nft pending
+for l in h1 h2 h3 h4 h5 h6 atk; do run "read-$l" $CLI nft read --account $l; done
+for l in h1 h3 h4 h6; do expect_text "read-$l" "owned: true"; done
+for l in h2 h5 atk; do expect_text "read-$l" "owned: false"; done
 expect_ok def
-note "collection $COLL"
+note "collection $DEF"
 finish_test
