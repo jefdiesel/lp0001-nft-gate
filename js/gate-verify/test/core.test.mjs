@@ -110,6 +110,11 @@ test('wallet time rule', () => {
   assert.equal(g.ttlClassFor(86400001), null);
 });
 
+test('b58decode32 refuses empty and whitespace strings', () => {
+  assert.throws(() => g.b58decode32(''), /empty base58/);
+  assert.throws(() => g.b58decode32('   '), /empty base58/);
+});
+
 test('random bytes are never OK', () => {
   for (let i = 0; i < 2000; i++) {
     const b = randomBytes(1 + Math.floor(Math.random() * 100));

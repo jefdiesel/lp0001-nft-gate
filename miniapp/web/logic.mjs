@@ -2,7 +2,13 @@
 // Members' door (working name): the mini-app's own logic, apart from the page so node tests
 // run the same code the page does. Spec §5.
 
-import { b58decode32, b58encode, b64decode, hex, PLAIN } from '../../js/gate-verify/src/core.mjs';
+import { b58decode32, b58encode, hex, unhex, PLAIN } from '../../js/gate-verify/src/core.mjs';
+import {
+  decodeActTransaction, readTransactionReceipt, rpcCall,
+  verifyOffchain, verifyOnchainTx, verifyOnchainUse,
+} from '../../js/gate-verify/src/rpc.mjs';
+
+const HEX32 = /^[0-9a-f]{64}$/i;
 
 /** 32 random bytes as hex: the app's nonce for one session. */
 export function newNonce(rand = (n) => crypto.getRandomValues(new Uint8Array(n))) {
@@ -44,30 +50,145 @@ export class PendingGuard {
   release(key) { this.busy.delete(key); }
 }
 
-function readU32(b, at) { return new DataView(b.buffer, b.byteOffset + at, 4).getUint32(0, true); }
+/**
+ * Runs `fn(release)` while holding `pending` for `key`. If `fn` throws synchronously or rejects,
+ * `pending.release(key)` is always called so the guard cannot leak on error.
+ */
+export async function withPendingGuard(pending, key, fn) {
+  if (!pending.take(key)) throw new Error('A request is already waiting; finish or cancel it first.');
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      pending.release(key);
+    }
+  };
+  try {
+    return await fn(release);
+  } catch (e) {
+    release();
+    throw e;
+  }
+}
+
+/** Single-use off-chain nonce store (spec §2.8.5): each nonce is marked used before any RPC call. */
+export class NonceStore {
+  constructor() { this.used = new Set(); }
+  consume(nonceHex) {
+    const norm = String(nonceHex ?? '').trim().toLowerCase();
+    if (!HEX32.test(norm)) throw new Error('nonce must be 64 hex characters');
+    if (this.used.has(norm)) return false;
+    this.used.add(norm);
+    return true;
+  }
+  has(nonceHex) {
+    return this.used.has(String(nonceHex ?? '').trim().toLowerCase());
+  }
+}
 
 /**
- * A gated action from its Act transaction (getTransaction result `[base64 borsh, block id]`).
- *
- * WARNING (LEZ v0.4.1): In LEZ v0.4.1, `public_context.actors` changed from a set of 64-byte
- * `Actor`s to a map (`actors.keys()`), so the raw byte offsets below (written for v0.4.0-rc3)
- * MUST be verified against a real LEZ v0.4.1 `PublicTransaction` (compare with `gate-cli gated`).
+ * Verifies an off-chain proof, marking its nonce used BEFORE the RPC call.
+ * A reused nonce is refused immediately with zero network requests.
+ */
+export async function verifyOffchainOnce({
+  rpcUrl, pinned, proof, callerIdentity, purpose, nonceHex, nonces, fetchFn,
+}) {
+  if (!nonces.consume(nonceHex)) {
+    return {
+      reused: true,
+      verdict: {
+        name: 'BINDING_MISMATCH',
+        code: 3,
+        fact: null,
+        rpc: rpcUrl,
+        error: 'This nonce was already used; issue a fresh nonce and prove again.',
+      },
+    };
+  }
+  const verdict = await verifyOffchain({
+    rpcUrl,
+    pinned,
+    proof,
+    use: { callerIdentity, purpose, nonce: unhex(nonceHex) },
+    fetchFn,
+  });
+  return { reused: false, verdict };
+}
+
+/**
+ * A gated action from its LEZ v0.4.1 Act transaction (`getTransaction` result `[base64 borsh, block id]`),
+ * decoded through `js/gate-verify`'s `decodeActTransaction` (no second decoder).
  */
 export function gatedFromAct(result) {
   if (!Array.isArray(result)) throw new Error('getTransaction: not included');
-  const b = b64decode(result[0]);
-  if (b[0] !== 0) throw new Error('not a public transaction');
-  let at = 1;
-  at += 4 + readU32(b, at) * 64; // actors
-  at += 4 + readU32(b, at) * 32; // authorized accounts
-  at += 4 + readU32(b, at) * 8; // promotions
-  const actor = b.slice(at, at + 32);
-  const program = b.slice(at + 32, at + 64);
-  at += 64;
-  const len = readU32(b, at);
-  const message = b.slice(at + 4, at + 4 + len);
-  if (message.length !== 33 || message[0] !== 0) throw new Error('not an Act');
-  return { actor: b58encode(actor), consumer: b58encode(program), slot: hex(message.slice(1)), blockId: result[1] };
+  const decoded = decodeActTransaction(result[0]);
+  if (!decoded) throw new Error('not a valid LEZ v0.4.1 Act transaction');
+  return {
+    actor: b58encode(decoded.actor),
+    consumer: b58encode(decoded.consumer),
+    slot: hex(decoded.slot),
+    blockId: result[1],
+  };
+}
+
+/**
+ * Reads and verifies an on-chain gated action from the sequencer (`rpcUrl`) and optional indexer
+ * (`eventsUrl`). Decodes the v0.4.1 Act via `js/gate-verify`, requires `getTransactionReceipt`
+ * `success === true`, requires an explicit 64-hex `submissionIdHex` (no silent zero default),
+ * and never calls `getEvents` on the sequencer URL.
+ */
+export async function verifyGatedAction({
+  rpcUrl, eventsUrl, pinned, consumer, submissionIdHex, txHashHex, fetchFn,
+}) {
+  const subText = String(submissionIdHex ?? '').trim().replace(/^0x/i, '');
+  if (!HEX32.test(subText)) {
+    throw new Error('deployment config is missing a valid 64-hex submission_id');
+  }
+  const txText = String(txHashHex ?? '').trim().replace(/^0x/i, '');
+  if (!HEX32.test(txText)) {
+    throw new Error('Act transaction hash must be 64 hex characters');
+  }
+  const submissionId = unhex(subText);
+  const txHash = unhex(txText);
+  const tx = await rpcCall(rpcUrl, 'getTransaction', [txText], fetchFn);
+  const act = gatedFromAct(tx);
+  const receipt = await readTransactionReceipt(rpcUrl, txText, fetchFn);
+  if (!receipt || receipt.success !== true) {
+    return {
+      act,
+      receipt,
+      applied: false,
+      usedIndexer: false,
+      verdict: {
+        name: 'NO_FACT',
+        code: 1,
+        fact: null,
+        rpc: rpcUrl,
+        error: 'the Act transaction reverted or has no receipt',
+      },
+    };
+  }
+  const proof = { gate: pinned.gate, slot: unhex(act.slot) };
+  const indexer = typeof eventsUrl === 'string' && eventsUrl.trim().length > 0 ? eventsUrl.trim() : undefined;
+  const verdict = indexer
+    ? await verifyOnchainUse({ rpcUrl, eventsUrl: indexer, pinned, proof, consumer, submissionId, txHash, fetchFn })
+    : await verifyOnchainTx({
+      rpcUrl,
+      pinned,
+      proof,
+      consumer,
+      submissionId,
+      txHash,
+      fetchFn,
+      actTx: {
+        actor: b58decode32(act.actor),
+        consumer: b58decode32(act.consumer),
+        slot: unhex(act.slot),
+        applied: true,
+        blockId: act.blockId,
+      },
+    });
+  return { act, receipt, applied: true, usedIndexer: Boolean(indexer), verdict };
 }
 
 /** "Same proof, both ways" (spec §5): the consumer's result and the library's, side by side. */

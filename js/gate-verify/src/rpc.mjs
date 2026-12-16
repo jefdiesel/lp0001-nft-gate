@@ -85,37 +85,79 @@ export async function verifyOffchain({ rpcUrl, pinned, proof, use, fetchFn }) {
   return verifyContext({ rpcUrl, pinned, proof, ctx, fetchFn });
 }
 
+/** Plain-language scope disclosure attached to verdicts from the 1024-Act no-indexer fallback. */
+export const NO_INDEXER_NOTE = 'No-indexer fallback (1024-Act scan): proves this tx was an applied Act on this slot by this actor and a live matching fact exists for a recent nonce, not that this tx made the current fact.';
+
+/** Reads a transaction receipt from the sequencer RPC (`getTransactionReceipt`). */
+export async function readTransactionReceipt(rpcUrl, txHash, fetchFn) {
+  const h = typeof txHash === 'string' ? txHash : hex(txHash);
+  return rpcCall(rpcUrl, 'getTransactionReceipt', [h], fetchFn);
+}
+
 /**
- * Decode a public Act transaction from getTransaction's base64 LeeTransaction.
+ * Decode a LEZ v0.4.1 public Act transaction from getTransaction's base64 LeeTransaction.
  *
- * WARNING (LEZ v0.4.1): In LEZ v0.4.1, `public_context.actors` changed from a set of
- * 64-byte `Actor`s to a map (`actors.keys()`), so the raw byte offsets below (written for
- * v0.4.0-rc3) MUST be verified against a real LEZ v0.4.1 `PublicTransaction` before relying
- * on the JS no-indexer fallback. Callers with typed decoding (`gate-cli` or `actTx`) should
- * pass a pre-decoded `actTx`.
+ * Pinned layout (`lee/state_machine/src/public_transaction/message.rs:141-160`):
+ * - 1 byte: `LeeTransaction::Public` enum tag (`0`)
+ * - `public_context.actors`: u32 count + 65 bytes each (32 account + 32 program + 1 Authority)
+ * - `public_context.authorized_accounts`: u32 count + 32 bytes each
+ * - `public_context.promotions`: u32 count + 8 bytes each
+ * - `public_context.private_signers`: u32 count + 64 bytes each
+ * - `execution.root.to`: 32-byte actor + 32-byte consumer
+ * - `execution.root.message`: u32 length (must be 33) + `0` (`ConsumerMessage::Act`) + 32-byte slot
+ *
+ * Returns `{ actor, consumer, slot }` or `null` (never throws on malformed or truncated input).
  */
 export function decodeActTransaction(b64) {
-  const b = b64decode(b64);
-  if (b[0] !== 0) return null;
+  if (typeof b64 !== 'string' || b64.length === 0) return null;
+  let b;
+  try {
+    b = b64decode(b64);
+  } catch {
+    return null;
+  }
+  if (b.length < 1 || b[0] !== 0) return null;
   let at = 1;
-  const u32 = (off) => new DataView(b.buffer, b.byteOffset + off, 4).getUint32(0, true);
-  at += 4 + u32(at) * 64; // actors
-  at += 4 + u32(at) * 32; // authorized accounts
-  at += 4 + u32(at) * 8;  // promotions
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const readU32 = (off) => {
+    if (off < 0 || off + 4 > b.length) return null;
+    return dv.getUint32(off, true);
+  };
+  const skipEntries = (off, elemSize) => {
+    const count = readU32(off);
+    if (count === null) return null;
+    const end = off + 4 + count * elemSize;
+    if (!Number.isSafeInteger(end) || end > b.length) return null;
+    return end;
+  };
+  at = skipEntries(at, 65); // public_context.actors (AccountId 32 + ProgramId 32 + Authority 1)
+  if (at === null) return null;
+  at = skipEntries(at, 32); // public_context.authorized_accounts
+  if (at === null) return null;
+  at = skipEntries(at, 8);  // public_context.promotions
+  if (at === null) return null;
+  at = skipEntries(at, 64); // public_context.private_signers
+  if (at === null) return null;
   if (at + 64 > b.length) return null;
   const actor = b.slice(at, at + 32);
   const consumer = b.slice(at + 32, at + 64);
   at += 64;
-  if (at + 4 > b.length) return null;
-  const len = u32(at);
-  const message = b.slice(at + 4, at + 4 + len);
-  if (len !== 33 || message[0] !== 0) return null;
-  return { actor, consumer, slot: message.slice(1, 33) };
+  const len = readU32(at);
+  if (len === null) return null;
+  at += 4;
+  if (at + len > b.length) return null;
+  if (len !== 33 || b[at] !== 0) return null;
+  return { actor, consumer, slot: b.slice(at + 1, at + 33) };
 }
 
-/** Decode borsh ConsumerState { nonce: u64, pending: Option } for the state check. */
+/**
+ * Strict decode of borsh `ConsumerState { nonce: u64, pending: Option<[u8; 32]> }`:
+ * exactly 9 bytes with tag 0 (`None`), or 41 bytes with tag 1 (`Some`).
+ */
 export function decodeConsumerState(bytes) {
-  if (bytes.length < 9) return null;
+  if (!bytes) return null;
+  const valid = (bytes.length === 9 && bytes[8] === 0) || (bytes.length === 41 && bytes[8] === 1);
+  if (!valid) return null;
   return { nonce: new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true) };
 }
 
@@ -143,7 +185,7 @@ export function decodeGatedData(data, submissionId) {
 
 /**
  * The Gated event for a transaction, read over the LEZ indexer RPC's getEvents
- * (a point query by tx hash, LEZ v0.4.0-rc3). The record's `program_account_id`
+ * (a point query by tx hash, LEZ v0.4.1). The record's `program_account_id`
  * is the emitting program (LEZ sets it to actor.program_account_id), encoded as
  * a base58 AccountId. A record is accepted only if it is the pinned consumer
  * program; the submission id is checked inside the event data.
@@ -171,18 +213,37 @@ export async function readGatedEvent({ rpcUrl, txHash, submissionId, programAcco
 }
 
 /**
- * Re-check an on-chain use with no indexer (Job K). The Act transaction carries actor,
- * consumer, slot and the nonce it was made at; the consumer's current state (nonce bumped on
- * OK) shows it applied. `actTx` may be supplied already decoded, or is fetched and decoded
- * from getTransaction. `applied` is false for a reverted transaction; a caller with block
- * data should set it (this module cannot cheaply parse the block's reverted list).
+ * Verify an on-chain use, preferring the indexer `getEvents` path (`verifyOnchainUse`)
+ * whenever `eventsUrl` is given and falling back to the 1024-Act scan (`verifyOnchainTx`)
+ * when no indexer URL is available.
+ */
+export async function verifyOnchain(args) {
+  if (args.eventsUrl) return verifyOnchainUse(args);
+  return verifyOnchainTx(args);
+}
+
+/**
+ * Re-check an on-chain use with no indexer (1024-Act fallback). When `eventsUrl` is
+ * supplied, prefers `verifyOnchainUse` over the indexer `getEvents` path.
+ *
+ * On the no-indexer path, decodes the v0.4.1 `Act` from sequencer `getTransaction`,
+ * requires `getTransactionReceipt(...).success === true` on the sequencer `rpcUrl`,
+ * reads the consumer state and slot fact (one `getAccountView` for the slot), and scans
+ * up to 1024 nonces below the current consumer nonce. Every returned verdict carries
+ * `note: NO_INDEXER_NOTE` explaining plainly what this path does and does not prove.
  */
 export async function verifyOnchainTx({
-  rpcUrl, pinned, proof, submissionId, txHash, fetchFn, actTx, consumer,
+  rpcUrl, eventsUrl, pinned, proof, submissionId, txHash, fetchFn, actTx, consumer,
 }) {
+  if (eventsUrl) {
+    return verifyOnchainUse({ rpcUrl, eventsUrl, pinned, proof, consumer, submissionId, txHash, fetchFn, actTx });
+  }
   const bad = (name, error) => ({
-    name, code: CODES.indexOf(name), fact: null, rpc: rpcUrl, error,
+    name, code: CODES.indexOf(name), fact: null, rpc: rpcUrl, error, note: NO_INDEXER_NOTE,
   });
+  if (!eq32(proof.gate, pinned.gate)) {
+    return bad('BINDING_MISMATCH', 'the proof names another gate than the pinned one');
+  }
   let act = actTx;
   if (!act) {
     try {
@@ -190,11 +251,23 @@ export async function verifyOnchainTx({
       if (!Array.isArray(result)) return bad('NO_FACT', 'getTransaction: not included');
       act = decodeActTransaction(result[0]);
       if (!act) return bad('BINDING_MISMATCH', 'not an Act transaction');
+      const receipt = await readTransactionReceipt(rpcUrl, txHash, fetchFn);
+      if (!receipt || receipt.success !== true) return bad('NO_FACT', 'the Act transaction reverted');
+      act = { ...act, applied: true, blockId: result[1] };
     } catch (e) {
       return bad('RPC_UNAVAILABLE', String(e?.message ?? e));
     }
+  } else {
+    if (act.applied === false) return bad('NO_FACT', 'the Act transaction reverted');
+    if (act.applied !== true) {
+      try {
+        const receipt = await readTransactionReceipt(rpcUrl, txHash, fetchFn);
+        if (!receipt || receipt.success !== true) return bad('NO_FACT', 'the Act transaction reverted');
+      } catch (e) {
+        return bad('RPC_UNAVAILABLE', String(e?.message ?? e));
+      }
+    }
   }
-  if (act.applied === false) return bad('NO_FACT', 'the Act transaction reverted');
   if (!eq32(act.consumer, consumer)) return bad('BINDING_MISMATCH', "another consumer's Act");
   if (!eq32(act.slot, proof.slot)) return bad('BINDING_MISMATCH', 'the Act names a different pass');
   let state;
@@ -202,46 +275,63 @@ export async function verifyOnchainTx({
     const account = await rpcCall(rpcUrl, 'getAccountView', [
       { account_id: b58encode(act.actor), program_account_id: b58encode(consumer) },
     ], fetchFn);
-    const key = b58encode(consumer);
-    const bytes = account?.data?.actor_states?.[key];
-    state = decodeConsumerState(Uint8Array.from(bytes ?? []));
+    const bytes = actorStateFromAccount(account, consumer);
+    state = decodeConsumerState(bytes);
     if (!state) return bad('MALFORMED', 'the consumer state does not decode');
   } catch (e) {
     return bad('RPC_UNAVAILABLE', String(e?.message ?? e));
   }
   const pda = slotPda(pinned.gate, proof.slot);
+  let slotBytes;
   let fact;
   try {
     const account = await rpcCall(rpcUrl, 'getAccountView', [
       { account_id: b58encode(pda), program_account_id: b58encode(pinned.gate) },
     ], fetchFn);
-    const bytes = account?.data?.actor_states?.[b58encode(pinned.gate)];
-    fact = decodeFact(Uint8Array.from(bytes ?? []));
-    if (!fact) return bad('NO_FACT', 'the slot has no membership fact');
+    slotBytes = actorStateFromAccount(account, pinned.gate);
+    if (slotBytes.length === 0) return bad('NO_FACT', 'the slot has no membership fact');
+    fact = decodeFact(slotBytes);
+    if (!fact) return bad('MALFORMED', 'the slot state is not a gate fact');
   } catch (e) {
     return bad('RPC_UNAVAILABLE', String(e?.message ?? e));
   }
   // Search downward from current-1 (the latest Act is the likely one), at most 1024 tries.
-  let nonce = null;
+  let matchedExpected = null;
   const first = state.nonce > 1024n ? state.nonce - 1024n : 0n;
   for (let n = state.nonce - 1n; n >= first; n--) {
     const ctx = contextOnchain(pinned.zoneId, pinned.gate, consumer, submissionId, act.actor, n);
-    if (hex(binding(pinned.nftProgram, pinned.collection, ctx)) === hex(fact.binding)) { nonce = n; break; }
+    const candidate = binding(pinned.nftProgram, pinned.collection, ctx);
+    if (eq32(candidate, fact.binding)) { matchedExpected = candidate; break; }
   }
-  if (nonce === null) return bad('BINDING_MISMATCH', 'no matching nonce in the last 1024 Acts by this account');
-  const ctx = contextOnchain(pinned.zoneId, pinned.gate, consumer, submissionId, act.actor, nonce);
-  return verifyContext({ rpcUrl, pinned, proof, ctx, fetchFn });
+  if (matchedExpected === null) {
+    return bad('BINDING_MISMATCH', 'no matching nonce in the last 1024 Acts by this account');
+  }
+  // Reuse the fetched slot bytes (one getAccountView, not two) and read only the latest block time.
+  let now;
+  let blockId;
+  try {
+    blockId = await rpcCall(rpcUrl, 'getLastBlockId', [], fetchFn);
+    const block = await rpcCall(rpcUrl, 'getBlock', [blockId], fetchFn);
+    if (block === null) throw new Error(`getBlock(${blockId}): no block`);
+    now = blockTimestamp(block);
+  } catch (e) {
+    return bad('RPC_UNAVAILABLE', String(e?.message ?? e));
+  }
+  const verdict = check(slotBytes, matchedExpected, now);
+  return { ...verdict, now, pda, blockId, rpc: rpcUrl, error: null, note: NO_INDEXER_NOTE };
 }
 
 
 /**
  * Re-check an on-chain use in app code. The acting account and nonce are READ
- * from the Act transaction's public Gated event over the LEZ indexer RPC; they
- * are no longer taken from the caller (Job F). `rpcUrl` serves the slot/time
- * reads (sequencer RPC); `eventsUrl` defaults to it and serves getEvents
- * (indexer RPC) — use a node or proxy that serves both if they differ.
+ * from the Act transaction's public Gated event over the LEZ indexer RPC (`eventsUrl`,
+ * defaulting to `rpcUrl`), while `getTransaction`, `getTransactionReceipt`, slot state
+ * and block time always go to the sequencer RPC (`rpcUrl`).
  */
 export async function verifyOnchainUse({ rpcUrl, eventsUrl, pinned, proof, consumer, submissionId, txHash, fetchFn, actTx }) {
+  if (!eq32(proof.gate, pinned.gate)) {
+    return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: rpcUrl, error: 'the proof names another gate than the pinned one' };
+  }
   const eventUrl = eventsUrl ?? rpcUrl;
   const found = await readGatedEvent({ rpcUrl: eventUrl, txHash, submissionId, programAccountId: consumer, fetchFn });
   if ('error' in found) {
@@ -255,26 +345,57 @@ export async function verifyOnchainUse({ rpcUrl, eventsUrl, pinned, proof, consu
     };
   }
   const { gated, record } = found;
-  // If a getTransaction decoder is available too, the sources must agree.
-  const tx = actTx ?? await (async () => {
-    try {
-      const result = await rpcCall(eventUrl, 'getTransaction', [hex(txHash)], fetchFn);
-      return Array.isArray(result) ? decodeActTransaction(result[0]) : null;
-    } catch { return null; }
-  })();
-  if (tx && (
-    !eq32(tx.actor, gated.actor) || !eq32(tx.slot, gated.slot)
-    || !eq32(tx.consumer, consumer)
-  )) {
-    return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: eventUrl,
-      error: 'the Gated event and the Act transaction disagree' };
-  }
   if (!eq32(gated.slot, proof.slot)) {
     // Existing code BINDING_MISMATCH: the event is for a different pass.
     return {
       name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: eventUrl,
       error: 'the Gated event names a different pass than the proof object',
     };
+  }
+  // Cross-check against the sequencer's Act transaction and receipt (never the indexer URL).
+  if (actTx) {
+    if (actTx.applied === false) {
+      return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: rpcUrl, error: 'the Gated event and the Act transaction disagree' };
+    }
+    if (actTx.applied !== true) {
+      try {
+        const receipt = await readTransactionReceipt(rpcUrl, txHash, fetchFn);
+        if (!receipt || receipt.success !== true) {
+          return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: rpcUrl, error: 'the Act transaction reverted or has no receipt' };
+        }
+      } catch (e) {
+        return { name: 'RPC_UNAVAILABLE', code: 7, fact: null, rpc: rpcUrl, error: String(e?.message ?? e) };
+      }
+    }
+    if (!eq32(actTx.actor, gated.actor) || !eq32(actTx.slot, gated.slot) || !eq32(actTx.consumer, consumer)) {
+      return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: rpcUrl, error: 'the Gated event and the Act transaction disagree' };
+    }
+  } else {
+    try {
+      const receipt = await readTransactionReceipt(rpcUrl, txHash, fetchFn);
+      if (!receipt || receipt.success !== true) {
+        return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: rpcUrl, error: 'the Act transaction reverted or has no receipt' };
+      }
+    } catch (e) {
+      return { name: 'RPC_UNAVAILABLE', code: 7, fact: null, rpc: rpcUrl, error: String(e?.message ?? e) };
+    }
+    let txResult;
+    let hasTx = false;
+    try {
+      txResult = await rpcCall(rpcUrl, 'getTransaction', [hex(txHash)], fetchFn);
+      hasTx = true;
+    } catch {
+      // Optional cross-check if sequencer stub omits getTransaction; receipt was already checked above.
+    }
+    if (hasTx) {
+      if (txResult === null || !Array.isArray(txResult)) {
+        return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: rpcUrl, error: 'the Gated event and the Act transaction disagree' };
+      }
+      const tx = decodeActTransaction(txResult[0]);
+      if (!tx || !eq32(tx.actor, gated.actor) || !eq32(tx.slot, gated.slot) || !eq32(tx.consumer, consumer)) {
+        return { name: 'BINDING_MISMATCH', code: 3, fact: null, rpc: rpcUrl, error: 'the Gated event and the Act transaction disagree' };
+      }
+    }
   }
   const ctx = contextOnchain(pinned.zoneId, pinned.gate, consumer, submissionId, gated.actor, gated.nonce);
   const verdict = await verifyContext({ rpcUrl, pinned, proof, ctx, fetchFn });

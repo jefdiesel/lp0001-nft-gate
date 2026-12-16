@@ -115,10 +115,13 @@ export function b58encode(b) {
   for (const x of b) { if (x !== 0) break; s = '1' + s; }
   return s;
 }
-/** Base58 to 32 bytes (an account id). */
+/** Base58 to 32 bytes (an account id). Empty input is an error. */
 export function b58decode32(s) {
+  if (typeof s !== 'string') throw new Error('expected base58 string');
+  const trimmed = s.trim();
+  if (trimmed.length === 0) throw new Error('empty base58 string');
   let n = 0n;
-  for (const c of s.trim()) {
+  for (const c of trimmed) {
     const d = B58.indexOf(c);
     if (d < 0) throw new Error(`bad base58 character ${c}`);
     n = n * 58n + BigInt(d);

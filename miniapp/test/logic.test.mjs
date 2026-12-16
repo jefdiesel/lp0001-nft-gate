@@ -2,11 +2,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { describeVerdict, progressLine, PendingGuard, gatedFromAct, bothWays, parseProofObject, newNonce } from '../web/logic.mjs';
+import {
+  describeVerdict, progressLine, PendingGuard, withPendingGuard, NonceStore,
+  verifyOffchainOnce, verifyGatedAction, gatedFromAct, bothWays, parseProofObject, newNonce,
+} from '../web/logic.mjs';
 import * as Q from '../basecamp/src/qml/logic.mjs';
 import * as g from '../../js/gate-verify/src/core.mjs';
+import { NO_INDEXER_NOTE } from '../../js/gate-verify/src/rpc.mjs';
 
 const V = JSON.parse(readFileSync(new URL('../../vectors/gate-vectors.json', import.meta.url)));
+const ACT_VECTORS = JSON.parse(readFileSync(new URL('../../vectors/act-tx-vector.json', import.meta.url)));
 
 test('screen 2: valid, what it establishes, what it does not reveal, the RPC trusted', () => {
   const d = describeVerdict({ name: 'OK', fact: { expiresAt: 1763503800000n } }, { collectionName: 'Door Pass', rpc: 'http://127.0.0.1:3310' });
@@ -34,20 +39,149 @@ test('one pending request per acting account', () => {
   assert.ok(p.take('A'));
 });
 
-function u32(n) { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; }
-
-test('a gated action read from its Act transaction', () => {
-  const actor = new Uint8Array(32).fill(0xa1);
-  const consumer = new Uint8Array(32).fill(0xcc);
-  const slot = new Uint8Array(32).fill(0x51);
-  const tx = g.concat(Uint8Array.of(0), u32(2), new Uint8Array(128), u32(1), new Uint8Array(32), u32(0),
-    actor, consumer, u32(33), Uint8Array.of(0), slot, new Uint8Array(40));
-  const r = gatedFromAct([Buffer.from(tx).toString('base64'), 77]);
-  assert.equal(r.actor, g.b58encode(actor));
-  assert.equal(r.consumer, g.b58encode(consumer));
-  assert.equal(r.slot, g.hex(slot));
+test('a gated action read from its real LEZ v0.4.1 Act transaction via js/gate-verify', () => {
+  const okCase = ACT_VECTORS.find((c) => c.name === 'act-tx-ok-v041');
+  const r = gatedFromAct([okCase.tx_b64, 77]);
+  assert.equal(r.actor, g.b58encode(g.unhex(okCase.expected_decode.actor)));
+  assert.equal(r.consumer, g.b58encode(g.unhex(okCase.expected_decode.consumer)));
+  assert.equal(r.slot, okCase.expected_decode.slot);
   assert.equal(r.blockId, 77);
-  assert.throws(() => gatedFromAct([Buffer.from(Uint8Array.of(1)).toString('base64'), 1]), /not a public/);
+  assert.throws(() => gatedFromAct([Buffer.from(Uint8Array.of(1)).toString('base64'), 1]), /not a valid LEZ v0\.4\.1 Act/);
+  const truncatedCase = ACT_VECTORS.find((c) => c.name === 'act-tx-truncated');
+  assert.throws(() => gatedFromAct([truncatedCase.tx_b64, 1]), /not a valid LEZ v0\.4\.1 Act/);
+});
+
+test('R4-12: off-chain nonce is marked used before RPC; reused nonce makes zero network calls', async () => {
+  const T = (b) => new Uint8Array(32).fill(b);
+  const NB = 1763500200000n;
+  const pinned = { gate: T(0x6a), nftProgram: T(0xaa), collection: T(0xc0), zoneId: T(0x2e) };
+  const enc = new TextEncoder();
+  const callerIdentity = enc.encode('members_door_ui');
+  const purpose = enc.encode('Check in this app');
+  const nonceHex = '07'.repeat(32);
+  const slot = T(0x51);
+  const ctx = g.contextOffchain(pinned.zoneId, pinned.gate, callerIdentity, purpose, g.unhex(nonceHex));
+  const fact = g.encodeFact({ binding: g.binding(pinned.nftProgram, pinned.collection, ctx), notBefore: NB, expiresAt: NB + 3600000n });
+  const pda = g.slotPda(pinned.gate, slot);
+
+  let rpcCalls = 0;
+  const fetchFn = async (_url, init) => {
+    rpcCalls += 1;
+    const req = JSON.parse(init.body);
+    let result = null;
+    if (req.method === 'getAccountView') {
+      result = req.params[0].account_id === g.b58encode(pda)
+        ? { nonce: 0, data: { actor_states: { [g.b58encode(pinned.gate)]: Array.from(fact) } } }
+        : null;
+    } else if (req.method === 'getLastBlockId') {
+      result = 1;
+    } else if (req.method === 'getBlock') {
+      const b = new Uint8Array(89);
+      const dv = new DataView(b.buffer);
+      dv.setBigUint64(0, 1n, true);
+      dv.setBigUint64(72, NB + 10n, true);
+      result = Buffer.from(b).toString('base64');
+    }
+    return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
+  };
+
+  const nonces = new NonceStore();
+  const first = await verifyOffchainOnce({
+    rpcUrl: 'http://seq', pinned, proof: { gate: pinned.gate, slot },
+    callerIdentity, purpose, nonceHex, nonces, fetchFn,
+  });
+  assert.equal(first.reused, false);
+  assert.equal(first.verdict.name, 'OK');
+  assert.equal(rpcCalls, 3);
+
+  // Replaying the same nonce must be refused with ZERO network calls.
+  const second = await verifyOffchainOnce({
+    rpcUrl: 'http://seq', pinned, proof: { gate: pinned.gate, slot },
+    callerIdentity, purpose, nonceHex, nonces, fetchFn,
+  });
+  assert.equal(second.reused, true);
+  assert.equal(second.verdict.name, 'BINDING_MISMATCH');
+  assert.equal(rpcCalls, 3, 'reused nonce must not hit the network');
+});
+
+test('R4-12: PendingGuard releases on every error path and app.mjs avoids innerHTML & sends program', async () => {
+  const guard = new PendingGuard();
+  await assert.rejects(
+    withPendingGuard(guard, 'offchain', async () => { throw new Error('wallet rejected'); }),
+    /wallet rejected/,
+  );
+  // Guard must be released after failure so the next request succeeds.
+  assert.equal(guard.take('offchain'), true);
+  guard.release('offchain');
+
+  const appSrc = readFileSync(new URL('../web/app.mjs', import.meta.url), 'utf8');
+  assert.ok(!appSrc.includes('innerHTML'), 'app.mjs must never assign innerHTML');
+  assert.ok(appSrc.includes('program: raw.nft_program'), 'app.mjs must send the required program field');
+  const htmlSrc = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  assert.ok(!htmlSrc.includes('7vU4ES'), 'index.html must not reference dropped lez_nft v3');
+  assert.ok(!htmlSrc.includes('id="actnonce"'), 'dead #actnonce input removed');
+});
+
+test('R4-13: verifyGatedAction decodes v0.4.1 Act, requires receipt & submission_id, never sends getEvents to sequencer', async () => {
+  const okCase = ACT_VECTORS.find((c) => c.name === 'act-tx-ok-v041');
+  const h = (k) => g.unhex(okCase[k]);
+  const pinned = { gate: h('gate'), nftProgram: h('nft_program'), collection: h('collection'), zoneId: h('zone_id') };
+  const consumer = h('consumer');
+  const blockB64 = (() => {
+    const b = new Uint8Array(89);
+    const dv = new DataView(b.buffer);
+    dv.setBigUint64(0, 42n, true);
+    dv.setBigUint64(72, BigInt(okCase.now_ms), true);
+    return Buffer.from(b).toString('base64');
+  })();
+
+  const makeFetch = (receiptSuccess) => {
+    const calls = [];
+    const fetchFn = async (url, init) => {
+      const req = JSON.parse(init.body);
+      calls.push([url, req.method]);
+      let result = null;
+      if (req.method === 'getTransaction') result = [okCase.tx_b64, 42];
+      else if (req.method === 'getTransactionReceipt') result = { success: receiptSuccess };
+      else if (req.method === 'getAccountView') {
+        const prog = req.params[0].program_account_id;
+        const bytes = prog === g.b58encode(consumer) ? okCase.consumer_state : okCase.fact;
+        result = { nonce: 0, data: { actor_states: { [prog]: bytes } } };
+      } else if (req.method === 'getLastBlockId') result = 42;
+      else if (req.method === 'getBlock') result = blockB64;
+      else throw new Error(`unexpected method ${req.method} at ${url}`);
+      return { ok: true, json: async () => ({ jsonrpc: '2.0', id: 1, result }) };
+    };
+    return { fetchFn, calls };
+  };
+
+  // Missing submission_id must throw (no silent 00..00 default).
+  const f0 = makeFetch(true);
+  await assert.rejects(
+    verifyGatedAction({
+      rpcUrl: 'http://seq', pinned, consumer, submissionIdHex: undefined, txHashHex: okCase.tx_hash, fetchFn: f0.fetchFn,
+    }),
+    /submission_id/,
+  );
+
+  // Reverted receipt (success: false) is refused with NO_FACT.
+  const fRev = makeFetch(false);
+  const rev = await verifyGatedAction({
+    rpcUrl: 'http://seq', pinned, consumer, submissionIdHex: okCase.submission_id, txHashHex: okCase.tx_hash, fetchFn: fRev.fetchFn,
+  });
+  assert.equal(rev.applied, false);
+  assert.equal(rev.verdict.name, 'NO_FACT');
+
+  // Applied v0.4.1 Act without eventsUrl verifies via sequencer fallback and NEVER calls getEvents.
+  const fOk = makeFetch(true);
+  const res = await verifyGatedAction({
+    rpcUrl: 'http://seq', pinned, consumer, submissionIdHex: okCase.submission_id, txHashHex: okCase.tx_hash, fetchFn: fOk.fetchFn,
+  });
+  assert.equal(res.applied, true);
+  assert.equal(res.verdict.name, 'OK');
+  assert.equal(res.verdict.note, NO_INDEXER_NOTE);
+  assert.ok(!fOk.calls.some(([, m]) => m === 'getEvents'), 'must not call getEvents on sequencer URL');
+  assert.ok(fOk.calls.some(([u, m]) => u === 'http://seq' && m === 'getTransactionReceipt'));
 });
 
 test('same proof, both ways', () => {
