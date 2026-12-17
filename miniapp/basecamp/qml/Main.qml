@@ -150,7 +150,7 @@ Item {
     readonly property var messageCheck: Ui.validateRoomMessage(roomMessage)
     readonly property bool anyBusy: claimBusy || enterBusy || installingProver
     // Entering is off while the room is closed; the next update turns this on. Claiming works as before.
-    readonly property bool roomOpen: false
+    readonly property bool roomOpen: true
     readonly property bool stubShowsRoomStep: stubMode === "claimed" || stubMode === "claim_done" || stubMode === "room_full"
     readonly property bool effectiveRoomOpen: roomOpen || stubShowsRoomStep
     readonly property string roomSoonLine: "The room opens soon. Claim your Pioneer now; you can enter after the next update."

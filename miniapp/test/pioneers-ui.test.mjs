@@ -119,8 +119,8 @@ test('State -> plain words for balances, faucet, claim, and enter steps', () => 
 
 test('networks.mjs carries the official testnet04 deployment (2026-12-17) and faucet URL', () => {
   assert.equal(Networks.PIONEERS_TESTNET04.mintProgram, 'ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN');
-  assert.equal(Networks.PIONEERS_TESTNET04.roomProgram, '3WDzj5SsG7kS8z4Jrzbb46MXHhkYDrYEDgHtfubwDsEY');
-  assert.equal(Networks.PIONEERS_TESTNET04.roomState, 'CxfHj8DYeui6xkZCWFutfxNXoGvE2uH8nAv6R7PbaGkU');
+  assert.equal(Networks.PIONEERS_TESTNET04.roomProgram, '4TDED2KZZ3tCWF2786uX7hgtUNTfuHpvN3fuav6p1mG2');
+  assert.equal(Networks.PIONEERS_TESTNET04.roomState, '9xCKbQxvfDuDo2GX1pB62m11g9ir3EYZGVBkwLYMvyKg');
   assert.equal(Networks.PIONEERS_TESTNET04.collection, 'BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb');
   assert.equal(Networks.PIONEERS_TESTNET04.faucetUrl, 'https://lez.itsremi.app/faucet/pioneers');
 
@@ -1029,9 +1029,9 @@ test('B14b: no usernames in UI; pioneer001..pioneer111 by entry number, Step 3 c
   assert.equal(Ui.pioneerBeforeEnterText(true, cdSt.room.initialized, cdSt.room.total), baseBefore + ' You would be #12: pioneer012.');
 });
 
-test('0.4.3: entering is off until the room opens (2026-12-17)', () => {
+test('0.5.0: the room is open (room v3 4TDED2…, 2026-12-17); the off switch stays for later', () => {
   const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
-  assert.match(src, /readonly property bool roomOpen: false/);
+  assert.match(src, /readonly property bool roomOpen: true/);
   const start = src.indexOf('function startEnterRoom()');
   const head = src.slice(start, start + 400);
   assert.match(head, /if \(!roomOpen\) \{\s*enterLine = roomSoonLine\s*return/);
