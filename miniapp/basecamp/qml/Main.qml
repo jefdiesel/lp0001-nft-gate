@@ -468,9 +468,9 @@ Item {
                     if (st.programs.art_cid) artCid = String(st.programs.art_cid)
                 }
                 if (st.accounts) {
-                    builtinPublicAccount = String(st.accounts.public || "")
+                    builtinPublicAccount = String(st.accounts["public"] || "")
                     builtinPublicInitialKey = String(st.accounts.public_initial_key || "")
-                    builtinPrivateAccount = String(st.accounts.private || "")
+                    builtinPrivateAccount = String(st.accounts["private"] || "")
                     if (!usingNamesWallet && builtinPublicAccount !== "") {
                         activePublicAccount = builtinPublicAccount
                         activePrivateAccount = builtinPrivateAccount
@@ -478,8 +478,8 @@ Item {
                     }
                 }
                 if (st.balances && !usingNamesWallet) {
-                    publicBalance = Ui.normalizeDigits(st.balances.public)
-                    privateBalance = Ui.normalizeDigits(st.balances.private)
+                    publicBalance = Ui.normalizeDigits(st.balances["public"])
+                    privateBalance = Ui.normalizeDigits(st.balances["private"])
                     pendingPrivateBalance = Ui.normalizeDigits(st.balances.pending_private_native)
                     if (st.balances.full_run_needed) runCostNeeded = Ui.normalizeDigits(st.balances.full_run_needed)
                 }

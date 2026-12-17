@@ -743,6 +743,10 @@ test('Qt 6.11 V4 syntax guard across ALL miniapp/basecamp/qml/*.mjs and Main.qml
     assert.ok(!/\bTextEncoder\b/.test(code), `${file}: TextEncoder is forbidden in Qt 6.11 V4`);
     assert.ok(!/\bTextDecoder\b/.test(code), `${file}: TextDecoder is forbidden in Qt 6.11 V4`);
     assert.ok(!javaReservedDecl.test(code), `${file}: Java reserved word used as identifier`);
+    // Basecamp 0.4.2 ships Qt 6.9.2, whose QML parser refuses a strict-mode reserved word after a dot
+    // (`x.public`, `x.private`: "Expected token `identifier'", found in the headless kit 2026-12-17). Use x["public"].
+    assert.ok(!/\.(?:public|private|protected|package|interface|implements|static|let|yield)\b/.test(code),
+      `${file}: a reserved word after a dot breaks Qt 6.9 (Basecamp 0.4.2); use x["name"]`);
     // Forbid ES class field declarations (`class Foo { bar = 1 }`).
     assert.ok(!/\bclass\s+[A-Za-z_$]/.test(code), `${file}: ES class syntax / class fields are avoided for Qt 6.11 V4`);
   }
