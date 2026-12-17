@@ -1497,7 +1497,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 }
 
 #[test]
-fn default_tool_downloads_pin_mac_and_fail_closed_on_linux_placeholder() {
+fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
     assert_eq!(MODULE_VERSION, "0.3.1");
@@ -1536,9 +1536,13 @@ fn default_tool_downloads_pin_mac_and_fail_closed_on_linux_placeholder() {
         "415ca205d4408f5d768b9e4d623f2aac6b869329a6cf965f0c57a88a6dbb5871"
     );
     assert!(is_valid_sha256(&linux.prover_sha256));
-    assert!(!is_valid_sha256(&linux.helper_sha256));
-    assert!(linux.helper_sha256.ends_with("_TODO"));
-    assert!(!linux.is_ready_to_install());
+    // Linux helper built by .github/workflows/tools.yml (run 50145860502), gate image id checked there.
+    assert_eq!(
+        linux.helper_sha256,
+        "f3e580745fba92db4fcc16afe38697f3991f714652022c535925c383d55647a5"
+    );
+    assert!(linux.is_ready_to_install());
+    assert!(!is_valid_sha256("LINUX_HELPER_SHA256_TODO"));
 
     assert!(!is_valid_sha256(""));
     assert!(!is_valid_sha256("ABCD"));
@@ -1691,8 +1695,7 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
 
     let script_path = stage.join("install.sh");
     std::fs::write(&script_path, INSTALLER_SCRIPT).unwrap();
-    let placeholder_sha = &NetworkConfig::default().tools.linux_x86_64.helper_sha256;
-    for bad in ["", placeholder_sha.as_str()] {
+    for bad in ["", "LINUX_HELPER_SHA256_TODO", "ABCD"] {
         let out_dir = temp_dir("install-direct-bad");
         let out = Command::new("/bin/sh")
             .arg(&script_path)

@@ -45,7 +45,8 @@ pub const DEFAULT_PROVER_SHA256_DARWIN_ARM64: &str =
 
 pub const DEFAULT_HELPER_URL_LINUX_X86_64: &str =
     "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64";
-pub const DEFAULT_HELPER_SHA256_LINUX_X86_64: &str = "LINUX_HELPER_SHA256_TODO";
+pub const DEFAULT_HELPER_SHA256_LINUX_X86_64: &str =
+    "f3e580745fba92db4fcc16afe38697f3991f714652022c535925c383d55647a5";
 pub const DEFAULT_PROVER_URL_LINUX_X86_64: &str =
     "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz";
 pub const DEFAULT_PROVER_SHA256_LINUX_X86_64: &str =
