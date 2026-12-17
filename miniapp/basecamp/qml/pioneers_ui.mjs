@@ -163,23 +163,61 @@ export function formatEntryNumber(num) {
     return "#" + s
 }
 
-// ── Your Pioneer (the owner, 2026-12-17: "i should see mine, it should be numbered 0001 in the bottom") ──
-// The NFT copy on chain carries no number: all copies are the same picture. Your number is your place in the room,
-// so the card shows it once you have entered.
+// ── Your Pioneer, the item card (the owner, 2026-12-17: "it has no balance or flow … it says pioneer 4x and 0001 5x") ──
+// Laid out like the Names Wallet item page: a title, the privacy line, labelled facts, then what to do next.
+// The number shows once (the title) and the name once (a labelled fact). Nothing under the picture: the art
+// itself already says "Pioneer". The NFT copy on chain carries no number (every copy is the same picture);
+// the number is your place in the room, so it exists only once you have entered. The private account's id
+// is never shown here: the card sits beside your room entry, and a screenshot must not tie the two.
+export var ITEM_PRIVATE_LINE = "Private · held by a private account of this wallet"
+
+function nextStepLine(step) {
+    if (!step || typeof step !== "object") return ""
+    var n = Math.floor(Number(step.number) || 0)
+    var t = String(step.title || "")
+    if (n < 1 || t === "") return ""
+    return "Next: " + n + ". " + t + ", below."
+}
+
+function balanceFact(o) {
+    if (o.publicBalance === undefined && o.privateBalance === undefined) return null
+    var total = addDecimalStrings(normalizeDigits(o.publicBalance), normalizeDigits(o.privateBalance))
+    return { label: "Test LEZ", value: formatLez(total) }
+}
+
 export function pioneerItemView(o) {
     o = o || {}
     var num = Math.floor(Number(o.number) || 0)
     var entered = o.entered === true && num > 0
     var holds = o.holds === true || entered
+    var firstLine = Math.floor(Number(o.firstLine) || 111)
+    var facts = []
+    var bal = balanceFact(o)
     if (!holds) {
-        return { title: "The Logos Pioneers picture", numberLabel: "", name: "",
-                 lines: [] }
+        facts.push({ label: "Supply", value: "11,111, free" })
+        facts.push({ label: "Claimed into", value: "A private account" })
+        facts.push({ label: "The room", value: "1,111 entries" })
+        if (bal) facts.push(bal)
+        return { title: "Not claimed yet", privacy: "", facts: facts,
+                 next: o.soldOut === true ? "" : nextStepLine(o.nextStep), entered: false }
     }
     if (!entered) {
-        return { title: "Your Pioneer", numberLabel: "", name: "",
-                 lines: ["Not numbered yet."] }
+        facts.push({ label: "Number", value: "Your place in the room" })
+        facts.push({ label: "LNS name", value: "Sent after you enter" })
+        if (bal) facts.push(bal)
+        return { title: "Not numbered yet", privacy: ITEM_PRIVATE_LINE, facts: facts,
+                 next: o.roomFull === true ? ROOM_FULL_LINE : nextStepLine(o.nextStep), entered: false }
     }
-    return { title: "Your Pioneer", numberLabel: formatEntryNumber(num), name: pioneerName(num), lines: [] }
+    facts.push({ label: "LNS name", value: pioneerName(num) })
+    facts.push({ label: "Place", value: num <= firstLine ? "One of the first " + firstLine : "After the first " + firstLine })
+    var blk = Math.floor(Number(o.blockId) || 0)
+    var date = String(o.date || "").trim()
+    var when = (blk > 0 ? "Block " + formatCount(blk) : "") + (blk > 0 && date !== "" ? " · " : "") + date
+    if (when !== "") facts.push({ label: "Entered", value: when })
+    var note = String(o.message || "").trim()
+    if (note !== "") facts.push({ label: "Note", value: "“" + note + "”" })
+    if (bal) facts.push(bal)
+    return { title: formatEntryNumber(num), privacy: ITEM_PRIVATE_LINE, facts: facts, next: "", entered: true }
 }
 
 // ── Share on X (the owner, 2026-12-17): a copy box with a link to the Pioneers page ──

@@ -198,7 +198,19 @@ Item {
     })
     readonly property var ownRoomEntry: Ui.findOwnRoomEntry(roomEntries, activePublicAccount, usingNamesWallet ? 0 : myEntryNumber)
     readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate, myEntryBlockId, lnsNames, activePublicAccount)
-    readonly property var itemView: Ui.pioneerItemView({ holds: holdsNft, entered: roomEntered, number: postedEntryView.number, blockId: postedEntryView.blockId })
+    readonly property var itemView: Ui.pioneerItemView({
+        holds: holdsNft,
+        entered: roomEntered,
+        number: postedEntryView.number,
+        blockId: postedEntryView.blockId,
+        date: postedEntryView.date,
+        message: postedEntryView.message,
+        firstLine: roomFirstLine,
+        publicBalance: publicBalance,
+        privateBalance: privateBalance,
+        roomFull: roomFull,
+        nextStep: stepsModel.steps.filter(function(st) { return st.id === stepsModel.current })[0] || null
+    })
     readonly property string shareText: Ui.shareText({
         holdsNft: holdsNft,
         entered: roomEntered,
@@ -342,6 +354,15 @@ Item {
         if (idx === 0) return "a."
         if (idx === 1) return "b."
         return "c."
+    }
+
+    // "Show my room entry" on the item card: open step 3's entry (ACCESS GRANTED, block, note) and scroll to it.
+    function showOwnEntry() {
+        inspectStepId = "enter"
+        Qt.callLater(function() {
+            var y = step3Card.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+        })
     }
 
     function toggleInspectStep(stepId) {
@@ -1445,12 +1466,12 @@ Item {
                 }
             }
 
-            // Collection art card (fixed height so nothing above the current step jumps)
+            // Your Pioneer: the item card, laid out like the Names Wallet item page (picture, title, privacy
+            // line, labelled facts, what to do next). Its height follows its facts; the picture stays 240.
             Rectangle {
                 id: artCard
                 Layout.fillWidth: true
-                Layout.preferredHeight: 312
-                implicitHeight: 312
+                implicitHeight: artCol.implicitHeight + 28
                 radius: 8
                 color: look.card
                 border.width: 1
@@ -1560,75 +1581,111 @@ Item {
                         }
 
                         ColumnLayout {
+                            id: itemDetails
                             Layout.alignment: Qt.AlignTop
                             Layout.fillWidth: true
-                            spacing: 6
+                            spacing: 8
 
                             Text {
                                 textFormat: Text.PlainText
                                 text: root.itemView.title
                                 color: look.ink
                                 font.family: look.sans
-                                font.bold: true
-                                font.pixelSize: look.px(16)
+                                font.weight: Font.DemiBold
+                                font.pixelSize: look.px(28)
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                             }
                             Text {
                                 textFormat: Text.PlainText
-                                visible: root.itemView.numberLabel !== ""
-                                text: root.itemView.numberLabel
-                                color: look.brass
-                                font.family: look.mono
-                                font.bold: true
-                                font.pixelSize: look.px(30)
-                            }
-                            Text {
-                                textFormat: Text.PlainText
-                                visible: root.itemView.name !== ""
-                                text: root.itemView.name
-                                color: look.ink
-                                font.family: look.mono
+                                visible: text !== ""
+                                text: root.itemView.privacy
+                                color: look.dim
+                                font.family: look.sans
                                 font.pixelSize: look.px(15)
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                             }
+
+                            // Labelled facts, as on the Names Wallet item page: label left, value beside it.
                             Repeater {
-                                model: root.itemView.lines
-                                delegate: Text {
-                                    textFormat: Text.PlainText
-                                    text: modelData
-                                    color: look.dim
-                                    font.family: look.sans
-                                    font.pixelSize: look.px(14)
-                                    wrapMode: Text.Wrap
+                                model: root.itemView.facts
+                                delegate: RowLayout {
+                                    required property var modelData
                                     Layout.fillWidth: true
+                                    Layout.topMargin: 2
+                                    spacing: 12
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: modelData.label
+                                        color: look.dim
+                                        font.family: look.sans
+                                        font.weight: Font.Medium
+                                        font.pixelSize: look.px(18)
+                                        Layout.preferredWidth: look.px(120)
+                                        Layout.minimumWidth: look.px(120)
+                                        Layout.alignment: Qt.AlignTop
+                                        wrapMode: Text.WordWrap
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: modelData.value
+                                        color: look.ink
+                                        font.family: look.sans
+                                        font.weight: Font.Medium
+                                        font.pixelSize: look.px(18)
+                                        Layout.fillWidth: true
+                                        Layout.alignment: Qt.AlignTop
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 4
+                                        elide: Text.ElideRight
+                                    }
                                 }
                             }
-                        }
-                    }
 
-                    // Your number under the picture (the owner 2026-12-17: below the art, not over it)
-                    Item {
-                        Layout.preferredWidth: 240
-                        Layout.preferredHeight: 30
-                        implicitHeight: 30
-                        Rectangle {
-                            visible: root.itemView.numberLabel !== ""
-                            anchors { horizontalCenter: parent.horizontalCenter; verticalCenter: parent.verticalCenter }
-                            width: badgeText.implicitWidth + 16
-                            height: badgeText.implicitHeight + 8
-                            radius: 3
-                            color: "#E6000000"
-                            border.width: 1
-                            border.color: look.brass
+                            // Before you enter: the one next step, said once.
                             Text {
-                                id: badgeText
-                                anchors.centerIn: parent
                                 textFormat: Text.PlainText
-                                text: "PIONEER " + root.itemView.numberLabel
-                                color: look.brass
-                                font.family: look.mono
-                                font.bold: true
+                                visible: text !== ""
+                                text: root.itemView.next
+                                color: look.ink
+                                font.family: look.sans
+                                font.weight: Font.DemiBold
+                                font.pixelSize: look.px(18)
+                                Layout.fillWidth: true
+                                Layout.topMargin: 6
+                                wrapMode: Text.Wrap
+                            }
+
+                            // Once you have entered: share it, or see your entry in the room.
+                            Flow {
+                                visible: root.itemView.entered === true
+                                Layout.fillWidth: true
+                                Layout.topMargin: 6
+                                spacing: 14
+                                Action {
+                                    look: root.look
+                                    label: (root.copyFeedback !== "" && root.copyFeedbackFor === "card-share") ? "Copied" : "Copy post for X"
+                                    enabledNow: root.shareText !== ""
+                                    onPressed: root.copyToClipboard(root.shareText, "card-share")
+                                }
+                                Link {
+                                    look: root.look
+                                    height: 38
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: "Show my room entry"
+                                    onPressed: root.showOwnEntry()
+                                }
+                            }
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.copyFeedback !== "" && root.copyFeedbackFor === "card-share"
+                                text: "Copied. Paste it into X: it names no number and no account."
+                                color: look.dim
+                                font.family: look.sans
                                 font.pixelSize: look.px(14)
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                             }
                         }
                     }

@@ -1273,9 +1273,9 @@ test('B14: Main.qml step layout stability, inline auto-approval for built-in wal
   assert.ok(idxS1 < idxS2 && idxS2 < idxS3 && idxS3 < idxS4, 'Steps in exact order 1 -> 2 -> 3 -> 4');
   assert.ok(idxS4 < idxWallet && idxWallet < idxRoom && idxRoom < idxTech, 'Wallet below steps, room & tech at bottom');
 
-  // Fixed-height art card so nothing above the current step jumps.
-  const artBlock = src.slice(idxArt, idxArt + 300);
-  assert.match(artBlock, /Layout\.preferredHeight:\s*312/);
+  // The item card's height follows its facts (0.5.6); the picture stays 240.
+  const artBlock = src.slice(idxArt, idxArt + 600);
+  assert.match(artBlock, /implicitHeight: artCol\.implicitHeight \+ 28/);
 
   // Built-in wallet auto-approves right away (no surprise popup sheets); Names Wallet path preserved.
   assert.match(src, /approvePendingAccess\(\)/);
@@ -1366,22 +1366,50 @@ test('B15: per-platform tool downloads in networks.mjs and prover_missing instal
   assert.ok(mainSrc.includes('callModule(Ui.CORE_MODULE, "start", ["install", "{}"],'));
 });
 
-test("0.5.4: Your Pioneer card shows the room number on the picture once entered", () => {
-  const none = Ui.pioneerItemView({ holds: false, entered: false, number: 0 });
-  assert.equal(none.title, "The Logos Pioneers picture");
-  assert.equal(none.numberLabel, "");
-  const held = Ui.pioneerItemView({ holds: true, entered: false, number: 0 });
-  assert.equal(held.title, "Your Pioneer");
-  assert.equal(held.numberLabel, "");
-  assert.match(held.lines.join(" "), /Not numbered yet/);
-  const one = Ui.pioneerItemView({ holds: true, entered: true, number: 1, blockId: 20900 });
-  assert.equal(one.numberLabel, "#0001");
-  assert.equal(one.name, "pioneer0001");
-  assert.deepEqual(one.lines, []);
-  const last = Ui.pioneerItemView({ holds: false, entered: true, number: 1111 });
-  assert.equal(last.title, "Your Pioneer");
-  assert.equal(last.numberLabel, "#1111");
-  assert.equal(last.name, "pioneer1111");
+test("0.5.6: Your Pioneer item card: number once, name once, labelled facts, one next step", () => {
+  const steps = { number: 1, title: "Get test LEZ" };
+  const none = Ui.pioneerItemView({ holds: false, entered: false, number: 0, nextStep: steps, publicBalance: "0", privateBalance: "0" });
+  assert.equal(none.title, "Not claimed yet");
+  assert.equal(none.privacy, "");
+  assert.equal(none.next, "Next: 1. Get test LEZ, below.");
+  assert.deepEqual(none.facts.map(f => f.label), ["Supply", "Claimed into", "The room", "Test LEZ"]);
+  assert.equal(Ui.pioneerItemView({ holds: false, soldOut: true, nextStep: steps }).next, "");
+
+  const held = Ui.pioneerItemView({ holds: true, entered: false, number: 0, nextStep: { number: 3, title: "Enter the room" }, publicBalance: "12000000", privateBalance: "500" });
+  assert.equal(held.title, "Not numbered yet");
+  assert.equal(held.privacy, Ui.ITEM_PRIVATE_LINE);
+  assert.equal(held.next, "Next: 3. Enter the room, below.");
+  assert.equal(held.facts.find(f => f.label === "Test LEZ").value, "12,000,500 LEZ");
+  assert.equal(Ui.pioneerItemView({ holds: true, roomFull: true }).next, Ui.ROOM_FULL_LINE);
+
+  const one = Ui.pioneerItemView({ holds: true, entered: true, number: 1, blockId: 20900, date: "17 Dec 2026",
+    message: "The future will be enciphered", firstLine: 111, publicBalance: "7000000", privateBalance: "0" });
+  assert.equal(one.title, "#0001");
+  assert.equal(one.entered, true);
+  assert.equal(one.next, "");
+  assert.deepEqual(one.facts, [
+    { label: "LNS name", value: "pioneer0001" },
+    { label: "Place", value: "One of the first 111" },
+    { label: "Entered", value: "Block 20,900 · 17 Dec 2026" },
+    { label: "Note", value: "\u201CThe future will be enciphered\u201D" },
+    { label: "Test LEZ", value: "7,000,000 LEZ" },
+  ]);
+  // the owner: "it says pioneer 4x and 0001 5x". The number shows once (the title), the name once.
+  const all = [one.title, one.privacy, one.next].concat(one.facts.map(f => f.label + " " + f.value)).join(" | ");
+  assert.equal((all.match(/0001/g) || []).length, 2, all);   // #0001 and pioneer0001
+  assert.equal((all.match(/pioneer/gi) || []).length, 1, all);
+  // Never the private account's id on the card (a screenshot must not tie it to the room entry).
+  assert.ok(!/Private\//.test(all));
+
+  const late = Ui.pioneerItemView({ holds: false, entered: true, number: 1111, firstLine: 111 });
+  assert.equal(late.title, "#1111");
+  assert.equal(late.facts[0].value, "pioneer1111");
+  assert.equal(late.facts[1].value, "After the first 111");
+  assert.ok(!late.facts.some(f => f.label === "Entered" || f.label === "Note" || f.label === "Test LEZ"));
+
   const qml = readFileSync(new URL("../basecamp/qml/Main.qml", import.meta.url), "utf8");
-  assert.match(qml, /"PIONEER " \+ root\.itemView\.numberLabel/);
+  assert.ok(!qml.includes('"PIONEER " + root.itemView'), "no badge under the picture");
+  assert.ok(qml.includes("model: root.itemView.facts"));
+  assert.ok(qml.includes("onPressed: root.showOwnEntry()"));
+  assert.ok(qml.includes('root.copyToClipboard(root.shareText, "card-share")'));
 });
