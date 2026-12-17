@@ -681,13 +681,21 @@ Item {
             onConnected()
             return
         }
+        // One approval runs the action once. The approve button (approvePendingAccess) and the connect
+        // "done" callback both report the same approval; one claim press made two claims before (2026-12-17).
+        var fired = false
+        var runOnce = function() {
+            if (fired) return
+            fired = true
+            onConnected()
+        }
         s.connect(reason, {}, {
             waiting: function(req) {
                 if (!usingNamesWallet && req && req.request) {
                     pendingAccessRequest = {
                         id: req.request,
                         reason: reason,
-                        onApproved: onConnected
+                        onApproved: runOnce
                     }
                 }
             },
@@ -695,7 +703,7 @@ Item {
                 if (req && req.state === "approved") {
                     pendingAccessRequest = null
                     refreshActiveWalletBalances()
-                    onConnected()
+                    runOnce()
                 }
             },
             failed: function(err) {
