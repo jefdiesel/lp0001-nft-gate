@@ -1027,7 +1027,8 @@ test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3
   assert.equal(own12.number, 12);
   assert.match(Ui.formatRoomLogLine(own12, {}), /^#0012  pioneer0012  block /);
   const share12 = Ui.shareText({ holdsNft: true, entered: true, number: own12.number, username: Ui.pioneerName(own12.number) });
-  assert.match(share12, /^I'm Logos Pioneer #12 \(pioneer0012\)\. /);
+  assert.match(share12, /^I'm a Logos Pioneer: I entered/);
+  assert.ok(!/#12|pioneer0012/.test(share12));
 
   const cdSt = JSON.parse(Stub.createStubBridge('claim_done').callModule(Ui.CORE_MODULE, 'status', []));
   assert.equal(cdSt.room.total, 11);
@@ -1044,22 +1045,21 @@ test('0.5.0: the room is open (room v3 4TDED2…, 2026-12-17); the off switch st
   assert.match(src, /readonly property string roomSoonLine: "The room opens soon\./);
 });
 
-test('share on X: post text by state, fits one X post, names no private account', () => {
+test('share on X: post text by state, fits one X post, names no account, number or name', () => {
   const claimed = Ui.shareText({ holdsNft: true, entered: false, number: 0, lnsName: 'alice' });
   assert.match(claimed, /I claimed my Logos Pioneer/);
   assert.ok(claimed.endsWith('https://nameswallet.app/pioneers/'));
   assert.ok(!/alice|#\d/.test(claimed), 'a claim-only post names nobody and has no number');
 
   const entered = Ui.shareText({ holdsNft: true, entered: true, number: 42, username: Ui.pioneerName(42), lnsName: 'alice' });
-  assert.match(entered, /^I'm Logos Pioneer #42 \(pioneer0042\)\. /, 'pioneerNNN wins for #1..111');
+  assert.equal(entered, "I'm a Logos Pioneer: I entered the Logos Pioneers room on the Logos testnet. Posting order is bragging order.\n\nhttps://nameswallet.app/pioneers/");
+  // the owner 2026-12-17: no number and no name, or the X account is tied to the wallet's room account.
   const past111Lns = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: Ui.pioneerName(112), lnsName: 'alice' });
-  assert.match(past111Lns, /^I'm Logos Pioneer #112 \(pioneer0112\)\. /, 'every entrant #1..1111 gets pioneerNNNN');
-  assert.match(Ui.shareText({ holdsNft: true, entered: true, number: 1, username: Ui.pioneerName(1) }),
-    /^I'm Logos Pioneer #1 \(pioneer0001\)\. I entered the Logos Pioneers room on the Logos testnet\. Posting order is bragging order\./, "the owner's post, 2026-12-17");
-  const noName = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: '', lnsName: 'alice' });
-  assert.match(noName, /^I'm Logos Pioneer #112 \(alice\)\. /, 'LNS name used when there is no pioneer name');
-  const bad = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: '', lnsName: 'Not A Name!' });
-  assert.match(bad, /^I'm Logos Pioneer #112\. /, 'an invalid name is left out');
+  const bad = Ui.shareText({ holdsNft: true, entered: true, number: 1, username: Ui.pioneerName(1), lnsName: 'Not A Name!' });
+  for (const t of [entered, past111Lns, bad]) {
+    assert.equal(t, entered, 'the same post for every entrant');
+    assert.ok(!/#\d|pioneer\d|alice/.test(t), 'no entry number and no name in the post');
+  }
   assert.match(Ui.shareText({ entered: true, number: 0, holdsNft: true }), /I claimed/, 'no number yet: claim text');
 
   for (const t of [claimed, entered, past111Lns, bad, Ui.shareText({})]) {

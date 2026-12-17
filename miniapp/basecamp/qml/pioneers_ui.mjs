@@ -169,20 +169,13 @@ export function formatEntryNumber(num) {
 export var SHARE_URL = "https://nameswallet.app/pioneers/"
 export var X_URL_LENGTH = 23   // X counts every link as 23 characters
 
-function shareName(raw) {
-    var n = String(raw || "").trim().toLowerCase()
-    if (n.length < 1 || n.length > 32) return ""
-    if (!/^[a-z0-9-]+$/.test(n) || n.charAt(0) === "-" || n.charAt(n.length - 1) === "-" || n.indexOf("--") >= 0) return ""
-    return n
-}
-
 export function shareText(opts) {
     var o = opts || {}
     var num = Math.floor(Number(o.number) || 0)
+    // No entry number and no name in the post (the owner 2026-12-17): both point to the app wallet's room account, so
+    // posting them would tie the X account to that wallet.
     if (o.entered === true && num > 0) {
-        var who = shareName(o.username) || shareName(o.lnsName)
-        return "I'm Logos Pioneer #" + num + (who !== "" ? " (" + who + ")" : "") +
-            ". I entered the Logos Pioneers room on the Logos testnet. Posting order is bragging order.\n\n" + SHARE_URL
+        return "I'm a Logos Pioneer: I entered the Logos Pioneers room on the Logos testnet. Posting order is bragging order.\n\n" + SHARE_URL
     }
     if (o.holdsNft === true) {
         return "I claimed my Logos Pioneer: a free NFT on the Logos testnet, claimed into a private account with a zero-knowledge proof.\n\n" + SHARE_URL
