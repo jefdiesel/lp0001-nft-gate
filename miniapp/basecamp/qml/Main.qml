@@ -149,9 +149,15 @@ Item {
     readonly property var usernameStatus: Ui.formatUsernameStatus(roomUsername, usernameChecking, usernameCheckTarget, usernameCheckResult, myLnsName)
     readonly property bool usernameBlocked: usernameStatus.blocked
     readonly property bool anyBusy: claimBusy || enterBusy || installingProver
+    // 0.4.3: entering is off. The room is being redeployed with usernames (the owner, 2026-12-17); the next
+    // update points at the new room and turns this on. Claiming works as before.
+    readonly property bool roomOpen: false
+    readonly property string roomSoonLine: "The room opens soon, with usernames. Claim your Pioneer now; you can enter after the next update."
     readonly property bool canAffordClaimNow: Ui.canAffordClaim(publicBalance, privateBalance, pendingPrivateBalance)
     readonly property bool canAffordEnterNow: Ui.canAffordEnter(publicBalance, privateBalance, pendingPrivateBalance)
-    readonly property string balanceLine: Ui.balanceSummaryLine(publicBalance, privateBalance, runCostNeeded, {
+    readonly property string balanceLine: (!roomOpen && holdsNft && !roomEntered)
+        ? "You hold a Logos Pioneer. The room opens soon."
+        : Ui.balanceSummaryLine(publicBalance, privateBalance, runCostNeeded, {
         holdsNft: holdsNft,
         entered: roomEntered,
         roomFull: roomFull,
@@ -1012,6 +1018,10 @@ Item {
     function startEnterRoom() {
         enterIsProblem = false
         enterOfferBuiltin = false
+        if (!roomOpen) {
+            enterLine = roomSoonLine
+            return
+        }
         if (usernameBlocked) {
             enterIsProblem = true
             enterLine = usernameStatus.text || "Pick a different username."
@@ -1817,6 +1827,17 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: !root.roomOpen && !root.roomEntered
+                        Layout.fillWidth: true
+                        text: root.roomSoonLine
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
+                    }
+
                     // Posted entry view after entering: hacker CRT "ACCESS GRANTED" moment
                     Rectangle {
                         visible: root.roomEntered
@@ -2131,13 +2152,13 @@ Item {
 
                         Action {
                             look: root.look
-                            strong: root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && !root.usernameBlocked && (root.usingNamesWallet || root.proverReady)
+                            strong: root.roomOpen && root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && !root.usernameBlocked && (root.usingNamesWallet || root.proverReady)
                             label: "Enter the room"
                             busyLabel: "Proving and entering…"
                             working: root.enterBusy
                             changes: true
                             busy: root.anyBusy
-                            enabledNow: root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && root.messageCheck.ok && !root.usernameBlocked && (root.usingNamesWallet || root.proverReady)
+                            enabledNow: root.roomOpen && root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && root.messageCheck.ok && !root.usernameBlocked && (root.usingNamesWallet || root.proverReady)
                             onPressed: root.startEnterRoom()
                         }
 

@@ -1010,3 +1010,12 @@ test('B13: username validation, exact status copy, blocking, fallback display, a
   assert.equal(entRoom.entries[1].username, 'carol');
   assert.equal(entRoom.entries[2].username, '');
 });
+
+test('0.4.3: entering is off until the username room is deployed (2026-12-17)', () => {
+  const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.match(src, /readonly property bool roomOpen: false/);
+  const start = src.indexOf('function startEnterRoom()');
+  const head = src.slice(start, start + 400);
+  assert.match(head, /if \(!roomOpen\) \{\s*enterLine = roomSoonLine\s*return/);
+  assert.match(src, /enabledNow: root\.roomOpen && root\.deployed && root\.holdsNft/);
+});
