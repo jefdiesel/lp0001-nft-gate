@@ -1013,7 +1013,7 @@ test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3
   // 6. Stub state `entered_pioneer_name` (#12 -> pioneer0012) and `claim_done` (11 entries -> #12 next).
   const entBridge = Stub.createStubBridge('entered_pioneer_name');
   const entSt = JSON.parse(entBridge.callModule(Ui.CORE_MODULE, 'status', []));
-  assert.equal(entSt.version, '0.3.0');
+  assert.equal(entSt.version, '0.3.1');
   assert.equal(entSt.room.entered, true);
   assert.equal(entSt.room.entry_number, 12);
   assert.equal(entSt.room.total, 12);
@@ -1305,4 +1305,63 @@ test('B14: Main.qml step layout stability, inline auto-approval for built-in wal
   const stClosed = JSON.parse(Stub.createStubBridge('room_closed_share').callModule(Ui.CORE_MODULE, 'status', []));
   assert.equal(stClosed.holding.holds_nft, true);
   assert.equal(stClosed.room.entered, false);
+});
+
+test('B15: per-platform tool downloads in networks.mjs and prover_missing install flow', () => {
+  const resolved = Networks.resolveConfig(Networks.NETWORKS.testnet04, {});
+  const mac = resolved.tools['darwin-arm64'];
+  const linux = resolved.tools['linux-x86_64'];
+
+  assert.equal(
+    mac.helperUrl,
+    'https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-darwin-arm64',
+  );
+  assert.equal(
+    mac.helperSha256,
+    '785aaf827d0d5dbfc24baac00299faa2d6b365e35d50040799ebaedb693e45e7',
+  );
+  assert.equal(
+    mac.proverUrl,
+    'https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-aarch64-apple-darwin.tgz',
+  );
+  assert.equal(
+    mac.proverSha256,
+    '3b50b0393b8e4158e7129add4cfe0cbc536e994b5abc6a3a435e1e6b841c0990',
+  );
+
+  assert.equal(
+    linux.helperUrl,
+    'https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64',
+  );
+  assert.equal(
+    linux.proverUrl,
+    'https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz',
+  );
+  assert.equal(
+    linux.proverSha256,
+    '415ca205d4408f5d768b9e4d623f2aac6b869329a6cf965f0c57a88a6dbb5871',
+  );
+
+  // prover_missing stub reports install_configured=true and installs cleanly via start("install", "{}").
+  const bridge = Stub.createStubBridge('prover_missing');
+  const before = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(before.prover.ready, false);
+  assert.equal(before.prover.install_configured, true);
+  assert.match(before.prover.message, /Install them once/);
+
+  const started = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'start', ['install', '{}']));
+  assert.equal(started.ok, true);
+  assert.ok(started.job_id);
+  const job = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'job', [started.job_id]));
+  assert.equal(job.state, 'done');
+
+  const after = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(after.prover.ready, true);
+
+  // Main.qml renders the Install proving tools button when proverInstallConfigured is true.
+  const mainSrc = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(mainSrc.includes('label: "Install proving tools"'));
+  assert.ok(mainSrc.includes('visible: root.proverInstallConfigured'));
+  assert.ok(mainSrc.includes('onPressed: root.startInstallProver()'));
+  assert.ok(mainSrc.includes('callModule(Ui.CORE_MODULE, "start", ["install", "{}"],'));
 });

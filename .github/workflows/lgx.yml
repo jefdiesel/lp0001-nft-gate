@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Manual Linux x86_64 Basecamp package builds (`nix build .#lgx-portable`) for
+# `logos_pioneers_core` and `logos_pioneers`. Mac variants are built on the Mini
+# and merged with `lgx merge` + signed there.
+name: Build Linux LGX packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lgx-linux-x86_64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix with Logos binary cache
+        uses: cachix/install-nix-action@v30
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://cache.nix.logos.co/public
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
+            accept-flake-config = true
+            trusted-users = root runner
+
+      - name: Build logos_pioneers_core (.#lgx-portable)
+        working-directory: miniapp/basecamp/core
+        run: |
+          nix build .#lgx-portable --no-write-lock-file --out-link "$RUNNER_TEMP/core-result"
+          mkdir -p "$RUNNER_TEMP/lgx"
+          if [ -d "$RUNNER_TEMP/core-result" ]; then
+            SRC="$(find -L "$RUNNER_TEMP/core-result" -maxdepth 2 -type f -name '*.lgx' | head -n 1)"
+          else
+            SRC="$RUNNER_TEMP/core-result"
+          fi
+          test -n "$SRC" && test -f "$SRC"
+          OUT="$RUNNER_TEMP/lgx/$(basename "$SRC")"
+          case "$OUT" in
+            *.lgx) ;;
+            *) OUT="$RUNNER_TEMP/lgx/logos_pioneers_core-linux-x86_64.lgx" ;;
+          esac
+          cp -L "$SRC" "$OUT"
+          echo "CORE_LGX=$OUT" >> "$GITHUB_ENV"
+
+      - name: Build logos_pioneers (.#lgx-portable)
+        working-directory: miniapp/basecamp
+        run: |
+          nix build .#lgx-portable --no-write-lock-file --out-link "$RUNNER_TEMP/app-result"
+          mkdir -p "$RUNNER_TEMP/lgx"
+          if [ -d "$RUNNER_TEMP/app-result" ]; then
+            SRC="$(find -L "$RUNNER_TEMP/app-result" -maxdepth 2 -type f -name '*.lgx' | head -n 1)"
+          else
+            SRC="$RUNNER_TEMP/app-result"
+          fi
+          test -n "$SRC" && test -f "$SRC"
+          OUT="$RUNNER_TEMP/lgx/$(basename "$SRC")"
+          case "$OUT" in
+            *.lgx) ;;
+            *) OUT="$RUNNER_TEMP/lgx/logos_pioneers-linux-x86_64.lgx" ;;
+          esac
+          cp -L "$SRC" "$OUT"
+          echo "APP_LGX=$OUT" >> "$GITHUB_ENV"
+
+      - name: Inspect variants and print SHA-256
+        run: |
+          {
+            echo "## Linux x86_64 LGX packages"
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for f in "$CORE_LGX" "$APP_LGX"; do
+            echo "=== $(basename "$f") ==="
+            SHA="$(sha256sum "$f" | awk '{ print $1 }')"
+            echo "sha256: $SHA"
+            echo "variants:"
+            tar -tzf "$f" | grep 'variants/'
+            {
+              echo ""
+              echo "### \`$(basename "$f")\`"
+              echo "- SHA-256: \`${SHA}\`"
+              echo '```'
+              tar -tzf "$f" | grep 'variants/'
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload logos_pioneers_core LGX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: logos_pioneers_core-linux-x86_64-lgx
+          path: ${{ env.CORE_LGX }}
+          if-no-files-found: error
+
+      - name: Upload logos_pioneers LGX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: logos_pioneers-linux-x86_64-lgx
+          path: ${{ env.APP_LGX }}
+          if-no-files-found: error

@@ -29,8 +29,22 @@ export var PIONEERS_TESTNET04 = {
     roomState: "9xCKbQxvfDuDo2GX1pB62m11g9ir3EYZGVBkwLYMvyKg",
     collection: "BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb",
     faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
-    helperUrl: "",
-    proverUrl: ""
+    // Per-platform proving tool downloads; core's config.rs is authoritative for `start("install", "{}")`
+    // (including the Linux helper SHA-256 placeholder filled after the CI helper build).
+    tools: {
+        "darwin-arm64": {
+            helperUrl: "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-darwin-arm64",
+            helperSha256: "785aaf827d0d5dbfc24baac00299faa2d6b365e35d50040799ebaedb693e45e7",
+            proverUrl: "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-aarch64-apple-darwin.tgz",
+            proverSha256: "3b50b0393b8e4158e7129add4cfe0cbc536e994b5abc6a3a435e1e6b841c0990"
+        },
+        "linux-x86_64": {
+            helperUrl: "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64",
+            helperSha256: "",
+            proverUrl: "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz",
+            proverSha256: "415ca205d4408f5d768b9e4d623f2aac6b869329a6cf965f0c57a88a6dbb5871"
+        }
+    }
 }
 
 export var NETWORKS = {
@@ -57,8 +71,7 @@ export var NETWORKS = {
         roomState: PIONEERS_TESTNET04.roomState,
         pioneersCollection: PIONEERS_TESTNET04.collection,
         faucetUrl: PIONEERS_TESTNET04.faucetUrl,
-        helperUrl: PIONEERS_TESTNET04.helperUrl,
-        proverUrl: PIONEERS_TESTNET04.proverUrl
+        tools: PIONEERS_TESTNET04.tools
     },
     rc3: {
         id: "rc3",
@@ -83,8 +96,10 @@ export var NETWORKS = {
         roomState: "",
         pioneersCollection: "",
         faucetUrl: "",
-        helperUrl: "",
-        proverUrl: ""
+        tools: {
+            "darwin-arm64": { helperUrl: "", helperSha256: "", proverUrl: "", proverSha256: "" },
+            "linux-x86_64": { helperUrl: "", helperSha256: "", proverUrl: "", proverSha256: "" }
+        }
     }
 }
 
@@ -207,6 +222,17 @@ export function describeUnknownZone(walletConfig) {
     return ""
 }
 
+function resolvePlatformTools(netTools, ovTools, platKey) {
+    var nt = (netTools && netTools[platKey]) ? netTools[platKey] : {}
+    var ot = (ovTools && ovTools[platKey]) ? ovTools[platKey] : {}
+    return {
+        helperUrl: String(ot.helperUrl !== undefined && String(ot.helperUrl).trim() !== "" ? ot.helperUrl : (nt.helperUrl || "")).trim(),
+        helperSha256: String(ot.helperSha256 !== undefined && String(ot.helperSha256).trim() !== "" ? ot.helperSha256 : (nt.helperSha256 || "")).trim(),
+        proverUrl: String(ot.proverUrl !== undefined && String(ot.proverUrl).trim() !== "" ? ot.proverUrl : (nt.proverUrl || "")).trim(),
+        proverSha256: String(ot.proverSha256 !== undefined && String(ot.proverSha256).trim() !== "" ? ot.proverSha256 : (nt.proverSha256 || "")).trim()
+    }
+}
+
 /** Combine a per-network entry (or null when unknown) with optional user-entered overrides. */
 export function resolveConfig(network, overrides) {
     var ov = overrides || {}
@@ -238,8 +264,10 @@ export function resolveConfig(network, overrides) {
     var roomState = String(ov.roomState !== undefined && String(ov.roomState).trim() !== "" ? ov.roomState : (net.roomState || "")).trim()
     var pioneersCollection = String(ov.pioneersCollection !== undefined && String(ov.pioneersCollection).trim() !== "" ? ov.pioneersCollection : (net.pioneersCollection || "")).trim()
     var faucetUrl = String(ov.faucetUrl !== undefined && String(ov.faucetUrl).trim() !== "" ? ov.faucetUrl : (net.faucetUrl || "")).trim()
-    var helperUrl = String(ov.helperUrl !== undefined && String(ov.helperUrl).trim() !== "" ? ov.helperUrl : (net.helperUrl || "")).trim()
-    var proverUrl = String(ov.proverUrl !== undefined && String(ov.proverUrl).trim() !== "" ? ov.proverUrl : (net.proverUrl || "")).trim()
+    var tools = {
+        "darwin-arm64": resolvePlatformTools(net.tools, ov.tools, "darwin-arm64"),
+        "linux-x86_64": resolvePlatformTools(net.tools, ov.tools, "linux-x86_64")
+    }
     var nftProgramValid = hasNet && isBase58Id(nftProgram)
     var gateValid = hasNet && isBase58Id(gate)
     var zoneIdValid = hasNet && isHex32(zoneId)
@@ -274,8 +302,7 @@ export function resolveConfig(network, overrides) {
         roomState: roomState,
         pioneersCollection: pioneersCollection,
         faucetUrl: faucetUrl,
-        helperUrl: helperUrl,
-        proverUrl: proverUrl,
+        tools: tools,
         pioneersDeployed: pioneersDeployed,
         collectionValid: collectionValid,
         consumerValid: consumerValid,

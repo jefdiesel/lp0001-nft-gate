@@ -857,6 +857,7 @@ export function createStubBridge(mode) {
         usernameByPda: {},
         connected: m !== "empty",
         requests: {},
+        jobs: {},
         seq: 1
     }
 
@@ -938,7 +939,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.3.0",
+                module_version: "0.3.1",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -947,7 +948,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.3.0",
+                version: "0.3.1",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1005,8 +1006,10 @@ export function createStubBridge(mode) {
                     dev_mode: false,
                     helper_installed: state.proverReady,
                     r0vm_installed: state.proverReady,
-                    install_configured: false,
-                    message: state.proverReady ? "Prover installed and ready." : "The proving tools aren't installed yet."
+                    install_configured: true,
+                    message: state.proverReady
+                        ? "Prover installed and ready."
+                        : "The proving tools aren't installed yet. Install them once before claiming or proving."
                 },
                 active_job: null
             })
@@ -1220,6 +1223,31 @@ export function createStubBridge(mode) {
                 lns: okVal.lns,
                 value: okVal
             })
+        }
+        if (method === "start") {
+            var op = String(a[0] || "")
+            if (op === "install") {
+                var jidInstall = nextId("install")
+                state.proverReady = true
+                state.jobs[jidInstall] = {
+                    ok: true,
+                    id: jidInstall,
+                    op: "install",
+                    state: "done",
+                    step: "done",
+                    words: "Proving tools installed.",
+                    error: null
+                }
+                return JSON.stringify({ ok: true, job_id: jidInstall })
+            }
+            return JSON.stringify({ ok: false, error: "Stub start not implemented: " + op })
+        }
+        if (method === "job") {
+            var qid = String(a[0] || "")
+            if (state.jobs[qid]) {
+                return JSON.stringify(state.jobs[qid])
+            }
+            return JSON.stringify({ ok: false, error: "No such job." })
         }
         if (method === "reverse") {
             return stubReverseReply(a[0])

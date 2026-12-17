@@ -11,7 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::{write_private_atomic, NetworkConfig};
+use crate::config::{
+    current_platform_key, write_private_atomic, NetworkConfig, PlatformTools, ToolDownloads,
+};
 use crate::prover::{bin_dir, inspect_prover, INSTALLER_SCRIPT};
 use crate::rpc;
 use crate::wallet::{self, CliError};
@@ -293,32 +295,23 @@ impl JobStore {
                 json!({ "ok": true, "job_id": id })
             }
             "install" => {
-                let helper_url = args["helper_url"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&cfg.helper_url)
-                    .trim()
-                    .to_owned();
-                let helper_sha = args["helper_sha256"]
-                    .as_str()
-                    .unwrap_or(&cfg.helper_sha256)
-                    .trim()
-                    .to_owned();
-                let prover_url = args["prover_url"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&cfg.prover_url)
-                    .trim()
-                    .to_owned();
-                let prover_sha = args["prover_sha256"]
-                    .as_str()
-                    .unwrap_or(&cfg.prover_sha256)
-                    .trim()
-                    .to_owned();
-                if helper_url.is_empty() && prover_url.is_empty() {
+                let tools = resolve_install_tools(&cfg, &args);
+                let Some(plat_key) = current_platform_key() else {
                     return json!({
                         "ok": false,
-                        "error": "The prover download URLs aren't configured yet."
+                        "error": "Logos Pioneers proving tools run on Apple silicon Macs and Linux x86_64."
+                    });
+                };
+                let Some(plat) = tools.for_platform(plat_key) else {
+                    return json!({
+                        "ok": false,
+                        "error": "The proving tool download URLs aren't configured for this platform yet."
+                    });
+                };
+                if !plat.is_ready_to_install() {
+                    return json!({
+                        "ok": false,
+                        "error": "The proving tool download URLs or SHA-256 checksums aren't configured for this platform yet."
                     });
                 }
                 let id = new_job_id("install");
@@ -339,14 +332,7 @@ impl JobStore {
                 let store = self.clone();
                 let id_bg = id.clone();
                 std::thread::spawn(move || {
-                    run_install_job(
-                        &store,
-                        &id_bg,
-                        &helper_url,
-                        &helper_sha,
-                        &prover_url,
-                        &prover_sha,
-                    );
+                    run_install_job(&store, &id_bg, &tools);
                 });
                 json!({ "ok": true, "job_id": id })
             }
@@ -728,14 +714,37 @@ fn run_refresh_job(
     }
 }
 
-fn run_install_job(
-    store: &JobStore,
-    id: &str,
-    helper_url: &str,
-    helper_sha: &str,
-    prover_url: &str,
-    prover_sha: &str,
-) {
+fn resolve_platform_tools(base: &PlatformTools, ov: Option<&Value>) -> PlatformTools {
+    let pick = |key: &str, fallback: &str| -> String {
+        ov.and_then(|o| o.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or(fallback)
+            .trim()
+            .to_owned()
+    };
+    PlatformTools {
+        helper_url: pick("helper_url", &base.helper_url),
+        helper_sha256: pick("helper_sha256", &base.helper_sha256),
+        prover_url: pick("prover_url", &base.prover_url),
+        prover_sha256: pick("prover_sha256", &base.prover_sha256),
+    }
+}
+
+fn resolve_install_tools(cfg: &NetworkConfig, args: &Value) -> ToolDownloads {
+    let tools_obj = args.get("tools");
+    ToolDownloads {
+        darwin_arm64: resolve_platform_tools(
+            &cfg.tools.darwin_arm64,
+            tools_obj.and_then(|t| t.get("darwin-arm64")),
+        ),
+        linux_x86_64: resolve_platform_tools(
+            &cfg.tools.linux_x86_64,
+            tools_obj.and_then(|t| t.get("linux-x86_64")),
+        ),
+    }
+}
+
+fn run_install_job(store: &JobStore, id: &str, tools: &ToolDownloads) {
     let target_bin = bin_dir(&store.data_dir);
     if let Err(e) = std::fs::create_dir_all(&target_bin) {
         let msg = format!("Could not create {}: {e}", target_bin.display());
@@ -766,10 +775,38 @@ fn run_install_job(
             format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", target_bin.display()),
         )
         .env("PIONEERS_INSTALL_DIR", &target_bin)
-        .env("PIONEERS_HELPER_URL", helper_url)
-        .env("PIONEERS_HELPER_SHA256", helper_sha)
-        .env("PIONEERS_PROVER_URL", prover_url)
-        .env("PIONEERS_PROVER_SHA256", prover_sha)
+        .env(
+            "PIONEERS_HELPER_URL_DARWIN_ARM64",
+            &tools.darwin_arm64.helper_url,
+        )
+        .env(
+            "PIONEERS_HELPER_SHA256_DARWIN_ARM64",
+            &tools.darwin_arm64.helper_sha256,
+        )
+        .env(
+            "PIONEERS_PROVER_URL_DARWIN_ARM64",
+            &tools.darwin_arm64.prover_url,
+        )
+        .env(
+            "PIONEERS_PROVER_SHA256_DARWIN_ARM64",
+            &tools.darwin_arm64.prover_sha256,
+        )
+        .env(
+            "PIONEERS_HELPER_URL_LINUX_X86_64",
+            &tools.linux_x86_64.helper_url,
+        )
+        .env(
+            "PIONEERS_HELPER_SHA256_LINUX_X86_64",
+            &tools.linux_x86_64.helper_sha256,
+        )
+        .env(
+            "PIONEERS_PROVER_URL_LINUX_X86_64",
+            &tools.linux_x86_64.prover_url,
+        )
+        .env(
+            "PIONEERS_PROVER_SHA256_LINUX_X86_64",
+            &tools.linux_x86_64.prover_sha256,
+        )
         .stdin(Stdio::null());
     for var in [
         "HOME",

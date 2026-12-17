@@ -1495,3 +1495,233 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn default_tool_downloads_pin_mac_and_fail_closed_on_linux_placeholder() {
+    use crate::config::{is_valid_sha256, MODULE_VERSION};
+
+    assert_eq!(MODULE_VERSION, "0.3.1");
+    let cfg = NetworkConfig::default();
+
+    let mac = &cfg.tools.darwin_arm64;
+    assert_eq!(
+        mac.helper_url,
+        "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-darwin-arm64"
+    );
+    assert_eq!(
+        mac.helper_sha256,
+        "785aaf827d0d5dbfc24baac00299faa2d6b365e35d50040799ebaedb693e45e7"
+    );
+    assert_eq!(
+        mac.prover_url,
+        "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-aarch64-apple-darwin.tgz"
+    );
+    assert_eq!(
+        mac.prover_sha256,
+        "3b50b0393b8e4158e7129add4cfe0cbc536e994b5abc6a3a435e1e6b841c0990"
+    );
+    assert!(mac.is_ready_to_install());
+
+    let linux = &cfg.tools.linux_x86_64;
+    assert_eq!(
+        linux.helper_url,
+        "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64"
+    );
+    assert_eq!(
+        linux.prover_url,
+        "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz"
+    );
+    assert_eq!(
+        linux.prover_sha256,
+        "415ca205d4408f5d768b9e4d623f2aac6b869329a6cf965f0c57a88a6dbb5871"
+    );
+    assert!(is_valid_sha256(&linux.prover_sha256));
+    assert!(!is_valid_sha256(&linux.helper_sha256));
+    assert!(linux.helper_sha256.ends_with("_TODO"));
+    assert!(!linux.is_ready_to_install());
+
+    assert!(!is_valid_sha256(""));
+    assert!(!is_valid_sha256("ABCD"));
+    assert!(!is_valid_sha256(
+        "785AAF827D0D5DBFC24BAAC00299FAA2D6B365E35D50040799EBAEDB693E45E7"
+    ));
+}
+
+#[test]
+fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
+    use crate::config::{current_platform_key, PlatformTools};
+    use crate::prover::{bin_dir, inspect_prover, is_executable, INSTALLER_SCRIPT};
+    use sha2::{Digest, Sha256};
+    use std::process::Command;
+
+    let Some(plat_key) = current_platform_key() else {
+        return;
+    };
+
+    let stage = temp_dir("install-stage");
+    let helper_src = stage.join("pioneers-bin");
+    std::fs::write(&helper_src, "#!/bin/sh\necho pioneers-ok\n").unwrap();
+
+    // Build a local .tgz with `cargo-risczero` and `r0vm` at archive root, matching RISC Zero v3.1.0.
+    let pkg_root = stage.join("pkg");
+    std::fs::create_dir_all(&pkg_root).unwrap();
+    std::fs::write(
+        pkg_root.join("cargo-risczero"),
+        "#!/bin/sh\necho cargo-risczero\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_root.join("r0vm"),
+        "#!/bin/sh\necho 'risc0-r0vm 3.1.0'\n",
+    )
+    .unwrap();
+    let tgz_src = stage.join("cargo-risczero-test.tgz");
+    let tar_status = Command::new("tar")
+        .args([
+            "-czf",
+            tgz_src.to_str().unwrap(),
+            "-C",
+            pkg_root.to_str().unwrap(),
+            "cargo-risczero",
+            "r0vm",
+        ])
+        .status()
+        .unwrap();
+    assert!(tar_status.success());
+
+    let sha_of = |p: &Path| -> String {
+        let bytes = std::fs::read(p).unwrap();
+        hex::encode(Sha256::digest(&bytes))
+    };
+    let helper_sha = sha_of(&helper_src);
+    let tgz_sha = sha_of(&tgz_src);
+    let helper_url = format!("file://{}", helper_src.display());
+    let prover_url = format!("file://{}", tgz_src.display());
+
+    // 1. Success via PioneersCore::start("install", ...)
+    let data_ok = temp_dir("install-ok");
+    let mut cfg_ok = test_cfg("http://127.0.0.1:9", "");
+    let good_plat = PlatformTools {
+        helper_url: helper_url.clone(),
+        helper_sha256: helper_sha.clone(),
+        prover_url: prover_url.clone(),
+        prover_sha256: tgz_sha.clone(),
+    };
+    cfg_ok.tools.darwin_arm64 = good_plat.clone();
+    cfg_ok.tools.linux_x86_64 = good_plat;
+    let mut core_ok = PioneersCore::with_config(data_ok.clone(), cfg_ok.clone(), None);
+    let started: Value = serde_json::from_str(&core_ok.start("install", "{}")).unwrap();
+    assert_eq!(started["ok"], true, "start install failed: {started}");
+    let done = wait_for_job(&mut core_ok, started["job_id"].as_str().unwrap());
+    assert_eq!(done["state"], "done", "install job failed: {done}");
+
+    let installed_helper = bin_dir(&data_ok).join("pioneers");
+    let installed_r0vm = bin_dir(&data_ok).join("r0vm");
+    assert!(is_executable(&installed_helper));
+    assert!(is_executable(&installed_r0vm));
+    let pinfo = inspect_prover(&data_ok, &cfg_ok, None);
+    assert!(pinfo.ready);
+    assert!(pinfo.install_configured);
+    assert_eq!(pinfo.r0vm_version.as_deref(), Some("risc0-r0vm 3.1.0"));
+
+    // 2. Checksum mismatch on helper fails closed (exit 5) and leaves no binary behind.
+    let data_bad_h = temp_dir("install-bad-helper");
+    let mut core_bad_h = PioneersCore::with_config(data_bad_h.clone(), cfg_ok.clone(), None);
+    let bad_sha = "0".repeat(64);
+    let args_bad_h = json!({
+        "tools": {
+            plat_key: {
+                "helper_url": helper_url,
+                "helper_sha256": bad_sha,
+                "prover_url": prover_url,
+                "prover_sha256": tgz_sha
+            }
+        }
+    })
+    .to_string();
+    let s_bh: Value = serde_json::from_str(&core_bad_h.start("install", &args_bad_h)).unwrap();
+    assert_eq!(s_bh["ok"], true);
+    let d_bh = wait_for_job(&mut core_bad_h, s_bh["job_id"].as_str().unwrap());
+    assert_eq!(d_bh["state"], "failed");
+    assert!(d_bh["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Checksum mismatch for pioneers helper"));
+    assert!(!bin_dir(&data_bad_h).join("pioneers").exists());
+    assert!(!bin_dir(&data_bad_h).join("r0vm").exists());
+
+    // 3. Checksum mismatch on prover .tgz fails closed (exit 7) and does not install r0vm.
+    let data_bad_p = temp_dir("install-bad-prover");
+    let mut core_bad_p = PioneersCore::with_config(data_bad_p.clone(), cfg_ok.clone(), None);
+    let args_bad_p = json!({
+        "tools": {
+            plat_key: {
+                "helper_url": helper_url,
+                "helper_sha256": helper_sha,
+                "prover_url": prover_url,
+                "prover_sha256": "f".repeat(64)
+            }
+        }
+    })
+    .to_string();
+    let s_bp: Value = serde_json::from_str(&core_bad_p.start("install", &args_bad_p)).unwrap();
+    assert_eq!(s_bp["ok"], true);
+    let d_bp = wait_for_job(&mut core_bad_p, s_bp["job_id"].as_str().unwrap());
+    assert_eq!(d_bp["state"], "failed");
+    assert!(d_bp["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Checksum mismatch for r0vm archive"));
+    assert!(!bin_dir(&data_bad_p).join("r0vm").exists());
+
+    // 4. Empty or placeholder SHA-256 is refused upfront by core AND directly by INSTALLER_SCRIPT.
+    let args_empty = json!({
+        "tools": {
+            plat_key: {
+                "helper_url": helper_url,
+                "helper_sha256": "",
+                "prover_url": prover_url,
+                "prover_sha256": tgz_sha
+            }
+        }
+    })
+    .to_string();
+    let s_empty: Value = serde_json::from_str(&core_bad_h.start("install", &args_empty)).unwrap();
+    assert_eq!(s_empty["ok"], false);
+
+    let script_path = stage.join("install.sh");
+    std::fs::write(&script_path, INSTALLER_SCRIPT).unwrap();
+    let placeholder_sha = &NetworkConfig::default().tools.linux_x86_64.helper_sha256;
+    for bad in ["", placeholder_sha.as_str()] {
+        let out_dir = temp_dir("install-direct-bad");
+        let out = Command::new("/bin/sh")
+            .arg(&script_path)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("PIONEERS_INSTALL_DIR", &out_dir)
+            .env("PIONEERS_HELPER_URL_DARWIN_ARM64", &helper_url)
+            .env("PIONEERS_HELPER_SHA256_DARWIN_ARM64", bad)
+            .env("PIONEERS_PROVER_URL_DARWIN_ARM64", &prover_url)
+            .env("PIONEERS_PROVER_SHA256_DARWIN_ARM64", &tgz_sha)
+            .env("PIONEERS_HELPER_URL_LINUX_X86_64", &helper_url)
+            .env("PIONEERS_HELPER_SHA256_LINUX_X86_64", bad)
+            .env("PIONEERS_PROVER_URL_LINUX_X86_64", &prover_url)
+            .env("PIONEERS_PROVER_SHA256_LINUX_X86_64", &tgz_sha)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "must fail closed for sha={bad:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Missing or invalid SHA-256"),
+            "unexpected stderr: {stderr}"
+        );
+        assert!(!out_dir.join("pioneers").exists());
+        assert!(!out_dir.join("r0vm").exists());
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    let _ = std::fs::remove_dir_all(&stage);
+    let _ = std::fs::remove_dir_all(&data_ok);
+    let _ = std::fs::remove_dir_all(&data_bad_h);
+    let _ = std::fs::remove_dir_all(&data_bad_p);
+}

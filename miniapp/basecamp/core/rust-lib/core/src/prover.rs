@@ -12,23 +12,62 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::NetworkConfig;
+use crate::config::{NetworkConfig, PlatformTools};
 
 pub const REQUIRED_R0VM_VERSION: &str = "3.1.0";
 
 /// Embedded POSIX `/bin/sh` installer for the `pioneers` helper binary and `r0vm` 3.1.0.
-/// Downloads each artifact to a temporary `.download` file in `$PIONEERS_INSTALL_DIR`, verifies
-/// its SHA-256 before making it executable, and atomically moves it into place.
+/// Picks per-platform URLs and SHA-256 digests from environment variables using `uname`,
+/// fails closed on any missing, empty, or malformed SHA-256 (including TODO placeholders),
+/// downloads each artifact to a temporary `.download` file in `$PIONEERS_INSTALL_DIR`,
+/// verifies its SHA-256 before making it executable, and atomically moves it into place.
 pub const INSTALLER_SCRIPT: &str = r#"#!/bin/sh
 set -eu
 
 case "$(uname -s)/$(uname -m)" in
-  Darwin/arm64|Linux/x86_64) ;;
+  Darwin/arm64)
+    HELPER_URL="${PIONEERS_HELPER_URL_DARWIN_ARM64:-}"
+    HELPER_SHA256="${PIONEERS_HELPER_SHA256_DARWIN_ARM64:-}"
+    PROVER_URL="${PIONEERS_PROVER_URL_DARWIN_ARM64:-}"
+    PROVER_SHA256="${PIONEERS_PROVER_SHA256_DARWIN_ARM64:-}"
+    ;;
+  Linux/x86_64)
+    HELPER_URL="${PIONEERS_HELPER_URL_LINUX_X86_64:-}"
+    HELPER_SHA256="${PIONEERS_HELPER_SHA256_LINUX_X86_64:-}"
+    PROVER_URL="${PIONEERS_PROVER_URL_LINUX_X86_64:-}"
+    PROVER_SHA256="${PIONEERS_PROVER_SHA256_LINUX_X86_64:-}"
+    ;;
   *)
     echo "no build for $(uname -s)/$(uname -m): Logos Pioneers prover runs on Apple silicon Macs and Linux x86_64" >&2
     exit 3
     ;;
 esac
+
+require_sha256() {
+  label="$1"
+  val="$2"
+  case "$val" in
+    ""|*[!0-9a-f]*)
+      echo "Missing or invalid SHA-256 checksum for $label: refusing to install" >&2
+      exit 2
+      ;;
+  esac
+  if [ "${#val}" -ne 64 ]; then
+    echo "Missing or invalid SHA-256 checksum for $label: refusing to install" >&2
+    exit 2
+  fi
+}
+
+if [ -z "$HELPER_URL" ] && [ -z "$PROVER_URL" ]; then
+  echo "No prover download URLs configured for $(uname -s)/$(uname -m)" >&2
+  exit 2
+fi
+if [ -n "$HELPER_URL" ]; then
+  require_sha256 "pioneers helper" "$HELPER_SHA256"
+fi
+if [ -n "$PROVER_URL" ]; then
+  require_sha256 "r0vm 3.1.0" "$PROVER_SHA256"
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
   sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -43,50 +82,47 @@ fetch_checked() {
   url="$2"
   expected_sha="$3"
   dest="$4"
+  require_sha256 "$label" "$expected_sha"
   part="$PIONEERS_INSTALL_DIR/.$(basename "$dest").download"
   rm -f "$part"
   echo "Downloading $label..."
-  if ! curl -fL --retry 2 --connect-timeout 20 -o "$part" "$url"; then
+  if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$part" "$url"; then
     rm -f "$part"
     echo "Could not download $label: check your connection or release URL" >&2
     exit 4
   fi
-  if [ -n "$expected_sha" ]; then
-    got="$(sha "$part")"
-    if [ "$got" != "$expected_sha" ]; then
-      rm -f "$part"
-      echo "Checksum mismatch for $label: expected $expected_sha, got $got" >&2
-      exit 5
-    fi
+  got="$(sha "$part")"
+  if [ "$got" != "$expected_sha" ]; then
+    rm -f "$part"
+    echo "Checksum mismatch for $label: expected $expected_sha, got $got" >&2
+    exit 5
   fi
   chmod 755 "$part"
   mv -f "$part" "$dest"
   echo "Installed $dest"
 }
 
-if [ -n "${PIONEERS_HELPER_URL:-}" ]; then
-  fetch_checked "pioneers helper" "$PIONEERS_HELPER_URL" "${PIONEERS_HELPER_SHA256:-}" "$PIONEERS_INSTALL_DIR/pioneers"
+if [ -n "$HELPER_URL" ]; then
+  fetch_checked "pioneers helper" "$HELPER_URL" "$HELPER_SHA256" "$PIONEERS_INSTALL_DIR/pioneers"
 fi
 
-if [ -n "${PIONEERS_PROVER_URL:-}" ]; then
-  case "$PIONEERS_PROVER_URL" in
+if [ -n "$PROVER_URL" ]; then
+  case "$PROVER_URL" in
     *.tgz|*.tar.gz)
       part="$PIONEERS_INSTALL_DIR/.r0vm.tgz.download"
       tmpd="$PIONEERS_INSTALL_DIR/.r0vm.extract"
       rm -rf "$part" "$tmpd"
       echo "Downloading RISC Zero prover (r0vm 3.1.0)..."
-      if ! curl -fL --retry 2 --connect-timeout 20 -o "$part" "$PIONEERS_PROVER_URL"; then
+      if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$part" "$PROVER_URL"; then
         rm -f "$part"
         echo "Could not install r0vm: download failed" >&2
         exit 6
       fi
-      if [ -n "${PIONEERS_PROVER_SHA256:-}" ]; then
-        got="$(sha "$part")"
-        if [ "$got" != "$PIONEERS_PROVER_SHA256" ]; then
-          rm -f "$part"
-          echo "Checksum mismatch for r0vm archive: expected $PIONEERS_PROVER_SHA256, got $got" >&2
-          exit 7
-        fi
+      got="$(sha "$part")"
+      if [ "$got" != "$PROVER_SHA256" ]; then
+        rm -f "$part"
+        echo "Checksum mismatch for r0vm archive: expected $PROVER_SHA256, got $got" >&2
+        exit 7
       fi
       mkdir -p "$tmpd"
       tar -xzf "$part" -C "$tmpd" r0vm
@@ -96,7 +132,7 @@ if [ -n "${PIONEERS_PROVER_URL:-}" ]; then
       echo "Installed $PIONEERS_INSTALL_DIR/r0vm"
       ;;
     *)
-      fetch_checked "r0vm 3.1.0" "$PIONEERS_PROVER_URL" "${PIONEERS_PROVER_SHA256:-}" "$PIONEERS_INSTALL_DIR/r0vm"
+      fetch_checked "r0vm 3.1.0" "$PROVER_URL" "$PROVER_SHA256" "$PIONEERS_INSTALL_DIR/r0vm"
       ;;
   esac
 fi
@@ -196,7 +232,11 @@ pub fn inspect_prover(
     let r0vm = find_r0vm(data_dir, helper.as_deref());
     let helper_installed = helper.is_some();
     let r0vm_installed = r0vm.is_some();
-    let install_configured = !cfg.helper_url.trim().is_empty() && !cfg.prover_url.trim().is_empty();
+    let install_configured = cfg
+        .tools
+        .for_current_platform()
+        .map(PlatformTools::is_ready_to_install)
+        .unwrap_or(false);
 
     let r0vm_version = r0vm.as_ref().and_then(|p| {
         // Never invoke anything named `r0vm.real` outside explicit user proving.

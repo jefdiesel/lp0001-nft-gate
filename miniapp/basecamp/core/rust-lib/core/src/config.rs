@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const MODULE_VERSION: &str = "0.3.0";
+pub const MODULE_VERSION: &str = "0.3.1";
 pub const WALLET_SDK_NAME: &str = "names-wallet";
 pub const WALLET_SDK_VERSION: &str = "1.1";
 pub const OWNER_APP: &str = "logos_pioneers";
@@ -33,6 +33,110 @@ pub const DEFAULT_ENTER_FEE_RESERVE: u128 = 3_000_000;
 pub const DEFAULT_FULL_RUN_NEEDED: u128 = 25_000_000;
 pub const DEFAULT_FAUCET_URL: &str = "https://lez.itsremi.app/faucet/pioneers";
 pub const DEFAULT_LNS_REGISTRY: &str = "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U";
+
+pub const DEFAULT_HELPER_URL_DARWIN_ARM64: &str =
+    "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-darwin-arm64";
+pub const DEFAULT_HELPER_SHA256_DARWIN_ARM64: &str =
+    "785aaf827d0d5dbfc24baac00299faa2d6b365e35d50040799ebaedb693e45e7";
+pub const DEFAULT_PROVER_URL_DARWIN_ARM64: &str =
+    "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-aarch64-apple-darwin.tgz";
+pub const DEFAULT_PROVER_SHA256_DARWIN_ARM64: &str =
+    "3b50b0393b8e4158e7129add4cfe0cbc536e994b5abc6a3a435e1e6b841c0990";
+
+pub const DEFAULT_HELPER_URL_LINUX_X86_64: &str =
+    "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64";
+pub const DEFAULT_HELPER_SHA256_LINUX_X86_64: &str = "LINUX_HELPER_SHA256_TODO";
+pub const DEFAULT_PROVER_URL_LINUX_X86_64: &str =
+    "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz";
+pub const DEFAULT_PROVER_SHA256_LINUX_X86_64: &str =
+    "415ca205d4408f5d768b9e4d623f2aac6b869329a6cf965f0c57a88a6dbb5871";
+
+/// True when `raw` (trimmed) is a 64-character lowercase hex SHA-256 digest.
+/// Fails closed on empty strings, TODO placeholders, or malformed digests.
+pub fn is_valid_sha256(raw: &str) -> bool {
+    let s = raw.trim();
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Returns the tool-download platform key for the compiled target (`darwin-arm64` or `linux-x86_64`).
+pub fn current_platform_key() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some("darwin-arm64"),
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformTools {
+    #[serde(default)]
+    pub helper_url: String,
+    #[serde(default)]
+    pub helper_sha256: String,
+    #[serde(default)]
+    pub prover_url: String,
+    #[serde(default)]
+    pub prover_sha256: String,
+}
+
+impl PlatformTools {
+    /// True only when both URLs are non-empty and both SHA-256 digests are valid 64-hex strings.
+    pub fn is_ready_to_install(&self) -> bool {
+        !self.helper_url.trim().is_empty()
+            && is_valid_sha256(&self.helper_sha256)
+            && !self.prover_url.trim().is_empty()
+            && is_valid_sha256(&self.prover_sha256)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDownloads {
+    #[serde(rename = "darwin-arm64", default = "default_tools_darwin_arm64")]
+    pub darwin_arm64: PlatformTools,
+    #[serde(rename = "linux-x86_64", default = "default_tools_linux_x86_64")]
+    pub linux_x86_64: PlatformTools,
+}
+
+impl Default for ToolDownloads {
+    fn default() -> Self {
+        Self {
+            darwin_arm64: default_tools_darwin_arm64(),
+            linux_x86_64: default_tools_linux_x86_64(),
+        }
+    }
+}
+
+impl ToolDownloads {
+    pub fn for_platform(&self, key: &str) -> Option<&PlatformTools> {
+        match key {
+            "darwin-arm64" => Some(&self.darwin_arm64),
+            "linux-x86_64" => Some(&self.linux_x86_64),
+            _ => None,
+        }
+    }
+
+    pub fn for_current_platform(&self) -> Option<&PlatformTools> {
+        current_platform_key().and_then(|k| self.for_platform(k))
+    }
+}
+
+fn default_tools_darwin_arm64() -> PlatformTools {
+    PlatformTools {
+        helper_url: DEFAULT_HELPER_URL_DARWIN_ARM64.to_owned(),
+        helper_sha256: DEFAULT_HELPER_SHA256_DARWIN_ARM64.to_owned(),
+        prover_url: DEFAULT_PROVER_URL_DARWIN_ARM64.to_owned(),
+        prover_sha256: DEFAULT_PROVER_SHA256_DARWIN_ARM64.to_owned(),
+    }
+}
+
+fn default_tools_linux_x86_64() -> PlatformTools {
+    PlatformTools {
+        helper_url: DEFAULT_HELPER_URL_LINUX_X86_64.to_owned(),
+        helper_sha256: DEFAULT_HELPER_SHA256_LINUX_X86_64.to_owned(),
+        prover_url: DEFAULT_PROVER_URL_LINUX_X86_64.to_owned(),
+        prover_sha256: DEFAULT_PROVER_SHA256_LINUX_X86_64.to_owned(),
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkConfig {
@@ -70,15 +174,9 @@ pub struct NetworkConfig {
     /// Empty until the testnet faucet URL is published.
     #[serde(default)]
     pub faucet_url: String,
-    /// Empty until release binaries are published.
+    /// Per-platform download URLs and SHA-256 checksums for `pioneers` helper and `r0vm` 3.1.0.
     #[serde(default)]
-    pub helper_url: String,
-    #[serde(default)]
-    pub helper_sha256: String,
-    #[serde(default)]
-    pub prover_url: String,
-    #[serde(default)]
-    pub prover_sha256: String,
+    pub tools: ToolDownloads,
     /// LNS registry program ID on this network for read-only reverse lookups via `getAccountView`.
     #[serde(default = "default_lns_registry")]
     pub lns_registry: String,
@@ -155,10 +253,7 @@ impl Default for NetworkConfig {
             art_cid: DEFAULT_ART_CID.to_owned(),
             chunk_programs: default_chunk_programs(),
             faucet_url: DEFAULT_FAUCET_URL.to_owned(),
-            helper_url: String::new(),
-            helper_sha256: String::new(),
-            prover_url: String::new(),
-            prover_sha256: String::new(),
+            tools: ToolDownloads::default(),
             lns_registry: DEFAULT_LNS_REGISTRY.to_owned(),
             cli_network: "lez-testnet".to_owned(),
             claim_fee_reserve: DEFAULT_CLAIM_FEE_RESERVE,

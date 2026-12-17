@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Manual release build of the Linux x86_64 `pioneers-cli` helper binary (`pioneers-linux-x86_64`).
+#
+# Guest / image-id note:
+# - `lee_state_machine` (from pinned LEZ v0.4.1 tag `3478211`) embeds LEZ's pre-committed
+#   `artifacts/lee/privacy_preserving_circuit/privacy_preserving_circuit.bin` at compile time.
+# - `pioneers-cli` embeds `networks/lez-testnet.json` (which pins `gate_image_id`) and loads the
+#   immutable on-chain gate/mint/room programs from the sequencer at runtime via `ProgramLoader`.
+# - Production proving runs via IPC against external `r0vm` 3.1.0 (no `--features prove` needed),
+#   so no RISC Zero toolchain or Docker guest build is required here.
+name: Build Linux helper
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_GATE_IMAGE_ID: "614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d"
+
+jobs:
+  pioneers-linux-x86_64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: System libraries (wallet Keycard / pcsc and RPC client)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libpcsclite-dev pkg-config
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client -> target
+
+      - name: Run client library unit tests
+        run: cargo test --locked --manifest-path client/Cargo.toml --lib
+
+      - name: Build pioneers-cli (release, x86_64-unknown-linux-gnu)
+        run: |
+          host="$(rustc -vV | awk '/^host:/ { print $2 }')"
+          echo "Rust host target: $host"
+          test "$host" = "x86_64-unknown-linux-gnu"
+          cargo build --release --locked --manifest-path client/Cargo.toml --bin pioneers-cli
+          mkdir -p "$RUNNER_TEMP/out"
+          cp client/target/release/pioneers-cli "$RUNNER_TEMP/out/pioneers-linux-x86_64"
+          chmod 755 "$RUNNER_TEMP/out/pioneers-linux-x86_64"
+
+      - name: Verify helper binary, SHA-256, and pinned gate image ID
+        run: |
+          BIN="$RUNNER_TEMP/out/pioneers-linux-x86_64"
+          file "$BIN"
+          ldd "$BIN"
+          "$BIN" prover-status
+
+          SHA="$(sha256sum "$BIN" | awk '{ print $1 }')"
+          echo "pioneers-linux-x86_64 sha256: $SHA"
+
+          python3 - "$BIN" "$EXPECTED_GATE_IMAGE_ID" <<'PY'
+          import json
+          import re
+          import sys
+
+          bin_path, expected = sys.argv[1], sys.argv[2]
+
+          with open(bin_path, "rb") as f:
+              data = f.read()
+
+          matches = set(
+              m.decode("ascii")
+              for m in re.findall(rb'"gate_image_id"\s*:\s*"([0-9a-f]{64})"', data)
+          )
+          if len(matches) != 1:
+              sys.exit(f"ERROR: expected exactly 1 embedded gate_image_id in {bin_path}, found: {sorted(matches)}")
+          bin_id = next(iter(matches))
+          print(f"pioneers-linux-x86_64 embedded gate_image_id: {bin_id}")
+          if bin_id != expected:
+              sys.exit(f"ERROR: embedded gate_image_id {bin_id} != expected {expected}")
+
+          with open("networks/lez-testnet.json", "r", encoding="utf-8") as f:
+              net_id = json.load(f)["programs"]["gate_image_id"]
+          print(f"networks/lez-testnet.json gate_image_id:      {net_id}")
+          if net_id != expected:
+              sys.exit(f"ERROR: networks/lez-testnet.json gate_image_id {net_id} != expected {expected}")
+          PY
+
+          {
+            echo "## pioneers-linux-x86_64"
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- SHA-256: \`${SHA}\`"
+            echo "- Gate image ID: \`${EXPECTED_GATE_IMAGE_ID}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload pioneers-linux-x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pioneers-linux-x86_64
+          path: ${{ runner.temp }}/out/pioneers-linux-x86_64
+          if-no-files-found: error
