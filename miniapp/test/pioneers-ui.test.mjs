@@ -1019,3 +1019,35 @@ test('0.4.3: entering is off until the username room is deployed (2026-12-17)', 
   assert.match(head, /if \(!roomOpen\) \{\s*enterLine = roomSoonLine\s*return/);
   assert.match(src, /enabledNow: root\.roomOpen && root\.deployed && root\.holdsNft/);
 });
+
+test('share on X: post text by state, fits one X post, names no private account', () => {
+  const claimed = Ui.shareText({ holdsNft: true, entered: false, number: 0, lnsName: 'alice' });
+  assert.match(claimed, /I claimed my Logos Pioneer/);
+  assert.ok(claimed.endsWith('https://nameswallet.app/pioneers/'));
+  assert.ok(!/alice|#\d/.test(claimed), 'a claim-only post names nobody and has no number');
+
+  const entered = Ui.shareText({ holdsNft: true, entered: true, number: 42, lnsName: 'alice' });
+  assert.match(entered, /^I'm Logos Pioneer #42 \(alice\)\. /);
+  const user = Ui.shareText({ holdsNft: true, entered: true, number: 7, username: 'bob', lnsName: 'alice' });
+  assert.match(user, /#7 \(bob\)/, 'a username wins over the LNS name');
+  const bad = Ui.shareText({ holdsNft: true, entered: true, number: 3, lnsName: 'Not A Name!' });
+  assert.match(bad, /^I'm Logos Pioneer #3\. /, 'an invalid name is left out');
+  assert.match(Ui.shareText({ entered: true, number: 0, holdsNft: true }), /I claimed/, 'no number yet: claim text');
+
+  for (const t of [claimed, entered, user, bad, Ui.shareText({})]) {
+    assert.ok(Ui.xPostLength(t) <= 280, `fits one X post: ${Ui.xPostLength(t)}`);
+    assert.ok(!/official/i.test(t));
+  }
+  assert.equal(Ui.xPostLength('a https://nameswallet.app/pioneers/'), 2 + 23);
+});
+
+test('share on X card: shown once you hold a Pioneer, copy only, own Copied label', () => {
+  const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  const start = src.indexOf('// 5b. Share on X');
+  assert.ok(start > 0);
+  const card = src.slice(start, src.indexOf('// 6. The room', start));
+  assert.match(card, /visible: root\.holdsNft/);
+  assert.match(card, /onPressed: root\.copyToClipboard\(root\.shareText, "share"\)/);
+  assert.ok(!/openUrlExternally|Qt\.openUrl/.test(card), 'the sandbox opens no links');
+  assert.match(src, /label: \(root\.copyFeedback !== "" && root\.copyFeedbackFor === "account"\) \? root\.copyFeedback : "Copy"/);
+});

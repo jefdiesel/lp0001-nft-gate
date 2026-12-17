@@ -157,6 +157,42 @@ export function formatEntryNumber(num) {
     return "#" + s
 }
 
+// ── Share on X (the owner, 2026-12-17): a copy box with a link to the Pioneers page ──
+// The claim puts the NFT in a private account, so a claimed-only post names no account and no number
+// (the number exists only once you enter the room). A name is used only if it is a valid LNS label.
+export var SHARE_URL = "https://nameswallet.app/pioneers/"
+export var X_URL_LENGTH = 23   // X counts every link as 23 characters
+
+function shareName(raw) {
+    var n = String(raw || "").trim().toLowerCase()
+    if (n.length < 1 || n.length > 32) return ""
+    if (!/^[a-z0-9-]+$/.test(n) || n.charAt(0) === "-" || n.charAt(n.length - 1) === "-" || n.indexOf("--") >= 0) return ""
+    return n
+}
+
+export function shareText(opts) {
+    var o = opts || {}
+    var num = Math.floor(Number(o.number) || 0)
+    if (o.entered === true && num > 0) {
+        var who = shareName(o.username) || shareName(o.lnsName)
+        return "I'm Logos Pioneer #" + num + (who !== "" ? " (" + who + ")" : "") +
+            ". I entered the Logos Pioneers room on the Logos testnet. Posting order is bragging order.\n\n" + SHARE_URL
+    }
+    if (o.holdsNft === true) {
+        return "I claimed my Logos Pioneer: a free NFT on the Logos testnet, claimed into a private account with a zero-knowledge proof.\n\n" + SHARE_URL
+    }
+    return "Logos Pioneers: a free NFT on the Logos testnet, claimed privately in Logos Basecamp.\n\n" + SHARE_URL
+}
+
+// Length as X counts it: every link is 23 characters.
+export function xPostLength(text) {
+    var t = String(text || "")
+    var urls = t.match(/https?:\/\/\S+/g) || []
+    var len = t.length
+    for (var i = 0; i < urls.length; i++) len = len - urls[i].length + X_URL_LENGTH
+    return len
+}
+
 export function formatEntryActor(account, nameCache, username) {
     var u = typeof username === "string" ? username.trim() : ""
     if (u !== "") return u

@@ -97,6 +97,7 @@ Item {
     property string faucetSettingLine: ""
     property bool showRecoveryNote: false
     property string copyFeedback: ""
+    property string copyFeedbackFor: ""
 
     // ── In-app approval sheets (for built-in wallet SDK requests) ────────────
     property var pendingAccessRequest: null
@@ -194,6 +195,13 @@ Item {
     })
     readonly property var ownRoomEntry: Ui.findOwnRoomEntry(roomEntries, activePublicAccount, usingNamesWallet ? 0 : myEntryNumber)
     readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate, myEntryBlockId, myEntryUsername, lnsNames, activePublicAccount)
+    readonly property string shareText: Ui.shareText({
+        holdsNft: holdsNft,
+        entered: roomEntered,
+        number: postedEntryView.number,
+        username: myEntryUsername,
+        lnsName: lnsNames[Ui.stripAccountPrefix(activePublicAccount)] || ""
+    })
 
     // Hidden TextEdit used only to copy plain text to the system clipboard cleanly.
     TextEdit {
@@ -202,10 +210,11 @@ Item {
         readOnly: false
     }
 
-    function copyToClipboard(text) {
+    function copyToClipboard(text, which) {
         clipHelper.text = String(text || "")
         clipHelper.selectAll()
         clipHelper.copy()
+        copyFeedbackFor = which || "account"
         copyFeedback = "Copied."
         copyResetTimer.restart()
     }
@@ -214,7 +223,7 @@ Item {
         id: copyResetTimer
         interval: 2000
         repeat: false
-        onTriggered: root.copyFeedback = ""
+        onTriggered: { root.copyFeedback = ""; root.copyFeedbackFor = "" }
     }
 
     Timer {
@@ -1530,7 +1539,7 @@ Item {
 
                         Action {
                             look: root.look
-                            label: root.copyFeedback !== "" ? root.copyFeedback : "Copy"
+                            label: (root.copyFeedback !== "" && root.copyFeedbackFor === "account") ? root.copyFeedback : "Copy"
                             enabledNow: root.activePublicAccount !== ""
                             onPressed: root.copyToClipboard(root.activePublicAccount)
                         }
@@ -2179,6 +2188,85 @@ Item {
                         font.family: look.sans
                         font.pixelSize: look.px(15)
                         wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // 5b. Share on X (the owner, 2026-12-17): copy only, the sandbox opens no links.
+            Rectangle {
+                visible: root.holdsNft
+                Layout.fillWidth: true
+                implicitHeight: shareCol.implicitHeight + 32
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: shareCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Share on X"
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(20)
+                        font.weight: Font.DemiBold
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: "Copy this post and paste it into X."
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: shareBody.implicitHeight + 24
+                        radius: 6
+                        color: look.raised
+                        border.width: 1
+                        border.color: look.line
+
+                        TextEdit {
+                            id: shareBody
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                            textFormat: TextEdit.PlainText
+                            readOnly: true
+                            selectByMouse: true
+                            text: root.shareText
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            wrapMode: TextEdit.Wrap
+                        }
+                    }
+
+                    RowLayout {
+                        spacing: 10
+
+                        Action {
+                            look: root.look
+                            strong: true
+                            label: (root.copyFeedback !== "" && root.copyFeedbackFor === "share") ? "Copied" : "Copy post"
+                            enabledNow: root.shareText !== ""
+                            onPressed: root.copyToClipboard(root.shareText, "share")
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.copyFeedback !== "" && root.copyFeedbackFor === "share"
+                            text: "Copied. Paste it into a new post on X."
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                        }
                     }
                 }
             }
