@@ -1449,8 +1449,8 @@ Item {
             Rectangle {
                 id: artCard
                 Layout.fillWidth: true
-                Layout.preferredHeight: 300
-                implicitHeight: 300
+                Layout.preferredHeight: 312
+                implicitHeight: 312
                 radius: 8
                 color: look.card
                 border.width: 1
@@ -1510,28 +1510,6 @@ Item {
                                             }
                                             x = run
                                         }
-                                    }
-                                }
-
-                                // Your number along the bottom of the picture (right side, clear of the printed "LP-0001 Pioneer")
-                                Rectangle {
-                                    visible: root.itemView.numberLabel !== ""
-                                    anchors { right: parent.right; bottom: parent.bottom; margins: 6 }
-                                    width: badgeText.implicitWidth + 14
-                                    height: badgeText.implicitHeight + 6
-                                    radius: 3
-                                    color: "#E6000000"
-                                    border.width: 1
-                                    border.color: look.brass
-                                    Text {
-                                        id: badgeText
-                                        anchors.centerIn: parent
-                                        textFormat: Text.PlainText
-                                        text: "PIONEER " + root.itemView.numberLabel
-                                        color: look.brass
-                                        font.family: look.mono
-                                        font.bold: true
-                                        font.pixelSize: look.px(13)
                                     }
                                 }
                             }
@@ -1628,17 +1606,31 @@ Item {
                         }
                     }
 
-                    Text {
-                        textFormat: Text.PlainText
-                        Layout.preferredHeight: 18
-                        text: (root.artState === "ready" && root.artSourceLabel !== "")
-                            ? ("Art verified from LEZ · " + root.artSourceLabel)
-                            : " "
-                        color: look.dim
-                        font.family: look.sans
-                        font.pixelSize: look.px(13)
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
+                    // Your number under the picture (the owner 2026-12-17: below the art, not over it)
+                    Item {
+                        Layout.preferredWidth: 240
+                        Layout.preferredHeight: 30
+                        implicitHeight: 30
+                        Rectangle {
+                            visible: root.itemView.numberLabel !== ""
+                            anchors { horizontalCenter: parent.horizontalCenter; verticalCenter: parent.verticalCenter }
+                            width: badgeText.implicitWidth + 16
+                            height: badgeText.implicitHeight + 8
+                            radius: 3
+                            color: "#E6000000"
+                            border.width: 1
+                            border.color: look.brass
+                            Text {
+                                id: badgeText
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: "PIONEER " + root.itemView.numberLabel
+                                color: look.brass
+                                font.family: look.mono
+                                font.bold: true
+                                font.pixelSize: look.px(14)
+                            }
+                        }
                     }
                 }
             }

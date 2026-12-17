@@ -902,7 +902,7 @@ test('B12: StubModule answers art_pixels from committed fixtures and Main.qml pa
   const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
   assert.ok(mainQml.includes('id: artCanvas'), 'Main.qml must paint art onto Canvas');
   assert.ok(mainQml.includes('"art_pixels"'), 'Main.qml must call art_pixels');
-  assert.ok(mainQml.includes('Art verified from LEZ'), 'Main.qml must keep Art verified from LEZ line');
+  assert.ok(!mainQml.includes('Art verified from LEZ'), 'the owner 2026-12-17: no Art verified line under the picture');
   assert.ok(!mainQml.includes('artDataUrl'), 'Main.qml must not reference artDataUrl');
 });
 
@@ -1275,7 +1275,7 @@ test('B14: Main.qml step layout stability, inline auto-approval for built-in wal
 
   // Fixed-height art card so nothing above the current step jumps.
   const artBlock = src.slice(idxArt, idxArt + 300);
-  assert.match(artBlock, /Layout\.preferredHeight:\s*300/);
+  assert.match(artBlock, /Layout\.preferredHeight:\s*312/);
 
   // Built-in wallet auto-approves right away (no surprise popup sheets); Names Wallet path preserved.
   assert.match(src, /approvePendingAccess\(\)/);
@@ -1377,7 +1377,7 @@ test("0.5.4: Your Pioneer card shows the room number on the picture once entered
   const one = Ui.pioneerItemView({ holds: true, entered: true, number: 1, blockId: 20900 });
   assert.equal(one.numberLabel, "#0001");
   assert.equal(one.name, "pioneer0001");
-  assert.ok(one.lines.includes("Entered the room in block 20900."));
+  assert.deepEqual(one.lines, []);
   const last = Ui.pioneerItemView({ holds: false, entered: true, number: 1111 });
   assert.equal(last.title, "Your Pioneer");
   assert.equal(last.numberLabel, "#1111");

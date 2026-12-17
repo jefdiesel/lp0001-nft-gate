@@ -173,17 +173,13 @@ export function pioneerItemView(o) {
     var holds = o.holds === true || entered
     if (!holds) {
         return { title: "The Logos Pioneers picture", numberLabel: "", name: "",
-                 lines: ["Claim yours in step 2. Every copy is this picture; your number comes when you enter the room."] }
+                 lines: [] }
     }
     if (!entered) {
         return { title: "Your Pioneer", numberLabel: "", name: "",
-                 lines: ["Not numbered yet.", "Your number is your place in the room: enter the room in step 3 to get it."] }
+                 lines: ["Not numbered yet."] }
     }
-    var blk = Math.floor(Number(o.blockId) || 0)
-    var lines = []
-    if (blk > 0) lines.push("Entered the room in block " + blk + ".")
-    lines.push("Your number is your place in the room.")
-    return { title: "Your Pioneer", numberLabel: formatEntryNumber(num), name: pioneerName(num), lines: lines }
+    return { title: "Your Pioneer", numberLabel: formatEntryNumber(num), name: pioneerName(num), lines: [] }
 }
 
 // ── Share on X (the owner, 2026-12-17): a copy box with a link to the Pioneers page ──
