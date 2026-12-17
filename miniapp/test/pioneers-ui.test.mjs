@@ -98,11 +98,11 @@ test('State -> plain words for balances, faucet, claim, and enter steps', () => 
   );
   assert.equal(
     Ui.enterStatusLine(null, { state: 'done', result: { number: 7 } }, false),
-    'ACCESS GRANTED — You are Pioneer #7. Your LNS name pioneer007 comes to your wallet shortly.',
+    'ACCESS GRANTED — You are Pioneer #7. Your LNS name pioneer0007 comes to your wallet shortly.',
   );
   assert.equal(
     Ui.enterStatusLine(null, { state: 'done', result: { number: 112 } }, false),
-    'ACCESS GRANTED — You entered the room. You are Pioneer #112.',
+    'ACCESS GRANTED — You are Pioneer #112. Your LNS name pioneer0112 comes to your wallet shortly.',
   );
   assert.equal(
     Ui.enterStatusLine(null, { state: 'failed', error: 'room: full' }, false),
@@ -517,9 +517,9 @@ test('B9b-5 & B9b-6: Posted entry view, faucet claimed state, and built-in init 
     0,
   );
   assert.equal(posted.accessGranted, 'ACCESS GRANTED');
-  assert.equal(posted.headline, 'You are Pioneer #1. Your LNS name pioneer001 comes to your wallet shortly.');
-  assert.equal(posted.pioneerName, 'pioneer001');
-  assert.equal(posted.displayActor, 'pioneer001');
+  assert.equal(posted.headline, 'You are Pioneer #1. Your LNS name pioneer0001 comes to your wallet shortly.');
+  assert.equal(posted.pioneerName, 'pioneer0001');
+  assert.equal(posted.displayActor, 'pioneer0001');
   assert.equal(posted.message, 'First in the Logos Pioneers room.');
   assert.equal(posted.date, '2026-12-16 19:30 UTC');
   assert.equal(posted.blockId, 20412);
@@ -533,9 +533,9 @@ test('B9b-5 & B9b-6: Posted entry view, faucet claimed state, and built-in init 
     {},
     'BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH',
   );
-  assert.equal(posted112.headline, 'You entered the room. You are Pioneer #112.');
-  assert.equal(posted112.pioneerName, '');
-  assert.equal(posted112.displayActor, 'BVi17q…GCJRbH');
+  assert.equal(posted112.headline, 'You are Pioneer #112. Your LNS name pioneer0112 comes to your wallet shortly.');
+  assert.equal(posted112.pioneerName, 'pioneer0112');
+  assert.equal(posted112.displayActor, 'pioneer0112');
 
   // Faucet claimed line & per-account tracking (item 5b).
   assert.equal(Ui.faucetClaimedLine('25000000'), 'Claimed 25,000,000 test LEZ from the faucet.');
@@ -623,23 +623,23 @@ test('B10: Room log formatting, non-blocking LNS reverse cache, room_full and fi
 
   assert.equal(
     Ui.formatRoomLogLine({ number: 1, account: aliceAcct, blockId: 20412, message: 'Hello!' }, cache),
-    '#0001  pioneer001  block 20412  "Hello!"',
+    '#0001  pioneer0001  block 20412  "Hello!"',
   );
   assert.equal(
     Ui.formatRoomLogLine({ number: 42, account: rawAcct, blockId: 20419, message: '' }, cache),
-    '#0042  pioneer042  block 20419',
+    '#0042  pioneer0042  block 20419',
   );
   assert.equal(
     Ui.formatRoomLogLine({ number: 111, account: rawAcct, blockId: 21111, message: 'Last first-line' }, cache),
-    '#0111  pioneer111  block 21111  "Last first-line"',
+    '#0111  pioneer0111  block 21111  "Last first-line"',
   );
   assert.equal(
     Ui.formatRoomLogLine({ number: 112, account: aliceAcct, blockId: 21118, message: 'Has LNS' }, cache),
-    '#0112  alice  block 21118  "Has LNS"',
+    '#0112  pioneer0112  block 21118  "Has LNS"',
   );
   assert.equal(
     Ui.formatRoomLogLine({ number: 112, account: rawAcct, blockId: 21118, message: '' }, cache),
-    '#0112  GNpvHU…6uAy8t  block 21118',
+    '#0112  pioneer0112  block 21118',
   );
 
   // 2. Non-blocking LNS reverse lookup with session caching (dedupes & caches per account).
@@ -929,18 +929,19 @@ test('replies from an older claim attempt are ignored (2026-12-17)', () => {
   }
 });
 
-test('B14b: no usernames in UI; pioneer001..pioneer111 by entry number, Step 3 copy, empty username sent, and entered_pioneer_name stub', async () => {
-  // 1. Pure pioneerName(n): 1..111 -> pioneer001..pioneer111, "" otherwise.
-  assert.equal(Ui.pioneerName(1), 'pioneer001');
-  assert.equal(Ui.pioneerName(9), 'pioneer009');
-  assert.equal(Ui.pioneerName(12), 'pioneer012');
-  assert.equal(Ui.pioneerName(42), 'pioneer042');
-  assert.equal(Ui.pioneerName(111), 'pioneer111');
-  assert.equal(Ui.pioneerName('42'), 'pioneer042');
+test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3 copy, empty username sent, and entered_pioneer_name stub', async () => {
+  // 1. Pure pioneerName(n): 1..111 -> pioneer0001..pioneer0111, "" otherwise.
+  assert.equal(Ui.pioneerName(1), 'pioneer0001');
+  assert.equal(Ui.pioneerName(9), 'pioneer0009');
+  assert.equal(Ui.pioneerName(12), 'pioneer0012');
+  assert.equal(Ui.pioneerName(42), 'pioneer0042');
+  assert.equal(Ui.pioneerName(111), 'pioneer0111');
+  assert.equal(Ui.pioneerName('42'), 'pioneer0042');
   assert.equal(Ui.pioneerName(0), '');
   assert.equal(Ui.pioneerName(-1), '');
-  assert.equal(Ui.pioneerName(112), '');
-  assert.equal(Ui.pioneerName(1111), '');
+  assert.equal(Ui.pioneerName(112), 'pioneer0112');
+  assert.equal(Ui.pioneerName(1111), 'pioneer1111');
+  assert.equal(Ui.pioneerName(1112), '');
   assert.equal(Ui.pioneerName(1.5), '');
   assert.equal(Ui.pioneerName(NaN), '');
   assert.equal(Ui.pioneerName(null), '');
@@ -949,41 +950,45 @@ test('B14b: no usernames in UI; pioneer001..pioneer111 by entry number, Step 3 c
   assert.equal(Ui.pioneerName('abc'), '');
 
   // 2. Step 3 before-entering & after-entering lines.
-  const baseBefore = 'Enter among the first 111 and your LNS name is pioneerNNN, by your entry number.';
+  const baseBefore = 'Everyone who enters gets the permanent LNS name for their entry number, pioneer0001 to pioneer1111.';
   assert.equal(Ui.pioneerBeforeEnterText(false, true, 11), baseBefore);
   assert.equal(Ui.pioneerBeforeEnterText(true, false, 11), baseBefore);
-  assert.equal(Ui.pioneerBeforeEnterText(true, true, 0), baseBefore + ' You would be #1: pioneer001.');
-  assert.equal(Ui.pioneerBeforeEnterText(true, true, 11), baseBefore + ' You would be #12: pioneer012.');
-  assert.equal(Ui.pioneerBeforeEnterText(true, true, 110), baseBefore + ' You would be #111: pioneer111.');
-  assert.equal(Ui.pioneerBeforeEnterText(true, true, 111), baseBefore);
+  assert.equal(Ui.pioneerBeforeEnterText(true, true, 0), baseBefore + ' You would be #1: pioneer0001.');
+  assert.equal(Ui.pioneerBeforeEnterText(true, true, 11), baseBefore + ' You would be #12: pioneer0012.');
+  assert.equal(Ui.pioneerBeforeEnterText(true, true, 110), baseBefore + ' You would be #111: pioneer0111.');
+  assert.equal(Ui.pioneerBeforeEnterText(true, true, 111), baseBefore + ' You would be #112: pioneer0112.');
+  assert.equal(Ui.pioneerBeforeEnterText(true, true, 1111), baseBefore);
 
   assert.equal(
     Ui.pioneerAfterEnterLine(12),
-    'You are Pioneer #12. Your LNS name pioneer012 comes to your wallet shortly.',
+    'You are Pioneer #12. Your LNS name pioneer0012 comes to your wallet shortly.',
   );
   assert.equal(
     Ui.pioneerAfterEnterLine(1),
-    'You are Pioneer #1. Your LNS name pioneer001 comes to your wallet shortly.',
+    'You are Pioneer #1. Your LNS name pioneer0001 comes to your wallet shortly.',
   );
   assert.equal(
     Ui.pioneerAfterEnterLine(111),
-    'You are Pioneer #111. Your LNS name pioneer111 comes to your wallet shortly.',
+    'You are Pioneer #111. Your LNS name pioneer0111 comes to your wallet shortly.',
   );
-  assert.equal(Ui.pioneerAfterEnterLine(112), 'You entered the room. You are Pioneer #112.');
+  assert.equal(Ui.pioneerAfterEnterLine(112), 'You are Pioneer #112. Your LNS name pioneer0112 comes to your wallet shortly.');
 
-  // 3. Room log & actor display: #1..111 -> pioneerNNN; #112+ -> reverse LNS > short address.
+  // 3. Room log & actor display: #1..1111 -> pioneerNNNN (the owner 2026-12-17: every entrant gets a four-digit name).
   const acct = '4dpBX5AUouGXvRheG2bDmuMNDMiVsLwXh1tenYbVS4BH';
   const cache = { [acct]: 'alice' };
-  assert.equal(Ui.formatEntryActor(acct, cache, 42), 'pioneer042');
-  assert.equal(Ui.formatEntryActor(acct, cache, 112), 'alice');
-  assert.equal(Ui.formatEntryActor(acct, {}, 112), '4dpBX5…bVS4BH');
+  assert.equal(Ui.formatEntryActor(acct, cache, 42), 'pioneer0042');
+  assert.equal(Ui.formatEntryActor(acct, cache, 112), 'pioneer0112');
+  assert.equal(Ui.formatEntryActor(acct, cache, 1111), 'pioneer1111');
+  // No entry number (not a room entry): reverse LNS name, else the short address.
+  assert.equal(Ui.formatEntryActor(acct, cache, 0), 'alice');
+  assert.equal(Ui.formatEntryActor(acct, {}, 0), '4dpBX5…bVS4BH');
 
   const line42 = Ui.formatRoomLogLine({ number: 42, account: acct, blockId: 20412, message: 'hi', username: 'ignored' }, cache);
-  assert.equal(line42, '#0042  pioneer042  block 20412  "hi"');
+  assert.equal(line42, '#0042  pioneer0042  block 20412  "hi"');
   const line112Lns = Ui.formatRoomLogLine({ number: 112, account: acct, blockId: 21118, message: 'hi' }, cache);
-  assert.equal(line112Lns, '#0112  alice  block 21118  "hi"');
+  assert.equal(line112Lns, '#0112  pioneer0112  block 21118  "hi"');
   const line112Short = Ui.formatRoomLogLine({ number: 112, account: acct, blockId: 21118, message: '' }, {});
-  assert.equal(line112Short, '#0112  4dpBX5…bVS4BH  block 21118');
+  assert.equal(line112Short, '#0112  pioneer0112  block 21118');
 
   // 4. Enter sends empty username (""); no username field in proof request or summary.
   const cfg = { nftProgram: 'DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w', pioneersCollection: 'B2e1gwSF9xviUUVPihGrt6ELmATiFnSMWp86RTbDijMH', roomProgram: 'GpZ7aUR7bMARyUQgE5C3P4Jo8H1SQSMWN6BezRhphWrb', submissionId: 'aa'.repeat(32) };
@@ -1005,7 +1010,7 @@ test('B14b: no usernames in UI; pioneer001..pioneer111 by entry number, Step 3 c
   assert.ok(mainSrc.includes('Ui.pioneerName(postedEntryView.number)'), 'Share text must use pioneerName(n)');
   assert.ok(mainSrc.includes('Ui.pioneerBeforeEnterText('), 'Step 3 must show before-entering pioneerNNN line');
 
-  // 6. Stub state `entered_pioneer_name` (#12 -> pioneer012) and `claim_done` (11 entries -> #12 next).
+  // 6. Stub state `entered_pioneer_name` (#12 -> pioneer0012) and `claim_done` (11 entries -> #12 next).
   const entBridge = Stub.createStubBridge('entered_pioneer_name');
   const entSt = JSON.parse(entBridge.callModule(Ui.CORE_MODULE, 'status', []));
   assert.equal(entSt.version, '0.3.0');
@@ -1020,13 +1025,13 @@ test('B14b: no usernames in UI; pioneer001..pioneer111 by entry number, Step 3 c
   const own12 = Ui.findOwnRoomEntry(entRoom.entries, entSt.accounts.public, entSt.room.entry_number);
   assert.ok(own12);
   assert.equal(own12.number, 12);
-  assert.match(Ui.formatRoomLogLine(own12, {}), /^#0012  pioneer012  block /);
+  assert.match(Ui.formatRoomLogLine(own12, {}), /^#0012  pioneer0012  block /);
   const share12 = Ui.shareText({ holdsNft: true, entered: true, number: own12.number, username: Ui.pioneerName(own12.number) });
-  assert.match(share12, /^I'm Logos Pioneer #12 \(pioneer012\)\. /);
+  assert.match(share12, /^I'm Logos Pioneer #12 \(pioneer0012\)\. /);
 
   const cdSt = JSON.parse(Stub.createStubBridge('claim_done').callModule(Ui.CORE_MODULE, 'status', []));
   assert.equal(cdSt.room.total, 11);
-  assert.equal(Ui.pioneerBeforeEnterText(true, cdSt.room.initialized, cdSt.room.total), baseBefore + ' You would be #12: pioneer012.');
+  assert.equal(Ui.pioneerBeforeEnterText(true, cdSt.room.initialized, cdSt.room.total), baseBefore + ' You would be #12: pioneer0012.');
 });
 
 test('0.5.0: the room is open (room v3 4TDED2…, 2026-12-17); the off switch stays for later', () => {
@@ -1046,10 +1051,14 @@ test('share on X: post text by state, fits one X post, names no private account'
   assert.ok(!/alice|#\d/.test(claimed), 'a claim-only post names nobody and has no number');
 
   const entered = Ui.shareText({ holdsNft: true, entered: true, number: 42, username: Ui.pioneerName(42), lnsName: 'alice' });
-  assert.match(entered, /^I'm Logos Pioneer #42 \(pioneer042\)\. /, 'pioneerNNN wins for #1..111');
+  assert.match(entered, /^I'm Logos Pioneer #42 \(pioneer0042\)\. /, 'pioneerNNN wins for #1..111');
   const past111Lns = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: Ui.pioneerName(112), lnsName: 'alice' });
-  assert.match(past111Lns, /^I'm Logos Pioneer #112 \(alice\)\. /, 'LNS name used for #112+');
-  const bad = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: Ui.pioneerName(112), lnsName: 'Not A Name!' });
+  assert.match(past111Lns, /^I'm Logos Pioneer #112 \(pioneer0112\)\. /, 'every entrant #1..1111 gets pioneerNNNN');
+  assert.match(Ui.shareText({ holdsNft: true, entered: true, number: 1, username: Ui.pioneerName(1) }),
+    /^I'm Logos Pioneer #1 \(pioneer0001\)\. I entered the Logos Pioneers room on the Logos testnet\. Posting order is bragging order\./, "the owner's post, 2026-12-17");
+  const noName = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: '', lnsName: 'alice' });
+  assert.match(noName, /^I'm Logos Pioneer #112 \(alice\)\. /, 'LNS name used when there is no pioneer name');
+  const bad = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: '', lnsName: 'Not A Name!' });
   assert.match(bad, /^I'm Logos Pioneer #112\. /, 'an invalid name is left out');
   assert.match(Ui.shareText({ entered: true, number: 0, holdsNft: true }), /I claimed/, 'no number yet: claim text');
 
@@ -1158,12 +1167,12 @@ test('B14: pioneerSteps transitions from empty -> funded -> claimed -> entered (
     roomOpen: false,
     roomEntered: true,
     entryNumber: 12,
-    entryActor: 'pioneer012',
+    entryActor: 'pioneer0012',
     entryMessage: 'Hello!',
   });
   assert.equal(s4.current, 'share');
   assert.deepEqual(s4.steps.map((x) => x.state), ['done', 'done', 'done', 'now']);
-  assert.equal(s4.steps[2].line, 'You are Pioneer #12. Your LNS name pioneer012 comes to your wallet shortly.');
+  assert.equal(s4.steps[2].line, 'You are Pioneer #12. Your LNS name pioneer0012 comes to your wallet shortly.');
 
   // 7. Entered #112+ -> Step 4 open, Step 3 done line shows entry number + actor + note.
   const s4Past = Ui.pioneerSteps({
@@ -1178,7 +1187,7 @@ test('B14: pioneerSteps transitions from empty -> funded -> claimed -> entered (
     entryMessage: 'Hello!',
   });
   assert.equal(s4Past.current, 'share');
-  assert.equal(s4Past.steps[2].line, 'Pioneer #112 · BVi17q…GCJRbH · "Hello!"');
+  assert.equal(s4Past.steps[2].line, 'You are Pioneer #112. Your LNS name pioneer0112 comes to your wallet shortly.');
 });
 
 test('B14: claimParts and enterParts map every phase, elapsed time, skip-shield, and failure cleanly', () => {

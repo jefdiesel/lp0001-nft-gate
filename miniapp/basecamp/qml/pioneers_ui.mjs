@@ -200,13 +200,14 @@ export function xPostLength(text) {
 }
 
 export var PIONEER_NAME_BEFORE_LINE =
-    "Enter among the first 111 and your LNS name is pioneerNNN, by your entry number."
+    "Everyone who enters gets the permanent LNS name for their entry number, pioneer0001 to pioneer1111."
 
 export function pioneerName(number) {
     var n = Number(number)
-    if (!isFinite(n) || Math.floor(n) !== n || n < 1 || n > Codec.DEFAULT_FIRST_LINE) return ""
+    // the owner 2026-12-17: every entrant, #1 to #1111, gets pioneerNNNN (four digits, as the room numbers #0001).
+    if (!isFinite(n) || Math.floor(n) !== n || n < 1 || n > Codec.DEFAULT_ROOM_CAP) return ""
     var s = String(n)
-    while (s.length < 3) s = "0" + s
+    while (s.length < 4) s = "0" + s
     return "pioneer" + s
 }
 
