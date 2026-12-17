@@ -64,12 +64,15 @@ fn wait_proof_ready(core: &mut PioneersCore, caller: &Caller, req_id: &str) -> V
     }
 }
 
-fn encode_room_act_hex(slot_hex: &str, message: &str) -> String {
+fn encode_room_act_hex(slot_hex: &str, message: &str, username: &str) -> String {
     let mut out = vec![0u8];
     out.extend_from_slice(&hex::decode(slot_hex).expect("slot hex"));
     let msg_bytes = message.as_bytes();
     out.extend_from_slice(&(msg_bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(msg_bytes);
+    let user_bytes = username.as_bytes();
+    out.extend_from_slice(&(user_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(user_bytes);
     hex::encode(out)
 }
 
@@ -103,7 +106,7 @@ fn decode_entry_message(account_view: &Value, room_program: &str) -> (u64, Strin
         .iter()
         .map(|v| v.as_u64().expect("byte") as u8)
         .collect();
-    assert_eq!(bytes[0], 1, "EntryRecord version 1");
+    assert_eq!(bytes[0], 2, "EntryRecord version 2");
     let number = u64::from_le_bytes(bytes[1..9].try_into().unwrap());
     let actor = bs58::encode(&bytes[9..41]).into_string();
     let block_id = u64::from_le_bytes(bytes[81..89].try_into().unwrap());
@@ -239,7 +242,7 @@ fn run_pioneer(
     );
 
     // 6. Room enter via SDK propose_call (Room::Act) -> approve -> done (#N)
-    let act_hex = encode_room_act_hex(&slot_hex, message);
+    let act_hex = encode_room_act_hex(&slot_hex, message, "");
     let enter_req = parse_env(&core.propose_call(
         &owner,
         &cfg.room_program,

@@ -56,6 +56,7 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn faucet(&mut self, url: String) -> String;
     fn read(&mut self, method: String, params_json: String) -> String;
     fn art_pixels(&mut self, side: String) -> String;
+    fn username_check(&mut self, name: String) -> String;
     fn start(&mut self, op: String, args_json: String) -> String;
     fn job(&mut self, id: String) -> String;
     fn set_faucet_url(&mut self, url: String) -> String;
@@ -287,6 +288,10 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
 
     fn art_pixels(&mut self, side: String) -> String {
         self.safe_call(|m| m.art_pixels(&side))
+    }
+
+    fn username_check(&mut self, name: String) -> String {
+        self.safe_call(|m| m.username_check(&name))
     }
 
     fn start(&mut self, op: String, args_json: String) -> String {

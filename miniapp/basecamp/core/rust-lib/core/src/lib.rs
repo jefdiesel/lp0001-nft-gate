@@ -455,6 +455,83 @@ impl PioneersCore {
         }
     }
 
+    /// Validates a Logos Pioneers room username (LNS label rules), checks the room's
+    /// `username_marker_pda` via `getAccountView`, and checks forward LNS status via `lns.rs`.
+    /// Returns both top-level `{valid, error, taken, taken_by, lns, ...}` and SDK `{success, value}`.
+    pub fn username_check(&mut self, name: &str) -> String {
+        let normalized = name.trim().to_ascii_lowercase();
+        if let Err(err) = wallet::validate_username_label(&normalized) {
+            let val = json!({
+                "name": normalized,
+                "valid": false,
+                "error": err,
+                "taken": false,
+                "taken_by": Value::Null,
+                "taken_actor": Value::Null,
+                "room_error": Value::Null,
+                "lns": { "status": "skipped", "error": Value::Null }
+            });
+            return json!({
+                "ok": true,
+                "success": true,
+                "name": val["name"],
+                "valid": false,
+                "error": val["error"],
+                "taken": false,
+                "taken_by": Value::Null,
+                "taken_actor": Value::Null,
+                "room_error": Value::Null,
+                "lns": val["lns"],
+                "value": val
+            })
+            .to_string();
+        }
+
+        let (taken, taken_by, taken_actor, room_error) = match wallet::read_username_marker(
+            &self.cfg.rpc,
+            &self.cfg.room_program,
+            &normalized,
+        ) {
+            Ok(Some((num, actor))) => (true, Some(num), Some(actor), None),
+            Ok(None) => (false, None, None, None),
+            Err(e) => (false, None, None, Some(e)),
+        };
+
+        let lns_val = if taken {
+            json!({ "status": "skipped", "error": Value::Null })
+        } else {
+            match lns::forward_status(&self.cfg.rpc, &self.cfg.lns_registry, &normalized) {
+                Ok(st) => json!({ "status": st.as_str(), "error": Value::Null }),
+                Err(e) => json!({ "status": "error", "error": e }),
+            }
+        };
+
+        let val = json!({
+            "name": normalized,
+            "valid": true,
+            "error": "",
+            "taken": taken,
+            "taken_by": taken_by,
+            "taken_actor": taken_actor,
+            "room_error": room_error,
+            "lns": lns_val
+        });
+        json!({
+            "ok": true,
+            "success": true,
+            "name": val["name"],
+            "valid": true,
+            "error": "",
+            "taken": taken,
+            "taken_by": taken_by,
+            "taken_actor": taken_actor,
+            "room_error": room_error,
+            "lns": val["lns"],
+            "value": val
+        })
+        .to_string()
+    }
+
     pub fn start(&mut self, op: &str, args_json: &str) -> String {
         self.jobs
             .start_job(

@@ -1,11 +1,12 @@
-# Deploying Logos Pioneers (Rules v2)
+# Deploying Logos Pioneers (Rules v3)
 
-Production deploy runbook for the Logos Pioneers Mint program, Collection, and Room program on LEZ v0.4.1.
+Production deploy runbook for the Logos Pioneers Mint program, Collection, and Room program (v3, with optional unique usernames) on LEZ v0.4.1.
 
-## Rules Summary (v2)
+## Rules Summary (v3)
 
 - **Supply**: **11,111** claimable Logos Pioneers NFTs (`--supply 11112`; the reference NFT program's master keeps 1 unit). Claims stay open until the supply runs out (no time rule, no room dependency on Mint).
 - **Room**: One room capped at **1,111** entries (`PIONEERS_ROOM_CAP=1111`, default). Entry `#1,112` is refused (`"room: full"`). Entries `#1`–`#111` are **the first line** (`PIONEERS_FIRST_LINE=111`, default).
+- **Usernames**: Optional unique username per entry (`""` = none), enforced on chain via `username_marker_pda(room_program, username)` (`sha256("lp-pioneers/username/v1" || username)`). Validated with exact LNS label rules (1–32 bytes of `a-z`, `0-9`, `-`; no leading/trailing `-`; no `--`; lowercase only on chain). Refusals: `"room: bad username"` and `"room: username taken"`.
 - **Notes**: Optional UTF-8 note of `0..=140` bytes (empty allowed, no Unicode control characters).
 - **Deploy order**: **mint → collection (`mint pdas`) → room → `room init` → `mint init`**. No opening time is required.
 
@@ -175,3 +176,71 @@ Update the testnet04 deployment slots in:
 2. `miniapp/basecamp/core/rust-lib/core/src/config.rs` (`NetworkConfig::default()`: matching IDs plus `helper_url` / `helper_sha256` / `prover_url` / `prover_sha256`)
 
 Note: `faucetUrl` is already set to `https://lez.itsremi.app/faucet/pioneers` and `lns_registry` is already set to `7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U`.
+
+---
+
+## Room-only redeploy against the existing mint
+
+When the Mint program, Collection, and Gate are already deployed and immutable, and nobody has entered the room yet, redeploy **only** the Room program (v3) against the existing collection:
+
+```bash
+export GATE_NETWORK=lez-testnet
+export NFT_PROGRAM=DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w
+export GATE_PROGRAM=2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je
+export GATE_IMAGE_ID=614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d
+export ZONE_ID=52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb
+export SUBMISSION_ID=a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa
+
+# Existing deployed Collection ID (mint ExAMVE3L… and gate 2fKQb6UL… stay untouched):
+export COLLECTION_ID=BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb
+
+export PAYER="<payer-account-id-or-label>"
+export PACKAGER="<path-to-risc0-packager>"
+
+export NFT_HEX=$(python3 -I tools/b58.py hex "$NFT_PROGRAM")
+export GATE_HEX=$(python3 -I tools/b58.py hex "$GATE_PROGRAM")
+export COLLECTION_HEX=$(python3 -I tools/b58.py hex "$COLLECTION_ID")
+US=$(printf '\037')
+export GUEST_FLAGS="-C${US}passes=lower-atomic${US}-C${US}link-arg=-Ttext=0x00200800${US}-C${US}link-arg=--fatal-warnings${US}-C${US}panic=abort${US}--cfg${US}getrandom_backend=\"custom\""
+
+# 1. Build Room v3 with the exact same cap (1,111) and first line (111):
+mkdir -p out
+LP0001_GATE="$GATE_HEX" \
+LP0001_GATE_IMAGE_ID="$GATE_IMAGE_ID" \
+LP0001_NFT_PROGRAM="$NFT_HEX" \
+LP0001_COLLECTION="$COLLECTION_HEX" \
+LP0001_SUBMISSION_ID="$SUBMISSION_ID" \
+LP0001_ZONE_ID="$ZONE_ID" \
+PIONEERS_ROOM_CAP=1111 \
+PIONEERS_FIRST_LINE=111 \
+CARGO_ENCODED_RUSTFLAGS="$GUEST_FLAGS" \
+  nice -n 10 cargo +risc0 build --release --target riscv32im-risc0-zkvm-elf \
+    --manifest-path programs/room/guest/Cargo.toml -j 4
+"$PACKAGER" programs/room/guest/target/riscv32im-risc0-zkvm-elf/release/lp0001-room out/lp0001-room-v3.bin
+
+# 2. Allocate fresh header + segment accounts and deploy --immutable:
+ROOM_HDR=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+ROOM_S1=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+ROOM_S2=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+ROOM_S3=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+gate-cli wallet program-loader deploy --elf out/lp0001-room-v3.bin \
+  --header "$ROOM_HDR" --segments "$ROOM_S1" "$ROOM_S2" "$ROOM_S3" \
+  --payer "$PAYER" --immutable
+
+export ROOM_PROGRAM="${ROOM_HDR#Public/}"
+gate-cli header --program "$ROOM_PROGRAM"
+
+# 3. Initialize the new Room state PDA:
+pioneers-cli room init \
+  --room-program "$ROOM_PROGRAM" \
+  --caller "$PAYER" \
+  --payer "$PAYER"
+
+# 4. Verify cap=1111, first_line=111, version=2, and pinned collection/gate/zone:
+pioneers-cli room state --room-program "$ROOM_PROGRAM"
+
+# 5. Print the new room_state_pda (and sample username_marker PDA):
+pioneers-cli room pdas --room-program "$ROOM_PROGRAM" --number 1 --username alice
+```
+
+Then update **only** `roomProgram` / `roomState` (in `miniapp/basecamp/qml/networks.mjs`) and `room_program` / `room_state` (in `miniapp/basecamp/core/rust-lib/core/src/config.rs`); leave `mintProgram`, `mintSalt`, `mintStaging`, `mintConfig`, `collection`, `gate`, and `nftProgram` unchanged.

@@ -234,6 +234,7 @@ fn run_pipeline(cfg: &RunConfig) -> u8 {
             let card_text = build_card_text(
                 stored.number,
                 &stored.actor,
+                (!stored.username.is_empty()).then_some(stored.username.as_str()),
                 stored.lns_name.as_deref(),
                 stored.block,
                 &stored.note,
@@ -348,6 +349,7 @@ fn run_pipeline(cfg: &RunConfig) -> u8 {
             let card_text = build_card_text(
                 entry.number,
                 &actor_b58,
+                (!entry.username.is_empty()).then_some(entry.username.as_str()),
                 lns_name.as_deref(),
                 entry.block_id,
                 &entry.message,
@@ -391,6 +393,7 @@ fn run_pipeline(cfg: &RunConfig) -> u8 {
             let stored = StoredCard {
                 number: card_text.number,
                 actor: card_text.actor,
+                username: card_text.username,
                 lns_name: card_text.lns_name,
                 name: card_text.display_name,
                 block: card_text.block,

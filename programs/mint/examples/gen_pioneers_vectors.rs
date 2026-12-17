@@ -13,11 +13,12 @@ use mint_core::{
 };
 use room_core::{
     actor_marker_pda, actor_marker_seed, entry_pda, entry_seed, room_gated_selector,
-    room_state_pda, room_state_seed, slot_marker_pda, slot_marker_seed, EntryRecord,
-    RoomActorState, RoomGated, RoomMessage, RoomReadReply, RoomState, DEFAULT_FIRST_LINE,
-    DEFAULT_ROOM_CAP, DEFAULT_SUBMISSION_ID_HEX, DOMAIN_ROOM_ACTOR, DOMAIN_ROOM_ENTRY,
-    DOMAIN_ROOM_SLOT, DOMAIN_ROOM_STATE, ENTRY_RECORD_VERSION, MAX_MESSAGE_BYTES,
-    ROOM_GATED_SELECTOR_NAME, ROOM_STATE_VERSION,
+    room_state_pda, room_state_seed, slot_marker_pda, slot_marker_seed, username_marker_pda,
+    username_marker_seed, EntryRecord, RoomActorState, RoomGated, RoomMessage, RoomReadReply,
+    RoomState, UsernameMarker, DEFAULT_FIRST_LINE, DEFAULT_ROOM_CAP, DEFAULT_SUBMISSION_ID_HEX,
+    DOMAIN_ROOM_ACTOR, DOMAIN_ROOM_ENTRY, DOMAIN_ROOM_SLOT, DOMAIN_ROOM_STATE,
+    DOMAIN_ROOM_USERNAME, ENTRY_RECORD_VERSION, MARKER_VERSION, MAX_MESSAGE_BYTES,
+    MAX_USERNAME_BYTES, ROOM_GATED_SELECTOR_NAME, ROOM_STATE_VERSION,
 };
 use serde_json::json;
 
@@ -77,6 +78,9 @@ fn main() {
     let sm_pda = slot_marker_pda(&room_program, &slot);
     let am_seed = actor_marker_seed(&actor);
     let am_pda = actor_marker_pda(&room_program, &actor);
+    let username_sample = "alice";
+    let um_seed = username_marker_seed(username_sample);
+    let um_pda = username_marker_pda(&room_program, username_sample);
 
     let base_time_ms: u64 = 1_797_500_000_000;
 
@@ -119,16 +123,19 @@ fn main() {
     let room_act_empty_bytes = borsh::to_vec(&RoomMessage::Act {
         slot,
         message: String::new(),
+        username: String::new(),
     })
     .unwrap();
     let room_act_ascii_bytes = borsh::to_vec(&RoomMessage::Act {
         slot,
         message: msg_ascii.to_owned(),
+        username: username_sample.to_owned(),
     })
     .unwrap();
     let room_act_utf8_140_bytes = borsh::to_vec(&RoomMessage::Act {
         slot,
         message: msg_utf8_140.clone(),
+        username: "pioneer-2".to_owned(),
     })
     .unwrap();
 
@@ -157,6 +164,7 @@ fn main() {
         block_time_ms: base_time_ms + 12_345,
         block_id: 20_412,
         message: msg_ascii.to_owned(),
+        username: username_sample.to_owned(),
     };
     let entry_utf8_140 = EntryRecord {
         version: ENTRY_RECORD_VERSION,
@@ -166,6 +174,7 @@ fn main() {
         block_time_ms: base_time_ms + 72_345,
         block_id: 20_413,
         message: msg_utf8_140.clone(),
+        username: "pioneer-2".to_owned(),
     };
     let entry_empty = EntryRecord {
         version: ENTRY_RECORD_VERSION,
@@ -175,6 +184,12 @@ fn main() {
         block_time_ms: base_time_ms + 132_345,
         block_id: 20_414,
         message: String::new(),
+        username: String::new(),
+    };
+    let username_marker = UsernameMarker {
+        version: MARKER_VERSION,
+        number: 1,
+        actor,
     };
 
     let mint_state = MintState {
@@ -215,6 +230,7 @@ fn main() {
         expires_at: base_time_ms + 3_600_000,
         number: 1,
         message: msg_ascii.to_owned(),
+        username: username_sample.to_owned(),
     };
     let gated_utf8_140 = RoomGated {
         submission_id,
@@ -224,15 +240,17 @@ fn main() {
         expires_at: base_time_ms + 7_200_000,
         number: 2,
         message: msg_utf8_140.clone(),
+        username: "pioneer-2".to_owned(),
     };
 
     let doc = json!({
-        "version": 2,
+        "version": 3,
         "product": "Logos Pioneers",
         "constants": {
             "pioneers_art_uri": PIONEERS_ART_URI,
             "pioneers_art_uri_bytes": PIONEERS_ART_URI.len(),
             "max_message_bytes": MAX_MESSAGE_BYTES,
+            "max_username_bytes": MAX_USERNAME_BYTES,
             "default_supply": DEFAULT_PIONEERS_SUPPLY.to_string(),
             "default_copies": DEFAULT_PIONEERS_COPIES.to_string(),
             "default_room_cap": DEFAULT_ROOM_CAP,
@@ -248,6 +266,7 @@ fn main() {
                 "room_entry": std::str::from_utf8(DOMAIN_ROOM_ENTRY).unwrap(),
                 "room_slot": std::str::from_utf8(DOMAIN_ROOM_SLOT).unwrap(),
                 "room_actor": std::str::from_utf8(DOMAIN_ROOM_ACTOR).unwrap(),
+                "room_username": std::str::from_utf8(DOMAIN_ROOM_USERNAME).unwrap(),
             }
         },
         "pdas": {
@@ -262,6 +281,7 @@ fn main() {
                 "slot_hex": hex(&slot),
                 "actor_b58": actor.to_string(),
                 "actor_hex": hex(actor.value()),
+                "username": username_sample,
             },
             "mint": {
                 "config_seed_hex": seed_hex(&cfg_seed),
@@ -290,6 +310,9 @@ fn main() {
                 "actor_marker_seed_hex": seed_hex(&am_seed),
                 "actor_marker_pda_b58": am_pda.to_string(),
                 "actor_marker_pda_hex": hex(am_pda.value()),
+                "username_marker_seed_hex": seed_hex(&um_seed),
+                "username_marker_pda_b58": um_pda.to_string(),
+                "username_marker_pda_hex": hex(um_pda.value()),
             }
         },
         "messages": {
@@ -345,6 +368,7 @@ fn main() {
                 "slot_hex": hex(&slot),
                 "message": "",
                 "message_utf8_len": 0,
+                "username": "",
                 "borsh_hex": hex(&room_act_empty_bytes),
                 "borsh_bytes": room_act_empty_bytes,
             },
@@ -354,6 +378,7 @@ fn main() {
                 "slot_hex": hex(&slot),
                 "message": msg_ascii,
                 "message_utf8_len": msg_ascii.len(),
+                "username": username_sample,
                 "borsh_hex": hex(&room_act_ascii_bytes),
                 "borsh_bytes": room_act_ascii_bytes,
             },
@@ -363,6 +388,7 @@ fn main() {
                 "slot_hex": hex(&slot),
                 "message": msg_utf8_140,
                 "message_utf8_len": msg_utf8_140.len(),
+                "username": "pioneer-2",
                 "borsh_hex": hex(&room_act_utf8_140_bytes),
                 "borsh_bytes": room_act_utf8_140_bytes,
             },
@@ -410,6 +436,7 @@ fn main() {
                     "block_time_ms": entry_ascii.block_time_ms,
                     "block_id": entry_ascii.block_id,
                     "message": entry_ascii.message,
+                    "username": entry_ascii.username,
                 },
                 "borsh_hex": hex(&entry_ascii.encode()),
                 "borsh_bytes": entry_ascii.encode(),
@@ -424,6 +451,7 @@ fn main() {
                     "block_time_ms": entry_utf8_140.block_time_ms,
                     "block_id": entry_utf8_140.block_id,
                     "message": entry_utf8_140.message,
+                    "username": entry_utf8_140.username,
                 },
                 "borsh_hex": hex(&entry_utf8_140.encode()),
                 "borsh_bytes": entry_utf8_140.encode(),
@@ -438,9 +466,20 @@ fn main() {
                     "block_time_ms": entry_empty.block_time_ms,
                     "block_id": entry_empty.block_id,
                     "message": entry_empty.message,
+                    "username": entry_empty.username,
                 },
                 "borsh_hex": hex(&entry_empty.encode()),
                 "borsh_bytes": entry_empty.encode(),
+            },
+            "username_marker": {
+                "decoded": {
+                    "version": username_marker.version,
+                    "number": username_marker.number,
+                    "actor_b58": username_marker.actor.to_string(),
+                    "actor_hex": hex(username_marker.actor.value()),
+                },
+                "borsh_hex": hex(&username_marker.encode()),
+                "borsh_bytes": username_marker.encode(),
             },
             "mint_state": {
                 "decoded": {
@@ -491,6 +530,7 @@ fn main() {
                     "expires_at": gated_ascii.expires_at,
                     "number": gated_ascii.number,
                     "message": gated_ascii.message,
+                    "username": gated_ascii.username,
                 },
                 "data_hex": hex(&borsh::to_vec(&gated_ascii).unwrap()),
                 "data_bytes": borsh::to_vec(&gated_ascii).unwrap(),
@@ -506,6 +546,7 @@ fn main() {
                     "expires_at": gated_utf8_140.expires_at,
                     "number": gated_utf8_140.number,
                     "message": gated_utf8_140.message,
+                    "username": gated_utf8_140.username,
                 },
                 "data_hex": hex(&borsh::to_vec(&gated_utf8_140).unwrap()),
                 "data_bytes": borsh::to_vec(&gated_utf8_140).unwrap(),

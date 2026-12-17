@@ -12,10 +12,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 
 use crate::config::{ensure_private_dir, write_private_atomic, NetworkConfig};
+use crate::lns;
 use crate::prover::{bin_dir, find_helper, find_r0vm};
+use crate::rpc;
+
+pub const DOMAIN_ROOM_USERNAME: &[u8] = b"lp-pioneers/username/v1";
+pub const MAX_USERNAME_BYTES: usize = 32;
 
 pub const EXIT_NOT_SEEN_YET: i32 = 3;
 
@@ -357,9 +363,10 @@ pub fn enter_room(
     room_program: &str,
     slot_hex: &str,
     message: &str,
+    username: &str,
 ) -> Result<Value, CliError> {
     let wdir = wallet_dir(data_dir);
-    let args = vec![
+    let mut args = vec![
         "app".to_owned(),
         "enter".to_owned(),
         "--wallet-dir".to_owned(),
@@ -373,6 +380,10 @@ pub fn enter_room(
         "--message".to_owned(),
         message.to_owned(),
     ];
+    if !username.is_empty() {
+        args.push("--username".to_owned());
+        args.push(username.to_owned());
+    }
     run_helper_json(data_dir, cfg, helper_override, &args)
 }
 
@@ -389,28 +400,139 @@ pub fn validate_room_message(msg: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Decodes a Borsh `RoomMessage::Act { slot: [u8; 32], message: String }` from hex.
+/// Validates a non-empty room username against LNS label rules:
+/// 1..=32 bytes of `a-z`, `0-9`, `-`; not starting or ending with `-`; never containing `--`.
+pub fn validate_username_label(name: &str) -> Result<(), String> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() {
+        return Err("Username must be 1 to 32 characters.".to_owned());
+    }
+    if bytes.len() > MAX_USERNAME_BYTES {
+        return Err("Username must be 1 to 32 characters.".to_owned());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    {
+        return Err("Use only lowercase letters (a-z), numbers (0-9), and hyphens (-).".to_owned());
+    }
+    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+        return Err("Username cannot start or end with a hyphen.".to_owned());
+    }
+    if bytes.windows(2).any(|w| w == b"--") {
+        return Err("Username cannot contain two hyphens in a row (--).".to_owned());
+    }
+    Ok(())
+}
+
+/// Validates an optional room username (`""` = none, otherwise LNS label rules).
+pub fn validate_room_username(username: &str) -> Result<(), String> {
+    if username.is_empty() {
+        return Ok(());
+    }
+    validate_username_label(username)
+}
+
+/// Derives `username_marker_pda(room_program, username)` as base58.
+pub fn username_marker_pda_b58(room_program: &str, username: &str) -> Result<String, String> {
+    let prog = lns::parse_public_account(room_program)?;
+    let mut h = Sha256::new();
+    h.update(DOMAIN_ROOM_USERNAME);
+    h.update(username.as_bytes());
+    let digest = h.finalize();
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&digest);
+    let pda = lns::pda(&prog, &seed);
+    Ok(lns::account_text(&pda))
+}
+
+/// Reads the room `UsernameMarker { version: u8, number: u64, actor: [u8; 32] }` via `getAccountView`.
+/// Returns `Ok(Some((number, actor_b58)))` when taken, `Ok(None)` when free, or `Err` on RPC error.
+pub fn read_username_marker(
+    rpc_url: &str,
+    room_program: &str,
+    username: &str,
+) -> Result<Option<(u64, String)>, String> {
+    let rp = room_program.trim();
+    if rp.is_empty() || rpc_url.trim().is_empty() {
+        return Ok(None);
+    }
+    let marker_pda = username_marker_pda_b58(rp, username)?;
+    let params = json!([{
+        "account_id": marker_pda,
+        "program_account_id": rp
+    }]);
+    let res = rpc::raw_rpc_call(rpc_url.trim(), "getAccountView", params)?;
+    if res.is_null() {
+        return Ok(None);
+    }
+    let data = &res["data"];
+    let arr = data["actor_states"][rp]
+        .as_array()
+        .or_else(|| data["shards"][rp].as_array());
+    let Some(values) = arr else {
+        return Ok(None);
+    };
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let bytes: Vec<u8> = values
+        .iter()
+        .map(|v| {
+            v.as_u64()
+                .and_then(|b| u8::try_from(b).ok())
+                .ok_or_else(|| "malformed account state from sequencer".to_owned())
+        })
+        .collect::<Result<Vec<u8>, String>>()?;
+    if bytes.len() != 41 || bytes[0] != 1 {
+        return Err("malformed username marker on chain".to_owned());
+    }
+    let number = u64::from_le_bytes(bytes[1..9].try_into().expect("8 bytes"));
+    let actor: [u8; 32] = bytes[9..41].try_into().expect("32 bytes");
+    Ok(Some((number, lns::account_text(&actor))))
+}
+
+/// Decodes a Borsh `RoomMessage::Act { slot: [u8; 32], message: String, username: String }` from hex.
 /// Wire layout (from `programs/room/core/src/lib.rs` & `vectors/pioneers-vectors.json`):
-/// tag `0x00` | slot (32 bytes) | u32 LE string length | UTF-8 bytes.
-pub fn decode_room_act_hex(hex_str: &str) -> Result<(String, String), String> {
+/// tag `0x00` | slot (32 bytes) | u32 LE msg len | msg UTF-8 | u32 LE user len | user UTF-8.
+pub fn decode_room_act_hex(hex_str: &str) -> Result<(String, String, String), String> {
     let clean = hex_str
         .trim()
         .strip_prefix("0x")
         .or_else(|| hex_str.trim().strip_prefix("0X"))
         .unwrap_or(hex_str.trim());
     let bytes = hex::decode(clean).map_err(|_| "instruction_hex is not valid hex".to_owned())?;
-    if bytes.len() < 1 + 32 + 4 || bytes[0] != 0 {
+    if bytes.len() < 1 + 32 + 4 + 4 || bytes[0] != 0 {
         return Err("instruction_hex is not a Room::Act message".to_owned());
     }
     let slot_hex = hex::encode(&bytes[1..33]);
     let msg_len = u32::from_le_bytes([bytes[33], bytes[34], bytes[35], bytes[36]]) as usize;
-    if bytes.len() != 37 + msg_len {
+    let user_off = 37usize
+        .checked_add(msg_len)
+        .ok_or_else(|| "Room::Act message length overflow".to_owned())?;
+    if user_off + 4 > bytes.len() {
         return Err("Room::Act message length mismatch".to_owned());
     }
-    let message = String::from_utf8(bytes[37..].to_vec())
+    let message = String::from_utf8(bytes[37..user_off].to_vec())
         .map_err(|_| "Room::Act message is not valid UTF-8".to_owned())?;
     validate_room_message(&message)?;
-    Ok((slot_hex, message))
+    let user_len = u32::from_le_bytes([
+        bytes[user_off],
+        bytes[user_off + 1],
+        bytes[user_off + 2],
+        bytes[user_off + 3],
+    ]) as usize;
+    let end = user_off
+        .checked_add(4)
+        .and_then(|v| v.checked_add(user_len))
+        .ok_or_else(|| "Room::Act username length overflow".to_owned())?;
+    if bytes.len() != end {
+        return Err("Room::Act username length mismatch".to_owned());
+    }
+    let username = String::from_utf8(bytes[user_off + 4..end].to_vec())
+        .map_err(|_| "Room::Act username is not valid UTF-8".to_owned())?;
+    validate_room_username(&username)?;
+    Ok((slot_hex, message, username))
 }
 
 pub fn extract_not_seen_hash(text: &str) -> Option<String> {

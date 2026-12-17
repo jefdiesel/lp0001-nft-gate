@@ -19,6 +19,7 @@ import {
 
 export var PIONEERS_ART_URI = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw"
 export var MAX_MESSAGE_BYTES = 140
+export var MAX_USERNAME_BYTES = 32
 export var DEFAULT_SUPPLY = "11112"
 export var DEFAULT_COPIES = "11111"
 export var DEFAULT_ROOM_CAP = 1111
@@ -31,6 +32,7 @@ export var DOMAIN_ROOM_STATE = utf8("lp0001/pioneers/room/state/v1")
 export var DOMAIN_ROOM_ENTRY = utf8("lp0001/pioneers/room/entry/v1:")
 export var DOMAIN_ROOM_SLOT = utf8("lp0001/pioneers/room/slot/v1:")
 export var DOMAIN_ROOM_ACTOR = utf8("lp0001/pioneers/room/actor/v1:")
+export var DOMAIN_ROOM_USERNAME = utf8("lp-pioneers/username/v1")
 export var ROOM_GATED_SELECTOR_NAME = utf8("lp0001-room::Gated")
 
 function asBytes32(val) {
@@ -187,6 +189,12 @@ export function roomActorMarkerSeed(actor) {
 export function roomActorMarkerPda(roomProgram, actor) {
     return pdaFor(roomProgram, roomActorMarkerSeed(actor))
 }
+export function roomUsernameMarkerSeed(username) {
+    return sha256([DOMAIN_ROOM_USERNAME, utf8(String(username || ""))])
+}
+export function roomUsernameMarkerPda(roomProgram, username) {
+    return pdaFor(roomProgram, roomUsernameMarkerSeed(username))
+}
 
 export function roomGatedSelector() {
     return sha256([ROOM_GATED_SELECTOR_NAME]).slice(0, 8)
@@ -199,10 +207,11 @@ export function encodeMintClaim(payer, to) {
     return [1].concat(asBytes32(payer), asBytes32(to))
 }
 
-/** Encode `RoomMessage::Act { slot, message }` (tag 0 + 32-byte slot + Borsh String). */
-export function encodeRoomAct(slot, message) {
-    var msgBytes = utf8(message)
-    return [0].concat(asBytes32(slot), u32le(msgBytes.length), msgBytes)
+/** Encode `RoomMessage::Act { slot, message, username }` (tag 0 + 32-byte slot + 2 Borsh Strings). */
+export function encodeRoomAct(slot, message, username) {
+    var msgBytes = utf8(message !== undefined && message !== null ? String(message) : "")
+    var userBytes = utf8(username !== undefined && username !== null ? String(username) : "")
+    return [0].concat(asBytes32(slot), u32le(msgBytes.length), msgBytes, u32le(userBytes.length), userBytes)
 }
 
 /** Encode `RoomMessage::ReadState` (tag 1). */
@@ -222,7 +231,7 @@ export function decodeRoomState(bytes) {
     if (!bytes || bytes.length === 0) return null
     if (bytes.length !== 217) throw new Error("RoomState: expected 217 bytes, got " + bytes.length)
     var version = bytes[0] & 255
-    if (version !== 1) throw new Error("RoomState: unsupported version " + version)
+    if (version !== 1 && version !== 2) throw new Error("RoomState: unsupported version " + version)
     return {
         version: version,
         total: readU64le(bytes, 1),
@@ -242,14 +251,21 @@ export function decodeEntryRecord(bytes) {
     if (!bytes || bytes.length === 0) return null
     if (bytes.length < 93) throw new Error("EntryRecord: truncated")
     var version = bytes[0] & 255
-    if (version !== 1) throw new Error("EntryRecord: unsupported version " + version)
+    if (version !== 1 && version !== 2) throw new Error("EntryRecord: unsupported version " + version)
     var number = readU64le(bytes, 1)
     var actor = slice32(bytes, 9)
     var slot = slice32(bytes, 41)
     var blockTimeMs = readU64le(bytes, 73)
     var blockId = readU64le(bytes, 81)
     var msg = readBorshString(bytes, 89)
-    if (msg.next !== bytes.length) throw new Error("EntryRecord: trailing bytes")
+    var username = ""
+    var end = msg.next
+    if (version >= 2) {
+        var userRes = readBorshString(bytes, msg.next)
+        username = userRes.value
+        end = userRes.next
+    }
+    if (end !== bytes.length) throw new Error("EntryRecord: trailing bytes")
     return {
         version: version,
         number: number,
@@ -258,7 +274,24 @@ export function decodeEntryRecord(bytes) {
         slot: hex(slot),
         blockTimeMs: blockTimeMs,
         blockId: blockId,
-        message: msg.value
+        message: msg.value,
+        username: username
+    }
+}
+
+/** Decode `UsernameMarker` (fixed 41 bytes) at `username_marker_pda(room_program, username)`. Returns null for empty state. */
+export function decodeUsernameMarker(bytes) {
+    if (!bytes || bytes.length === 0) return null
+    if (bytes.length !== 41) throw new Error("UsernameMarker: expected 41 bytes, got " + bytes.length)
+    var version = bytes[0] & 255
+    if (version !== 1) throw new Error("UsernameMarker: unsupported version " + version)
+    var number = readU64le(bytes, 1)
+    var actor = slice32(bytes, 9)
+    return {
+        version: version,
+        number: number,
+        actor: b58encode(actor),
+        actorHex: hex(actor)
     }
 }
 
@@ -307,7 +340,7 @@ export function decodeRoomReadReply(bytes) {
 
 /** Decode `RoomGated` event data bytes. */
 export function decodeRoomGated(bytes) {
-    if (!bytes || bytes.length < 124) throw new Error("RoomGated: truncated")
+    if (!bytes || bytes.length < 128) throw new Error("RoomGated: truncated")
     var submissionId = hex(slice32(bytes, 0))
     var slot = hex(slice32(bytes, 32))
     var actor = slice32(bytes, 64)
@@ -315,7 +348,8 @@ export function decodeRoomGated(bytes) {
     var expiresAt = readU64le(bytes, 104)
     var number = readU64le(bytes, 112)
     var msg = readBorshString(bytes, 120)
-    if (msg.next !== bytes.length) throw new Error("RoomGated: trailing bytes")
+    var user = readBorshString(bytes, msg.next)
+    if (user.next !== bytes.length) throw new Error("RoomGated: trailing bytes")
     return {
         submissionId: submissionId,
         slot: slot,
@@ -324,6 +358,7 @@ export function decodeRoomGated(bytes) {
         nonce: nonce,
         expiresAt: expiresAt,
         number: number,
-        message: msg.value
+        message: msg.value,
+        username: user.value
     }
 }

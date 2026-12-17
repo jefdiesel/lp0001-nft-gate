@@ -498,6 +498,65 @@ fn reverse_lookup_uncached(
         .then_some(claimed))
 }
 
+/// Availability status of a top-level LNS name label (1..=32 ASCII lowercase/digits/hyphens).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LnsNameStatus {
+    /// Available to register on LNS (no active record, or expired past the 30-day grace period).
+    Free,
+    /// Currently registered in LNS (active or within the 30-day grace period).
+    Taken,
+    /// 1..=4 character names are locked in LNS and cannot be registered automatically.
+    Locked,
+}
+
+impl LnsNameStatus {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Taken => "taken",
+            Self::Locked => "locked",
+        }
+    }
+}
+
+/// Checks forward LNS availability for a valid top-level `label` via `getAccountView` only.
+///
+/// - 1..=4 character labels return `Ok(LnsNameStatus::Locked)` immediately (no RPC call).
+/// - 5..=32 character labels derive `(id, key)` (cached per label), read the top-level
+///   record PDA, and return `Free` if empty or expired past the 30-day grace period, else `Taken`.
+pub fn forward_status(
+    rpc_url: &str,
+    lns_registry: &str,
+    label: &str,
+) -> Result<LnsNameStatus, String> {
+    if !is_valid_label(label) {
+        return Err("invalid LNS label".to_owned());
+    }
+    if label.len() <= 4 {
+        return Ok(LnsNameStatus::Locked);
+    }
+    let reg_str = lns_registry.trim();
+    if reg_str.is_empty() || rpc_url.trim().is_empty() {
+        return Err("LNS registry is not configured".to_owned());
+    }
+    let registry = parse_public_account(reg_str)?;
+    let derived = derive(label);
+    let slot = slot_id(label, &derived.id);
+    let rec_addr = record_address(&registry, &slot);
+    let rec_bytes = read_registry_state(rpc_url.trim(), reg_str, &rec_addr)?;
+    if rec_bytes.is_empty() {
+        return Ok(LnsNameStatus::Free);
+    }
+    let record = TopLevelRecord::decode(&rec_bytes)
+        .map_err(|e| format!("could not decode LNS record: {e}"))?;
+    if record.gone(local_now_ms()) {
+        Ok(LnsNameStatus::Free)
+    } else {
+        Ok(LnsNameStatus::Taken)
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn clear_reverse_cache_for_test() {
     if let Ok(mut c) = reverse_cache().lock() {

@@ -365,20 +365,40 @@ if "$PCLI" --network local --sequencer "$RPC" mint claim \
 fi
 grep -q "All 11,111 Logos Pioneers are claimed." "$E2E_DIR/logs/refuse-soldout.log"
 
-# 11. On-chain gate-cli prove for priv1 -> room enter -> Entry #1 (with note)!
-echo "=== STEP D: On-chain gate-cli prove (priv1 -> actor1) + room enter (#1, with note) ==="
+# 11. On-chain gate-cli prove for priv1 -> room enter -> Entry #1 (with note + username "alice")!
+echo "=== STEP D: On-chain gate-cli prove (priv1 -> actor1) + room enter (#1, username 'alice') ==="
 "$CLI" --network local --sequencer "$RPC" prove \
   --holder priv1 --payer priv1 --onchain-actor actor1 --out "$E2E_DIR/proof1.json"
 SLOT1=$(python3 -I -c "import json;print(json.load(open('$E2E_DIR/proof1.json'))['slot'])")
 echo "SLOT1=$SLOT1"
 
+echo "--- Refusal check: bad username ('Alice', 'a--b', '-bad') refused on chain ('room: bad username') ---"
+for BAD_U in "Alice" "a--b" "-bad"; do
+  if "$PCLI" --network local --sequencer "$RPC" room enter \
+    --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
+    --actor actor1 --slot "$SLOT1" --username="$BAD_U" --skip-local-check --dry-run \
+    2>&1 | tee "$E2E_DIR/logs/refuse-bad-user-$BAD_U.log"; then
+    echo "ERROR: bad username '$BAD_U' unexpectedly succeeded!" >&2
+    exit 1
+  fi
+  grep -q "room: bad username" "$E2E_DIR/logs/refuse-bad-user-$BAD_U.log"
+done
+
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
-  --actor actor1 --slot "$SLOT1" --message "First Pioneer in the room! 🚀"
+  --actor actor1 --slot "$SLOT1" --username alice --message "First Pioneer in the room! 🚀"
 
 ENTRY1_OUT=$("$PCLI" --network local --sequencer "$RPC" room entry --room-program "$ROOM_PROGRAM" 1)
 echo "$ENTRY1_OUT"
 echo "$ENTRY1_OUT" | grep -qE 'block_id=[1-9][0-9]*'
+echo "$ENTRY1_OUT" | grep -q 'username="alice"'
+
+USER_ALICE_OUT=$("$PCLI" --network local --sequencer "$RPC" room username --room-program "$ROOM_PROGRAM" alice)
+echo "$USER_ALICE_OUT"
+echo "$USER_ALICE_OUT" | grep -q "taken by #1"
+USER_FREE_OUT=$("$PCLI" --network local --sequencer "$RPC" room username --room-program "$ROOM_PROGRAM" bob)
+echo "$USER_FREE_OUT"
+echo "$USER_FREE_OUT" | grep -q "free"
 
 # 12. Refusals for second entry: (a) same slot with another actor, (b) same actor with another slot.
 echo "=== STEP E: Refusals for second entry (same slot & same actor) ==="
@@ -410,10 +430,19 @@ if "$PCLI" --network local --sequencer "$RPC" room enter \
 fi
 grep -q "room: actor already entered" "$E2E_DIR/logs/refuse-dup-actor.log"
 
-# 13. Second account enters room with an EMPTY NOTE -> Entry #2!
-echo "=== STEP F: Second account enters room with EMPTY NOTE (priv2 -> actor2 -> #2) ==="
+# 13. Second account tries duplicate username "alice" (REFUSED: "room: username taken"), then enters WITHOUT username & EMPTY NOTE -> Entry #2!
+echo "=== STEP F: Duplicate username 'alice' refused, then Entry #2 without username or note ==="
 "$CLI" --network local --sequencer "$RPC" prove \
   --holder priv2 --payer priv2 --onchain-actor actor2 --out "$E2E_DIR/proof2.json"
+if "$PCLI" --network local --sequencer "$RPC" room enter \
+  --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
+  --actor actor2 --slot "$SLOT2" --username alice --dry-run \
+  2>&1 | tee "$E2E_DIR/logs/refuse-dup-username.log"; then
+  echo "ERROR: duplicate username 'alice' unexpectedly succeeded!" >&2
+  exit 1
+fi
+grep -q "room: username taken" "$E2E_DIR/logs/refuse-dup-username.log"
+
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
   --actor actor2 --slot "$SLOT2"
@@ -421,9 +450,10 @@ echo "=== STEP F: Second account enters room with EMPTY NOTE (priv2 -> actor2 ->
 ENTRY2_OUT=$("$PCLI" --network local --sequencer "$RPC" room entry --room-program "$ROOM_PROGRAM" 2)
 echo "$ENTRY2_OUT"
 echo "$ENTRY2_OUT" | grep -q 'message=""'
+echo "$ENTRY2_OUT" | grep -q 'username=""'
 
-# 14. Third account enters room -> Entry #3 (reaches cap=3)!
-echo "=== STEP G: Third account enters room (priv3 -> actor3 -> #3, fills cap=$ROOM_CAP) ==="
+# 14. Third account enters room with username "pioneer-3" -> Entry #3 (reaches cap=3)!
+echo "=== STEP G: Third account enters room (priv3 -> actor3 -> #3, username 'pioneer-3', fills cap=$ROOM_CAP) ==="
 "$PCLI" --network local --sequencer "$RPC" mint claim \
   --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
   --salt "$SALT" --staging staging --buyer priv3 --private
@@ -432,7 +462,7 @@ echo "=== STEP G: Third account enters room (priv3 -> actor3 -> #3, fills cap=$R
 SLOT3=$(python3 -I -c "import json;print(json.load(open('$E2E_DIR/proof3.json'))['slot'])")
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
-  --actor actor3 --slot "$SLOT3" --message "Third Pioneer — café 星 ✨ (cap reached)"
+  --actor actor3 --slot "$SLOT3" --username pioneer-3 --message "Third Pioneer — café 星 ✨ (cap reached)"
 
 # 15. Fourth account claims NFT (still open!) and tries to enter -> REFUSED with "room: full"!
 echo "=== STEP H: Fourth account claims NFT (open) and tries Entry #4 -> refused 'room: full' ==="

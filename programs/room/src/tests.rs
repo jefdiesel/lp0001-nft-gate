@@ -16,10 +16,11 @@ use lee_core::{
 use room_core::{
     actor_marker_pda,
     clock_wire::{self, ClockMessage, ClockReply},
-    entry_pda, room_gated_selector, room_state_pda, slot_marker_pda, validate_message_bytes,
-    EntryRecord, MessageError, RoomActorState, RoomGated, RoomMessage, RoomReadReply, RoomState,
-    DEFAULT_FIRST_LINE, DEFAULT_ROOM_CAP, ENTRY_RECORD_VERSION, MAX_MESSAGE_BYTES,
-    ROOM_STATE_VERSION,
+    entry_pda, room_gated_selector, room_state_pda, slot_marker_pda, username_marker_pda,
+    validate_label, validate_message_bytes, validate_username, EntryRecord, MessageError,
+    RoomActorState, RoomGated, RoomMessage, RoomReadReply, RoomState, UsernameError,
+    UsernameMarker, DEFAULT_FIRST_LINE, DEFAULT_ROOM_CAP, ENTRY_RECORD_VERSION, MARKER_VERSION,
+    MAX_MESSAGE_BYTES, MAX_USERNAME_BYTES, ROOM_STATE_VERSION,
 };
 
 use crate::{
@@ -35,6 +36,7 @@ const ACTOR2: AccountId = AccountId::new([0xA2; 32]);
 const ACTOR3: AccountId = AccountId::new([0xA3; 32]);
 const SLOT1: [u8; 32] = [0x51; 32];
 const SLOT2: [u8; 32] = [0x52; 32];
+const SLOT3: [u8; 32] = [0x53; 32];
 const NB: u64 = 1_763_500_200_000;
 const TTL: u64 = 3_600_000;
 
@@ -307,12 +309,26 @@ impl RoomTestChain {
         expected_number: u64,
         signed: bool,
     ) -> Result<(), String> {
+        self.enter_with_username(actor, slot, message, "", expected_number, signed)
+    }
+
+    fn enter_with_username(
+        &mut self,
+        actor: AccountId,
+        slot: [u8; 32],
+        message: &str,
+        username: &str,
+        expected_number: u64,
+        signed: bool,
+    ) -> Result<(), String> {
         let raw = borsh::to_vec(&RoomMessage::Act {
             slot,
             message: message.to_owned(),
+            username: username.to_owned(),
         })
         .unwrap();
-        self.enter_raw(actor, slot, raw, expected_number, signed)
+        let extra_user = (!username.is_empty()).then_some(username);
+        self.enter_raw(actor, slot, raw, expected_number, signed, extra_user)
     }
 
     fn enter_raw(
@@ -322,6 +338,7 @@ impl RoomTestChain {
         raw_message: Vec<u8>,
         expected_number: u64,
         signed: bool,
+        username_marker: Option<&str>,
     ) -> Result<(), String> {
         let state_pda = room_state_pda(&ROOM_PROGRAM);
         let entry = entry_pda(&ROOM_PROGRAM, expected_number);
@@ -334,18 +351,23 @@ impl RoomTestChain {
             Authority::None
         };
         let signers = if signed { vec![actor] } else { Vec::new() };
+        let mut actors = vec![
+            (Actor::new(actor, ROOM_PROGRAM), auth),
+            (clock_wire::clock_actor(), Authority::None),
+            (gate_slot, Authority::None),
+            (Actor::new(slot_m, ROOM_PROGRAM), Authority::None),
+            (Actor::new(actor_m, ROOM_PROGRAM), Authority::None),
+            (Actor::new(state_pda, ROOM_PROGRAM), Authority::None),
+            (Actor::new(entry, ROOM_PROGRAM), Authority::None),
+        ];
+        if let Some(u) = username_marker {
+            let user_m = username_marker_pda(&ROOM_PROGRAM, u);
+            actors.push((Actor::new(user_m, ROOM_PROGRAM), Authority::None));
+        }
         self.run_raw_tx(
             Actor::new(actor, ROOM_PROGRAM),
             raw_message,
-            vec![
-                (Actor::new(actor, ROOM_PROGRAM), auth),
-                (clock_wire::clock_actor(), Authority::None),
-                (gate_slot, Authority::None),
-                (Actor::new(slot_m, ROOM_PROGRAM), Authority::None),
-                (Actor::new(actor_m, ROOM_PROGRAM), Authority::None),
-                (Actor::new(state_pda, ROOM_PROGRAM), Authority::None),
-                (Actor::new(entry, ROOM_PROGRAM), Authority::None),
-            ],
+            actors,
             signers,
         )
     }
@@ -413,6 +435,7 @@ fn room_enter_records_entries_including_empty_note_140_byte_note_and_block_id() 
             block_time_ms: NB + 500,
             block_id: 20_412,
             message: String::new(),
+            username: String::new(),
         }
     );
 
@@ -430,6 +453,7 @@ fn room_enter_records_entries_including_empty_note_140_byte_note_and_block_id() 
             expires_at: NB + TTL,
             number: 1,
             message: String::new(),
+            username: String::new(),
         }
     );
 
@@ -576,8 +600,9 @@ fn room_refuses_too_long_control_chars_and_invalid_utf8_messages() {
     bad_wire.extend_from_slice(&SLOT1);
     bad_wire.extend_from_slice(&3u32.to_le_bytes());
     bad_wire.extend_from_slice(&[0xff, 0xfe, 0xfd]);
+    bad_wire.extend_from_slice(&0u32.to_le_bytes()); // empty username
     let err = chain
-        .enter_raw(ACTOR1, SLOT1, bad_wire, 1, true)
+        .enter_raw(ACTOR1, SLOT1, bad_wire, 1, true, None)
         .expect_err("invalid UTF-8 wire payload must fail");
     assert!(
         err.contains("message must decode"),
@@ -710,6 +735,7 @@ fn room_refuses_wrong_collection_wrong_submission_id_expired_not_yet_valid_and_u
         pending: Some(room_core::PendingAct {
             slot: SLOT1,
             message: "Malformed".to_owned(),
+            username: String::new(),
             clock_ms: Some(NB + 500),
             block_id: Some(20_412),
             fact: Some(vec![1, 1, 9, 9]),
@@ -791,4 +817,197 @@ fn room_refuses_root_read_state_and_clock_wire_matches_upstream() {
         borsh::to_vec(&ClockReply::Timestamp(1_700_000_000_000)).unwrap(),
         borsh::to_vec(&clock_core::Reply::Timestamp(1_700_000_000_000)).unwrap()
     );
+}
+
+#[test]
+fn room_username_validation_rules_match_lns_exactly() {
+    // Optional: empty is ok for validate_username, Err(Empty) for validate_label.
+    assert_eq!(validate_username(""), Ok(()));
+    assert_eq!(validate_label(""), Err(UsernameError::Empty));
+
+    // Valid labels: 1 byte, 32 bytes, digits, single hyphens.
+    let max_32 = "a".repeat(MAX_USERNAME_BYTES);
+    for ok in ["a", "0", "alice", "pioneer-1", "a-b-c-0-9", max_32.as_str()] {
+        assert_eq!(validate_label(ok), Ok(()), "expected valid label: {ok}");
+        assert_eq!(validate_username(ok), Ok(()));
+    }
+
+    // Too long (33 bytes).
+    let over_33 = "a".repeat(MAX_USERNAME_BYTES + 1);
+    assert_eq!(
+        validate_label(&over_33),
+        Err(UsernameError::TooLong { len: 33 })
+    );
+
+    // Uppercase and non-allowed characters.
+    for bad_char in [
+        "Alice",
+        "ALICE",
+        "aB",
+        "alice.lez",
+        "alice_1",
+        "alice 1",
+        " alice",
+        "alice ",
+        "café",
+        "a!b",
+        "a\nb",
+    ] {
+        assert_eq!(
+            validate_label(bad_char),
+            Err(UsernameError::BadChar),
+            "expected BadChar for {bad_char:?}"
+        );
+    }
+
+    // Leading / trailing hyphen.
+    for edge in ["-", "-alice", "alice-", "-a-"] {
+        assert_eq!(
+            validate_label(edge),
+            Err(UsernameError::EdgeHyphen),
+            "expected EdgeHyphen for {edge:?}"
+        );
+    }
+
+    // Double hyphen anywhere.
+    for dbl in ["a--b", "al--ice", "a---b"] {
+        assert_eq!(
+            validate_label(dbl),
+            Err(UsernameError::DoubleHyphen),
+            "expected DoubleHyphen for {dbl:?}"
+        );
+    }
+}
+
+#[test]
+fn room_usernames_on_chain_none_valid_invalid_uppercase_taken_and_second_entry() {
+    let mut chain = RoomTestChain::new(NB + 500);
+    chain.init_room().unwrap();
+
+    // 1. Every invalid rule + uppercase is refused on chain with "room: bad username", changing nothing.
+    chain.plant_valid_fact(&SLOT1, ACTOR1, 0, NB);
+    let too_long = "x".repeat(33);
+    for bad in [
+        "Alice",
+        "ALICE",
+        "alice.lez",
+        "alice_1",
+        "alice 1",
+        "-alice",
+        "alice-",
+        "-",
+        "a--b",
+        "café",
+        too_long.as_str(),
+    ] {
+        let err = chain
+            .enter_with_username(ACTOR1, SLOT1, "hi", bad, 1, true)
+            .expect_err(&format!("bad username {bad:?} must be refused"));
+        assert!(
+            err.contains("room: bad username"),
+            "expected 'room: bad username' for {bad:?}, got: {err}"
+        );
+    }
+    let rs0 =
+        RoomState::decode(&chain.actor_state(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM)).unwrap();
+    assert_eq!(rs0.total, 0);
+
+    // 2. Entry #1 with valid username "alice".
+    chain
+        .enter_with_username(ACTOR1, SLOT1, "Hello from Alice", "alice", 1, true)
+        .expect("entry #1 with username 'alice' must succeed");
+
+    let entry1 =
+        EntryRecord::decode(&chain.actor_state(entry_pda(&ROOM_PROGRAM, 1), ROOM_PROGRAM)).unwrap();
+    assert_eq!(entry1.version, ENTRY_RECORD_VERSION);
+    assert_eq!(entry1.number, 1);
+    assert_eq!(entry1.actor, ACTOR1);
+    assert_eq!(entry1.message, "Hello from Alice");
+    assert_eq!(entry1.username, "alice");
+
+    let marker_raw = chain.actor_state(username_marker_pda(&ROOM_PROGRAM, "alice"), ROOM_PROGRAM);
+    assert_eq!(marker_raw.len(), 41);
+    let marker = UsernameMarker::decode(&marker_raw).expect("username marker must decode");
+    assert_eq!(
+        marker,
+        UsernameMarker {
+            version: MARKER_VERSION,
+            number: 1,
+            actor: ACTOR1,
+        }
+    );
+
+    let gated: RoomGated = borsh::from_slice(&chain.last_events[0].data).unwrap();
+    assert_eq!(gated.username, "alice");
+
+    // 3. Second actor trying the SAME username "alice" is refused with "room: username taken"
+    //    and changes NOTHING (total, nonce, slot marker, actor marker, entry #2, username marker).
+    chain.plant_valid_fact(&SLOT2, ACTOR2, 0, NB);
+    let err = chain
+        .enter_with_username(ACTOR2, SLOT2, "Steal alice", "alice", 2, true)
+        .expect_err("duplicate username must fail");
+    assert!(
+        err.contains("room: username taken"),
+        "expected 'room: username taken', got: {err}"
+    );
+    let rs_after_dup =
+        RoomState::decode(&chain.actor_state(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM)).unwrap();
+    assert_eq!(rs_after_dup.total, 1);
+    assert!(chain.actor_state(ACTOR2, ROOM_PROGRAM).is_empty());
+    assert!(chain
+        .actor_state(slot_marker_pda(&ROOM_PROGRAM, &SLOT2), ROOM_PROGRAM)
+        .is_empty());
+    assert!(chain
+        .actor_state(actor_marker_pda(&ROOM_PROGRAM, &ACTOR2), ROOM_PROGRAM)
+        .is_empty());
+    assert!(chain
+        .actor_state(entry_pda(&ROOM_PROGRAM, 2), ROOM_PROGRAM)
+        .is_empty());
+    let marker_still = UsernameMarker::decode(
+        &chain.actor_state(username_marker_pda(&ROOM_PROGRAM, "alice"), ROOM_PROGRAM),
+    )
+    .unwrap();
+    assert_eq!(marker_still.number, 1);
+    assert_eq!(marker_still.actor, ACTOR1);
+
+    // 4. Same actor (ACTOR1) trying a second entry with a DIFFERENT username is still refused!
+    chain.plant_valid_fact(&SLOT3, ACTOR1, 1, NB);
+    let err = chain
+        .enter_with_username(ACTOR1, SLOT3, "Second try", "bob", 2, true)
+        .expect_err("same actor second entry must still be refused");
+    assert!(
+        err.contains("room: actor already entered"),
+        "expected 'room: actor already entered', got: {err}"
+    );
+    assert!(chain
+        .actor_state(username_marker_pda(&ROOM_PROGRAM, "bob"), ROOM_PROGRAM)
+        .is_empty());
+
+    // 5. ACTOR2 enters with NO username ("") — succeeds cleanly with empty username!
+    chain
+        .enter_with_username(ACTOR2, SLOT2, "", "", 2, true)
+        .expect("entry without username must succeed");
+    let entry2 =
+        EntryRecord::decode(&chain.actor_state(entry_pda(&ROOM_PROGRAM, 2), ROOM_PROGRAM)).unwrap();
+    assert_eq!(entry2.number, 2);
+    assert_eq!(entry2.username, "");
+    assert_eq!(entry2.message, "");
+
+    // 6. ACTOR3 enters with a 32-char hyphenated username — succeeds cleanly!
+    let long_valid = "pioneer-0123456789-abcdefghijklm";
+    assert_eq!(long_valid.len(), MAX_USERNAME_BYTES);
+    chain.plant_valid_fact(&SLOT3, ACTOR3, 0, NB);
+    chain
+        .enter_with_username(ACTOR3, SLOT3, "Max length label", long_valid, 3, true)
+        .expect("32-char valid username must succeed");
+    let entry3 =
+        EntryRecord::decode(&chain.actor_state(entry_pda(&ROOM_PROGRAM, 3), ROOM_PROGRAM)).unwrap();
+    assert_eq!(entry3.number, 3);
+    assert_eq!(entry3.username, long_valid);
+    let marker3 = UsernameMarker::decode(
+        &chain.actor_state(username_marker_pda(&ROOM_PROGRAM, long_valid), ROOM_PROGRAM),
+    )
+    .unwrap();
+    assert_eq!(marker3.number, 3);
+    assert_eq!(marker3.actor, ACTOR3);
 }

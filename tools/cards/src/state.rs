@@ -16,6 +16,8 @@ pub const STATE_VERSION: u32 = 1;
 pub struct StoredCard {
     pub number: u64,
     pub actor: String,
+    #[serde(default)]
+    pub username: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lns_name: Option<String>,
     pub name: String,
@@ -32,6 +34,7 @@ impl StoredCard {
         PublishedCard {
             number: self.number,
             actor: self.actor.clone(),
+            username: self.username.clone(),
             name: self.name.clone(),
             block: self.block,
             note: self.note.clone(),

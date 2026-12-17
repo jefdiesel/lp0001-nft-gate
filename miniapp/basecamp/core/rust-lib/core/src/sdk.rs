@@ -654,7 +654,7 @@ impl SdkProvider {
         let room_decoded = if !cfg.room_program.trim().is_empty() && prog == cfg.room_program.trim()
         {
             match wallet::decode_room_act_hex(clean_hex) {
-                Ok((slot_hex, message)) => Some((slot_hex, message)),
+                Ok((slot_hex, message, username)) => Some((slot_hex, message, username)),
                 Err(e) => return err_env(e),
             }
         } else {
@@ -662,12 +662,21 @@ impl SdkProvider {
         };
 
         let id = random_hex(16);
-        let sheet = if let Some((slot_hex, message)) = &room_decoded {
+        let sheet = if let Some((slot_hex, message, username)) = &room_decoded {
             let note_line = if message.is_empty() {
                 "No note attached".to_owned()
             } else {
                 format!("Your note: \"{message}\"")
             };
+            let mut becomes_public = vec![format!("Your room account ({pub_acct})")];
+            if !username.is_empty() {
+                becomes_public.push(format!("Username: {username}"));
+            }
+            becomes_public.push(note_line);
+            becomes_public.push(format!(
+                "Your proof slot ({}…)",
+                &slot_hex[..12.min(slot_hex.len())]
+            ));
             json!({
                 "title": "Approve room entry",
                 "app": app,
@@ -675,12 +684,9 @@ impl SdkProvider {
                 "program": prog,
                 "slot": slot_hex,
                 "message": message,
+                "username": username,
                 "summary": clean_summary,
-                "what_becomes_public": [
-                    format!("Your room account ({pub_acct})"),
-                    note_line,
-                    format!("Your proof slot ({}…)", &slot_hex[..12.min(slot_hex.len())])
-                ],
+                "what_becomes_public": becomes_public,
                 "what_stays_private": [
                     "Which Logos Pioneers NFT you hold",
                     "Which private account holds it"
@@ -714,8 +720,9 @@ impl SdkProvider {
             payload: json!({
                 "accounts": accounts_val,
                 "instruction_hex": clean_hex,
-                "room_slot": room_decoded.as_ref().map(|(s, _)| s),
-                "room_message": room_decoded.as_ref().map(|(_, m)| m)
+                "room_slot": room_decoded.as_ref().map(|(s, _, _)| s),
+                "room_message": room_decoded.as_ref().map(|(_, m, _)| m),
+                "room_username": room_decoded.as_ref().map(|(_, _, u)| u)
             }),
             sheet,
             phase: Some("pending".to_owned()),
@@ -1067,13 +1074,21 @@ impl SdkProvider {
                 .as_str()
                 .map(|m| clean_text(m, 140))
                 .unwrap_or_default();
+            let username_preview = oc["username"]
+                .as_str()
+                .map(|u| u.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if let Err(e) = wallet::validate_room_username(&username_preview) {
+                return err_env(e);
+            }
             (
                 "onchain",
                 json!({
                     "consumer": consumer,
                     "actor": actor,
                     "submission_id": sub,
-                    "message_preview": message_preview
+                    "message_preview": message_preview,
+                    "username_preview": username_preview
                 }),
                 String::new(),
             )
@@ -1105,17 +1120,28 @@ impl SdkProvider {
         let id = random_hex(16);
         let what_becomes_public = if mode == "onchain" {
             let actor = onchain_info["actor"].as_str().unwrap_or_default();
-            vec![
-                format!("Your room account ({actor})"),
-                "Your room message (when you enter the room)".to_owned(),
+            let username_preview = onchain_info["username_preview"]
+                .as_str()
+                .unwrap_or_default();
+            let mut items = vec![format!("Your room account ({actor})")];
+            if !username_preview.is_empty() {
+                items.push(format!("Username: {username_preview}"));
+            }
+            items.push("Your room message (when you enter the room)".to_owned());
+            items.push(
                 "A fresh proof slot on chain (not linked to your private account)".to_owned(),
-            ]
+            );
+            items
         } else {
             vec![
                 format!("A pass showing you hold an NFT of collection {collection}"),
                 "A fresh proof slot on chain for this app's request".to_owned(),
             ]
         };
+        let sheet_username = onchain_info["username_preview"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
 
         let req = SdkRequest {
             id: id.clone(),
@@ -1147,6 +1173,7 @@ impl SdkProvider {
                 "program": program,
                 "collection": collection,
                 "purpose": purpose,
+                "username": sheet_username,
                 "what_becomes_public": what_becomes_public,
                 "what_stays_private": [
                     "Which Logos Pioneers NFT you hold",
@@ -1384,6 +1411,10 @@ impl SdkProvider {
                 let Some(message) = payload["room_message"].as_str().map(str::to_owned) else {
                     return err_env("Missing room message in call payload.");
                 };
+                let username = payload["room_username"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
                 let view = {
                     let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
@@ -1405,6 +1436,7 @@ impl SdkProvider {
                         helper_override.as_deref(),
                         &slot_hex,
                         &message,
+                        &username,
                     );
                 });
                 ok_env(view)
@@ -1732,6 +1764,7 @@ impl SdkProvider {
         helper_override: Option<&Path>,
         slot_hex: &str,
         message: &str,
+        username: &str,
     ) {
         match wallet::enter_room(
             &self.data_dir,
@@ -1740,6 +1773,7 @@ impl SdkProvider {
             &cfg.room_program,
             slot_hex,
             message,
+            username,
         ) {
             Ok(v) => {
                 self.update_req(id, |r| {

@@ -40,6 +40,7 @@ fn card_text_empty_note_and_short_address() {
         2,
         &format!("Public/{SAMPLE_ACTOR}"),
         None,
+        None,
         21118,
         "",
         DEFAULT_FIRST_LINE,
@@ -48,6 +49,7 @@ fn card_text_empty_note_and_short_address() {
     assert_eq!(card.number, 2);
     assert_eq!(card.number_text, "#0002");
     assert_eq!(card.actor, SAMPLE_ACTOR);
+    assert_eq!(card.username, "");
     assert_eq!(card.lns_name, None);
     assert_eq!(card.display_name, "22ueLG…sVtxBC");
     assert_eq!(card.block, 21118);
@@ -59,24 +61,29 @@ fn card_text_empty_note_and_short_address() {
 }
 
 #[test]
-fn card_text_bare_lns_name_and_first_line_boundary() {
-    let c1 = build_card_text(
+fn card_text_username_overrides_lns_and_first_line_boundary() {
+    // Username wins over LNS reverse name.
+    let c_user = build_card_text(
         1,
         SAMPLE_ACTOR,
+        Some("pioneer-one"),
         Some("alice"),
         100,
         "hi",
         111,
         DEFAULT_FOOTER,
     );
-    assert_eq!(c1.display_name, "alice");
-    assert_eq!(c1.lns_name.as_deref(), Some("alice"));
-    assert!(c1.first_line);
-    assert_eq!(c1.first_line_label, "FIRST LINE");
+    assert_eq!(c_user.username, "pioneer-one");
+    assert_eq!(c_user.display_name, "pioneer-one");
+    assert_eq!(c_user.lns_name.as_deref(), Some("alice"));
+    assert!(c_user.first_line);
+    assert_eq!(c_user.first_line_label, "FIRST LINE");
 
+    // Without username, falls back to bare LNS name.
     let c111 = build_card_text(
         111,
         SAMPLE_ACTOR,
+        None,
         Some("sub.alice"),
         200,
         "",
@@ -84,6 +91,7 @@ fn card_text_bare_lns_name_and_first_line_boundary() {
         DEFAULT_FOOTER,
     );
     assert_eq!(c111.number_text, "#0111");
+    assert_eq!(c111.username, "");
     assert_eq!(c111.display_name, "sub.alice");
     assert!(c111.first_line);
     assert_eq!(c111.first_line_label, "FIRST LINE");
@@ -91,6 +99,7 @@ fn card_text_bare_lns_name_and_first_line_boundary() {
     let c112 = build_card_text(
         112,
         SAMPLE_ACTOR,
+        None,
         Some("bob"),
         21118,
         "",
@@ -111,7 +120,16 @@ fn card_text_140_byte_emoji_and_cjk_boundary() {
     exact_140.push('!');
     assert_eq!(exact_140.len(), MAX_NOTE_BYTES);
 
-    let card_exact = build_card_text(3, SAMPLE_ACTOR, None, 500, &exact_140, 111, DEFAULT_FOOTER);
+    let card_exact = build_card_text(
+        3,
+        SAMPLE_ACTOR,
+        None,
+        None,
+        500,
+        &exact_140,
+        111,
+        DEFAULT_FOOTER,
+    );
     assert_eq!(card_exact.note, exact_140);
     assert_eq!(card_exact.note.len(), 140);
 
@@ -128,7 +146,16 @@ fn card_text_140_byte_emoji_and_cjk_boundary() {
 #[test]
 fn hostile_note_plain_text_and_escaped_in_html() {
     let hostile = "<script>alert(\"xss\")</script>\r\n'\"&<b>bold</b>\x00\x07\x1b[31m";
-    let card_text = build_card_text(7, SAMPLE_ACTOR, None, 999, hostile, 111, DEFAULT_FOOTER);
+    let card_text = build_card_text(
+        7,
+        SAMPLE_ACTOR,
+        None,
+        None,
+        999,
+        hostile,
+        111,
+        DEFAULT_FOOTER,
+    );
 
     // CardText stays plain text with \r\n normalized to \n and C0 controls stripped.
     assert_eq!(
@@ -141,6 +168,7 @@ fn hostile_note_plain_text_and_escaped_in_html() {
     let pub_card = PublishedCard {
         number: card_text.number,
         actor: card_text.actor.clone(),
+        username: card_text.username.clone(),
         name: card_text.display_name.clone(),
         block: card_text.block,
         note: card_text.note.clone(),
@@ -183,6 +211,7 @@ fn index_html_orders_newest_last_and_shows_first_line_divider() {
         PublishedCard {
             number: 1,
             actor: SAMPLE_ACTOR.to_owned(),
+            username: "alice".to_owned(),
             name: "alice".to_owned(),
             block: 100,
             note: "first".to_owned(),
@@ -192,6 +221,7 @@ fn index_html_orders_newest_last_and_shows_first_line_divider() {
         PublishedCard {
             number: 111,
             actor: SAMPLE_ACTOR.to_owned(),
+            username: String::new(),
             name: "bob".to_owned(),
             block: 200,
             note: String::new(),
@@ -201,6 +231,7 @@ fn index_html_orders_newest_last_and_shows_first_line_divider() {
         PublishedCard {
             number: 112,
             actor: SAMPLE_ACTOR.to_owned(),
+            username: String::new(),
             name: short_account(SAMPLE_ACTOR),
             block: 21118,
             note: "after the line".to_owned(),
@@ -321,6 +352,7 @@ fn state_tracks_missing_entries_and_partial_failures() {
         StoredCard {
             number: 1,
             actor: SAMPLE_ACTOR.to_owned(),
+            username: "alice".to_owned(),
             lns_name: Some("alice".to_owned()),
             name: "alice".to_owned(),
             block: 100,
@@ -336,6 +368,7 @@ fn state_tracks_missing_entries_and_partial_failures() {
         StoredCard {
             number: 3,
             actor: SAMPLE_ACTOR.to_owned(),
+            username: String::new(),
             lns_name: None,
             name: short_account(SAMPLE_ACTOR),
             block: 120,

@@ -838,7 +838,11 @@ test('B12: Basecamp QML sandbox guard refuses data:/http(s): and unpackaged Imag
 });
 
 test('B12: StubModule answers art_pixels from committed fixtures and Main.qml paints Canvas from RGBA pixels', () => {
-  const modes = ['empty', 'funded', 'claimed', 'entered', 'names_wallet', 'not_deployed', 'prover_missing', 'room_full', 'first_line_done'];
+  const modes = [
+    'empty', 'funded', 'claimed', 'entered', 'names_wallet', 'not_deployed',
+    'prover_missing', 'room_full', 'first_line_done',
+    'username_free', 'username_taken', 'username_lns_held', 'entered_with_username',
+  ];
   for (const mode of modes) {
     const bridge = Stub.createStubBridge(mode);
     const rep = SDK.reply(bridge.callModule(Ui.CORE_MODULE, 'art_pixels', ['240']));
@@ -897,4 +901,112 @@ test('replies from an older claim attempt are ignored (2026-12-17)', () => {
     const re = new RegExp(cb + ': function\\((req|err)\\) \\{\\s*if \\(attempt !== claimAttempt\\) return');
     assert.match(body, re, `${cb} must ignore an older attempt`);
   }
+});
+
+test('B13: username validation, exact status copy, blocking, fallback display, and new stub states', async () => {
+  // 1. Normalization & LNS label validation.
+  assert.equal(Ui.normalizeUsernameInput('  Alice  '), 'alice');
+  assert.deepEqual(Ui.validateUsername(''), { ok: true, empty: true, normalized: '', error: '' });
+  assert.deepEqual(Ui.validateUsername('  Alice-1  '), { ok: true, empty: false, normalized: 'alice-1', error: '' });
+  assert.equal(Ui.validateUsername('a'.repeat(32)).ok, true);
+  assert.equal(Ui.validateUsername('a'.repeat(33)).ok, false);
+  assert.equal(Ui.validateUsername('-alice').ok, false);
+  assert.equal(Ui.validateUsername('alice-').ok, false);
+  assert.equal(Ui.validateUsername('a--b').ok, false);
+  assert.equal(Ui.validateUsername('alice.lez').ok, false);
+  assert.equal(Ui.validateUsername('alice_1').ok, false);
+
+  // 2. Exact plain status lines from B13 spec.
+  assert.equal(Ui.formatUsernameStatus('', false, '', null, '').text, '');
+  assert.equal(Ui.formatUsernameStatus('', false, '', null, '').blocked, false);
+
+  const checking = Ui.formatUsernameStatus('alice', true, 'alice', null, '');
+  assert.equal(checking.text, 'Checking…');
+  assert.equal(checking.blocked, true);
+
+  const bad = Ui.formatUsernameStatus('a--b', false, 'a--b', null, '');
+  assert.match(bad.text, /two hyphens/i);
+  assert.equal(bad.blocked, true);
+
+  const taken = Ui.formatUsernameStatus('alice', false, 'alice', { valid: true, taken: true, taken_by: 12, lns: { status: 'skipped' } }, '');
+  assert.equal(taken.text, 'alice is taken in the room (Pioneer #12). Pick another.');
+  assert.equal(taken.blocked, true);
+
+  const free = Ui.formatUsernameStatus('alice', false, 'alice', { valid: true, taken: false, taken_by: null, lns: { status: 'free' } }, '');
+  assert.equal(free.text, "Free. We'll register alice as your LNS name after you enter.");
+  assert.equal(free.blocked, false);
+
+  const yours = Ui.formatUsernameStatus('alice', false, 'alice', { valid: true, taken: false, taken_by: null, lns: { status: 'taken' } }, 'alice');
+  assert.equal(yours.text, 'alice is already your LNS name.');
+  assert.equal(yours.blocked, false);
+
+  const held = Ui.formatUsernameStatus('alice', false, 'alice', { valid: true, taken: false, taken_by: null, lns: { status: 'taken' } }, '');
+  assert.equal(held.text, "alice is already an LNS name held by someone else. You can still use it here; it won't be registered for you.");
+  assert.equal(held.blocked, false);
+
+  const locked = Ui.formatUsernameStatus('neo', false, 'neo', { valid: true, taken: false, taken_by: null, lns: { status: 'locked' } }, '');
+  assert.equal(locked.text, "Names of 1-4 letters are locked in LNS. You can still use neo here; it won't be registered for you.");
+  assert.equal(locked.blocked, false);
+
+  const lnsErr = Ui.formatUsernameStatus('alice', false, 'alice', { valid: true, taken: false, taken_by: null, lns: { status: 'error', error: 'timeout' } }, '');
+  assert.match(lnsErr.text, /Could not check LNS/i);
+  assert.equal(lnsErr.blocked, false);
+
+  // 3. Room log & entry view fallback: username > LNS reverse > short address.
+  const acct = '4dpBX5AUouGXvRheG2bDmuMNDMiVsLwXh1tenYbVS4BH';
+  const cache = { [acct]: 'alice' };
+  assert.equal(Ui.formatEntryActor(acct, cache, 'carol'), 'carol');
+  assert.equal(Ui.formatEntryActor(acct, cache, ''), 'alice');
+  assert.equal(Ui.formatEntryActor(acct, {}, ''), '4dpBX5…bVS4BH');
+
+  const lineWithUser = Ui.formatRoomLogLine({ number: 1, account: acct, blockId: 20412, message: 'hi', username: 'carol' }, cache);
+  assert.equal(lineWithUser, '#0001  carol  block 20412  "hi"');
+
+  // 4. Proof request + approval sheet + Room::Act payload include username.
+  const cfg = { nftProgram: 'DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w', pioneersCollection: 'B2e1gwSF9xviUUVPihGrt6ELmATiFnSMWp86RTbDijMH', roomProgram: 'GpZ7aUR7bMARyUQgE5C3P4Jo8H1SQSMWN6BezRhphWrb', submissionId: 'aa'.repeat(32) };
+  const proofReq = Ui.buildMembershipProofRequest(cfg, acct, 'hi', ' Alice ');
+  assert.equal(proofReq.onchain.username, 'alice');
+  const summary = Ui.proofApprovalSummary(acct, 'hi', 'Alice');
+  assert.ok(summary.whatBecomesPublic.includes('Username: alice'));
+
+  // 5. Four new stub states: username_free, username_taken, username_lns_held, entered_with_username.
+  const freeBridge = Stub.createStubBridge('username_free');
+  const chkFree = JSON.parse(freeBridge.callModule(Ui.CORE_MODULE, 'username_check', ['novapioneer']));
+  assert.equal(chkFree.valid, true);
+  assert.equal(chkFree.taken, false);
+  assert.equal(chkFree.lns.status, 'free');
+
+  const takenBridge = Stub.createStubBridge('username_taken');
+  const chkTaken = JSON.parse(takenBridge.callModule(Ui.CORE_MODULE, 'username_check', ['alice']));
+  assert.equal(chkTaken.valid, true);
+  assert.equal(chkTaken.taken, true);
+  assert.equal(chkTaken.taken_by, 12);
+
+  // Refusal in StubModule if someone tries to submit a taken username directly.
+  const takenSt = JSON.parse(takenBridge.callModule(Ui.CORE_MODULE, 'status', []));
+  const takenCall = Ui.buildRoomEnterCall({ roomProgram: takenSt.programs.room_program }, '43'.repeat(32), 'hi', 'alice');
+  const takenReq = SDK.reply(takenBridge.callModule(Ui.CORE_MODULE, 'propose_call', [takenCall.programId, takenCall.accountsJson, takenCall.instructionHex, takenCall.summary]));
+  const takenApp = SDK.reply(takenBridge.callModule(Ui.CORE_MODULE, 'approve_request', [takenReq.value.request, '']));
+  assert.equal(takenApp.value.state, 'failed');
+  assert.equal(takenApp.value.error, 'room: username taken');
+
+  const heldBridge = Stub.createStubBridge('username_lns_held');
+  const chkHeld = JSON.parse(heldBridge.callModule(Ui.CORE_MODULE, 'username_check', ['satoshi']));
+  assert.equal(chkHeld.valid, true);
+  assert.equal(chkHeld.taken, false);
+  assert.equal(chkHeld.lns.status, 'taken');
+
+  const entBridge = Stub.createStubBridge('entered_with_username');
+  const entSt = JSON.parse(entBridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(entSt.version, '0.3.0');
+  assert.equal(entSt.room.entered, true);
+  assert.equal(entSt.room.entry_username, 'pioneer-one');
+  const entRpc = Ui.makeModuleRpcTransport((m, pJson, cb) =>
+    cb(entBridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
+  );
+  const entRoom = await new Promise((r) => Ui.loadRoomEntries(entRpc, entSt.programs.room_program, r));
+  assert.equal(entRoom.ok, true);
+  assert.equal(entRoom.entries[0].username, 'pioneer-one');
+  assert.equal(entRoom.entries[1].username, 'carol');
+  assert.equal(entRoom.entries[2].username, '');
 });

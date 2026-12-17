@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const MODULE_VERSION: &str = "0.2.1";
+pub const MODULE_VERSION: &str = "0.3.0";
 pub const WALLET_SDK_NAME: &str = "names-wallet";
 pub const WALLET_SDK_VERSION: &str = "1.1";
 pub const OWNER_APP: &str = "logos_pioneers";
@@ -144,7 +144,8 @@ impl Default for NetworkConfig {
             gate_image_id: "614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d"
                 .to_owned(),
             mint_program: "ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN".to_owned(),
-            mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591".to_owned(),
+            mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591"
+                .to_owned(),
             mint_staging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r".to_owned(),
             mint_config: "H25kNSuciWPV3rpNLVWGXCwDCik3AiQfUqc1H2JkRZHK".to_owned(),
             room_program: "3WDzj5SsG7kS8z4Jrzbb46MXHhkYDrYEDgHtfubwDsEY".to_owned(),

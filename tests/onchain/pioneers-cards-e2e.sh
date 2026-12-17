@@ -320,13 +320,13 @@ SLOT3=$(python3 -I -c "import json;print(json.load(open('$E2E_DIR/proof3.json'))
 
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
-  --actor actor1 --slot "$SLOT1" --message "First Pioneer in the room! 🚀"
+  --actor actor1 --slot "$SLOT1" --username alice --message "First Pioneer in the room! 🚀"
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
   --actor actor2 --slot "$SLOT2"
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
-  --actor actor3 --slot "$SLOT3" --message "Third Pioneer — café 星 ✨ (cap reached)"
+  --actor actor3 --slot "$SLOT3" --username pioneer-3 --message "Third Pioneer — café 星 ✨ (cap reached)"
 
 "$PCLI" --network local --sequencer "$RPC" room list --room-program "$ROOM_PROGRAM"
 
@@ -374,9 +374,13 @@ cards_json_path = os.path.join(site, "cards.json")
 cards = json.load(open(cards_json_path))
 assert len(cards) == 3, f"expected 3 cards, got {len(cards)}"
 cids = set()
+expected_usernames = {1: "alice", 2: "", 3: "pioneer-3"}
 for idx, c in enumerate(cards, start=1):
-    assert set(c.keys()) == {"number", "actor", "name", "block", "note", "cid", "png"}, c.keys()
+    assert set(c.keys()) == {"number", "actor", "username", "name", "block", "note", "cid", "png"}, c.keys()
     assert c["number"] == idx
+    assert c["username"] == expected_usernames[idx], f"#{idx} username mismatch: {c['username']!r}"
+    if expected_usernames[idx]:
+        assert c["name"] == expected_usernames[idx], f"#{idx} name should match username: {c['name']!r}"
     assert c["block"] > 0
     assert c["cid"].startswith("cid://z"), f"bad cid: {c['cid']}"
     assert c["png"] == f"{idx}/card.png"

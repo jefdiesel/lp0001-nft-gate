@@ -157,7 +157,9 @@ export function formatEntryNumber(num) {
     return "#" + s
 }
 
-export function formatEntryActor(account, nameCache) {
+export function formatEntryActor(account, nameCache, username) {
+    var u = typeof username === "string" ? username.trim() : ""
+    if (u !== "") return u
     var bare = stripAccountPrefix(account)
     if (bare !== "" && nameCache && typeof nameCache === "object") {
         var found = nameCache[bare]
@@ -171,7 +173,7 @@ export function formatEntryActor(account, nameCache) {
 export function formatRoomLogLine(entry, nameCache) {
     if (!entry) return ""
     var num = formatEntryNumber(entry.number)
-    var actor = formatEntryActor(entry.account, nameCache)
+    var actor = formatEntryActor(entry.account, nameCache, entry.username)
     var blkNum = Number(entry.blockId || 0)
     var blk = blkNum > 0 ? ("block " + blkNum) : (entry.date ? String(entry.date) : "")
     var msg = entry.message !== undefined && entry.message !== null ? String(entry.message) : ""
@@ -317,18 +319,128 @@ export function findOwnRoomEntry(entries, publicAccount, entryNumber) {
     return null
 }
 
-export function formatPostedEntry(entry, fallbackNumber, fallbackMessage, fallbackDate, fallbackBlockId) {
+export function formatPostedEntry(entry, fallbackNumber, fallbackMessage, fallbackDate, fallbackBlockId, fallbackUsername, nameCache, activeAccount) {
     var num = entry && entry.number ? Number(entry.number) : Number(fallbackNumber || 0)
     var msg = entry && entry.message !== undefined ? String(entry.message) : String(fallbackMessage || "")
     var date = entry && entry.date ? String(entry.date) : String(fallbackDate || "")
     var blk = entry && entry.blockId ? Number(entry.blockId) : Number(fallbackBlockId || 0)
+    var user = entry && entry.username !== undefined ? String(entry.username || "") : String(fallbackUsername || "")
+    var acct = entry && entry.account ? String(entry.account) : String(activeAccount || "")
+    var displayActor = formatEntryActor(acct, nameCache, user)
     return {
         number: num,
         accessGranted: ACCESS_GRANTED_TAG,
         headline: num > 0 ? ("You entered the room. You are Pioneer #" + num + ".") : "You entered the room.",
+        username: user,
+        displayActor: displayActor,
         message: msg,
         date: date,
         blockId: blk
+    }
+}
+
+// ── Optional username normalization, LNS label validation, & status copy ─────
+
+export function normalizeUsernameInput(raw) {
+    return String(raw || "").trim().toLowerCase()
+}
+
+export function validateUsername(raw) {
+    var norm = normalizeUsernameInput(raw)
+    if (norm === "") {
+        return { ok: true, empty: true, normalized: "", error: "" }
+    }
+    if (norm.length > Codec.MAX_USERNAME_BYTES) {
+        return { ok: false, empty: false, normalized: norm, error: "Username must be 1 to 32 characters." }
+    }
+    if (!/^[a-z0-9-]+$/.test(norm)) {
+        return { ok: false, empty: false, normalized: norm, error: "Use only lowercase letters (a-z), numbers (0-9), and hyphens (-)." }
+    }
+    if (norm.charAt(0) === "-" || norm.charAt(norm.length - 1) === "-") {
+        return { ok: false, empty: false, normalized: norm, error: "Username cannot start or end with a hyphen." }
+    }
+    if (norm.indexOf("--") >= 0) {
+        return { ok: false, empty: false, normalized: norm, error: "Username cannot contain two hyphens in a row (--)." }
+    }
+    return { ok: true, empty: false, normalized: norm, error: "" }
+}
+
+/**
+ * Formats the single plain status line under the Username (optional) field.
+ * Returns `{ text, tone, blocked, normalized }` where:
+ *   - `tone`: `"dim"` | `"good"` | `"alarm"`
+ *   - `blocked`: true when invalid, checking, or taken in the room (blocks proving before spending a proof)
+ */
+export function formatUsernameStatus(rawInput, checking, checkTarget, checkResult, myLnsName) {
+    var v = validateUsername(rawInput)
+    if (v.empty) {
+        return { text: "", tone: "dim", blocked: false, normalized: "" }
+    }
+    if (!v.ok) {
+        return { text: v.error, tone: "alarm", blocked: true, normalized: v.normalized }
+    }
+    var name = v.normalized
+    if (checking === true || checkTarget !== name || !checkResult) {
+        return { text: "Checking…", tone: "dim", blocked: true, normalized: name }
+    }
+    if (checkResult.valid === false) {
+        return {
+            text: String(checkResult.error || "Use only lowercase letters (a-z), numbers (0-9), and hyphens (-)."),
+            tone: "alarm",
+            blocked: true,
+            normalized: name
+        }
+    }
+    if (checkResult.taken === true) {
+        var byNum = Number(checkResult.taken_by || 0)
+        var byTag = byNum > 0 ? (" (Pioneer #" + byNum + ")") : ""
+        return {
+            text: name + " is taken in the room" + byTag + ". Pick another.",
+            tone: "alarm",
+            blocked: true,
+            normalized: name
+        }
+    }
+    var ownLns = normalizeUsernameInput(myLnsName)
+    if (ownLns !== "" && ownLns === name) {
+        return {
+            text: name + " is already your LNS name.",
+            tone: "good",
+            blocked: false,
+            normalized: name
+        }
+    }
+    var lnsObj = checkResult.lns && typeof checkResult.lns === "object" ? checkResult.lns : null
+    var lnsStatus = lnsObj ? String(lnsObj.status || "") : ""
+    if (name.length <= 4 || lnsStatus === "locked") {
+        return {
+            text: "Names of 1-4 letters are locked in LNS. You can still use " + name + " here; it won't be registered for you.",
+            tone: "dim",
+            blocked: false,
+            normalized: name
+        }
+    }
+    if (lnsStatus === "free") {
+        return {
+            text: "Free. We'll register " + name + " as your LNS name after you enter.",
+            tone: "good",
+            blocked: false,
+            normalized: name
+        }
+    }
+    if (lnsStatus === "taken") {
+        return {
+            text: name + " is already an LNS name held by someone else. You can still use it here; it won't be registered for you.",
+            tone: "dim",
+            blocked: false,
+            normalized: name
+        }
+    }
+    return {
+        text: "Could not check LNS right now. You can still use " + name + " in the room.",
+        tone: "dim",
+        blocked: false,
+        normalized: name
     }
 }
 
@@ -454,6 +566,8 @@ export function enterStatusLine(proofReq, callReq, isNamesWallet) {
         if (cs === "failed") {
             var cerr = String(callReq.error || "")
             if (cerr.indexOf("room: full") >= 0) return ROOM_FULL_LINE
+            if (cerr.indexOf("room: username taken") >= 0) return "That username was just taken in the room. Pick another."
+            if (cerr.indexOf("room: bad username") >= 0) return "That username is not valid. Use 1-32 lowercase letters, numbers, or hyphens."
             return cerr || "Could not enter the room."
         }
     }
@@ -493,15 +607,20 @@ export function formatUtcDate(ms) {
         " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC"
 }
 
-export function proofApprovalSummary(publicAccount, message) {
+export function proofApprovalSummary(publicAccount, message, username) {
     var pub = stripAccountPrefix(publicAccount)
     var msg = String(message || "")
+    var user = normalizeUsernameInput(username)
+    var becomes = [
+        "Your room account: " + (pub || "(public account)")
+    ]
+    if (user !== "") {
+        becomes.push("Username: " + user)
+    }
+    becomes.push(msg !== "" ? ('Your room note: "' + msg + '"') : "Your room note: (none)")
+    becomes.push("A fresh proof slot on chain (not linked to your private account)")
     return {
-        whatBecomesPublic: [
-            "Your room account: " + (pub || "(public account)"),
-            msg !== "" ? ('Your room note: "' + msg + '"') : "Your room note: (none)",
-            "A fresh proof slot on chain (not linked to your private account)"
-        ],
+        whatBecomesPublic: becomes,
         whatStaysPrivate: [
             "Which Logos Pioneers NFT you hold",
             "Which private account holds it",
@@ -524,23 +643,29 @@ export function buildClaimPrivateCall(cfg) {
     }
 }
 
-export function buildMembershipProofRequest(cfg, publicAccount, message) {
+export function buildMembershipProofRequest(cfg, publicAccount, message, username) {
+    var onchain = {
+        consumer: (cfg && cfg.roomProgram) || "",
+        actor: stripAccountPrefix(publicAccount),
+        submission_id: (cfg && cfg.submissionId) || "",
+        message: String(message || "")
+    }
+    var user = normalizeUsernameInput(username)
+    if (user !== "") {
+        onchain.username = user
+    }
     return {
         program: (cfg && cfg.nftProgram) || "",
         collection: (cfg && cfg.pioneersCollection) || "",
         purpose: "Enter the Logos Pioneers room",
-        onchain: {
-            consumer: (cfg && cfg.roomProgram) || "",
-            actor: stripAccountPrefix(publicAccount),
-            submission_id: (cfg && cfg.submissionId) || "",
-            message: String(message || "")
-        },
+        onchain: onchain,
         ttl: 3600000
     }
 }
 
-export function buildRoomEnterCall(cfg, slotHex, message) {
-    var actBytes = Codec.encodeRoomAct(slotHex, message)
+export function buildRoomEnterCall(cfg, slotHex, message, username) {
+    var user = normalizeUsernameInput(username)
+    var actBytes = Codec.encodeRoomAct(slotHex, message, user)
     var hexStr = Verify.hex(actBytes)
     return {
         programId: (cfg && cfg.roomProgram) || "",
@@ -742,6 +867,7 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
                         shortAccount: shortAccount(rec.actor),
                         slot: rec.slot,
                         message: rec.message,
+                        username: rec.username || "",
                         blockTimeMs: rec.blockTimeMs,
                         blockId: rec.blockId,
                         date: formatUtcDate(rec.blockTimeMs)

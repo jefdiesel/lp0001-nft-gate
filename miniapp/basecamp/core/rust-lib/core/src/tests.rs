@@ -693,12 +693,15 @@ fn sdk_full_flow_caller_isolation_and_standalone_membership_proof() {
     assert_eq!(proof_done["value"]["status"]["proof"]["slot"], TEST_SLOT);
     assert!(!proof_done.to_string().contains(TEST_PRIV));
 
-    // 8. Room entry via SDK propose_call (Borsh RoomMessage::Act hex) -> approve -> #1
+    // 8. Room entry via SDK propose_call (Borsh RoomMessage::Act v3 hex) -> approve -> #1
     let mut act_bytes = vec![0u8];
     act_bytes.extend_from_slice(&hex::decode(TEST_SLOT).unwrap());
     let msg = "Hello Pioneers";
     act_bytes.extend_from_slice(&(msg.len() as u32).to_le_bytes());
     act_bytes.extend_from_slice(msg.as_bytes());
+    let uname = "alice";
+    act_bytes.extend_from_slice(&(uname.len() as u32).to_le_bytes());
+    act_bytes.extend_from_slice(uname.as_bytes());
     let act_hex = hex::encode(act_bytes);
 
     let enter_req: Value = serde_json::from_str(&core.propose_call(
@@ -711,6 +714,21 @@ fn sdk_full_flow_caller_isolation_and_standalone_membership_proof() {
     .unwrap();
     assert_eq!(enter_req["success"], true);
     let enter_id = enter_req["value"]["request"].as_str().unwrap().to_owned();
+    // Verify approval sheet shows "Username: alice".
+    let pending: Value = serde_json::from_str(&core.pending_requests(&owner)).unwrap();
+    let call_sheet = pending["value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == enter_id)
+        .unwrap()["sheet"]
+        .clone();
+    assert_eq!(call_sheet["username"], "alice");
+    assert!(call_sheet["what_becomes_public"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line.as_str() == Some("Username: alice")));
     let _ = core.approve_request(&owner, &enter_id, "");
     let enter_done = wait_for_sdk_request(&mut core, &owner, &enter_id);
     assert_eq!(enter_done["value"]["state"], "done");
@@ -724,14 +742,41 @@ fn empty_note_room_act_decodes_and_validates() {
     let mut act_bytes = vec![0u8];
     act_bytes.extend_from_slice(&hex::decode(TEST_SLOT).unwrap());
     act_bytes.extend_from_slice(&0u32.to_le_bytes());
-    let (slot, msg) = wallet::decode_room_act_hex(&hex::encode(act_bytes)).unwrap();
+    act_bytes.extend_from_slice(&0u32.to_le_bytes());
+    let (slot, msg, user) = wallet::decode_room_act_hex(&hex::encode(act_bytes)).unwrap();
     assert_eq!(slot, TEST_SLOT);
     assert_eq!(msg, "");
+    assert_eq!(user, "");
+
+    // Valid username in Act v3.
+    let mut act_with_user = vec![0u8];
+    act_with_user.extend_from_slice(&hex::decode(TEST_SLOT).unwrap());
+    act_with_user.extend_from_slice(&0u32.to_le_bytes());
+    act_with_user.extend_from_slice(&5u32.to_le_bytes());
+    act_with_user.extend_from_slice(b"alice");
+    let (_, _, user2) = wallet::decode_room_act_hex(&hex::encode(act_with_user)).unwrap();
+    assert_eq!(user2, "alice");
+
+    // Uppercase username in raw Act wire payload is refused.
+    let mut act_bad_user = vec![0u8];
+    act_bad_user.extend_from_slice(&hex::decode(TEST_SLOT).unwrap());
+    act_bad_user.extend_from_slice(&0u32.to_le_bytes());
+    act_bad_user.extend_from_slice(&5u32.to_le_bytes());
+    act_bad_user.extend_from_slice(b"Alice");
+    assert!(wallet::decode_room_act_hex(&hex::encode(act_bad_user)).is_err());
 
     assert!(wallet::validate_room_message("").is_ok());
     assert!(wallet::validate_room_message(&"a".repeat(140)).is_ok());
     assert!(wallet::validate_room_message(&"a".repeat(141)).is_err());
     assert!(wallet::validate_room_message("bad\nline").is_err());
+
+    assert!(wallet::validate_room_username("").is_ok());
+    assert!(wallet::validate_room_username("alice-1").is_ok());
+    assert!(wallet::validate_room_username("Alice").is_err());
+    assert!(wallet::validate_room_username("-alice").is_err());
+    assert!(wallet::validate_room_username("alice-").is_err());
+    assert!(wallet::validate_room_username("a--b").is_err());
+    assert!(wallet::validate_room_username(&"a".repeat(33)).is_err());
 }
 
 #[test]
@@ -1164,7 +1209,11 @@ fn art_pixels_refuses_bad_merkle_bad_sha_not_image_and_oversize() {
         let (piece_hex, piece_b64) = build_synthetic_public_tx(program, &piece_msg);
         let piece_hash: [u8; 32] = hex::decode(&piece_hex).unwrap().try_into().unwrap();
         let orig_size = override_orig_size.unwrap_or(file_bytes.len() as u64);
-        let enc = if override_orig_size.is_some() { 1u8 } else { 0u8 };
+        let enc = if override_orig_size.is_some() {
+            1u8
+        } else {
+            0u8
+        };
         let manifest_msg = build_synthetic_v2_manifest_msg(
             &root,
             file_bytes.len() as u64,
@@ -1251,7 +1300,9 @@ fn art_pixels_refuses_bad_merkle_bad_sha_not_image_and_oversize() {
     }
     let err_dim = crate::art::decode_image_rgba(&big_dim_png).unwrap_err();
     assert!(
-        err_dim.to_ascii_lowercase().contains("outside allowed bounds"),
+        err_dim
+            .to_ascii_lowercase()
+            .contains("outside allowed bounds"),
         "expected dimension refusal, got: {err_dim}"
     );
 
@@ -1263,7 +1314,184 @@ fn art_pixels_refuses_bad_merkle_bad_sha_not_image_and_oversize() {
     })
     .unwrap_err();
     assert!(
-        err_prog.to_ascii_lowercase().contains("unrecognized program"),
+        err_prog
+            .to_ascii_lowercase()
+            .contains("unrecognized program"),
         "expected program refusal, got: {err_prog}"
     );
+}
+
+#[test]
+fn username_check_validates_reads_room_marker_and_lns_status() {
+    let dir = temp_dir("username-check");
+    let registry: [u8; 32] = [0x44; 32];
+    let registry_b58 = lns::account_text(&registry);
+    let holder_acct: [u8; 32] = [0x55; 32];
+
+    // Room marker for "alice" taken by Pioneer #12.
+    let alice_marker_pda = wallet::username_marker_pda_b58(TEST_ROOM, "alice").unwrap();
+    let mut alice_marker = vec![1u8]; // version = 1
+    alice_marker.extend_from_slice(&12u64.to_le_bytes());
+    alice_marker.extend_from_slice(&holder_acct);
+
+    // LNS active record for "satoshi" (held by someone else).
+    let satoshi_d = lns::derive("satoshi");
+    let satoshi_slot = lns::slot_id("satoshi", &satoshi_d.id);
+    let satoshi_rec_addr = lns::record_address(&registry, &satoshi_slot);
+    let mut satoshi_rec = vec![8u8];
+    satoshi_rec.extend_from_slice(&lns::owner_tag(&satoshi_slot, &holder_acct));
+    satoshi_rec.extend_from_slice(&u64::MAX.to_le_bytes());
+    satoshi_rec.extend_from_slice(&0u32.to_le_bytes());
+    satoshi_rec.push(0u8);
+    satoshi_rec.push(1u8);
+    satoshi_rec.extend_from_slice(&[0u8; 32]);
+
+    // LNS expired record for "staleone" (past 30-day grace -> Free).
+    let stale_d = lns::derive("staleone");
+    let stale_slot = lns::slot_id("staleone", &stale_d.id);
+    let stale_rec_addr = lns::record_address(&registry, &stale_slot);
+    let mut stale_rec = vec![8u8];
+    stale_rec.extend_from_slice(&lns::owner_tag(&stale_slot, &holder_acct));
+    stale_rec.extend_from_slice(&1_000u64.to_le_bytes());
+    stale_rec.extend_from_slice(&0u32.to_le_bytes());
+    stale_rec.push(0u8);
+    stale_rec.push(2u8);
+    stale_rec.extend_from_slice(&[0u8; 32]);
+
+    let mut room_states: std::collections::HashMap<String, Vec<u8>> =
+        std::collections::HashMap::new();
+    room_states.insert(alice_marker_pda, alice_marker);
+
+    let mut lns_states: std::collections::HashMap<String, Vec<u8>> =
+        std::collections::HashMap::new();
+    lns_states.insert(lns::account_text(&satoshi_rec_addr), satoshi_rec);
+    lns_states.insert(lns::account_text(&stale_rec_addr), stale_rec);
+
+    let reg_srv = registry_b58.clone();
+    let server = spawn_http_server(move |_path, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let acct = req["params"][0]["account_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let prog = req["params"][0]["program_account_id"]
+            .as_str()
+            .unwrap_or_default();
+        if prog == TEST_ROOM {
+            if let Some(bytes) = room_states.get(&acct) {
+                let mut map = serde_json::Map::new();
+                map.insert(TEST_ROOM.to_owned(), json!(bytes));
+                return (
+                    200,
+                    json!({ "jsonrpc": "2.0", "id": 1, "result": { "data": { "actor_states": map } } })
+                        .to_string(),
+                );
+            }
+        } else if prog == reg_srv {
+            if let Some(bytes) = lns_states.get(&acct) {
+                let mut map = serde_json::Map::new();
+                map.insert(reg_srv.clone(), json!(bytes));
+                return (
+                    200,
+                    json!({ "jsonrpc": "2.0", "id": 1, "result": { "data": { "actor_states": map } } })
+                        .to_string(),
+                );
+            }
+        }
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": null }).to_string(),
+        )
+    });
+
+    let mut cfg = test_cfg(&server.url, "");
+    cfg.lns_registry = registry_b58;
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+
+    // 1. Invalid names refused without RPC.
+    for bad in [
+        "",
+        "a--b",
+        "-alice",
+        "alice-",
+        "alice.lez",
+        "a_b",
+        &"a".repeat(33),
+    ] {
+        let r: Value = serde_json::from_str(&core.username_check(bad)).unwrap();
+        assert_eq!(r["valid"], false, "expected invalid for {bad:?}");
+        assert!(!r["error"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(r["taken"], false);
+        assert!(r["taken_by"].is_null());
+    }
+
+    // 2. Taken in room (trims & lowercases " Alice " -> "alice", taken by Pioneer #12).
+    let taken: Value = serde_json::from_str(&core.username_check("  Alice  ")).unwrap();
+    assert_eq!(taken["valid"], true);
+    assert_eq!(taken["name"], "alice");
+    assert_eq!(taken["taken"], true);
+    assert_eq!(taken["taken_by"], 12);
+    assert_eq!(taken["value"]["taken"], true);
+    assert_eq!(taken["value"]["taken_by"], 12);
+
+    // 3. 1-4 char name free in room -> LNS locked.
+    let short: Value = serde_json::from_str(&core.username_check("neo")).unwrap();
+    assert_eq!(short["valid"], true);
+    assert_eq!(short["taken"], false);
+    assert_eq!(short["lns"]["status"], "locked");
+
+    // 4. 5+ char name free in room & free in LNS.
+    let free: Value = serde_json::from_str(&core.username_check("novapioneer")).unwrap();
+    assert_eq!(free["valid"], true);
+    assert_eq!(free["taken"], false);
+    assert_eq!(free["lns"]["status"], "free");
+
+    // 5. 5+ char name expired in LNS -> treated as free.
+    let stale: Value = serde_json::from_str(&core.username_check("staleone")).unwrap();
+    assert_eq!(stale["valid"], true);
+    assert_eq!(stale["taken"], false);
+    assert_eq!(stale["lns"]["status"], "free");
+
+    // 6. 5+ char name free in room & held in LNS -> lns.status == "taken".
+    let held: Value = serde_json::from_str(&core.username_check("satoshi")).unwrap();
+    assert_eq!(held["valid"], true);
+    assert_eq!(held["taken"], false);
+    assert_eq!(held["lns"]["status"], "taken");
+
+    // 7. Membership proof request with username puts "Username: novapioneer" on approval sheet.
+    let owner = Caller::App("logos_pioneers".to_owned());
+    let proof_json = json!({
+        "program": TEST_NFT,
+        "collection": TEST_COL,
+        "purpose": "Enter the Logos Pioneers room",
+        "onchain": {
+            "consumer": TEST_ROOM,
+            "actor": TEST_PUB,
+            "submission_id": crate::config::DEFAULT_SUBMISSION_ID,
+            "message": "Hi",
+            "username": "novapioneer"
+        },
+        "ttl": 3600000
+    })
+    .to_string();
+    let pr: Value =
+        serde_json::from_str(&core.request_membership_proof(&owner, &proof_json)).unwrap();
+    assert_eq!(pr["success"], true);
+    let pid = pr["value"]["request"].as_str().unwrap();
+    let pending: Value = serde_json::from_str(&core.pending_requests(&owner)).unwrap();
+    let sheet = pending["value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == pid)
+        .unwrap()["sheet"]
+        .clone();
+    assert_eq!(sheet["username"], "novapioneer");
+    assert!(sheet["what_becomes_public"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line.as_str() == Some("Username: novapioneer")));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

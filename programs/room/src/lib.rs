@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Logos Pioneers room program (LP-0001 consumer v2, rules v2).
+//! Logos Pioneers room program (LP-0001 consumer v3, rules v3).
 //!
 //! Keeps every check of the LP-0001 reference consumer (gate fact binding to pinned NFT program,
 //! collection, zone, gate, submission id, actor, and per-actor nonce; `not_before`/`expires_at`
 //! against the LEZ block clock and transaction timestamp window; actor signature) and adds:
 //! - Optional UTF-8 message validation (0..=140 bytes, empty allowed, no control characters),
-//! - one entry per gate slot and one per acting public account via marker PDAs,
+//! - Optional unique username validation (empty = none; otherwise LNS label rules: 1..=32 bytes of
+//!   `a-z`, `0-9`, `-`, no leading/trailing `-`, no `--`; `"room: bad username"` on failure),
+//! - one entry per gate slot, one per acting public account, and one per non-empty username
+//!   (`"room: username taken"`) via marker PDAs,
 //! - a singleton room state PDA tracking `total`, `cap` (`PIONEERS_ROOM_CAP`, default 1,111),
 //!   `first_line` (`FIRST_LINE`, default 111), and the compile-time constants the program was built with,
 //! - hard cap enforcement (`Act` refuses with `"room: full"` when `total == cap`),
 //! - per-number entry record PDAs readable from LEZ with `getAccountView` alone (recording
-//!   `number`, `actor`, `slot`, `block_time_ms`, `block_id`, and `message`),
-//! - `RoomGated` events carrying `{ submission_id, slot, actor, nonce, expires_at, number, message }`,
+//!   `number`, `actor`, `slot`, `block_time_ms`, `block_id`, `message`, and `username`),
+//! - `RoomGated` events carrying `{ submission_id, slot, actor, nonce, expires_at, number, message, username }`,
 //! - `ReadState` replies (`{ total, cap, first_line }`) for cross-program readers.
 
 use borsh::BorshDeserialize as _;
@@ -26,10 +29,11 @@ use room_core::{
     clock_wire::{clock_actor, ClockMessage, ClockReply},
     deploy_constant_bytes32, deploy_constant_u64, entry_pda, entry_seed, room_gated_selector,
     room_state_pda, room_state_seed, sha256_parts, slot_marker_pda, slot_marker_seed,
-    validate_message, ActorMarker, EntryRecord, PendingAct, RoomActorState, RoomGated,
-    RoomInternal, RoomMessage, RoomReadReply, RoomState, SlotMarker, DEFAULT_CLOCK_GRANULARITY_MS,
-    DEFAULT_FIRST_LINE, DEFAULT_ROOM_CAP, DEFAULT_SUBMISSION_ID_HEX, ENTRY_RECORD_VERSION,
-    MARKER_VERSION, ROOM_STATE_VERSION,
+    username_marker_pda, username_marker_seed, validate_message, validate_username, ActorMarker,
+    EntryRecord, PendingAct, RoomActorState, RoomGated, RoomInternal, RoomMessage, RoomReadReply,
+    RoomState, SlotMarker, UsernameMarker, DEFAULT_CLOCK_GRANULARITY_MS, DEFAULT_FIRST_LINE,
+    DEFAULT_ROOM_CAP, DEFAULT_SUBMISSION_ID_HEX, ENTRY_RECORD_VERSION, MARKER_VERSION,
+    ROOM_STATE_VERSION,
 };
 
 /// Pinned gate program account id (`LP0001_GATE`, 64 hex).
@@ -154,7 +158,11 @@ fn root(input: &ReceiveInput) -> Response {
     let message = RoomMessage::try_from_slice(&input.message)
         .unwrap_or_else(|e| panic!("room: message must decode ({e})"));
     match message {
-        RoomMessage::Act { slot, message } => act_root(input, slot, message),
+        RoomMessage::Act {
+            slot,
+            message,
+            username,
+        } => act_root(input, slot, message, username),
         RoomMessage::Init => init_root(input),
         RoomMessage::ReadState => panic!("room: ReadState is refused as a transaction root"),
     }
@@ -172,7 +180,7 @@ fn init_root(input: &ReceiveInput) -> Response {
     )
 }
 
-fn act_root(input: &ReceiveInput, slot: [u8; 32], message: String) -> Response {
+fn act_root(input: &ReceiveInput, slot: [u8; 32], message: String, username: String) -> Response {
     if !input.is_authorized() {
         panic!("room: {}", Outcome::NotAuthorized.name());
     }
@@ -185,6 +193,9 @@ fn act_root(input: &ReceiveInput, slot: [u8; 32], message: String) -> Response {
     if let Err(err) = validate_message(&message) {
         panic!("room: {err}");
     }
+    if validate_username(&username).is_err() {
+        panic!("room: bad username");
+    }
 
     let state = RoomActorState::decode(&input.pre_state);
     assert!(state.pending.is_none(), "room: an Act is already pending");
@@ -194,6 +205,7 @@ fn act_root(input: &ReceiveInput, slot: [u8; 32], message: String) -> Response {
         pending: Some(PendingAct {
             slot,
             message,
+            username,
             clock_ms: None,
             block_id: None,
             fact: None,
@@ -281,6 +293,7 @@ fn internal(input: &ReceiveInput) -> Response {
             nonce,
             expires_at,
             message,
+            username,
             block_time_ms,
             block_id,
         } => record_entry(
@@ -290,10 +303,16 @@ fn internal(input: &ReceiveInput) -> Response {
             nonce,
             expires_at,
             message,
+            username,
             block_time_ms,
             block_id,
         ),
         RoomInternal::WriteEntry(entry) => write_entry(input, entry),
+        RoomInternal::MarkUsername {
+            username,
+            number,
+            actor,
+        } => mark_username(input, username, number, actor),
     }
 }
 
@@ -380,6 +399,7 @@ fn finalize_act(input: &ReceiveInput) -> Response {
                             nonce: used_nonce,
                             expires_at: fact.expires_at,
                             message: pending.message,
+                            username: pending.username,
                             block_time_ms: now_ms,
                             block_id,
                         },
@@ -457,6 +477,7 @@ fn record_entry(
     nonce: u64,
     expires_at: u64,
     message: String,
+    username: String,
     block_time_ms: u64,
     block_id: u64,
 ) -> Response {
@@ -484,6 +505,7 @@ fn record_entry(
         expires_at,
         number,
         message: message.clone(),
+        username: username.clone(),
     };
     let entry = EntryRecord {
         version: ENTRY_RECORD_VERSION,
@@ -493,9 +515,10 @@ fn record_entry(
         block_time_ms,
         block_id,
         message,
+        username: username.clone(),
     };
 
-    Response::set_state(state.encode())
+    let mut resp = Response::set_state(state.encode())
         .event(ProgramEvent {
             selector: room_gated_selector(),
             data: borsh::to_vec(&event).expect("borsh serialization is infallible"),
@@ -506,7 +529,23 @@ fn record_entry(
                 &RoomInternal::WriteEntry(entry),
             )
             .with_pda_seeds([entry_seed(number)]),
-        )
+        );
+    if !username.is_empty() {
+        let seed = username_marker_seed(&username);
+        let marker_pda = username_marker_pda(&room_program, &username);
+        resp = resp.send(
+            SyncMessage::new(
+                Actor::new(marker_pda, room_program),
+                &RoomInternal::MarkUsername {
+                    username,
+                    number,
+                    actor,
+                },
+            )
+            .with_pda_seeds([seed]),
+        );
+    }
+    resp
 }
 
 fn write_entry(input: &ReceiveInput, entry: EntryRecord) -> Response {
@@ -523,6 +562,37 @@ fn write_entry(input: &ReceiveInput, entry: EntryRecord) -> Response {
     );
     assert!(input.pre_state.is_empty(), "room: entry already written");
     Response::set_state(entry.encode())
+}
+
+fn mark_username(
+    input: &ReceiveInput,
+    username: String,
+    number: u64,
+    actor: AccountId,
+) -> Response {
+    let room_program = input.receiver.program_account_id;
+    assert_eq!(
+        input.from,
+        Some(Actor::new(room_state_pda(&room_program), room_program)),
+        "room: MarkUsername must come from room state PDA"
+    );
+    if username.is_empty() || validate_username(&username).is_err() {
+        panic!("room: bad username");
+    }
+    assert_eq!(
+        input.receiver.account_id,
+        username_marker_pda(&room_program, &username),
+        "room: MarkUsername must target username marker PDA"
+    );
+    assert!(input.pre_state.is_empty(), "room: username taken");
+    Response::set_state(
+        UsernameMarker {
+            version: MARKER_VERSION,
+            number,
+            actor,
+        }
+        .encode(),
+    )
 }
 
 fn external_read_state(input: &ReceiveInput) -> Response {

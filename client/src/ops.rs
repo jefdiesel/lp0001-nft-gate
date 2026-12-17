@@ -28,8 +28,8 @@ use program_loader_core::LoaderActorState as _;
 use room_core::{
     actor_marker_pda, actor_marker_seed,
     clock_wire::{clock_program_id, CLOCK_PROGRAM_ACCOUNT_ID},
-    entry_pda, entry_seed, room_state_pda, room_state_seed, slot_marker_seed, validate_message,
-    EntryRecord, RoomMessage, RoomState,
+    entry_pda, entry_seed, room_state_pda, room_state_seed, slot_marker_seed, username_marker_seed,
+    validate_message, validate_username, EntryRecord, RoomMessage, RoomState,
 };
 use sequencer_service_rpc::SequencerClientBuilder;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,7 @@ pub struct AppRoomSummary {
     pub entered: bool,
     pub entry_number: Option<u64>,
     pub entry_message: String,
+    pub entry_username: String,
     pub entry_block_time_ms: u64,
     pub entry_block_id: u64,
 }
@@ -162,6 +163,7 @@ pub struct RoomEnterParams {
     pub payer: AccountId,
     pub slot: [u8; 32],
     pub message: String,
+    pub username: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,6 +176,7 @@ pub struct EnterResult {
     pub block_time_ms: u64,
     pub block_id: u64,
     pub message: String,
+    pub username: String,
     pub fee_paid: String,
 }
 
@@ -394,6 +397,7 @@ pub async fn read_app_status(
             let entered = !marker.is_empty();
             let mut entry_number = None;
             let mut entry_message = String::new();
+            let mut entry_username = String::new();
             let mut entry_block_time_ms = 0;
             let mut entry_block_id = 0;
             if entered {
@@ -405,6 +409,7 @@ pub async fn read_app_status(
                         if entry.actor == pub_id {
                             entry_number = Some(entry.number);
                             entry_message = entry.message;
+                            entry_username = entry.username;
                             entry_block_time_ms = entry.block_time_ms;
                             entry_block_id = entry.block_id;
                             break;
@@ -421,6 +426,7 @@ pub async fn read_app_status(
                 entered,
                 entry_number,
                 entry_message,
+                entry_username,
                 entry_block_time_ms,
                 entry_block_id,
             })
@@ -434,6 +440,7 @@ pub async fn read_app_status(
                 entered: false,
                 entry_number: None,
                 entry_message: String::new(),
+                entry_username: String::new(),
                 entry_block_time_ms: 0,
                 entry_block_id: 0,
             })
@@ -1240,6 +1247,7 @@ pub async fn enter_room(
     params: RoomEnterParams,
 ) -> Result<EnterResult> {
     validate_message(&params.message).map_err(|e| anyhow!("invalid message: {e}"))?;
+    validate_username(&params.username).map_err(|e| anyhow!("room: bad username ({e})"))?;
 
     let state_pda = room_state_pda(&params.room_program);
     let state_raw = public_actor_state(wallet, state_pda, params.room_program).await?;
@@ -1248,7 +1256,7 @@ pub async fn enter_room(
         .checked_add(1)
         .ok_or_else(|| anyhow!("room total overflow"))?;
 
-    let accounts = vec![
+    let mut accounts = vec![
         AccountIdentity::Public(params.actor).select_program_actor_state(params.room_program),
         AccountIdentity::PublicNoSign(CLOCK_PROGRAM_ACCOUNT_ID)
             .select_program_actor_state(clock_program_id())
@@ -1284,9 +1292,20 @@ pub async fn enter_room(
         .select_program_actor_state(params.room_program)
         .without_authorization(),
     ];
+    if !params.username.is_empty() {
+        accounts.push(
+            AccountIdentity::PublicPda {
+                program: params.room_program,
+                seed: username_marker_seed(&params.username),
+            }
+            .select_program_actor_state(params.room_program)
+            .without_authorization(),
+        );
+    }
     let bytes = borsh::to_vec(&RoomMessage::Act {
         slot: params.slot,
         message: params.message.clone(),
+        username: params.username.clone(),
     })?;
 
     wallet.set_dry_run(true);
@@ -1300,6 +1319,12 @@ pub async fn enter_room(
             if text.contains("action REVERTS:") {
                 if text.contains("room: full") {
                     bail!("room: full");
+                }
+                if text.contains("room: username taken") {
+                    bail!("room: username taken");
+                }
+                if text.contains("room: bad username") {
+                    bail!("room: bad username");
                 }
                 if text.contains("room: actor already entered")
                     || text.contains("room: slot already entered")
@@ -1341,6 +1366,7 @@ pub async fn enter_room(
         block_time_ms,
         block_id,
         message: params.message,
+        username: params.username,
         fee_paid: fee_paid.to_string(),
     })
 }

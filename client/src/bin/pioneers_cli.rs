@@ -30,7 +30,8 @@ use room_core::{
     actor_marker_pda, actor_marker_seed,
     clock_wire::{clock_program_id, CLOCK_PROGRAM_ACCOUNT_ID},
     entry_pda, entry_seed, room_state_pda, room_state_seed, slot_marker_pda, slot_marker_seed,
-    validate_message, EntryRecord, RoomMessage, RoomState,
+    username_marker_pda, username_marker_seed, validate_label, validate_message, validate_username,
+    EntryRecord, RoomMessage, RoomState, UsernameMarker,
 };
 use wallet::{
     account::{AccountIdWithPrivacy, Label},
@@ -65,7 +66,7 @@ enum Command {
         #[command(subcommand)]
         cmd: MintCommand,
     },
-    /// Room program commands (`pdas`, `init`, `enter`, `state`, `entry`, `list`).
+    /// Room program commands (`pdas`, `init`, `enter`, `state`, `entry`, `list`, `username`).
     Room {
         #[command(subcommand)]
         cmd: RoomCommand,
@@ -151,7 +152,7 @@ enum AppCommand {
         #[arg(long, default_value_t = 3_600_000)]
         ttl_ms: u64,
     },
-    /// Enter the Logos Pioneers room with a proven slot and optional note; outputs JSON.
+    /// Enter the Logos Pioneers room with a proven slot, optional note, and optional username; outputs JSON.
     Enter {
         #[arg(long, env = "LEE_WALLET_HOME_DIR")]
         wallet_dir: std::path::PathBuf,
@@ -163,6 +164,8 @@ enum AppCommand {
         slot: String,
         #[arg(long, default_value = "")]
         message: String,
+        #[arg(long, default_value = "")]
+        username: String,
     },
     /// Check whether a previously submitted transaction hash is on chain; outputs JSON.
     CheckTx {
@@ -274,7 +277,7 @@ enum MintCommand {
 
 #[derive(Subcommand)]
 enum RoomCommand {
-    /// Compute room state, entry, slot marker, and actor marker PDAs (works offline with base58 IDs).
+    /// Compute room state, entry, slot marker, actor marker, and username marker PDAs (works offline with base58 IDs).
     Pdas {
         #[arg(long)]
         room_program: String,
@@ -284,6 +287,8 @@ enum RoomCommand {
         actor: Option<String>,
         #[arg(long)]
         number: Option<u64>,
+        #[arg(long)]
+        username: Option<String>,
     },
     /// Initialize the singleton room state PDA (`RoomMessage::Init`).
     Init {
@@ -297,7 +302,7 @@ enum RoomCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Enter the Logos Pioneers room (`RoomMessage::Act { slot, message }`), after `gate-cli prove`.
+    /// Enter the Logos Pioneers room (`RoomMessage::Act { slot, message, username }`), after `gate-cli prove`.
     Enter {
         #[arg(long)]
         room_program: String,
@@ -313,10 +318,13 @@ enum RoomCommand {
         /// Optional room entry note (UTF-8, 0..=140 bytes, no control characters).
         #[arg(long, default_value = "")]
         message: String,
+        /// Optional unique room username (1..=32 bytes, LNS label rules: lowercase a-z, 0-9, -).
+        #[arg(long, default_value = "")]
+        username: String,
         /// Optional separate public fee payer (default: same as `--actor`).
         #[arg(long)]
         payer: Option<String>,
-        /// Skip local message validation (for testing on-chain refusal paths).
+        /// Skip local message/username validation (for testing on-chain refusal paths).
         #[arg(long)]
         skip_local_check: bool,
         #[arg(long)]
@@ -338,6 +346,13 @@ enum RoomCommand {
     List {
         #[arg(long)]
         room_program: String,
+    },
+    /// Check whether a username is taken in the room (and by which entry number) via `getAccountView`.
+    Username {
+        #[arg(long)]
+        room_program: String,
+        /// Username to check (LNS label).
+        name: String,
     },
 }
 
@@ -399,6 +414,7 @@ async fn real_main() -> Result<()> {
                     slot,
                     actor,
                     number,
+                    username,
                 },
         } => {
             let actor_parsed = match actor {
@@ -407,7 +423,13 @@ async fn real_main() -> Result<()> {
             };
             if let (Ok(rp), Some(act)) = (room_program.parse::<AccountId>(), actor_parsed) {
                 let slot_bytes = slot.as_deref().map(unhex32).transpose()?;
-                print_room_pdas(&rp, slot_bytes.as_ref(), act.as_ref(), *number);
+                print_room_pdas(
+                    &rp,
+                    slot_bytes.as_ref(),
+                    act.as_ref(),
+                    *number,
+                    username.as_deref(),
+                );
                 return Ok(());
             }
         }
@@ -629,6 +651,7 @@ async fn handle_app(sequencer: &str, cmd: AppCommand) -> Result<()> {
             gate,
             slot,
             message,
+            username,
         } => {
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
@@ -645,6 +668,7 @@ async fn handle_app(sequencer: &str, cmd: AppCommand) -> Result<()> {
                     payer: pub_id,
                     slot: unhex32(&slot)?,
                     message,
+                    username,
                 },
             )
             .await?;
@@ -673,20 +697,25 @@ fn print_room_pdas(
     slot: Option<&[u8; 32]>,
     actor: Option<&AccountId>,
     number: Option<u64>,
+    username: Option<&str>,
 ) {
     let state = room_state_pda(room_program);
-    println!("room_state_pda {state} ({})", hex32(state.value()));
+    println!("room_state_pda  {state} ({})", hex32(state.value()));
     if let Some(s) = slot {
         let sm = slot_marker_pda(room_program, s);
-        println!("slot_marker    {sm} ({})", hex32(sm.value()));
+        println!("slot_marker     {sm} ({})", hex32(sm.value()));
     }
     if let Some(a) = actor {
         let am = actor_marker_pda(room_program, a);
-        println!("actor_marker   {am} ({})", hex32(am.value()));
+        println!("actor_marker    {am} ({})", hex32(am.value()));
     }
     if let Some(n) = number {
         let ep = entry_pda(room_program, n);
-        println!("entry_pda[{n}]  {ep} ({})", hex32(ep.value()));
+        println!("entry_pda[{n}]   {ep} ({})", hex32(ep.value()));
+    }
+    if let Some(u) = username {
+        let um = username_marker_pda(room_program, u);
+        println!("username_marker {um} ({})", hex32(um.value()));
     }
 }
 
@@ -1275,11 +1304,18 @@ async fn handle_room(
             slot,
             actor,
             number,
+            username,
         } => {
             let rp = resolve(wallet, &room_program)?;
             let slot_bytes = slot.as_deref().map(unhex32).transpose()?;
             let actor_id = actor.as_deref().map(|a| resolve(wallet, a)).transpose()?;
-            print_room_pdas(&rp, slot_bytes.as_ref(), actor_id.as_ref(), number);
+            print_room_pdas(
+                &rp,
+                slot_bytes.as_ref(),
+                actor_id.as_ref(),
+                number,
+                username.as_deref(),
+            );
             Ok(())
         }
         RoomCommand::Init {
@@ -1333,6 +1369,7 @@ async fn handle_room(
             actor,
             slot,
             message,
+            username,
             payer,
             skip_local_check,
             dry_run,
@@ -1348,6 +1385,7 @@ async fn handle_room(
             let slot_bytes = unhex32(&slot)?;
             if !skip_local_check {
                 validate_message(&message).map_err(|e| anyhow!("invalid message: {e}"))?;
+                validate_username(&username).map_err(|e| anyhow!("room: bad username ({e})"))?;
             }
 
             let state_pda = room_state_pda(&room_program);
@@ -1357,7 +1395,7 @@ async fn handle_room(
                 .checked_add(1)
                 .ok_or_else(|| anyhow!("room total overflow"))?;
 
-            let accounts = vec![
+            let mut accounts = vec![
                 identity(wallet, actor).select_program_actor_state(room_program),
                 AccountIdentity::PublicNoSign(CLOCK_PROGRAM_ACCOUNT_ID)
                     .select_program_actor_state(clock_program_id())
@@ -1393,9 +1431,20 @@ async fn handle_room(
                 .select_program_actor_state(room_program)
                 .without_authorization(),
             ];
+            if !username.is_empty() {
+                accounts.push(
+                    AccountIdentity::PublicPda {
+                        program: room_program,
+                        seed: username_marker_seed(&username),
+                    }
+                    .select_program_actor_state(room_program)
+                    .without_authorization(),
+                );
+            }
             let bytes = borsh::to_vec(&RoomMessage::Act {
                 slot: slot_bytes,
                 message,
+                username,
             })?;
 
             print_public_dry_run(wallet, accounts.clone(), 0, bytes.clone(), Some(payer)).await?;
@@ -1461,9 +1510,10 @@ async fn handle_room(
                 None => println!("entry #{number} ({ep}) empty"),
                 Some(e) => {
                     println!(
-                        "#{} actor={} slot={} block_id={} block_time_ms={} pda={} message={:?}",
+                        "#{} actor={} username={:?} slot={} block_id={} block_time_ms={} pda={} message={:?}",
                         e.number,
                         e.actor,
+                        e.username,
                         hex32(&e.slot),
                         e.block_id,
                         e.block_time_ms,
@@ -1493,15 +1543,34 @@ async fn handle_room(
                 match EntryRecord::decode(&eraw) {
                     None => println!("  #{n} ({ep}) <missing>"),
                     Some(e) => println!(
-                        "  #{} [block={} ts={}] actor={} slot={} message={:?}",
+                        "  #{} [block={} ts={}] actor={} username={:?} slot={} message={:?}",
                         e.number,
                         e.block_id,
                         e.block_time_ms,
                         e.actor,
+                        e.username,
                         hex32(&e.slot),
                         e.message
                     ),
                 }
+            }
+            Ok(())
+        }
+        RoomCommand::Username { room_program, name } => {
+            let room_program = resolve(wallet, &room_program)?;
+            let normalized = name.trim().to_ascii_lowercase();
+            if let Err(err) = validate_label(&normalized) {
+                println!("username {name:?} invalid ({err})");
+                return Ok(());
+            }
+            let pda = username_marker_pda(&room_program, &normalized);
+            let raw = public_actor_state(wallet, pda, room_program).await?;
+            match UsernameMarker::decode(&raw) {
+                None => println!("username {normalized} free (pda={pda})"),
+                Some(m) => println!(
+                    "username {normalized} taken by #{} actor={} (pda={pda})",
+                    m.number, m.actor
+                ),
             }
             Ok(())
         }
@@ -1789,5 +1858,41 @@ mod tests {
             "11111111111111111111111111111111",
         ]);
         assert!(c4.is_ok());
+
+        let c5 = Cli::try_parse_from([
+            "pioneers-cli",
+            "room",
+            "enter",
+            "--room-program",
+            "11111111111111111111111111111111",
+            "--actor",
+            "a1",
+            "--slot",
+            &"51".repeat(32),
+            "--username",
+            "alice",
+        ]);
+        assert!(c5.is_ok());
+
+        let c6 = Cli::try_parse_from([
+            "pioneers-cli",
+            "room",
+            "username",
+            "--room-program",
+            "11111111111111111111111111111111",
+            "alice",
+        ]);
+        assert!(c6.is_ok());
+
+        let c7 = Cli::try_parse_from([
+            "pioneers-cli",
+            "room",
+            "pdas",
+            "--room-program",
+            "11111111111111111111111111111111",
+            "--username",
+            "alice",
+        ]);
+        assert!(c7.is_ok());
     }
 }

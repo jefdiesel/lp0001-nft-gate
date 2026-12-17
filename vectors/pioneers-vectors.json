@@ -11,9 +11,11 @@
       "room_actor": "lp0001/pioneers/room/actor/v1:",
       "room_entry": "lp0001/pioneers/room/entry/v1:",
       "room_slot": "lp0001/pioneers/room/slot/v1:",
-      "room_state": "lp0001/pioneers/room/state/v1"
+      "room_state": "lp0001/pioneers/room/state/v1",
+      "room_username": "lp-pioneers/username/v1"
     },
     "max_message_bytes": 140,
+    "max_username_bytes": 32,
     "pioneers_art_uri": "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw",
     "pioneers_art_uri_bytes": 59,
     "room_gated_selector_hex": "85e351780898b302",
@@ -167,9 +169,18 @@
         101,
         114,
         115,
-        33
+        33,
+        5,
+        0,
+        0,
+        0,
+        97,
+        108,
+        105,
+        99,
+        101
       ],
-      "data_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa5151515151515151515151515151515151515151515151515151515151515151a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000000000000000080459083a201000001000000000000001500000048656c6c6f204c6f676f732050696f6e6565727321",
+      "data_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa5151515151515151515151515151515151515151515151515151515151515151a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000000000000000080459083a201000001000000000000001500000048656c6c6f204c6f676f732050696f6e656572732105000000616c696365",
       "decoded": {
         "actor_b58": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
         "actor_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
@@ -178,7 +189,8 @@
         "nonce": 0,
         "number": 1,
         "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
-        "submission_id_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa"
+        "submission_id_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa",
+        "username": "alice"
       },
       "selector_hex": "85e351780898b302"
     },
@@ -447,9 +459,22 @@
         240,
         159,
         154,
-        128
+        128,
+        9,
+        0,
+        0,
+        0,
+        112,
+        105,
+        111,
+        110,
+        101,
+        101,
+        114,
+        45,
+        50
       ],
-      "data_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa5151515151515151515151515151515151515151515151515151515151515151a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100000000000000000034c783a201000002000000000000008c00000050696f6e6565727320c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9e6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989ff09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80",
+      "data_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa5151515151515151515151515151515151515151515151515151515151515151a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100000000000000000034c783a201000002000000000000008c00000050696f6e6565727320c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9e6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989ff09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a800900000070696f6e6565722d32",
       "decoded": {
         "actor_b58": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
         "actor_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
@@ -458,7 +483,8 @@
         "nonce": 0,
         "number": 2,
         "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
-        "submission_id_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa"
+        "submission_id_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa",
+        "username": "pioneer-2"
       },
       "selector_hex": "85e351780898b302"
     }
@@ -887,13 +913,23 @@
         101,
         114,
         115,
-        33
+        33,
+        5,
+        0,
+        0,
+        0,
+        97,
+        108,
+        105,
+        99,
+        101
       ],
-      "borsh_hex": "0051515151515151515151515151515151515151515151515151515151515151511500000048656c6c6f204c6f676f732050696f6e6565727321",
+      "borsh_hex": "0051515151515151515151515151515151515151515151515151515151515151511500000048656c6c6f204c6f676f732050696f6e656572732105000000616c696365",
       "message": "Hello Logos Pioneers!",
       "message_utf8_len": 21,
       "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
       "tag": 0,
+      "username": "alice",
       "variant": "RoomMessage::Act"
     },
     "room_act_empty": {
@@ -934,13 +970,18 @@
         0,
         0,
         0,
+        0,
+        0,
+        0,
+        0,
         0
       ],
-      "borsh_hex": "00515151515151515151515151515151515151515151515151515151515151515100000000",
+      "borsh_hex": "0051515151515151515151515151515151515151515151515151515151515151510000000000000000",
       "message": "",
       "message_utf8_len": 0,
       "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
       "tag": 0,
+      "username": "",
       "variant": "RoomMessage::Act"
     },
     "room_act_utf8_140": {
@@ -1121,13 +1162,27 @@
         240,
         159,
         154,
-        128
+        128,
+        9,
+        0,
+        0,
+        0,
+        112,
+        105,
+        111,
+        110,
+        101,
+        101,
+        114,
+        45,
+        50
       ],
-      "borsh_hex": "0051515151515151515151515151515151515151515151515151515151515151518c00000050696f6e6565727320c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9e6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989ff09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80",
+      "borsh_hex": "0051515151515151515151515151515151515151515151515151515151515151518c00000050696f6e6565727320c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9e6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989ff09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a800900000070696f6e6565722d32",
       "message": "Pioneers ééééééééééééééé星星星星星星星星星星星星星星星星星星星星星星星🚀🚀🚀🚀🚀🚀🚀🚀",
       "message_utf8_len": 140,
       "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
       "tag": 0,
+      "username": "pioneer-2",
       "variant": "RoomMessage::Act"
     },
     "room_init": {
@@ -1158,7 +1213,8 @@
       "salt_hex": "7777777777777777777777777777777777777777777777777777777777777777",
       "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
       "staging_b58": "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4",
-      "staging_hex": "3333333333333333333333333333333333333333333333333333333333333333"
+      "staging_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "username": "alice"
     },
     "mint": {
       "config_pda_b58": "6zUL7Z7LoFk6cNXqVHY25pVrDzazwx5ugrSUFJU2CdoS",
@@ -1186,14 +1242,17 @@
       "room_state_seed_hex": "1d12083e0146fa7ed912139f3984ca9c7b443a088910fb6f3e2cc9185e443432",
       "slot_marker_pda_b58": "86b3wUJ3FiQmBz7UzxYkS3rn9tKgxnWoxdeCp9YHhaUV",
       "slot_marker_pda_hex": "697036b85ed0f5b78184e581993f16d02709da98cb2211bdc063e2a445f891fe",
-      "slot_marker_seed_hex": "171cc48ec0261d97c7d828a5e830ba72f6d5fb6cb626c7d7c21de0287ac195a7"
+      "slot_marker_seed_hex": "171cc48ec0261d97c7d828a5e830ba72f6d5fb6cb626c7d7c21de0287ac195a7",
+      "username_marker_pda_b58": "FtmNjUkTMD35UFqKpiCgqU1HspNJFGupGgzTUwU6WSpY",
+      "username_marker_pda_hex": "dd4669b13fb785e65775c87128d996459366e243cbfc85ac588a07ff7a20c801",
+      "username_marker_seed_hex": "8e491aae176fd46aa5c5b37eb08738584b11476f811522a8b5480ed9fb16ddb2"
     }
   },
   "product": "Logos Pioneers",
   "states": {
     "entry_record_ascii": {
       "borsh_bytes": [
-        1,
+        2,
         1,
         0,
         0,
@@ -1306,9 +1365,18 @@
         101,
         114,
         115,
-        33
+        33,
+        5,
+        0,
+        0,
+        0,
+        97,
+        108,
+        105,
+        99,
+        101
       ],
-      "borsh_hex": "010100000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1515151515151515151515151515151515151515151515151515151515151515139875983a2010000bc4f0000000000001500000048656c6c6f204c6f676f732050696f6e6565727321",
+      "borsh_hex": "020100000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1515151515151515151515151515151515151515151515151515151515151515139875983a2010000bc4f0000000000001500000048656c6c6f204c6f676f732050696f6e656572732105000000616c696365",
       "decoded": {
         "actor_b58": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
         "actor_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
@@ -1317,12 +1385,13 @@
         "message": "Hello Logos Pioneers!",
         "number": 1,
         "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
-        "version": 1
+        "username": "alice",
+        "version": 2
       }
     },
     "entry_record_empty": {
       "borsh_bytes": [
-        1,
+        2,
         3,
         0,
         0,
@@ -1414,9 +1483,13 @@
         0,
         0,
         0,
+        0,
+        0,
+        0,
+        0,
         0
       ],
-      "borsh_hex": "010300000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a15151515151515151515151515151515151515151515151515151515151515151f95b5b83a2010000be4f00000000000000000000",
+      "borsh_hex": "020300000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a15151515151515151515151515151515151515151515151515151515151515151f95b5b83a2010000be4f0000000000000000000000000000",
       "decoded": {
         "actor_b58": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
         "actor_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
@@ -1425,12 +1498,13 @@
         "message": "",
         "number": 3,
         "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
-        "version": 1
+        "username": "",
+        "version": 2
       }
     },
     "entry_record_utf8_140": {
       "borsh_bytes": [
-        1,
+        2,
         2,
         0,
         0,
@@ -1662,9 +1736,22 @@
         240,
         159,
         154,
-        128
+        128,
+        9,
+        0,
+        0,
+        0,
+        112,
+        105,
+        111,
+        110,
+        101,
+        101,
+        114,
+        45,
+        50
       ],
-      "borsh_hex": "010200000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1515151515151515151515151515151515151515151515151515151515151515199715a83a2010000bd4f0000000000008c00000050696f6e6565727320c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9e6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989ff09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80",
+      "borsh_hex": "020200000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1515151515151515151515151515151515151515151515151515151515151515199715a83a2010000bd4f0000000000008c00000050696f6e6565727320c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9e6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989fe6989ff09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a80f09f9a800900000070696f6e6565722d32",
       "decoded": {
         "actor_b58": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
         "actor_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
@@ -1673,7 +1760,8 @@
         "message": "Pioneers ééééééééééééééé星星星星星星星星星星星星星星星星星星星星星星星🚀🚀🚀🚀🚀🚀🚀🚀",
         "number": 2,
         "slot_hex": "5151515151515151515151515151515151515151515151515151515151515151",
-        "version": 1
+        "username": "pioneer-2",
+        "version": 2
       }
     },
     "mint_state": {
@@ -2048,7 +2136,7 @@
     },
     "room_state_active": {
       "borsh_bytes": [
-        1,
+        2,
         42,
         0,
         0,
@@ -2266,7 +2354,7 @@
         46,
         46
       ],
-      "borsh_hex": "012a0000000000000057040000000000006f000000000000006a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab36ef7a8f545b4606582bc40d1666d7880c11eb75331ba6bb0e60a93e6cddbfca3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+      "borsh_hex": "022a0000000000000057040000000000006f000000000000006a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab36ef7a8f545b4606582bc40d1666d7880c11eb75331ba6bb0e60a93e6cddbfca3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
       "decoded": {
         "cap": 1111,
         "collection_b58": "D5S7r7ujRS4CEGHnaQCoxnAwSUVqdnjdvrUzGju8oy9m",
@@ -2276,13 +2364,13 @@
         "nft_program_b58": "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB",
         "submission_id_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa",
         "total": 42,
-        "version": 1,
+        "version": 2,
         "zone_id_hex": "2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
       }
     },
     "room_state_initial": {
       "borsh_bytes": [
-        1,
+        2,
         0,
         0,
         0,
@@ -2500,7 +2588,7 @@
         46,
         46
       ],
-      "borsh_hex": "01000000000000000057040000000000006f000000000000006a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab36ef7a8f545b4606582bc40d1666d7880c11eb75331ba6bb0e60a93e6cddbfca3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+      "borsh_hex": "02000000000000000057040000000000006f000000000000006a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab36ef7a8f545b4606582bc40d1666d7880c11eb75331ba6bb0e60a93e6cddbfca3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
       "decoded": {
         "cap": 1111,
         "collection_b58": "D5S7r7ujRS4CEGHnaQCoxnAwSUVqdnjdvrUzGju8oy9m",
@@ -2510,10 +2598,62 @@
         "nft_program_b58": "CVDFLCAjXhVWiPXH9nTCTpCgVzmDVoiPzNJYuccr1dqB",
         "submission_id_hex": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa",
         "total": 0,
-        "version": 1,
+        "version": 2,
         "zone_id_hex": "2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
+      }
+    },
+    "username_marker": {
+      "borsh_bytes": [
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161,
+        161
+      ],
+      "borsh_hex": "010100000000000000a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "decoded": {
+        "actor_b58": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
+        "actor_hex": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "number": 1,
+        "version": 1
       }
     }
   },
-  "version": 2
+  "version": 3
 }

@@ -12,12 +12,14 @@ import {
   DEFAULT_ROOM_CAP,
   DEFAULT_SUPPLY,
   MAX_MESSAGE_BYTES,
+  MAX_USERNAME_BYTES,
   PIONEERS_ART_URI,
   decodeEntryRecord,
   decodeMintState,
   decodeRoomGated,
   decodeRoomReadReply,
   decodeRoomState,
+  decodeUsernameMarker,
   encodeMintClaim,
   encodeRoomAct,
   encodeRoomInit,
@@ -37,6 +39,8 @@ import {
   roomSlotMarkerSeed,
   roomStatePda,
   roomStateSeed,
+  roomUsernameMarkerPda,
+  roomUsernameMarkerSeed,
 } from '../basecamp/qml/pioneers_codec.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,6 +51,7 @@ const VEC = JSON.parse(
 test('constants match Rust pioneers-vectors.json', () => {
   assert.equal(PIONEERS_ART_URI, VEC.constants.pioneers_art_uri);
   assert.equal(MAX_MESSAGE_BYTES, VEC.constants.max_message_bytes);
+  assert.equal(MAX_USERNAME_BYTES, VEC.constants.max_username_bytes);
   assert.equal(DEFAULT_SUPPLY, VEC.constants.default_supply);
   assert.equal(DEFAULT_COPIES, VEC.constants.default_copies);
   assert.equal(DEFAULT_ROOM_CAP, VEC.constants.default_room_cap);
@@ -80,6 +85,8 @@ test('mint and room PDA derivations match Rust vectors byte-for-byte', () => {
   assert.equal(b58encode(roomSlotMarkerPda(rp, slot)), VEC.pdas.room.slot_marker_pda_b58);
   assert.equal(hex(roomActorMarkerSeed(actor)), VEC.pdas.room.actor_marker_seed_hex);
   assert.equal(b58encode(roomActorMarkerPda(rp, actor)), VEC.pdas.room.actor_marker_pda_b58);
+  assert.equal(hex(roomUsernameMarkerSeed(inp.username)), VEC.pdas.room.username_marker_seed_hex);
+  assert.equal(b58encode(roomUsernameMarkerPda(rp, inp.username)), VEC.pdas.room.username_marker_pda_b58);
 });
 
 test('message encoders match Rust vectors (public/private Claim, Act empty, ASCII, and 140B UTF-8)', () => {
@@ -97,14 +104,14 @@ test('message encoders match Rust vectors (public/private Claim, Act empty, ASCI
 
   const actEmpty = VEC.messages.room_act_empty;
   assert.equal(actEmpty.message_utf8_len, 0);
-  assert.deepEqual(encodeRoomAct(actEmpty.slot_hex, actEmpty.message), actEmpty.borsh_bytes);
+  assert.deepEqual(encodeRoomAct(actEmpty.slot_hex, actEmpty.message, actEmpty.username), actEmpty.borsh_bytes);
 
   const actAscii = VEC.messages.room_act_ascii;
-  assert.deepEqual(encodeRoomAct(actAscii.slot_hex, actAscii.message), actAscii.borsh_bytes);
+  assert.deepEqual(encodeRoomAct(actAscii.slot_hex, actAscii.message, actAscii.username), actAscii.borsh_bytes);
 
   const actUtf8 = VEC.messages.room_act_utf8_140;
   assert.equal(actUtf8.message_utf8_len, 140);
-  assert.deepEqual(encodeRoomAct(actUtf8.slot_hex, actUtf8.message), actUtf8.borsh_bytes);
+  assert.deepEqual(encodeRoomAct(actUtf8.slot_hex, actUtf8.message, actUtf8.username), actUtf8.borsh_bytes);
 });
 
 test('state, reply, and event decoders match Rust vectors byte-for-byte', () => {
@@ -138,9 +145,19 @@ test('state, reply, and event decoders match Rust vectors byte-for-byte', () => 
       blockTimeMs: v.decoded.block_time_ms,
       blockId: v.decoded.block_id,
       message: v.decoded.message,
+      username: v.decoded.username,
     });
   }
   assert.equal(decodeEntryRecord([]), null);
+
+  const um = VEC.states.username_marker;
+  assert.deepEqual(decodeUsernameMarker(um.borsh_bytes), {
+    version: um.decoded.version,
+    number: um.decoded.number,
+    actor: um.decoded.actor_b58,
+    actorHex: um.decoded.actor_hex,
+  });
+  assert.equal(decodeUsernameMarker([]), null);
 
   const ms = VEC.states.mint_state;
   assert.deepEqual(decodeMintState(ms.borsh_bytes), {
@@ -177,6 +194,7 @@ test('state, reply, and event decoders match Rust vectors byte-for-byte', () => 
       expiresAt: ev.decoded.expires_at,
       number: ev.decoded.number,
       message: ev.decoded.message,
+      username: ev.decoded.username,
     });
   }
 });

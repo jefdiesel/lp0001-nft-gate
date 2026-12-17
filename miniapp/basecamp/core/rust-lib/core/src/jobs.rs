@@ -224,6 +224,14 @@ impl JobStore {
                 if let Err(e) = wallet::validate_room_message(&message) {
                     return json!({ "ok": false, "error": e });
                 }
+                let username = args["username"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                if let Err(e) = wallet::validate_room_username(&username) {
+                    return json!({ "ok": false, "error": e });
+                }
                 let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
                 if !prover.ready {
                     return json!({
@@ -250,7 +258,14 @@ impl JobStore {
                 let store = self.clone();
                 let id_bg = id.clone();
                 std::thread::spawn(move || {
-                    run_enter_job(&store, &id_bg, &cfg, helper_override.as_deref(), &message);
+                    run_enter_job(
+                        &store,
+                        &id_bg,
+                        &cfg,
+                        helper_override.as_deref(),
+                        &message,
+                        &username,
+                    );
                 });
                 json!({ "ok": true, "job_id": id })
             }
@@ -481,6 +496,7 @@ fn run_enter_job(
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
     message: &str,
+    username: &str,
 ) {
     let status = match wallet::read_wallet_status(&store.data_dir, cfg, helper_override) {
         Ok(s) => s,
@@ -629,6 +645,7 @@ fn run_enter_job(
         &cfg.room_program,
         &slot_hex,
         message,
+        username,
     ) {
         Ok(enter_res) => {
             let number = enter_res["number"].as_u64().unwrap_or(0);
@@ -644,6 +661,7 @@ fn run_enter_job(
                     "entry_number": number,
                     "slot": slot_hex,
                     "message": message,
+                    "username": username,
                     "prove": prove_res,
                     "enter": enter_res
                 });

@@ -91,11 +91,13 @@ pub fn parse_side_arg(side: &str) -> Result<u32, String> {
     if trimmed.is_empty() {
         return Ok(DEFAULT_SIDE);
     }
-    let parsed: u32 = trimmed
-        .parse()
-        .map_err(|_| format!("Invalid side parameter '{trimmed}': expected a positive integer (1..={MAX_SIDE})."))?;
+    let parsed: u32 = trimmed.parse().map_err(|_| {
+        format!("Invalid side parameter '{trimmed}': expected a positive integer (1..={MAX_SIDE}).")
+    })?;
     if parsed == 0 {
-        return Err(format!("Invalid side parameter '0': expected a positive integer (1..={MAX_SIDE})."));
+        return Err(format!(
+            "Invalid side parameter '0': expected a positive integer (1..={MAX_SIDE})."
+        ));
     }
     Ok(parsed.min(MAX_SIDE))
 }
@@ -181,9 +183,7 @@ fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         png::ColorType::GrayscaleAlpha => 2,
         png::ColorType::Rgb => 3,
         png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => {
-            return Err("Indexed PNG did not expand to RGB/RGBA.".to_owned())
-        }
+        png::ColorType::Indexed => return Err("Indexed PNG did not expand to RGB/RGBA.".to_owned()),
     };
     if frame.bit_depth != png::BitDepth::Eight {
         return Err("Unsupported PNG bit depth.".to_owned());
@@ -209,7 +209,12 @@ fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 
 /// Scales RGBA8 pixels down using nearest-neighbour so the longest side is at most `max_side`,
 /// keeping aspect ratio and crisp edges (no blur). Images already fitting return unchanged.
-pub fn scale_nearest_fit(width: u32, height: u32, rgba: &[u8], max_side: u32) -> (u32, u32, Vec<u8>) {
+pub fn scale_nearest_fit(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
     let target = max_side.clamp(1, MAX_SIDE);
     let longest = width.max(height);
     if longest <= target {
@@ -280,7 +285,9 @@ pub fn decode_cid(cid: &str) -> Result<([u8; 32], String), String> {
     let mut pos = 0;
     let ver = decode_uvarint(&raw, &mut pos)?;
     if ver != CID_VERSION {
-        return Err(format!("Invalid ChunkTech CID: expected CIDv1, got version {ver}."));
+        return Err(format!(
+            "Invalid ChunkTech CID: expected CIDv1, got version {ver}."
+        ));
     }
     let codec = decode_uvarint(&raw, &mut pos)?;
     if codec != LEZ_CHUNK_CODEC {
@@ -305,7 +312,12 @@ pub fn decode_cid(cid: &str) -> Result<([u8; 32], String), String> {
 
 // ── LEZ v0.4.1 PublicTransaction + ChunkTech Borsh parsing ───────────────────
 
-fn read_slice<'a>(bytes: &'a [u8], pos: &mut usize, n: usize, label: &str) -> Result<&'a [u8], String> {
+fn read_slice<'a>(
+    bytes: &'a [u8],
+    pos: &mut usize,
+    n: usize,
+    label: &str,
+) -> Result<&'a [u8], String> {
     let end = pos
         .checked_add(n)
         .ok_or_else(|| format!("Unreadable on-chain art ({label} overflow)."))?;
@@ -317,12 +329,16 @@ fn read_slice<'a>(bytes: &'a [u8], pos: &mut usize, n: usize, label: &str) -> Re
 }
 
 fn read_u32(bytes: &[u8], pos: &mut usize, label: &str) -> Result<u32, String> {
-    let b: [u8; 4] = read_slice(bytes, pos, 4, label)?.try_into().expect("4 bytes");
+    let b: [u8; 4] = read_slice(bytes, pos, 4, label)?
+        .try_into()
+        .expect("4 bytes");
     Ok(u32::from_le_bytes(b))
 }
 
 fn read_u64(bytes: &[u8], pos: &mut usize, label: &str) -> Result<u64, String> {
-    let b: [u8; 8] = read_slice(bytes, pos, 8, label)?.try_into().expect("8 bytes");
+    let b: [u8; 8] = read_slice(bytes, pos, 8, label)?
+        .try_into()
+        .expect("8 bytes");
     Ok(u64::from_le_bytes(b))
 }
 
@@ -354,17 +370,32 @@ pub fn parse_verified_public_tx(
     if auth_count > 4096 {
         return Err("Public transaction has too many authorized accounts.".to_owned());
     }
-    read_slice(tx_bytes, &mut pos, auth_count.saturating_mul(32), "authorized accounts")?;
+    read_slice(
+        tx_bytes,
+        &mut pos,
+        auth_count.saturating_mul(32),
+        "authorized accounts",
+    )?;
     let promo_count = read_u32(tx_bytes, &mut pos, "promotions")? as usize;
     if promo_count > 4096 {
         return Err("Public transaction has too many promotions.".to_owned());
     }
-    read_slice(tx_bytes, &mut pos, promo_count.saturating_mul(8), "promotions")?;
+    read_slice(
+        tx_bytes,
+        &mut pos,
+        promo_count.saturating_mul(8),
+        "promotions",
+    )?;
     let priv_count = read_u32(tx_bytes, &mut pos, "private signers")? as usize;
     if priv_count > 4096 {
         return Err("Public transaction has too many private signers.".to_owned());
     }
-    read_slice(tx_bytes, &mut pos, priv_count.saturating_mul(64), "private signers")?;
+    read_slice(
+        tx_bytes,
+        &mut pos,
+        priv_count.saturating_mul(64),
+        "private signers",
+    )?;
 
     let root_actor = read_slice(tx_bytes, &mut pos, 64, "root actor")?;
     let program_b58 = bs58::encode(&root_actor[32..64]).into_string();
@@ -593,9 +624,7 @@ fn zstd_decompress_capped(stored: &[u8], cap: u64) -> Result<Vec<u8>, String> {
         .read_to_end(&mut out)
         .map_err(|_| "Could not decompress zstd ChunkTech art.".to_owned())?;
     if out.len() as u64 > cap {
-        return Err(format!(
-            "Unpacked art exceeds the {cap}-byte limit."
-        ));
+        return Err(format!("Unpacked art exceeds the {cap}-byte limit."));
     }
     Ok(out)
 }
@@ -659,10 +688,14 @@ where
         }
         let piece = parse_chunk_piece(&piece_msg)?;
         if piece.root != manifest.root {
-            return Err(format!("Piece {i} root does not match manifest Merkle root."));
+            return Err(format!(
+                "Piece {i} root does not match manifest Merkle root."
+            ));
         }
         if piece.index != i as u32 || piece.total != manifest.total {
-            return Err(format!("Piece {i} is out of order or has mismatched total."));
+            return Err(format!(
+                "Piece {i} is out of order or has mismatched total."
+            ));
         }
         let expected_len = if i == last_idx {
             expected_last_len
@@ -732,13 +765,13 @@ fn extract_actor_state(account: &Value, program_b58: &str) -> Option<Vec<u8>> {
     if let Some(arr) = states.as_array() {
         let prog_bytes = bs58::decode(program_b58).into_vec().ok()?;
         for pair in arr {
-            let Some(items) = pair.as_array() else { continue };
+            let Some(items) = pair.as_array() else {
+                continue;
+            };
             if items.len() != 2 {
                 continue;
             }
-            let key_matches = items[0]
-                .as_str()
-                .is_some_and(|s| s == program_b58)
+            let key_matches = items[0].as_str().is_some_and(|s| s == program_b58)
                 || parse_byte_value(&items[0]).is_some_and(|b| b == prog_bytes);
             if key_matches {
                 return parse_byte_value(&items[1]);
@@ -863,7 +896,11 @@ fn resolve_collection_cid(cfg: &NetworkConfig) -> Result<ResolvedCid, String> {
 
 /// Loads (or serves from the session cache) the verified collection art scaled to at most `side`,
 /// returning the JSON `value` object `{width, height, rgba_b64, cid, manifest_hash, mime, sha256, source, source_label}`.
-pub fn load_art_pixels(cfg: &NetworkConfig, cache: &mut ArtCache, side_arg: &str) -> Result<Value, String> {
+pub fn load_art_pixels(
+    cfg: &NetworkConfig,
+    cache: &mut ArtCache,
+    side_arg: &str,
+) -> Result<Value, String> {
     let max_side = parse_side_arg(side_arg)?;
     let rpc_url = cfg.rpc.trim();
     if rpc_url.is_empty() {
@@ -904,7 +941,8 @@ pub fn load_art_pixels(cfg: &NetworkConfig, cache: &mut ArtCache, side_arg: &str
         fetched
     };
 
-    let (width, height, scaled_rgba) = scale_nearest_fit(art.width, art.height, &art.rgba, max_side);
+    let (width, height, scaled_rgba) =
+        scale_nearest_fit(art.width, art.height, &art.rgba, max_side);
     let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled_rgba);
     let value = json!({
         "width": width,
@@ -920,6 +958,8 @@ pub fn load_art_pixels(cfg: &NetworkConfig, cache: &mut ArtCache, side_arg: &str
     if cache.encoded.len() >= MAX_CACHE_ENTRIES * 4 {
         cache.encoded.clear();
     }
-    cache.encoded.insert((canonical_cid, max_side), value.clone());
+    cache
+        .encoded
+        .insert((canonical_cid, max_side), value.clone());
     Ok(value)
 }

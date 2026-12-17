@@ -23,6 +23,8 @@ pub struct CardText {
     #[serde(rename = "numberText")]
     pub number_text: String,
     pub actor: String,
+    #[serde(default)]
+    pub username: String,
     #[serde(rename = "lnsName")]
     pub lns_name: Option<String>,
     #[serde(rename = "displayName")]
@@ -43,6 +45,7 @@ pub struct CardText {
 pub struct PublishedCard {
     pub number: u64,
     pub actor: String,
+    pub username: String,
     pub name: String,
     pub block: u64,
     pub note: String,
@@ -138,10 +141,13 @@ pub fn sanitize_bare_name(raw: Option<&str>) -> Option<String> {
 }
 
 /// Builds the plain-text card model for one room entry.
+/// Display name priority: on-chain `username` (when set) -> bare LNS reverse name -> short address.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn build_card_text(
     number: u64,
     actor: &str,
+    username: Option<&str>,
     lns_name: Option<&str>,
     block: u64,
     note: &str,
@@ -149,9 +155,11 @@ pub fn build_card_text(
     footer: &str,
 ) -> CardText {
     let bare_actor = strip_account_prefix(actor).to_owned();
-    let clean_name = sanitize_bare_name(lns_name);
-    let display_name = clean_name
+    let clean_username = sanitize_bare_name(username);
+    let clean_lns = sanitize_bare_name(lns_name);
+    let display_name = clean_username
         .clone()
+        .or_else(|| clean_lns.clone())
         .unwrap_or_else(|| short_account(&bare_actor));
     let first_line = number >= 1 && number <= first_line_cutoff;
     let footer_text = if footer.trim().is_empty() {
@@ -163,7 +171,8 @@ pub fn build_card_text(
         number,
         number_text: format_entry_number(number),
         actor: bare_actor,
-        lns_name: clean_name,
+        username: clean_username.unwrap_or_default(),
+        lns_name: clean_lns,
         display_name,
         block,
         block_text: format!("block {block}"),

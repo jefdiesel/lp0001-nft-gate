@@ -33,6 +33,7 @@ module logos_pioneers_core {
   method faucet(url: tstr) -> tstr description "POSTs a public account (built-in wallet or JSON {url, account}) to the faucet URL (https, or http to loopback only)."
   method read(method: tstr, params_json: tstr) -> tstr description "Read-only JSON-RPC proxy to the pinned sequencer for allowlisted read methods (getTransaction, getAccountView, getAccount, getLastBlockId, getBlock)."
   method art_pixels(side: tstr) -> tstr description "Loads, verifies (ChunkTech Merkle + SHA-256 + image magic), and decodes the collection art as RGBA8 pixels {width, height, rgba_b64} scaled to at most side (default and max 480), cached per CID for the session."
+  method username_check(name: tstr) -> tstr description "Validates a Logos Pioneers room username (LNS label rules), checks whether its room username marker PDA is taken (and by which Pioneer number), and checks LNS availability."
   method start(op: tstr, args_json: tstr) -> tstr description "Starts a non-blocking background job (claim, enter, refresh, install) and returns its job ID."
   method job(id: tstr) -> tstr description "Polls a background job by ID and returns {state, step, words, tx, block, result, error}."
   method set_faucet_url(url: tstr) -> tstr description "Sets a custom faucet URL (https, or http to loopback only) or resets to the network default when empty."
