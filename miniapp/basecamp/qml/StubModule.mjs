@@ -33,9 +33,9 @@ var STUB_TX = "a83aee10e7d635a1f277423573d8e2a1d6e160109b69740ae282b383537094c5"
 var STUB_ART_CID = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw"
 
 var STUB_LNS_NAMES = {}
-STUB_LNS_NAMES[STUB_OTHER_1] = { name: "alice", display: "alice.lez" }
-STUB_LNS_NAMES[STUB_OTHER_3] = { name: "bob", display: "bob.lez" }
-STUB_LNS_NAMES[STUB_NAMES_PUB] = { name: "pioneer", display: "pioneer.lez" }
+STUB_LNS_NAMES[STUB_OTHER_1] = { name: "alice", display: "alice" }
+STUB_LNS_NAMES[STUB_OTHER_3] = { name: "bob", display: "bob" }
+STUB_LNS_NAMES[STUB_NAMES_PUB] = { name: "pioneer", display: "pioneer" }
 
 // Committed ChunkTech v2 zstd art fixtures (miniapp/test/fixtures/v2-zstd-manifest.json
 // and v2-zstd-piece-0.json) for the owner's Logos Pioneers CID so every stub state renders the picture.

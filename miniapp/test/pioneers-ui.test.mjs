@@ -597,15 +597,15 @@ test('B10: Room log formatting, non-blocking LNS reverse cache, room_full and fi
   // 1. Exact terminal log format (with note / without note, with LNS / without LNS).
   const aliceAcct = '4dpBX5AUouGXvRheG2bDmuMNDMiVsLwXh1tenYbVS4BH';
   const rawAcct = 'GNpvHUysteEUvNMPqLt3LNhyfpdyDmHF7oYtdx6uAy8t';
-  const cache = { [aliceAcct]: 'alice.lez' };
+  const cache = { [aliceAcct]: 'alice' };
 
   assert.equal(
     Ui.formatRoomLogLine({ number: 1, account: aliceAcct, blockId: 20412, message: 'Hello!' }, cache),
-    '#0001  alice.lez  block 20412  "Hello!"',
+    '#0001  alice  block 20412  "Hello!"',
   );
   assert.equal(
     Ui.formatRoomLogLine({ number: 2, account: aliceAcct, blockId: 20419, message: '' }, cache),
-    '#0002  alice.lez  block 20419',
+    '#0002  alice  block 20419',
   );
   assert.equal(
     Ui.formatRoomLogLine({ number: 3, account: rawAcct, blockId: 20425, message: 'No LNS' }, cache),
@@ -649,7 +649,7 @@ test('B10: Room log formatting, non-blocking LNS reverse cache, room_full and fi
     () => {},
   );
   assert.equal(queued1, 2, 'deduplicates identical accounts');
-  assert.equal(nameCache[aliceAcct], 'alice.lez');
+  assert.equal(nameCache[aliceAcct], 'alice');
   assert.equal(nameCache[rawAcct], '');
   // Second pass hits session cache: zero extra lookups!
   const queued2 = Ui.resolveEntryNames(sampleEntries, nameCache, inFlight, () => assert.fail('should be cached'), () => {});
@@ -671,7 +671,7 @@ test('B10: Room log formatting, non-blocking LNS reverse cache, room_full and fi
   sdkCore.chooseWallet(Ui.CORE_MODULE);
   const revCore = await new Promise((r) => sdkCore.reverse(aliceAcct, r));
   assert.equal(revCore.ok, true);
-  assert.equal(revCore.display, 'alice.lez');
+  assert.equal(revCore.display, 'alice');
 
   // 4. `room_full` stub state: total=1111, cap=1111, full=true, refuses entry with "room: full",
   //    and includes entries with/without notes and with/without LNS names.
