@@ -1232,7 +1232,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
-                visible: root.usingNamesWallet || root.namesWalletAvailable
+                visible: root.usingNamesWallet || (root.namesWalletAvailable && Ui.NAMES_WALLET_CAN_CLAIM)
 
                 Text {
                     textFormat: Text.PlainText
@@ -1254,7 +1254,7 @@ Item {
 
                 Action {
                     look: root.look
-                    visible: !root.usingNamesWallet && root.namesWalletAvailable
+                    visible: !root.usingNamesWallet && root.namesWalletAvailable && Ui.NAMES_WALLET_CAN_CLAIM
                     label: "Use Names Wallet"
                     enabledNow: !root.anyBusy
                     onPressed: root.selectWalletModule(Ui.NAMES_MODULE)

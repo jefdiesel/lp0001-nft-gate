@@ -56,9 +56,15 @@ export var COST_SUMMARY_LINE =
  * - If Names Wallet (`names`) answered `get_config` with SDK 1.x (`SDK.speaks`), use it.
  * - Otherwise fall back to the built-in wallet (`logos_pioneers_core`).
  */
+// 0.4.4 (the owner, 2026-12-17, "Built-in by default"): Names Wallet 0.24.2 takes only generic private calls
+// ("a call has no field action" on the claim) and has no on-chain membership proofs, so it can neither
+// claim nor enter. The app uses its own wallet even when Names Wallet is installed, and doesn't offer
+// the switch, until a Names Wallet release can do both; then set this to true.
+export var NAMES_WALLET_CAN_CLAIM = false
+
 export function pickStartupWallet(probedWallets) {
     var list = Array.isArray(probedWallets) ? probedWallets : []
-    for (var i = 0; i < list.length; i++) {
+    for (var i = 0; NAMES_WALLET_CAN_CLAIM && i < list.length; i++) {
         var w = list[i]
         if (w && w.module === NAMES_MODULE && SDK.speaks(w.sdk_version)) {
             return {

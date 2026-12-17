@@ -293,11 +293,14 @@ test('ONE SDK path works against BOTH built-in logos_pioneers_core AND fake Name
   });
   const probedB = await new Promise((r) => sdkB.listWallets(r));
   const pickB = Ui.pickStartupWallet(probedB);
-  assert.equal(pickB.module, Ui.NAMES_MODULE);
-  assert.equal(pickB.label, 'Wallet: Names Wallet');
+  // 0.4.4 (the owner, 2026-12-17): built-in by default even with Names Wallet installed (Names Wallet 0.24.2
+  // can't claim or enter). The SDK path to a Names Wallet is still tested below, chosen by hand.
+  assert.equal(Ui.NAMES_WALLET_CAN_CLAIM, false);
+  assert.equal(pickB.module, Ui.CORE_MODULE);
+  assert.equal(pickB.label, 'Wallet: built into Logos Pioneers');
 
   sdkB.wallets = probedB;
-  assert.equal(sdkB.chooseWallet(pickB.module), true);
+  assert.equal(sdkB.chooseWallet(Ui.NAMES_MODULE), true);
   const checkB = await new Promise((r) => sdkB.check({}, r));
   assert.equal(checkB.state, 'connected');
   assert.ok(checkB.accounts[0].account.startsWith('Public/'));
@@ -1050,4 +1053,11 @@ test('share on X card: shown once you hold a Pioneer, copy only, own Copied labe
   assert.match(card, /onPressed: root\.copyToClipboard\(root\.shareText, "share"\)/);
   assert.ok(!/openUrlExternally|Qt\.openUrl/.test(card), 'the sandbox opens no links');
   assert.match(src, /label: \(root\.copyFeedback !== "" && root\.copyFeedbackFor === "account"\) \? root\.copyFeedback : "Copy"/);
+});
+
+test('0.4.4: no "Use Names Wallet" switch while Names Wallet cannot claim or enter', () => {
+  const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  const i = src.indexOf('label: "Use Names Wallet"');
+  assert.ok(i > 0);
+  assert.match(src.slice(i - 200, i), /visible: !root\.usingNamesWallet && root\.namesWalletAvailable && Ui\.NAMES_WALLET_CAN_CLAIM/);
 });
