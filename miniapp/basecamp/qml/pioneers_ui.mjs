@@ -163,6 +163,29 @@ export function formatEntryNumber(num) {
     return "#" + s
 }
 
+// ── Your Pioneer (the owner, 2026-12-17: "i should see mine, it should be numbered 0001 in the bottom") ──
+// The NFT copy on chain carries no number: all copies are the same picture. Your number is your place in the room,
+// so the card shows it once you have entered.
+export function pioneerItemView(o) {
+    o = o || {}
+    var num = Math.floor(Number(o.number) || 0)
+    var entered = o.entered === true && num > 0
+    var holds = o.holds === true || entered
+    if (!holds) {
+        return { title: "The Logos Pioneers picture", numberLabel: "", name: "",
+                 lines: ["Claim yours in step 2. Every copy is this picture; your number comes when you enter the room."] }
+    }
+    if (!entered) {
+        return { title: "Your Pioneer", numberLabel: "", name: "",
+                 lines: ["Not numbered yet.", "Your number is your place in the room: enter the room in step 3 to get it."] }
+    }
+    var blk = Math.floor(Number(o.blockId) || 0)
+    var lines = []
+    if (blk > 0) lines.push("Entered the room in block " + blk + ".")
+    lines.push("Your number is your place in the room.")
+    return { title: "Your Pioneer", numberLabel: formatEntryNumber(num), name: pioneerName(num), lines: lines }
+}
+
 // ── Share on X (the owner, 2026-12-17): a copy box with a link to the Pioneers page ──
 // The claim puts the NFT in a private account, so a claimed-only post names no account and no number
 // (the number exists only once you enter the room). A name is used only if it is a valid LNS label.

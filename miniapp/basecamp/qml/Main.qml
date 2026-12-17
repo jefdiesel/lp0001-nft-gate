@@ -198,6 +198,7 @@ Item {
     })
     readonly property var ownRoomEntry: Ui.findOwnRoomEntry(roomEntries, activePublicAccount, usingNamesWallet ? 0 : myEntryNumber)
     readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate, myEntryBlockId, lnsNames, activePublicAccount)
+    readonly property var itemView: Ui.pioneerItemView({ holds: holdsNft, entered: roomEntered, number: postedEntryView.number, blockId: postedEntryView.blockId })
     readonly property string shareText: Ui.shareText({
         holdsNft: holdsNft,
         entered: roomEntered,
@@ -1460,94 +1461,169 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
                     spacing: 10
 
-                    Canvas {
-                        id: artCanvas
-                        visible: root.artState === "ready" && root.artPixels !== null
-                        Layout.alignment: Qt.AlignLeft
-                        Layout.preferredWidth: 240
-                        Layout.preferredHeight: 240
-                        width: 240
-                        height: 240
-                        onVisibleChanged: if (visible) requestPaint()
-                        onWidthChanged: if (visible) requestPaint()
-                        onHeightChanged: if (visible) requestPaint()
-                        Connections {
-                            target: root
-                            function onArtPixelsChanged() { artCanvas.requestPaint() }
-                        }
-                        onPaint: {
-                            var ctx = getContext("2d")
-                            ctx.reset()
-                            var px = root.artPixels
-                            if (!px || !px.bytes || px.width <= 0 || px.height <= 0)
-                                return
-                            var w = px.width, h = px.height, data = px.bytes
-                            var scale = Math.min(width / w, height / h)
-                            var left = (width - w * scale) / 2, top = (height - h * scale) / 2
-                            for (var y = 0; y < h; y++) {
-                                var y0 = Math.round(top + y * scale), y1 = Math.round(top + (y + 1) * scale)
-                                var x = 0
-                                while (x < w) {
-                                    var at = (y * w + x) * 4
-                                    var run = x + 1
-                                    while (run < w && data[at] === data[(y * w + run) * 4]
-                                           && data[at + 1] === data[(y * w + run) * 4 + 1]
-                                           && data[at + 2] === data[(y * w + run) * 4 + 2]
-                                           && data[at + 3] === data[(y * w + run) * 4 + 3])
-                                        run++
-                                    if (data[at + 3] > 0) {
-                                        ctx.fillStyle = "rgba(" + data[at] + "," + data[at + 1] + "," + data[at + 2] + "," + (data[at + 3] / 255) + ")"
-                                        var x0 = Math.round(left + x * scale), x1 = Math.round(left + run * scale)
-                                        ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 18
+
+                        Item {
+                            Layout.alignment: Qt.AlignTop
+                            Layout.preferredWidth: 240
+                            Layout.preferredHeight: 240
+                            implicitWidth: 240
+                            implicitHeight: 240
+
+                            Canvas {
+                                id: artCanvas
+                                visible: root.artState === "ready" && root.artPixels !== null
+                                anchors.fill: parent
+                                onVisibleChanged: if (visible) requestPaint()
+                                onWidthChanged: if (visible) requestPaint()
+                                onHeightChanged: if (visible) requestPaint()
+                                Connections {
+                                    target: root
+                                    function onArtPixelsChanged() { artCanvas.requestPaint() }
+                                }
+                                onPaint: {
+                                    var ctx = getContext("2d")
+                                    ctx.reset()
+                                    var px = root.artPixels
+                                    if (!px || !px.bytes || px.width <= 0 || px.height <= 0)
+                                        return
+                                    var w = px.width, h = px.height, data = px.bytes
+                                    var scale = Math.min(width / w, height / h)
+                                    var left = (width - w * scale) / 2, top = (height - h * scale) / 2
+                                    for (var y = 0; y < h; y++) {
+                                        var y0 = Math.round(top + y * scale), y1 = Math.round(top + (y + 1) * scale)
+                                        var x = 0
+                                        while (x < w) {
+                                            var at = (y * w + x) * 4
+                                            var run = x + 1
+                                            while (run < w && data[at] === data[(y * w + run) * 4]
+                                                   && data[at + 1] === data[(y * w + run) * 4 + 1]
+                                                   && data[at + 2] === data[(y * w + run) * 4 + 2]
+                                                   && data[at + 3] === data[(y * w + run) * 4 + 3])
+                                                run++
+                                            if (data[at + 3] > 0) {
+                                                ctx.fillStyle = "rgba(" + data[at] + "," + data[at + 1] + "," + data[at + 2] + "," + (data[at + 3] / 255) + ")"
+                                                var x0 = Math.round(left + x * scale), x1 = Math.round(left + run * scale)
+                                                ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+                                            }
+                                            x = run
+                                        }
                                     }
-                                    x = run
+                                }
+
+                                // Your number along the bottom of the picture (right side, clear of the printed "LP-0001 Pioneer")
+                                Rectangle {
+                                    visible: root.itemView.numberLabel !== ""
+                                    anchors { right: parent.right; bottom: parent.bottom; margins: 6 }
+                                    width: badgeText.implicitWidth + 14
+                                    height: badgeText.implicitHeight + 6
+                                    radius: 3
+                                    color: "#E6000000"
+                                    border.width: 1
+                                    border.color: look.brass
+                                    Text {
+                                        id: badgeText
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: "PIONEER " + root.itemView.numberLabel
+                                        color: look.brass
+                                        font.family: look.mono
+                                        font.bold: true
+                                        font.pixelSize: look.px(13)
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: root.artState !== "ready" || root.artPixels === null
+                                anchors.fill: parent
+                                radius: 6
+                                color: look.slate
+                                border.width: 1
+                                border.color: look.line
+
+                                ColumnLayout {
+                                    id: artFallbackCol
+                                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 16 }
+                                    spacing: 8
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: root.artState === "loading"
+                                        text: "Loading Logos Pioneers collection picture from LEZ…"
+                                        color: look.dim
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(14)
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: root.artState === "error"
+                                        text: Ui.ART_ERROR_LINE
+                                        color: look.dim
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(14)
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+
+                                    Link {
+                                        look: root.look
+                                        visible: root.artState === "error"
+                                        text: "Try again"
+                                        onPressed: root.loadCollectionArt()
+                                    }
                                 }
                             }
                         }
-                    }
-
-                    Rectangle {
-                        visible: root.artState !== "ready" || root.artPixels === null
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 240
-                        implicitHeight: 240
-                        radius: 6
-                        color: look.slate
-                        border.width: 1
-                        border.color: look.line
 
                         ColumnLayout {
-                            id: artFallbackCol
-                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 16 }
-                            spacing: 8
+                            Layout.alignment: Qt.AlignTop
+                            Layout.fillWidth: true
+                            spacing: 6
 
                             Text {
                                 textFormat: Text.PlainText
-                                visible: root.artState === "loading"
-                                text: "Loading Logos Pioneers collection picture from LEZ…"
-                                color: look.dim
+                                text: root.itemView.title
+                                color: look.ink
                                 font.family: look.sans
-                                font.pixelSize: look.px(14)
-                                wrapMode: Text.Wrap
+                                font.bold: true
+                                font.pixelSize: look.px(16)
                                 Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                             }
-
                             Text {
                                 textFormat: Text.PlainText
-                                visible: root.artState === "error"
-                                text: Ui.ART_ERROR_LINE
-                                color: look.dim
-                                font.family: look.sans
-                                font.pixelSize: look.px(14)
-                                wrapMode: Text.Wrap
-                                Layout.fillWidth: true
+                                visible: root.itemView.numberLabel !== ""
+                                text: root.itemView.numberLabel
+                                color: look.brass
+                                font.family: look.mono
+                                font.bold: true
+                                font.pixelSize: look.px(30)
                             }
-
-                            Link {
-                                look: root.look
-                                visible: root.artState === "error"
-                                text: "Try again"
-                                onPressed: root.loadCollectionArt()
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.itemView.name !== ""
+                                text: root.itemView.name
+                                color: look.ink
+                                font.family: look.mono
+                                font.pixelSize: look.px(15)
+                            }
+                            Repeater {
+                                model: root.itemView.lines
+                                delegate: Text {
+                                    textFormat: Text.PlainText
+                                    text: modelData
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
                             }
                         }
                     }

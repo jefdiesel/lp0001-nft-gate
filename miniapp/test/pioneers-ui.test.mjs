@@ -1365,3 +1365,23 @@ test('B15: per-platform tool downloads in networks.mjs and prover_missing instal
   assert.ok(mainSrc.includes('onPressed: root.startInstallProver()'));
   assert.ok(mainSrc.includes('callModule(Ui.CORE_MODULE, "start", ["install", "{}"],'));
 });
+
+test("0.5.4: Your Pioneer card shows the room number on the picture once entered", () => {
+  const none = Ui.pioneerItemView({ holds: false, entered: false, number: 0 });
+  assert.equal(none.title, "The Logos Pioneers picture");
+  assert.equal(none.numberLabel, "");
+  const held = Ui.pioneerItemView({ holds: true, entered: false, number: 0 });
+  assert.equal(held.title, "Your Pioneer");
+  assert.equal(held.numberLabel, "");
+  assert.match(held.lines.join(" "), /Not numbered yet/);
+  const one = Ui.pioneerItemView({ holds: true, entered: true, number: 1, blockId: 20900 });
+  assert.equal(one.numberLabel, "#0001");
+  assert.equal(one.name, "pioneer0001");
+  assert.ok(one.lines.includes("Entered the room in block 20900."));
+  const last = Ui.pioneerItemView({ holds: false, entered: true, number: 1111 });
+  assert.equal(last.title, "Your Pioneer");
+  assert.equal(last.numberLabel, "#1111");
+  assert.equal(last.name, "pioneer1111");
+  const qml = readFileSync(new URL("../basecamp/qml/Main.qml", import.meta.url), "utf8");
+  assert.match(qml, /"PIONEER " \+ root\.itemView\.numberLabel/);
+});
