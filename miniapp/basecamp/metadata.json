@@ -19,7 +19,9 @@
   ],
   "provides": [],
   "uses": [
-    { "intent": "basecamp.apps.launch" }
+    {
+      "intent": "basecamp.apps.launch"
+    }
   ],
   "nix": {
     "packages": {
@@ -32,6 +34,11 @@
       "extra_sources": [],
       "extra_include_dirs": [],
       "extra_link_libraries": []
+    }
+  },
+  "dependency_overrides": {
+    "names": {
+      "file": "lidl/names.lidl"
     }
   }
 }
