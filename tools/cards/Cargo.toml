@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "pioneers-cards"
+description = "Logos Pioneers room card generator, ChunkTech uploader, and static publisher."
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Standalone workspace (like client/ and miniapp/basecamp/core/rust-lib/core/) so it can reuse
+# both `room_core` (programs/room/core) and `pioneers_core` (miniapp/basecamp/core/rust-lib/core)
+# directly without touching the fast logic workspace.
+[workspace]
+
+[dependencies]
+room_core = { path = "../../programs/room/core" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+pioneers_core = { path = "../../miniapp/basecamp/core/rust-lib/core" }
+bs58 = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
