@@ -7,7 +7,7 @@
   "category": "social",
   "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, and enter the Logos Pioneers room",
   "view": "qml/Main.qml",
-  "icon": "src/icons/icon.svg",
+  "icon": "src/icons/icon.png",
   "dependencies": [
     {
       "name": "logos_pioneers_core",
