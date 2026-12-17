@@ -12,7 +12,7 @@ import QtQuick.Layouts
 import Logos.Theme
 import "NamesWalletSDK.mjs" as SDK
 import "networks.mjs" as Networks
-import "chunk.mjs" as Chunk
+import "verify.mjs" as Verify
 import "pioneers_ui.mjs" as Ui
 import "StubModule.mjs" as Stub
 import "kit"
@@ -73,9 +73,9 @@ Item {
     property string faucetDefaultUrl: ""
     property bool faucetCustom: false
 
-    // ── Collection art state (loaded via logos_pioneers_core.read transport) ──
+    // ── Collection art state (verified RGBA pixels from logos_pioneers_core.art_pixels) ──
     property string artState: "loading"
-    property string artDataUrl: ""
+    property var artPixels: null
     property string artError: ""
     property string artManifestHash: ""
     property string artSourceLabel: ""
@@ -557,7 +557,7 @@ Item {
         }
     }
 
-    // ── Collection art via logos_pioneers_core.read transport ────────────────
+    // ── Collection art via logos_pioneers_core.art_pixels (Canvas from RGBA) ─
 
     function moduleRpcCall(method, params, onDone) {
         var transport = Ui.makeModuleRpcTransport(function(m, pJson, cb) {
@@ -568,29 +568,38 @@ Item {
 
     function loadCollectionArt() {
         artState = "loading"
+        artPixels = null
         artError = ""
         artManifestHash = ""
-        var defNet = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {})
-        Chunk.loadCollectionArt({
-            rpcUrl: "",
-            rpcCall: moduleRpcCall,
-            nftProgram: nftProgram,
-            collection: collectionId,
-            fallbackCid: artCid || defNet.artCid,
-            programs: defNet.chunkPrograms
-        }, function(res) {
-            artManifestHash = (res && res.manifestHash) ? String(res.manifestHash) : ""
-            if (res && res.ok) {
-                artState = "ready"
-                artDataUrl = res.dataUrl || ""
-                artSourceLabel = res.sourceLabel || ""
-                artCidLoaded = res.cid || ""
-                artError = ""
-            } else {
+        callModule(Ui.CORE_MODULE, "art_pixels", ["240"], function(raw) {
+            var rep = SDK.reply(raw)
+            if (rep.ok && rep.value && typeof rep.value.rgba_b64 === "string") {
+                var w = Number(rep.value.width || 0)
+                var h = Number(rep.value.height || 0)
+                var bytes = null
+                try {
+                    bytes = Verify.b64decode(rep.value.rgba_b64)
+                } catch (eB64) {
+                    bytes = null
+                }
+                if (w > 0 && h > 0 && bytes && bytes.length === w * h * 4) {
+                    artPixels = { width: w, height: h, bytes: bytes }
+                    artManifestHash = String(rep.value.manifest_hash || "")
+                    artSourceLabel = String(rep.value.source_label || "LEZ")
+                    artCidLoaded = String(rep.value.cid || "")
+                    artError = ""
+                    artState = "ready"
+                    return
+                }
+                artPixels = null
                 artState = "error"
-                artError = (res && res.error) ? String(res.error) : "Could not load collection art."
+                artError = "The collection picture pixels from LEZ could not be decoded."
+                return
             }
-        })
+            artPixels = null
+            artState = "error"
+            artError = (rep && rep.error) ? String(rep.error) : "Could not load collection art."
+        }, 30000)
     }
 
     function recordLnsName(bareAccount, displayName) {
@@ -1085,7 +1094,7 @@ Item {
                 }
             }
 
-            // Collection art card (loaded via logos_pioneers_core.read transport)
+            // Collection art card (painted onto Canvas from verified RGBA pixels)
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: artCol.implicitHeight + 28
@@ -1099,18 +1108,54 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
                     spacing: 10
 
-                    Image {
-                        visible: root.artState === "ready" && root.artDataUrl !== ""
-                        source: root.artDataUrl
-                        fillMode: Image.PreserveAspectFit
+                    Canvas {
+                        id: artCanvas
+                        visible: root.artState === "ready" && root.artPixels !== null
                         Layout.alignment: Qt.AlignLeft
                         Layout.preferredWidth: 240
                         Layout.preferredHeight: 240
-                        asynchronous: false
+                        width: 240
+                        height: 240
+                        onVisibleChanged: if (visible) requestPaint()
+                        onWidthChanged: if (visible) requestPaint()
+                        onHeightChanged: if (visible) requestPaint()
+                        Connections {
+                            target: root
+                            function onArtPixelsChanged() { artCanvas.requestPaint() }
+                        }
+                        onPaint: {
+                            var ctx = getContext("2d")
+                            ctx.reset()
+                            var px = root.artPixels
+                            if (!px || !px.bytes || px.width <= 0 || px.height <= 0)
+                                return
+                            var w = px.width, h = px.height, data = px.bytes
+                            var scale = Math.min(width / w, height / h)
+                            var left = (width - w * scale) / 2, top = (height - h * scale) / 2
+                            for (var y = 0; y < h; y++) {
+                                var y0 = Math.round(top + y * scale), y1 = Math.round(top + (y + 1) * scale)
+                                var x = 0
+                                while (x < w) {
+                                    var at = (y * w + x) * 4
+                                    var run = x + 1
+                                    while (run < w && data[at] === data[(y * w + run) * 4]
+                                           && data[at + 1] === data[(y * w + run) * 4 + 1]
+                                           && data[at + 2] === data[(y * w + run) * 4 + 2]
+                                           && data[at + 3] === data[(y * w + run) * 4 + 3])
+                                        run++
+                                    if (data[at + 3] > 0) {
+                                        ctx.fillStyle = "rgba(" + data[at] + "," + data[at + 1] + "," + data[at + 2] + "," + (data[at + 3] / 255) + ")"
+                                        var x0 = Math.round(left + x * scale), x1 = Math.round(left + run * scale)
+                                        ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+                                    }
+                                    x = run
+                                }
+                            }
+                        }
                     }
 
                     Rectangle {
-                        visible: root.artState !== "ready" || root.artDataUrl === ""
+                        visible: root.artState !== "ready" || root.artPixels === null
                         Layout.fillWidth: true
                         implicitHeight: Math.max(120, artFallbackCol.implicitHeight + 32)
                         radius: 6

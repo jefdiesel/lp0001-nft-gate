@@ -9,10 +9,10 @@
 import QtQuick
 import QtQuick.Layouts
 import Logos.Theme
+import "NamesWalletSDK.mjs" as SDK
 import "logic.mjs" as Logic
 import "networks.mjs" as Networks
 import "verify.mjs" as Verify
-import "chunk.mjs" as Chunk
 import "kit"
 
 Item {
@@ -45,9 +45,9 @@ Item {
             collection: collectionOverride
         })
 
-    // ── Collection art state (loaded straight from LEZ via ChunkTech CID) ───────────
+    // ── Collection art state (verified RGBA pixels from logos_pioneers_core.art_pixels) ──
     property string artState: "loading"   // loading | ready | error
-    property string artDataUrl: ""
+    property var artPixels: null
     property string artError: ""
     property string artSource: ""         // "chain" | "pinned" | ""
     property string artSourceLabel: ""
@@ -137,7 +137,7 @@ Item {
             artLoadSeq += 1
             artLoadKey = "unknown"
             artState = "error"
-            artDataUrl = ""
+            artPixels = null
             artSource = ""
             artSourceLabel = "Network not set up"
             artCidLoaded = ""
@@ -153,7 +153,7 @@ Item {
             artLoadSeq += 1
             artLoadKey = ""
             artState = "error"
-            artDataUrl = ""
+            artPixels = null
             artSource = ""
             artSourceLabel = "No RPC configured"
             artError = "No LEZ RPC URL is configured for this network."
@@ -167,7 +167,7 @@ Item {
         artLoadSeq += 1
         var seq = artLoadSeq
         artState = "loading"
-        artDataUrl = ""
+        artPixels = null
         artError = ""
         artSource = ""
         artSourceLabel = ""
@@ -177,35 +177,45 @@ Item {
         artCollectionName = ""
         artCollectionUri = ""
 
-        Chunk.loadCollectionArt({
-            rpcUrl: cfg.rpc,
-            nftProgram: cfg.nftProgram,
-            collection: cfg.collection,
-            fallbackCid: cfg.artCid,
-            programs: cfg.chunkPrograms
-        }, function(res) {
+        if (!hasBridge) {
+            artState = "error"
+            artError = "Open this app in Basecamp to load collection art."
+            return
+        }
+        var finishArt = function(raw) {
             if (seq !== root.artLoadSeq) return
-            root.artSource = res && res.source ? res.source : ""
-            root.artSourceLabel = res && res.sourceLabel ? res.sourceLabel : ""
-            root.artCidLoaded = res && res.cid ? res.cid : ""
-            root.artProgram = res && res.program ? res.program : ""
-            root.artCollectionName = res && res.collectionName ? res.collectionName : ""
-            root.artCollectionUri = res && res.collectionUri ? res.collectionUri : ""
-            if (res && res.ok && res.dataUrl) {
-                var encWord = res.encoding === Chunk.ENCODING_ZSTD ? "zstd" : "raw"
-                var pieceWord = res.pieces === 1 ? "1 piece" : (res.pieces + " pieces")
-                root.artMetaLine = res.mime + " · " + res.size + " bytes · " + pieceWord
-                    + " · v" + res.version + " " + encWord + " · sha256 " + Logic.shortId(res.sha256)
-                root.artDataUrl = res.dataUrl
-                root.artError = ""
-                root.artState = "ready"
-            } else {
-                root.artDataUrl = ""
-                root.artMetaLine = ""
-                root.artError = (res && res.error) ? res.error : "Could not load the collection art from LEZ."
-                root.artState = "error"
+            var rep = SDK.reply(raw)
+            if (rep.ok && rep.value && typeof rep.value.rgba_b64 === "string") {
+                var w = Number(rep.value.width || 0)
+                var h = Number(rep.value.height || 0)
+                var bytes = null
+                try { bytes = Verify.b64decode(rep.value.rgba_b64) } catch (eB64) { bytes = null }
+                if (w > 0 && h > 0 && bytes && bytes.length === w * h * 4) {
+                    root.artSource = rep.value.source ? String(rep.value.source) : ""
+                    root.artSourceLabel = rep.value.source_label ? String(rep.value.source_label) : ""
+                    root.artCidLoaded = rep.value.cid ? String(rep.value.cid) : ""
+                    root.artMetaLine = (rep.value.mime || "image/png") + " · " + w + "x" + h
+                        + (rep.value.sha256 ? (" · sha256 " + Logic.shortId(String(rep.value.sha256))) : "")
+                    root.artPixels = { width: w, height: h, bytes: bytes }
+                    root.artError = ""
+                    root.artState = "ready"
+                    return
+                }
             }
-        })
+            root.artPixels = null
+            root.artMetaLine = ""
+            root.artError = (rep && rep.error) ? String(rep.error) : "Could not load the collection art from LEZ."
+            root.artState = "error"
+        }
+        if (logos.callModuleAsync) {
+            logos.callModuleAsync("logos_pioneers_core", "art_pixels", ["320"], finishArt, 30000)
+        } else if (logos.callModule) {
+            Qt.callLater(function() {
+                var raw = ""
+                try { raw = logos.callModule("logos_pioneers_core", "art_pixels", ["320"]) } catch (e) { raw = "" }
+                finishArt(raw)
+            })
+        }
     }
 
     function initWallet(fromUser) {
@@ -569,7 +579,7 @@ Item {
                     text: "Loading the art from LEZ…"
                 }
                 Rectangle {
-                    visible: root.artState === "ready" && root.artDataUrl !== ""
+                    visible: root.artState === "ready" && root.artPixels !== null
                     Layout.alignment: Qt.AlignLeft
                     Layout.preferredWidth: Math.min(320, Math.max(160, column.width - 36))
                     Layout.preferredHeight: Layout.preferredWidth
@@ -579,19 +589,44 @@ Item {
                     border.color: look.line
                     clip: true
 
-                    Image {
-                        id: collectionArtImage
+                    Canvas {
+                        id: collectionArtCanvas
                         anchors.fill: parent
-                        source: root.artDataUrl
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        asynchronous: false
-                        cache: false
-                        onStatusChanged: {
-                            if (status === Image.Error && root.artState === "ready") {
-                                root.artState = "error"
-                                root.artDataUrl = ""
-                                root.artError = "The collection art bytes from LEZ could not be decoded as an image."
+                        visible: root.artState === "ready" && root.artPixels !== null
+                        onVisibleChanged: if (visible) requestPaint()
+                        onWidthChanged: if (visible) requestPaint()
+                        onHeightChanged: if (visible) requestPaint()
+                        Connections {
+                            target: root
+                            function onArtPixelsChanged() { collectionArtCanvas.requestPaint() }
+                        }
+                        onPaint: {
+                            var ctx = getContext("2d")
+                            ctx.reset()
+                            var px = root.artPixels
+                            if (!px || !px.bytes || px.width <= 0 || px.height <= 0)
+                                return
+                            var w = px.width, h = px.height, data = px.bytes
+                            var scale = Math.min(width / w, height / h)
+                            var left = (width - w * scale) / 2, top = (height - h * scale) / 2
+                            for (var y = 0; y < h; y++) {
+                                var y0 = Math.round(top + y * scale), y1 = Math.round(top + (y + 1) * scale)
+                                var x = 0
+                                while (x < w) {
+                                    var at = (y * w + x) * 4
+                                    var run = x + 1
+                                    while (run < w && data[at] === data[(y * w + run) * 4]
+                                           && data[at + 1] === data[(y * w + run) * 4 + 1]
+                                           && data[at + 2] === data[(y * w + run) * 4 + 2]
+                                           && data[at + 3] === data[(y * w + run) * 4 + 3])
+                                        run++
+                                    if (data[at + 3] > 0) {
+                                        ctx.fillStyle = "rgba(" + data[at] + "," + data[at + 1] + "," + data[at + 2] + "," + (data[at + 3] / 255) + ")"
+                                        var x0 = Math.round(left + x * scale), x1 = Math.round(left + run * scale)
+                                        ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
+                                    }
+                                    x = run
+                                }
                             }
                         }
                     }

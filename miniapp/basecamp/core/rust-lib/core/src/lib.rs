@@ -9,6 +9,7 @@
 //!    faucet, read-only sequencer RPC proxy (so QML art & room list loaders work under Basecamp's
 //!    deny-all QML network sandbox), and background operations.
 
+pub mod art;
 pub mod config;
 pub mod faucet;
 pub mod jobs;
@@ -25,6 +26,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::art::ArtCache;
 use crate::config::{validate_faucet_url, NetworkConfig, UserSettings, MODULE_VERSION};
 use crate::jobs::JobStore;
 use crate::prover::inspect_prover;
@@ -37,6 +39,7 @@ pub struct PioneersCore {
     helper_override: Option<PathBuf>,
     jobs: JobStore,
     sdk: SdkProvider,
+    art_cache: ArtCache,
 }
 
 impl PioneersCore {
@@ -53,6 +56,7 @@ impl PioneersCore {
             helper_override: None,
             jobs,
             sdk,
+            art_cache: ArtCache::default(),
         }
     }
 
@@ -72,6 +76,7 @@ impl PioneersCore {
             helper_override,
             jobs,
             sdk,
+            art_cache: ArtCache::default(),
         }
     }
 
@@ -428,6 +433,26 @@ impl PioneersCore {
 
     pub fn read(&mut self, method: &str, params_json: &str) -> String {
         rpc::read_rpc(&self.cfg.rpc, method, params_json).to_string()
+    }
+
+    /// Loads, verifies (ChunkTech Merkle + SHA-256 + magic), and decodes the collection art as
+    /// RGBA8 pixels `{width, height, rgba_b64, ...}` scaled to at most `side` (default/max 480),
+    /// cached per CID for the session. Returns the Names Wallet SDK envelope `{success, value, error}`.
+    pub fn art_pixels(&mut self, side: &str) -> String {
+        match art::load_art_pixels(&self.cfg, &mut self.art_cache, side) {
+            Ok(value) => json!({
+                "success": true,
+                "value": value,
+                "error": null
+            })
+            .to_string(),
+            Err(e) => json!({
+                "success": false,
+                "value": null,
+                "error": e
+            })
+            .to_string(),
+        }
     }
 
     pub fn start(&mut self, op: &str, args_json: &str) -> String {

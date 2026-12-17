@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 
 import * as SDK from '../basecamp/qml/NamesWalletSDK.mjs';
 import * as Ui from '../basecamp/qml/pioneers_ui.mjs';
@@ -750,4 +750,128 @@ test('Qt 6.11 V4 syntax guard across ALL miniapp/basecamp/qml/*.mjs and Main.qml
     // Forbid ES class field declarations (`class Foo { bar = 1 }`).
     assert.ok(!/\bclass\s+[A-Za-z_$]/.test(code), `${file}: ES class syntax / class fields are avoided for Qt 6.11 V4`);
   }
+});
+
+function listQmlFilesRecursive(dirUrl, prefix = '') {
+  const out = [];
+  for (const ent of readdirSync(dirUrl, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+    if (ent.isDirectory()) {
+      out.push(...listQmlFilesRecursive(new URL(`${ent.name}/`, dirUrl), rel));
+    } else if (ent.name.endsWith('.qml')) {
+      out.push({ rel, url: new URL(ent.name, dirUrl) });
+    }
+  }
+  return out;
+}
+
+function stripQmlCommentsPreserveStrings(src) {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1 ');
+}
+
+function checkQmlImageSandbox(fileLabel, src, fileUrl) {
+  const stripped = stripQmlCommentsPreserveStrings(src);
+  if (/["']\s*data\s*:/i.test(stripped) || /\bartDataUrl\b/.test(stripped)) {
+    throw new Error(`${fileLabel}: data: image URLs and artDataUrl are forbidden in Basecamp sandboxed ui_qml`);
+  }
+  const re = /\bImage\s*\{/g;
+  let m;
+  while ((m = re.exec(stripped)) !== null) {
+    let depth = 1;
+    let i = m.index + m[0].length;
+    while (i < stripped.length && depth > 0) {
+      if (stripped[i] === '{') depth++;
+      else if (stripped[i] === '}') depth--;
+      i++;
+    }
+    const block = stripped.slice(m.index, i);
+    const srcMatch = /\bsource\s*:\s*([^\n;}]+)/.exec(block);
+    if (!srcMatch) {
+      throw new Error(`${fileLabel}: Image block without a static packaged source`);
+    }
+    const expr = srcMatch[1].trim();
+    const lit = /^["']([^"']+)["']$/.exec(expr);
+    if (!lit) {
+      throw new Error(`${fileLabel}: Image source must be a static qrc: or packaged relative path, got: ${expr}`);
+    }
+    const val = lit[1].trim();
+    if (/^(?:data|https?|file|ftp):/i.test(val)) {
+      throw new Error(`${fileLabel}: Image source scheme forbidden in Basecamp sandbox: ${val}`);
+    }
+    if (val.startsWith('qrc:')) {
+      continue;
+    }
+    if (val.startsWith('/') || val.includes('://')) {
+      throw new Error(`${fileLabel}: Image source must be qrc: or a relative path shipped in the package, got: ${val}`);
+    }
+    const target = new URL(val, fileUrl);
+    const pkgRoot = new URL('../basecamp/', import.meta.url).href;
+    if (!target.href.startsWith(pkgRoot) || !existsSync(target)) {
+      throw new Error(`${fileLabel}: Image relative source not found in package: ${val}`);
+    }
+  }
+}
+
+test('B12: Basecamp QML sandbox guard refuses data:/http(s): and unpackaged Image sources across all QML', () => {
+  const qmlDir = new URL('../basecamp/qml/', import.meta.url);
+  const qmlFiles = listQmlFilesRecursive(qmlDir);
+  assert.ok(qmlFiles.some((f) => f.rel === 'Main.qml'));
+  assert.ok(qmlFiles.some((f) => f.rel === 'SdkProofView.qml'));
+  assert.ok(qmlFiles.some((f) => f.rel === 'kit/Look.qml'));
+
+  for (const { rel, url } of qmlFiles) {
+    const src = readFileSync(url, 'utf8');
+    checkQmlImageSandbox(`qml/${rel}`, src, url);
+  }
+
+  // Self-check that the guard catches violations and allows qrc:/packaged relative assets.
+  const mainUrl = new URL('Main.qml', qmlDir);
+  assert.throws(() => checkQmlImageSandbox('bad1.qml', 'Image { source: "data:image/png;base64,AA==" }', mainUrl));
+  assert.throws(() => checkQmlImageSandbox('bad2.qml', 'Image { source: "https://example.com/a.png" }', mainUrl));
+  assert.throws(() => checkQmlImageSandbox('bad3.qml', 'Image { source: root.artDataUrl }', mainUrl));
+  assert.throws(() => checkQmlImageSandbox('bad4.qml', 'Image { source: "missing.png" }', mainUrl));
+  assert.throws(() => checkQmlImageSandbox('bad5.qml', 'property string x: "data:image/png;base64,AA=="', mainUrl));
+  checkQmlImageSandbox('ok1.qml', 'Image { source: "qrc:/icons/icon.png" }', mainUrl);
+  checkQmlImageSandbox('ok2.qml', 'Image { source: "../src/icons/icon.png" }', mainUrl);
+});
+
+test('B12: StubModule answers art_pixels from committed fixtures and Main.qml paints Canvas from RGBA pixels', () => {
+  const modes = ['empty', 'funded', 'claimed', 'entered', 'names_wallet', 'not_deployed', 'prover_missing', 'room_full', 'first_line_done'];
+  for (const mode of modes) {
+    const bridge = Stub.createStubBridge(mode);
+    const rep = SDK.reply(bridge.callModule(Ui.CORE_MODULE, 'art_pixels', ['240']));
+    assert.equal(rep.ok, true, `mode=${mode}: ${rep.error}`);
+    const v = rep.value;
+    assert.ok(v.width > 0 && v.width <= 240, `mode=${mode} width=${v.width}`);
+    assert.ok(v.height > 0 && v.height <= 240, `mode=${mode} height=${v.height}`);
+    assert.equal(v.mime, 'image/png');
+    assert.equal(v.sha256, ZSTD_ART_SHA256);
+    const rgba = Verify.b64decode(v.rgba_b64);
+    assert.equal(rgba.length, v.width * v.height * 4);
+    assert.ok(rgba.some((b) => b !== 0), `mode=${mode} non-empty pixels`);
+  }
+
+  const bridge = Stub.createStubBridge('empty');
+  const scaled = SDK.reply(bridge.callModule(Ui.CORE_MODULE, 'art_pixels', ['64']));
+  assert.equal(scaled.ok, true);
+  assert.equal(scaled.value.width, 64);
+  assert.equal(scaled.value.height, 64);
+  assert.equal(Verify.b64decode(scaled.value.rgba_b64).length, 64 * 64 * 4);
+
+  const def = SDK.reply(bridge.callModule(Ui.CORE_MODULE, 'art_pixels', ['']));
+  assert.equal(def.ok, true);
+  assert.ok(def.value.width > 0 && def.value.width <= 480);
+
+  const badZero = SDK.reply(bridge.callModule(Ui.CORE_MODULE, 'art_pixels', ['0']));
+  assert.equal(badZero.ok, false);
+  const badText = SDK.reply(bridge.callModule(Ui.CORE_MODULE, 'art_pixels', ['abc']));
+  assert.equal(badText.ok, false);
+
+  const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(mainQml.includes('id: artCanvas'), 'Main.qml must paint art onto Canvas');
+  assert.ok(mainQml.includes('"art_pixels"'), 'Main.qml must call art_pixels');
+  assert.ok(mainQml.includes('Art verified from LEZ'), 'Main.qml must keep Art verified from LEZ line');
+  assert.ok(!mainQml.includes('artDataUrl'), 'Main.qml must not reference artDataUrl');
 });

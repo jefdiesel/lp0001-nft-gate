@@ -904,3 +904,366 @@ fn lns_reverse_lookup_confirms_holder_and_profile_rejects_spoof_expired_and_priv
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn build_synthetic_public_tx(program_b58: &str, message: &[u8]) -> (String, String) {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    let prog_bytes = bs58::decode(program_b58).into_vec().unwrap();
+    assert_eq!(prog_bytes.len(), 32);
+
+    let mut tx = Vec::new();
+    tx.push(0u8); // LeeTransaction::Public
+    tx.extend_from_slice(&0u32.to_le_bytes()); // actors
+    tx.extend_from_slice(&0u32.to_le_bytes()); // authorized_accounts
+    tx.extend_from_slice(&0u32.to_le_bytes()); // promotions
+    tx.extend_from_slice(&0u32.to_le_bytes()); // private_signers
+    tx.extend_from_slice(&[0u8; 32]); // root.to.account_id
+    tx.extend_from_slice(&prog_bytes); // root.to.program_account_id
+    tx.extend_from_slice(&(message.len() as u32).to_le_bytes());
+    tx.extend_from_slice(message);
+
+    let hash: [u8; 32] = Sha256::digest(&tx[1..]).into();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&tx);
+    (hex::encode(hash), b64)
+}
+
+fn build_synthetic_piece_msg(root: &[u8; 32], index: u32, total: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(0u8); // Piece tag
+    out.extend_from_slice(root);
+    out.extend_from_slice(&index.to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_synthetic_v2_manifest_msg(
+    root: &[u8; 32],
+    total_size: u64,
+    piece_size: u32,
+    total: u32,
+    file_sha256: &[u8; 32],
+    filename: &str,
+    mime: &str,
+    piece_txs: &[[u8; 32]],
+    encoding: u8,
+    original_size: u64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(1u8); // Manifest tag
+    out.push(2u8); // version 2
+    out.extend_from_slice(root);
+    out.extend_from_slice(&total_size.to_le_bytes());
+    out.extend_from_slice(&piece_size.to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    out.extend_from_slice(file_sha256);
+    out.extend_from_slice(&(filename.len() as u32).to_le_bytes());
+    out.extend_from_slice(filename.as_bytes());
+    out.extend_from_slice(&(mime.len() as u32).to_le_bytes());
+    out.extend_from_slice(mime.as_bytes());
+    out.extend_from_slice(&(piece_txs.len() as u32).to_le_bytes());
+    for h in piece_txs {
+        out.extend_from_slice(h);
+    }
+    out.push(encoding);
+    out.extend_from_slice(&original_size.to_le_bytes());
+    out
+}
+
+fn synthetic_leaf_hash(index: u32, data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"lez-chunk/leaf/v1");
+    h.update(index.to_le_bytes());
+    h.update(data);
+    h.finalize().into()
+}
+
+fn encode_tiny_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(rgba)
+        .unwrap();
+    bytes
+}
+
+fn encode_nft_definition(name: &str, uri: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(0u8); // State::Definition
+    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&11112u128.to_le_bytes());
+    out.push(0u8); // Simple
+    out.extend_from_slice(&(uri.len() as u32).to_le_bytes());
+    out.extend_from_slice(uri.as_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // creators
+    out
+}
+
+#[test]
+fn art_pixels_loads_real_fixtures_scales_and_caches() {
+    use base64::Engine as _;
+
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("test")
+        .join("fixtures");
+    let manifest_fx: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures_dir.join("v2-zstd-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let piece_fx: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures_dir.join("v2-zstd-piece-0.json")).unwrap(),
+    )
+    .unwrap();
+
+    let manifest_hash = manifest_fx["hash"].as_str().unwrap().to_owned();
+    let manifest_res = manifest_fx["result"].clone();
+    let piece_hash = piece_fx["hash"].as_str().unwrap().to_owned();
+    let piece_res = piece_fx["result"].clone();
+
+    let real_cid = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+    let def_bytes = encode_nft_definition("Logos Pioneers", real_cid);
+
+    let server = spawn_http_server(move |_path, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let method = req["method"].as_str().unwrap_or("");
+        if method == "getAccountView" {
+            let mut map = serde_json::Map::new();
+            map.insert(TEST_NFT.to_owned(), json!(def_bytes));
+            return (
+                200,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": { "data": { "actor_states": map } }
+                })
+                .to_string(),
+            );
+        }
+        if method == "getTransaction" {
+            let h = req["params"][0].as_str().unwrap_or("");
+            let res = if h == manifest_hash {
+                manifest_res.clone()
+            } else if h == piece_hash {
+                piece_res.clone()
+            } else {
+                Value::Null
+            };
+            return (
+                200,
+                json!({ "jsonrpc": "2.0", "id": 1, "result": res }).to_string(),
+            );
+        }
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": null }).to_string(),
+        )
+    });
+
+    let dir = temp_dir("art-real-fixture");
+    let cfg = test_cfg(&server.url, "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+
+    // 1. First load at side=240: reads definition + manifest + piece (3 RPC calls).
+    let r240: Value = serde_json::from_str(&core.art_pixels("240")).unwrap();
+    assert_eq!(r240["success"], true, "unexpected error: {r240}");
+    assert!(r240["error"].is_null());
+    let val = &r240["value"];
+    assert_eq!(val["width"], 240);
+    assert_eq!(val["height"], 240);
+    assert_eq!(val["mime"], "image/png");
+    assert_eq!(val["source"], "chain");
+    assert_eq!(
+        val["sha256"],
+        "2e0db54149523ab75e4cd3f55d0a5fc8420e6934c5e6a250c856ef77c6b5b836"
+    );
+    let rgba = base64::engine::general_purpose::STANDARD
+        .decode(val["rgba_b64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rgba.len(), 240 * 240 * 4);
+    assert!(rgba.iter().any(|&b| b != 0), "pixels must be non-empty");
+    let unique_colors: std::collections::HashSet<&[u8]> = rgba.chunks_exact(4).collect();
+    assert!(
+        unique_colors.len() >= 10,
+        "real art should have multiple colours, got {}",
+        unique_colors.len()
+    );
+    assert!(rgba.chunks_exact(4).all(|px| px[3] == 255));
+    let hits_after_first = server.hits.load(Ordering::Relaxed);
+    assert_eq!(hits_after_first, 3);
+
+    // 2. Repeat call at same side hits session cache: zero extra RPC calls.
+    let r240_again: Value = serde_json::from_str(&core.art_pixels("240")).unwrap();
+    assert_eq!(r240_again["success"], true);
+    assert_eq!(r240_again["value"]["rgba_b64"], val["rgba_b64"]);
+    assert_eq!(server.hits.load(Ordering::Relaxed), hits_after_first);
+
+    // 3. Default side ("") and clamped side ("999") both return 480x480 from cached verified art (0 RPC).
+    let r_default: Value = serde_json::from_str(&core.art_pixels("")).unwrap();
+    assert_eq!(r_default["success"], true);
+    assert_eq!(r_default["value"]["width"], 480);
+    assert_eq!(r_default["value"]["height"], 480);
+    let rgba480 = base64::engine::general_purpose::STANDARD
+        .decode(r_default["value"]["rgba_b64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rgba480.len(), 480 * 480 * 4);
+    assert_eq!(server.hits.load(Ordering::Relaxed), hits_after_first);
+
+    let r_clamped: Value = serde_json::from_str(&core.art_pixels("999")).unwrap();
+    assert_eq!(r_clamped["success"], true);
+    assert_eq!(r_clamped["value"]["width"], 480);
+    assert_eq!(r_clamped["value"]["height"], 480);
+    assert_eq!(server.hits.load(Ordering::Relaxed), hits_after_first);
+
+    // 4. Invalid side args refused cleanly.
+    for bad in ["0", "-5", "abc"] {
+        let r_bad: Value = serde_json::from_str(&core.art_pixels(bad)).unwrap();
+        assert_eq!(r_bad["success"], false, "expected refusal for side='{bad}'");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn art_pixels_refuses_bad_merkle_bad_sha_not_image_and_oversize() {
+    use crate::art::{encode_cid, fetch_chunk_art_with, MAX_UNPACKED_BYTES};
+    use crate::config::DEFAULT_CHUNK_PROGRAMS;
+    use sha2::{Digest as _, Sha256};
+
+    let chunk_prog = DEFAULT_CHUNK_PROGRAMS[0].to_owned();
+    let allowed = vec![chunk_prog.clone()];
+    let valid_png = encode_tiny_png(4, 4, &[255, 0, 0, 255].repeat(16));
+
+    let make_case = |file_bytes: &[u8],
+                     mime: &str,
+                     corrupt_merkle: bool,
+                     corrupt_sha: bool,
+                     override_orig_size: Option<u64>,
+                     program: &str| {
+        let mut root = synthetic_leaf_hash(0, file_bytes);
+        if corrupt_merkle {
+            root[0] ^= 0xff;
+        }
+        let mut sha: [u8; 32] = Sha256::digest(file_bytes).into();
+        if corrupt_sha {
+            sha[0] ^= 0xff;
+        }
+        let piece_msg = build_synthetic_piece_msg(&root, 0, 1, file_bytes);
+        let (piece_hex, piece_b64) = build_synthetic_public_tx(program, &piece_msg);
+        let piece_hash: [u8; 32] = hex::decode(&piece_hex).unwrap().try_into().unwrap();
+        let orig_size = override_orig_size.unwrap_or(file_bytes.len() as u64);
+        let enc = if override_orig_size.is_some() { 1u8 } else { 0u8 };
+        let manifest_msg = build_synthetic_v2_manifest_msg(
+            &root,
+            file_bytes.len() as u64,
+            file_bytes.len() as u32,
+            1,
+            &sha,
+            "art.png",
+            mime,
+            &[piece_hash],
+            enc,
+            orig_size,
+        );
+        let (manifest_hex, manifest_b64) = build_synthetic_public_tx(program, &manifest_msg);
+        let manifest_hash: [u8; 32] = hex::decode(&manifest_hex).unwrap().try_into().unwrap();
+        let cid = encode_cid(&manifest_hash);
+        let mut map = std::collections::HashMap::new();
+        map.insert(manifest_hex, json!([manifest_b64, 1]));
+        map.insert(piece_hex, json!([piece_b64, 1]));
+        (cid, map)
+    };
+
+    // Baseline valid synthetic PNG succeeds.
+    let (ok_cid, ok_map) = make_case(&valid_png, "image/png", false, false, None, &chunk_prog);
+    let ok_art = fetch_chunk_art_with(&ok_cid, &allowed, |h| Ok(ok_map.get(h).cloned())).unwrap();
+    assert_eq!((ok_art.width, ok_art.height), (4, 4));
+    assert_eq!(ok_art.rgba.len(), 4 * 4 * 4);
+
+    // 1. Bad Merkle root -> refused.
+    let (merkle_cid, merkle_map) =
+        make_case(&valid_png, "image/png", true, false, None, &chunk_prog);
+    let err_merkle =
+        fetch_chunk_art_with(&merkle_cid, &allowed, |h| Ok(merkle_map.get(h).cloned()))
+            .unwrap_err();
+    assert!(
+        err_merkle.to_ascii_lowercase().contains("merkle"),
+        "expected merkle error, got: {err_merkle}"
+    );
+
+    // 2. Bad SHA-256 -> refused.
+    let (sha_cid, sha_map) = make_case(&valid_png, "image/png", false, true, None, &chunk_prog);
+    let err_sha =
+        fetch_chunk_art_with(&sha_cid, &allowed, |h| Ok(sha_map.get(h).cloned())).unwrap_err();
+    assert!(
+        err_sha.to_ascii_lowercase().contains("sha-256"),
+        "expected sha-256 error, got: {err_sha}"
+    );
+
+    // 3. Not an image (SVG bytes disguised as image/png) -> magic check refuses.
+    let svg_bytes = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+    let (svg_cid, svg_map) = make_case(svg_bytes, "image/png", false, false, None, &chunk_prog);
+    let err_svg =
+        fetch_chunk_art_with(&svg_cid, &allowed, |h| Ok(svg_map.get(h).cloned())).unwrap_err();
+    assert!(
+        err_svg.to_ascii_lowercase().contains("not a supported"),
+        "expected magic refusal, got: {err_svg}"
+    );
+
+    // 4. Oversize (> 4 MiB unpacked declared in manifest) -> refused before decompression.
+    let (big_cid, big_map) = make_case(
+        &valid_png,
+        "image/png",
+        false,
+        false,
+        Some((MAX_UNPACKED_BYTES as u64) + 1),
+        &chunk_prog,
+    );
+    let err_big =
+        fetch_chunk_art_with(&big_cid, &allowed, |h| Ok(big_map.get(h).cloned())).unwrap_err();
+    assert!(
+        err_big.contains("4 MiB"),
+        "expected 4 MiB oversize refusal, got: {err_big}"
+    );
+
+    // 5. Oversize image dimensions (3000x3000 PNG) -> refused from header before allocating pixels.
+    let mut big_dim_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut big_dim_png, 3000, 3000);
+        enc.set_color(png::ColorType::Grayscale);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&vec![0u8; 3000 * 3000])
+            .unwrap();
+    }
+    let err_dim = crate::art::decode_image_rgba(&big_dim_png).unwrap_err();
+    assert!(
+        err_dim.to_ascii_lowercase().contains("outside allowed bounds"),
+        "expected dimension refusal, got: {err_dim}"
+    );
+
+    // 6. Unrecognized ChunkTech program -> refused.
+    let (wrong_prog_cid, wrong_prog_map) =
+        make_case(&valid_png, "image/png", false, false, None, TEST_MINT);
+    let err_prog = fetch_chunk_art_with(&wrong_prog_cid, &allowed, |h| {
+        Ok(wrong_prog_map.get(h).cloned())
+    })
+    .unwrap_err();
+    assert!(
+        err_prog.to_ascii_lowercase().contains("unrecognized program"),
+        "expected program refusal, got: {err_prog}"
+    );
+}

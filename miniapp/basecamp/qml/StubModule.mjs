@@ -6,6 +6,7 @@
 
 import * as Codec from "./pioneers_codec.mjs"
 import * as Verify from "./verify.mjs"
+import { stubArtPixels } from "./stub_art_pixels.mjs"
 
 var STUB_PUB = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH"
 var STUB_PUB_INIT_KEY = "001111111111111111111111111111111111111111111111111111111111111111"
@@ -816,7 +817,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.1.0",
+                module_version: "0.2.1",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -825,7 +826,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.1.0",
+                version: "0.2.1",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1016,6 +1017,10 @@ export function createStubBridge(mode) {
         }
         if (method === "read") {
             return handleRead(String(a[0] || ""), String(a[1] || "[]"))
+        }
+        if (method === "art_pixels") {
+            var artRes = stubArtPixels(a[0])
+            return artRes.ok ? envOk(artRes.value) : envErr(artRes.error)
         }
         if (method === "reverse") {
             return stubReverseReply(a[0])

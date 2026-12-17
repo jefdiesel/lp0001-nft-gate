@@ -5,12 +5,16 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const MODULE_VERSION: &str = "0.1.0";
+pub const MODULE_VERSION: &str = "0.2.1";
 pub const WALLET_SDK_NAME: &str = "names-wallet";
 pub const WALLET_SDK_VERSION: &str = "1.1";
 pub const OWNER_APP: &str = "logos_pioneers";
 
 pub const DEFAULT_ART_CID: &str = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+pub const DEFAULT_CHUNK_PROGRAMS: &[&str] = &[
+    "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
+    "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
+];
 pub const DEFAULT_SUBMISSION_ID: &str =
     "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa";
 
@@ -61,6 +65,8 @@ pub struct NetworkConfig {
     pub submission_id: String,
     #[serde(default = "default_art_cid")]
     pub art_cid: String,
+    #[serde(default = "default_chunk_programs")]
+    pub chunk_programs: Vec<String>,
     /// Empty until the testnet faucet URL is published.
     #[serde(default)]
     pub faucet_url: String,
@@ -96,6 +102,12 @@ fn default_submission_id() -> String {
 }
 fn default_art_cid() -> String {
     DEFAULT_ART_CID.to_owned()
+}
+fn default_chunk_programs() -> Vec<String> {
+    DEFAULT_CHUNK_PROGRAMS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
 }
 fn default_lns_registry() -> String {
     DEFAULT_LNS_REGISTRY.to_owned()
@@ -140,6 +152,7 @@ impl Default for NetworkConfig {
             collection: "BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb".to_owned(),
             submission_id: DEFAULT_SUBMISSION_ID.to_owned(),
             art_cid: DEFAULT_ART_CID.to_owned(),
+            chunk_programs: default_chunk_programs(),
             faucet_url: DEFAULT_FAUCET_URL.to_owned(),
             helper_url: String::new(),
             helper_sha256: String::new(),
