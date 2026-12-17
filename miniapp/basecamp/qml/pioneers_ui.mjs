@@ -649,6 +649,20 @@ export function formatUtcDate(ms) {
         " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC"
 }
 
+export function claimApprovalSummary() {
+    return {
+        whatBecomesPublic: [
+            "One Logos Pioneers NFT is minted (supply counter increases by 1)",
+            "Your public account moves test LEZ into your private account if needed for fees"
+        ],
+        whatStaysPrivate: [
+            "Your private account ID does not appear in the claim transaction",
+            "Your NFT holding is stored privately"
+        ],
+        keepOpenNote: "Keep Basecamp open until it finishes."
+    }
+}
+
 export function proofApprovalSummary(publicAccount, message, username) {
     var pub = stripAccountPrefix(publicAccount)
     var msg = String(message || "")
@@ -668,8 +682,401 @@ export function proofApprovalSummary(publicAccount, message, username) {
             "Which private account holds it",
             "Your private balance"
         ],
-        provingNote: PROVING_NOTE
+        provingNote: PROVING_NOTE,
+        keepOpenNote: "Keep Basecamp open until it finishes."
     }
+}
+
+// ── Step-by-step path and live checklist parts (B14) ─────────────────────────
+
+export var CLAIM_DONE_LINE = "You hold a Logos Pioneer, in your private account."
+export var ROOM_CLOSED_SHORT_LINE = "The room opens soon, with usernames."
+
+export function claimNeedsShield(privateBal, pendingPrivateBal) {
+    var priv = addDecimalStrings(privateBal, pendingPrivateBal || "0")
+    return compareDecimalStrings(priv, COST_ESTIMATE.claimOnHand) < 0
+}
+
+/**
+ * Pure step state machine for the 4-step Logos Pioneers path:
+ *   1 Get test LEZ · 2 Claim your Pioneer · 3 Enter the room · 4 Share on X
+ * Returns `{ current, steps: [{ id, number, title, state: "done"|"now"|"later", line }] }`.
+ */
+export function pioneerSteps(state) {
+    var s = state || {}
+    var pubBal = normalizeDigits(s.publicBalance)
+    var privBal = normalizeDigits(s.privateBalance)
+    var pendPriv = normalizeDigits(s.pendingPrivateBalance)
+    var totalBal = addDecimalStrings(pubBal, addDecimalStrings(privBal, pendPriv))
+    var holds = s.holdsNft === true
+    var entered = s.roomEntered === true
+    var roomOpen = s.roomOpen === true
+    var roomFull = s.roomFull === true
+    var faucetClaimed = s.faucetClaimed === true
+    var canClaim = canAffordClaim(pubBal, privBal, pendPriv)
+    var faucetAmt = normalizeDigits(s.faucetClaimedAmount || COST_ESTIMATE.faucetAmount)
+    if (faucetAmt === "0") faucetAmt = COST_ESTIMATE.faucetAmount
+
+    var step1Done = faucetClaimed || canClaim || holds || entered
+    var step2Done = holds || entered
+    var step3Done = entered
+
+    var current = "faucet"
+    if (!step1Done) {
+        current = "faucet"
+    } else if (!step2Done) {
+        current = "claim"
+    } else if (roomOpen && !step3Done) {
+        current = "enter"
+    } else {
+        current = "share"
+    }
+
+    var step1State = step1Done ? "done" : "now"
+    var step1Line = ""
+    if (step1Done) {
+        if (faucetClaimed) {
+            if (!canClaim && !holds && !entered && totalBal === "0") {
+                step1Line = formatCount(faucetAmt) + " test LEZ requested (arriving soon)"
+            } else {
+                step1Line = formatCount(faucetAmt) + " test LEZ received"
+            }
+        } else if (canClaim) {
+            step1Line = formatCount(totalBal) + " test LEZ ready"
+        } else {
+            step1Line = "Test LEZ ready"
+        }
+    } else {
+        step1Line = "Claim 25,000,000 test LEZ from the faucet"
+    }
+
+    var step2State = step2Done ? "done" : (current === "claim" ? "now" : "later")
+    var step2Line = ""
+    if (step2Done) {
+        step2Line = CLAIM_DONE_LINE
+    } else if (step2State === "now") {
+        step2Line = s.claimBusy === true ? "Claiming your Pioneer…" : "Move funds, make the claim proof, and send"
+    } else {
+        step2Line = "after you get test LEZ"
+    }
+
+    var step3State = step3Done ? "done" : (current === "enter" ? "now" : "later")
+    var step3Line = ""
+    if (step3Done) {
+        var eNum = Number(s.entryNumber || 0)
+        var eUser = String(s.entryUsername || "").trim()
+        var eActor = String(s.entryActor || "").trim()
+        var eMsg = String(s.entryMessage || "").trim()
+        var pieces = []
+        pieces.push(eNum > 0 ? ("Pioneer #" + eNum) : "Entered the room")
+        if (eUser !== "") pieces.push(eUser)
+        else if (eActor !== "") pieces.push(eActor)
+        if (eMsg !== "") pieces.push('"' + eMsg + '"')
+        step3Line = pieces.join(" · ")
+    } else if (!roomOpen) {
+        step3Line = ROOM_CLOSED_SHORT_LINE
+    } else if (step3State === "now") {
+        step3Line = roomFull ? "The room is full" : (s.enterBusy === true ? "Entering the room…" : "Prove privately and post your entry")
+    } else {
+        step3Line = "after you claim"
+    }
+
+    var step4State = current === "share" ? "now" : "later"
+    var step4Line = ""
+    if (step4State === "now") {
+        step4Line = "Copy a post for X"
+    } else if (!step2Done) {
+        step4Line = "after you claim"
+    } else {
+        step4Line = "after you enter the room"
+    }
+
+    return {
+        current: current,
+        steps: [
+            { id: "faucet", number: 1, title: "Get test LEZ", state: step1State, line: step1Line },
+            { id: "claim", number: 2, title: "Claim your Pioneer", state: step2State, line: step2Line },
+            { id: "enter", number: 3, title: "Enter the room", state: step3State, line: step3Line },
+            { id: "share", number: 4, title: "Share on X", state: step4State, line: step4Line }
+        ]
+    }
+}
+
+function normalizeClaimPhase(raw) {
+    var p = String(raw || "").toLowerCase()
+    if (p === "shield" || p === "shielding" || p === "plan" || p === "simulate" || p === "checking") return "shield"
+    if (p === "prove" || p === "proving") return "prove"
+    if (p === "claim" || p === "submit" || p === "confirm" || p === "waiting" || p === "waiting-for-block" || p === "sent") return "confirm"
+    if (p === "done") return "done"
+    return ""
+}
+
+function readElapsedSeconds(obj) {
+    if (!obj || typeof obj !== "object") return null
+    if (typeof obj.elapsedSeconds === "number" && obj.elapsedSeconds >= 0) return obj.elapsedSeconds
+    if (typeof obj.elapsed_seconds === "number" && obj.elapsed_seconds >= 0) return obj.elapsed_seconds
+    if (obj.status && typeof obj.status.elapsed_seconds === "number" && obj.status.elapsed_seconds >= 0) {
+        return obj.status.elapsed_seconds
+    }
+    return null
+}
+
+/**
+ * Maps a claim SDK request / job record onto the 3 visible claim checklist parts:
+ *   a. shield  b. prove  c. confirm
+ * Returns `[{ id, title, state: "waiting"|"running"|"done"|"failed", elapsed, line }]`.
+ */
+export function claimParts(req) {
+    var r = req && typeof req === "object" ? req : null
+    var shieldNotNeeded = false
+    if (r) {
+        if (r.needShield === false || r.shieldSkipped === true || r.shield_skipped === true) {
+            shieldNotNeeded = true
+        }
+    }
+    var parts = [
+        {
+            id: "shield",
+            title: "Move test LEZ into your private account (about 4 minutes)",
+            state: shieldNotNeeded ? "done" : "waiting",
+            elapsed: "",
+            line: shieldNotNeeded ? "done · not needed" : ""
+        },
+        {
+            id: "prove",
+            title: "Make the claim proof on this computer (about 7 minutes, ~7.5 GB memory)",
+            state: "waiting",
+            elapsed: "",
+            line: ""
+        },
+        {
+            id: "confirm",
+            title: "Send the claim and wait for a block (about 1 minute)",
+            state: "waiting",
+            elapsed: "",
+            line: ""
+        }
+    ]
+
+    if (!r) return parts
+    var st = String(r.state || "").toLowerCase()
+    var rawPhase = String(r.phase || r.step || "").toLowerCase()
+    if (st === "" || st === "idle") return parts
+
+    var doneA = shieldNotNeeded ? "done · not needed" : "done"
+
+    if (st === "done" || rawPhase === "done") {
+        parts[0].state = "done"; parts[0].line = doneA
+        parts[1].state = "done"; parts[1].line = "done"
+        parts[2].state = "done"; parts[2].line = "done"
+        return parts
+    }
+
+    var secs = readElapsedSeconds(r)
+    var elapsedStr = secs !== null ? formatElapsed(secs) : ""
+
+    if (st === "failed" || st === "rejected" || st === "cancelled" || st === "expired") {
+        var errLine = claimStatusLine(r, false) || String(r.error || "Could not claim your Logos Pioneer.")
+        var fp = normalizeClaimPhase(r.failedPhase || r.phase || r.step)
+        if (fp === "shield" && shieldNotNeeded) fp = "prove"
+        if (fp === "" || fp === "done") fp = shieldNotNeeded ? "prove" : "shield"
+        var failIdx = fp === "shield" ? 0 : (fp === "prove" ? 1 : 2)
+        for (var fi = 0; fi < 3; fi++) {
+            if (fi < failIdx) {
+                parts[fi].state = "done"
+                parts[fi].line = fi === 0 ? doneA : "done"
+            } else if (fi === failIdx) {
+                parts[fi].state = "failed"
+                parts[fi].line = errLine
+            } else {
+                parts[fi].state = "waiting"
+                parts[fi].line = "waiting"
+            }
+        }
+        return parts
+    }
+
+    // Running / pending / sent
+    var active = ""
+    if (st === "sent" || st === "not_seen_yet") {
+        if (normalizeClaimPhase(rawPhase) === "shield" && !shieldNotNeeded) {
+            active = "shield"
+        } else {
+            active = "confirm"
+        }
+    } else {
+        active = normalizeClaimPhase(rawPhase)
+        if (active === "shield" && shieldNotNeeded) active = "prove"
+        if (active === "" || active === "done") active = shieldNotNeeded ? "prove" : "shield"
+    }
+
+    var activeIdx = active === "shield" ? 0 : (active === "prove" ? 1 : 2)
+    for (var i = 0; i < 3; i++) {
+        if (i < activeIdx) {
+            parts[i].state = "done"
+            parts[i].line = i === 0 ? doneA : "done"
+        } else if (i === activeIdx) {
+            parts[i].state = "running"
+            parts[i].elapsed = elapsedStr
+            parts[i].line = (st === "sent" || st === "not_seen_yet")
+                ? ("waiting for a block" + (elapsedStr !== "" ? (" · " + elapsedStr) : ""))
+                : ("running" + (elapsedStr !== "" ? (" · " + elapsedStr) : ""))
+        } else {
+            parts[i].state = "waiting"
+            parts[i].line = "waiting"
+        }
+    }
+    return parts
+}
+
+/**
+ * Maps an enter-room request (either `{ proofReq, callReq, elapsedSeconds }` or a single
+ * proof/call/job request object) onto the 3 visible enter checklist parts:
+ *   a. prove  b. post  c. confirm
+ * Returns `[{ id, title, state: "waiting"|"running"|"done"|"failed", elapsed, line }]`.
+ */
+export function enterParts(req) {
+    var parts = [
+        {
+            id: "prove",
+            title: "Make your room proof on this computer (about 8 minutes, ~7.5 GB memory)",
+            state: "waiting",
+            elapsed: "",
+            line: ""
+        },
+        {
+            id: "post",
+            title: "Post your entry to the room",
+            state: "waiting",
+            elapsed: "",
+            line: ""
+        },
+        {
+            id: "confirm",
+            title: "Wait for a block (about 1 minute)",
+            state: "waiting",
+            elapsed: "",
+            line: ""
+        }
+    ]
+    if (!req || typeof req !== "object") return parts
+
+    var hasPair = Object.prototype.hasOwnProperty.call(req, "proofReq") || Object.prototype.hasOwnProperty.call(req, "callReq")
+    var proofReq = hasPair ? (req.proofReq || null) : null
+    var callReq = hasPair ? (req.callReq || null) : null
+    var single = hasPair ? null : req
+
+    var secs = readElapsedSeconds(req)
+    if (secs === null && proofReq) secs = readElapsedSeconds(proofReq)
+    if (secs === null && callReq) secs = readElapsedSeconds(callReq)
+    var elapsedStr = secs !== null ? formatElapsed(secs) : ""
+
+    function setActive(activeIdx, runLabel) {
+        for (var i = 0; i < 3; i++) {
+            if (i < activeIdx) {
+                parts[i].state = "done"
+                parts[i].line = "done"
+            } else if (i === activeIdx) {
+                parts[i].state = "running"
+                parts[i].elapsed = elapsedStr
+                parts[i].line = (runLabel || "running") + (elapsedStr !== "" ? (" · " + elapsedStr) : "")
+            } else {
+                parts[i].state = "waiting"
+                parts[i].line = "waiting"
+            }
+        }
+    }
+
+    function setFailed(failIdx, errMsg) {
+        for (var i = 0; i < 3; i++) {
+            if (i < failIdx) {
+                parts[i].state = "done"
+                parts[i].line = "done"
+            } else if (i === failIdx) {
+                parts[i].state = "failed"
+                parts[i].line = errMsg
+            } else {
+                parts[i].state = "waiting"
+                parts[i].line = "waiting"
+            }
+        }
+    }
+
+    if (callReq) {
+        var cs = String(callReq.state || "").toLowerCase()
+        var cp = String(callReq.phase || callReq.step || "").toLowerCase()
+        if (cs === "done" || cp === "done") {
+            parts[0].state = "done"; parts[0].line = "done"
+            parts[1].state = "done"; parts[1].line = "done"
+            parts[2].state = "done"; parts[2].line = "done"
+            return parts
+        }
+        if (cs === "failed" || cs === "rejected" || cs === "cancelled" || cs === "expired") {
+            var cerr = enterStatusLine(null, callReq, false) || String(callReq.error || "Could not enter the room.")
+            setFailed((cp === "confirm" || cp === "waiting-for-block") ? 2 : 1, cerr)
+            return parts
+        }
+        if (cs === "sent" || cs === "not_seen_yet" || cp === "confirm" || cp === "waiting-for-block" || cp === "waiting") {
+            setActive(2, "waiting for a block")
+            return parts
+        }
+        if (cs === "running" || cs === "pending") {
+            setActive(1, "running")
+            return parts
+        }
+    }
+
+    if (proofReq) {
+        var pst = proofReq.status && proofReq.status.state
+            ? String(proofReq.status.state).toLowerCase()
+            : String(proofReq.state || "").toLowerCase()
+        if (pst === "ready" || pst === "done") {
+            setActive(1, "running")
+            return parts
+        }
+        if (pst === "failed" || pst === "rejected" || pst === "cancelled" || pst === "expired") {
+            var perr = enterStatusLine(proofReq, null, false) || "Could not prove membership."
+            setFailed(0, perr)
+            return parts
+        }
+        if (pst !== "" && pst !== "idle") {
+            var lbl = (pst === "waiting-for-block" || pst === "sent") ? "waiting for proof block" : "running"
+            setActive(0, lbl)
+            return parts
+        }
+    }
+
+    if (single) {
+        var ss = single.status && single.status.state
+            ? String(single.status.state).toLowerCase()
+            : String(single.state || "").toLowerCase()
+        var sp = String(single.phase || single.step || "").toLowerCase()
+        if (ss === "" || ss === "idle") return parts
+        if (ss === "done" || sp === "done") {
+            parts[0].state = "done"; parts[0].line = "done"
+            parts[1].state = "done"; parts[1].line = "done"
+            parts[2].state = "done"; parts[2].line = "done"
+            return parts
+        }
+        if (ss === "failed" || ss === "rejected" || ss === "cancelled" || ss === "expired") {
+            var serr = enterStatusLine(single, single.error ? single : null, false) || String(single.error || "Could not enter the room.")
+            var sFail = (sp === "confirm" || sp === "waiting-for-block") ? 2 : ((sp === "post" || sp === "entering" || sp === "submit") ? 1 : 0)
+            setFailed(sFail, serr)
+            return parts
+        }
+        if (ss === "sent" || ss === "not_seen_yet" || sp === "confirm" || sp === "waiting-for-block" || sp === "waiting") {
+            setActive(2, "waiting for a block")
+            return parts
+        }
+        if (ss === "ready" || sp === "post" || sp === "entering" || sp === "submit") {
+            setActive(1, "running")
+            return parts
+        }
+        setActive(0, "running")
+        return parts
+    }
+
+    return parts
 }
 
 // ── SDK request payload builders (shared for Names Wallet & built-in wallet) ─

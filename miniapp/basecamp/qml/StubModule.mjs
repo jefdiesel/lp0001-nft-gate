@@ -2,7 +2,8 @@
 // Stub Basecamp bridge so `Main.qml` loads and renders every screen state in plain `qml`
 // without Basecamp or a live chain (e.g. set `stubMode` to: "empty", "funded", "claimed",
 // "entered", "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
-// "username_free", "username_taken", "username_lns_held", or "entered_with_username").
+// "username_free", "username_taken", "username_lns_held", "entered_with_username",
+// "claim_running_shield", "claim_running_prove", "claim_done", or "room_closed_share").
 // Pure QML-safe (Qt 6.9.2 / 6.11 V4) JavaScript.
 
 import * as Codec from "./pioneers_codec.mjs"
@@ -820,7 +821,8 @@ function stubReverseReply(account) {
 export function createStubBridge(mode) {
     var m = String(mode || "empty")
     var entries = initialRoomEntries(m)
-    var isClaimedLike = m === "claimed" || m === "room_full" || m === "username_free" || m === "username_taken" || m === "username_lns_held"
+    var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
+    var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || m === "username_free" || m === "username_taken" || m === "username_lns_held"
     var isEnteredLike = m === "entered" || m === "first_line_done" || m === "entered_with_username"
     var initialTotal = m === "room_full" ? Codec.DEFAULT_ROOM_CAP : (m === "first_line_done" ? 112 : (m === "username_taken" ? 12 : entries.length))
     var state = {
@@ -830,9 +832,9 @@ export function createStubBridge(mode) {
         proverReady: m !== "prover_missing",
         faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
         faucetCustom: false,
-        faucetClaimed: m === "funded" || isClaimedLike || isEnteredLike,
-        pubBal: (m === "funded" || m === "names_wallet") ? "25000000" : (isClaimedLike ? "3500000" : (isEnteredLike ? "2050000" : "0")),
-        privBal: isClaimedLike ? "9500000" : (isEnteredLike ? "4900000" : "0"),
+        faucetClaimed: m === "funded" || isClaimRunning || isClaimedLike || isEnteredLike,
+        pubBal: (m === "funded" || m === "names_wallet" || m === "claim_running_shield") ? "25000000" : ((m === "claim_running_prove" || isClaimedLike) ? "3500000" : (isEnteredLike ? "2050000" : "0")),
+        privBal: m === "claim_running_prove" ? "16000000" : (isClaimedLike ? "9500000" : (isEnteredLike ? "4900000" : "0")),
         holdsNft: isClaimedLike || isEnteredLike,
         entered: isEnteredLike,
         entryNumber: (m === "entered" || m === "entered_with_username") ? 1 : (m === "first_line_done" ? 112 : null),

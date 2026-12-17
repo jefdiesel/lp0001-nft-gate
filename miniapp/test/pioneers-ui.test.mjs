@@ -845,6 +845,7 @@ test('B12: StubModule answers art_pixels from committed fixtures and Main.qml pa
     'empty', 'funded', 'claimed', 'entered', 'names_wallet', 'not_deployed',
     'prover_missing', 'room_full', 'first_line_done',
     'username_free', 'username_taken', 'username_lns_held', 'entered_with_username',
+    'claim_running_shield', 'claim_running_prove', 'claim_done', 'room_closed_share',
   ];
   for (const mode of modes) {
     const bridge = Stub.createStubBridge(mode);
@@ -1046,10 +1047,10 @@ test('share on X: post text by state, fits one X post, names no private account'
 
 test('share on X card: shown once you hold a Pioneer, copy only, own Copied label', () => {
   const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
-  const start = src.indexOf('// 5b. Share on X');
+  const start = src.indexOf('// ── Step 4: Share on X');
   assert.ok(start > 0);
-  const card = src.slice(start, src.indexOf('// 6. The room', start));
-  assert.match(card, /visible: root\.holdsNft/);
+  const card = src.slice(start, src.indexOf('// ── Your wallet', start));
+  assert.match(card, /visible: step4Card\.isNow && root\.holdsNft/);
   assert.match(card, /onPressed: root\.copyToClipboard\(root\.shareText, "share"\)/);
   assert.ok(!/openUrlExternally|Qt\.openUrl/.test(card), 'the sandbox opens no links');
   assert.match(src, /label: \(root\.copyFeedback !== "" && root\.copyFeedbackFor === "account"\) \? root\.copyFeedback : "Copy"/);
@@ -1060,4 +1061,209 @@ test('0.4.4: no "Use Names Wallet" switch while Names Wallet cannot claim or ent
   const i = src.indexOf('label: "Use Names Wallet"');
   assert.ok(i > 0);
   assert.match(src.slice(i - 200, i), /visible: !root\.usingNamesWallet && root\.namesWalletAvailable && Ui\.NAMES_WALLET_CAN_CLAIM/);
+});
+
+test('B14: pioneerSteps transitions from empty -> funded -> claimed -> entered (and skips closed room to Share)', () => {
+  // 1. Empty wallet -> Step 1 open, Steps 2-4 later.
+  const s1 = Ui.pioneerSteps({
+    faucetClaimed: false,
+    publicBalance: '0',
+    privateBalance: '0',
+    holdsNft: false,
+    roomOpen: true,
+    roomEntered: false,
+  });
+  assert.equal(s1.current, 'faucet');
+  assert.deepEqual(s1.steps.map((x) => x.state), ['now', 'later', 'later', 'later']);
+  assert.equal(s1.steps[1].line, 'after you get test LEZ');
+  assert.equal(s1.steps[2].line, 'after you claim');
+  assert.equal(s1.steps[3].line, 'after you claim');
+
+  // 2. Funded via faucet -> Step 1 done ("25,000,000 test LEZ received"), Step 2 open.
+  const s2 = Ui.pioneerSteps({
+    faucetClaimed: true,
+    faucetClaimedAmount: '25000000',
+    publicBalance: '25000000',
+    privateBalance: '0',
+    holdsNft: false,
+    roomOpen: true,
+    roomEntered: false,
+  });
+  assert.equal(s2.current, 'claim');
+  assert.deepEqual(s2.steps.map((x) => x.state), ['done', 'now', 'later', 'later']);
+  assert.equal(s2.steps[0].line, '25,000,000 test LEZ received');
+
+  // 3. Already funded without faucet -> jumps straight to Step 2.
+  const s2b = Ui.pioneerSteps({
+    faucetClaimed: false,
+    publicBalance: '25000000',
+    privateBalance: '0',
+    holdsNft: false,
+    roomOpen: false,
+    roomEntered: false,
+  });
+  assert.equal(s2b.current, 'claim');
+  assert.equal(s2b.steps[0].state, 'done');
+  assert.equal(s2b.steps[0].line, '25,000,000 test LEZ ready');
+  assert.equal(s2b.steps[2].line, 'The room opens soon, with usernames.');
+
+  // 4. Holds Pioneer, roomOpen = true -> Step 3 open, Step 2 collapsed with exact done line.
+  const s3 = Ui.pioneerSteps({
+    faucetClaimed: true,
+    publicBalance: '3500000',
+    privateBalance: '9500000',
+    holdsNft: true,
+    roomOpen: true,
+    roomEntered: false,
+  });
+  assert.equal(s3.current, 'enter');
+  assert.deepEqual(s3.steps.map((x) => x.state), ['done', 'done', 'now', 'later']);
+  assert.equal(s3.steps[1].line, 'You hold a Logos Pioneer, in your private account.');
+  assert.equal(s3.steps[3].line, 'after you enter the room');
+
+  // 5. Holds Pioneer, roomOpen = false -> Step 3 not required, Step 4 opens right after claim.
+  const s3Closed = Ui.pioneerSteps({
+    faucetClaimed: true,
+    publicBalance: '3500000',
+    privateBalance: '9500000',
+    holdsNft: true,
+    roomOpen: false,
+    roomEntered: false,
+  });
+  assert.equal(s3Closed.current, 'share');
+  assert.deepEqual(s3Closed.steps.map((x) => x.state), ['done', 'done', 'later', 'now']);
+  assert.equal(s3Closed.steps[2].line, 'The room opens soon, with usernames.');
+
+  // 6. Entered with username -> Step 4 open, Step 3 done line shows entry.
+  const s4 = Ui.pioneerSteps({
+    faucetClaimed: true,
+    publicBalance: '2050000',
+    privateBalance: '4900000',
+    holdsNft: true,
+    roomOpen: false,
+    roomEntered: true,
+    entryNumber: 1,
+    entryUsername: 'pioneer-one',
+    entryMessage: 'Hello!',
+  });
+  assert.equal(s4.current, 'share');
+  assert.deepEqual(s4.steps.map((x) => x.state), ['done', 'done', 'done', 'now']);
+  assert.equal(s4.steps[2].line, 'Pioneer #1 · pioneer-one · "Hello!"');
+});
+
+test('B14: claimParts and enterParts map every phase, elapsed time, skip-shield, and failure cleanly', () => {
+  // Claim idle (needs shield vs does not need shield).
+  const cIdle = Ui.claimParts(null);
+  assert.equal(cIdle.length, 3);
+  assert.deepEqual(cIdle.map((p) => p.state), ['waiting', 'waiting', 'waiting']);
+  assert.match(cIdle[0].title, /about 4 minutes/);
+  assert.match(cIdle[1].title, /about 7 minutes, ~7\.5 GB memory/);
+  assert.match(cIdle[2].title, /about 1 minute/);
+
+  const cNoShield = Ui.claimParts({ state: '', needShield: false });
+  assert.equal(cNoShield[0].state, 'done');
+  assert.equal(cNoShield[0].line, 'done · not needed');
+  assert.equal(cNoShield[1].state, 'waiting');
+
+  // Claim running: shield -> prove -> confirm / waiting-for-block -> done.
+  const cShield = Ui.claimParts({ state: 'running', phase: 'shield', elapsedSeconds: 95 });
+  assert.deepEqual(cShield.map((p) => p.state), ['running', 'waiting', 'waiting']);
+  assert.equal(cShield[0].elapsed, '1:35');
+  assert.match(cShield[0].line, /1:35/);
+
+  const cProve = Ui.claimParts({ state: 'running', phase: 'prove', elapsedSeconds: 252 });
+  assert.deepEqual(cProve.map((p) => p.state), ['done', 'running', 'waiting']);
+  assert.equal(cProve[0].line, 'done');
+  assert.equal(cProve[1].elapsed, '4:12');
+
+  const cProveNoShield = Ui.claimParts({ state: 'running', phase: 'prove', needShield: false, elapsedSeconds: 30 });
+  assert.equal(cProveNoShield[0].state, 'done');
+  assert.equal(cProveNoShield[0].line, 'done · not needed');
+  assert.equal(cProveNoShield[1].state, 'running');
+
+  const cConfirm = Ui.claimParts({ state: 'sent', phase: 'waiting-for-block', elapsedSeconds: 18 });
+  assert.deepEqual(cConfirm.map((p) => p.state), ['done', 'done', 'running']);
+  assert.equal(cConfirm[2].elapsed, '0:18');
+
+  const cDone = Ui.claimParts({ state: 'done', phase: 'done' });
+  assert.deepEqual(cDone.map((p) => p.state), ['done', 'done', 'done']);
+
+  // Claim failure attaches plain words to the failed part.
+  const cFailProve = Ui.claimParts({ state: 'failed', phase: 'prove', error: 'insufficient print balance' });
+  assert.deepEqual(cFailProve.map((p) => p.state), ['done', 'failed', 'waiting']);
+  assert.equal(cFailProve[1].line, Ui.SOLD_OUT_LINE);
+
+  // Enter parts: idle -> proving -> ready/post -> waiting-for-block -> done -> failed.
+  const eIdle = Ui.enterParts(null);
+  assert.deepEqual(eIdle.map((p) => p.state), ['waiting', 'waiting', 'waiting']);
+
+  const eProve = Ui.enterParts({ proofReq: { state: 'running', status: { state: 'proving', elapsed_seconds: 125 } }, callReq: null });
+  assert.deepEqual(eProve.map((p) => p.state), ['running', 'waiting', 'waiting']);
+  assert.equal(eProve[0].elapsed, '2:05');
+
+  const ePost = Ui.enterParts({ proofReq: null, callReq: { state: 'running', phase: 'submit' }, elapsedSeconds: 4 });
+  assert.deepEqual(ePost.map((p) => p.state), ['done', 'running', 'waiting']);
+  assert.equal(ePost[1].elapsed, '0:04');
+
+  const eConfirm = Ui.enterParts({ proofReq: null, callReq: { state: 'sent', phase: 'confirm' }, elapsedSeconds: 19 });
+  assert.deepEqual(eConfirm.map((p) => p.state), ['done', 'done', 'running']);
+  assert.equal(eConfirm[2].elapsed, '0:19');
+
+  const eDone = Ui.enterParts({ proofReq: null, callReq: { state: 'done' } });
+  assert.deepEqual(eDone.map((p) => p.state), ['done', 'done', 'done']);
+
+  const eFailTaken = Ui.enterParts({ proofReq: null, callReq: { state: 'failed', error: 'room: username taken' } });
+  assert.deepEqual(eFailTaken.map((p) => p.state), ['done', 'failed', 'waiting']);
+  assert.match(eFailTaken[1].line, /just taken in the room/i);
+});
+
+test('B14: Main.qml step layout stability, inline auto-approval for built-in wallet, and new stub states', () => {
+  const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  const idxHeader = src.indexOf('PageHeader {');
+  const idxBar = src.indexOf('id: stepBarCard');
+  const idxArt = src.indexOf('id: artCard');
+  const idxS1 = src.indexOf('id: step1Card');
+  const idxS2 = src.indexOf('id: step2Card');
+  const idxS3 = src.indexOf('id: step3Card');
+  const idxS4 = src.indexOf('id: step4Card');
+  const idxWallet = src.indexOf('id: walletCard');
+  const idxRoom = src.indexOf('id: secretRoomCard');
+  const idxTech = src.indexOf('TechDetails {');
+
+  assert.ok(idxHeader < idxBar && idxBar < idxArt && idxArt < idxS1, 'Step bar under header, art above steps');
+  assert.ok(idxS1 < idxS2 && idxS2 < idxS3 && idxS3 < idxS4, 'Steps in exact order 1 -> 2 -> 3 -> 4');
+  assert.ok(idxS4 < idxWallet && idxWallet < idxRoom && idxRoom < idxTech, 'Wallet below steps, room & tech at bottom');
+
+  // Fixed-height art card so nothing above the current step jumps.
+  const artBlock = src.slice(idxArt, idxArt + 300);
+  assert.match(artBlock, /Layout\.preferredHeight:\s*300/);
+
+  // Built-in wallet auto-approves right away (no surprise popup sheets); Names Wallet path preserved.
+  assert.match(src, /approvePendingAccess\(\)/);
+  assert.match(src, /approveClaimSheet\(\)/);
+  assert.match(src, /approveProofAndEnterSheet\(\)/);
+  assert.ok(!src.includes('text: "Approve private claim"'), 'no separate claim approval sheet popup');
+  assert.ok(!src.includes('text: "Approve membership proof"'), 'no separate proof approval sheet popup');
+  assert.ok(!src.includes('text: "Approve wallet access"'), 'no separate access approval sheet popup');
+  assert.ok(src.includes('Claim my Pioneer'));
+  assert.ok(src.includes('Try again'));
+  assert.ok(src.includes('root.claimSummary.keepOpenNote'));
+
+  // 4 new stub states exist and report expected balances/flags.
+  const stShield = JSON.parse(Stub.createStubBridge('claim_running_shield').callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(stShield.faucet_claimed, true);
+  assert.equal(stShield.holding.holds_nft, false);
+  assert.equal(stShield.balances.public, '25000000');
+
+  const stProve = JSON.parse(Stub.createStubBridge('claim_running_prove').callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(stProve.holding.holds_nft, false);
+  assert.equal(stProve.balances.private, '16000000');
+
+  const stDone = JSON.parse(Stub.createStubBridge('claim_done').callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(stDone.holding.holds_nft, true);
+  assert.equal(stDone.room.entered, false);
+
+  const stClosed = JSON.parse(Stub.createStubBridge('room_closed_share').callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(stClosed.holding.holds_nft, true);
+  assert.equal(stClosed.room.entered, false);
 });

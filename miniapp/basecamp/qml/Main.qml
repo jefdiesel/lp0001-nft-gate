@@ -6,7 +6,8 @@
 // through `logos_pioneers_core` (Basecamp's QML sandbox denies direct network access).
 // Supports plain `qml` preview via `stubMode` ("empty", "funded", "claimed", "entered",
 // "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
-// "username_free", "username_taken", "username_lns_held", "entered_with_username").
+// "username_free", "username_taken", "username_lns_held", "entered_with_username",
+// "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share").
 
 import QtQuick
 import QtQuick.Layouts
@@ -25,7 +26,8 @@ Item {
 
     // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "names_wallet",
     // "not_deployed", "prover_missing", "room_full", "first_line_done",
-    // "username_free", "username_taken", "username_lns_held", "entered_with_username") to render screen states in plain `qml`.
+    // "username_free", "username_taken", "username_lns_held", "entered_with_username",
+    // "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share") to render screen states in plain `qml`.
     property string stubMode: ""
     property var activeBridge: null
     property var sdkInst: null
@@ -116,6 +118,10 @@ Item {
     property string claimLine: ""
     property bool claimIsProblem: false
     property bool claimOfferBuiltin: false
+    property bool claimStartedNeedsShield: true
+    property real claimPartStartedMs: 0
+    property string claimLastPartId: ""
+    property int claimElapsedSeconds: 0
 
     property string roomUsername: ""
     property bool usernameUserEdited: false
@@ -131,6 +137,10 @@ Item {
     property string enterLine: ""
     property bool enterIsProblem: false
     property bool enterOfferBuiltin: false
+    property real enterPartStartedMs: 0
+    property string enterLastPartId: ""
+    property int enterElapsedSeconds: 0
+    property string inspectStepId: ""
     property bool installingProver: false
     property string installJobId: ""
     property string installLine: ""
@@ -153,17 +163,22 @@ Item {
     // 0.4.3: entering is off. The room is being redeployed with usernames (the owner, 2026-12-17); the next
     // update points at the new room and turns this on. Claiming works as before.
     readonly property bool roomOpen: false
+    readonly property bool stubShowsRoomStep: stubMode === "claimed" || stubMode === "claim_done" || stubMode === "room_full" || stubMode === "username_free" || stubMode === "username_taken" || stubMode === "username_lns_held"
+    readonly property bool effectiveRoomOpen: roomOpen || stubShowsRoomStep
     readonly property string roomSoonLine: "The room opens soon, with usernames. Claim your Pioneer now; you can enter after the next update."
     readonly property bool canAffordClaimNow: Ui.canAffordClaim(publicBalance, privateBalance, pendingPrivateBalance)
     readonly property bool canAffordEnterNow: Ui.canAffordEnter(publicBalance, privateBalance, pendingPrivateBalance)
-    readonly property string balanceLine: (!roomOpen && holdsNft && !roomEntered)
+    readonly property bool claimNeedsShieldNow: Ui.claimNeedsShield(privateBalance, pendingPrivateBalance)
+    readonly property string balanceLine: claimBusy
+        ? "Claiming your Pioneer…"
+        : ((!effectiveRoomOpen && holdsNft && !roomEntered)
         ? "You hold a Logos Pioneer. The room opens soon."
         : Ui.balanceSummaryLine(publicBalance, privateBalance, runCostNeeded, {
         holdsNft: holdsNft,
         entered: roomEntered,
         roomFull: roomFull,
         pendingPrivateBal: pendingPrivateBalance
-    })
+    }))
     readonly property string claimPrereq: Ui.claimPrereqLine({
         deployed: deployed,
         holdsNft: holdsNft,
@@ -202,6 +217,61 @@ Item {
         username: myEntryUsername,
         lnsName: lnsNames[Ui.stripAccountPrefix(activePublicAccount)] || ""
     })
+    readonly property var stepsModel: Ui.pioneerSteps({
+        faucetClaimed: faucetClaimedNow,
+        faucetClaimedAmount: faucetClaimedAmount,
+        publicBalance: publicBalance,
+        privateBalance: privateBalance,
+        pendingPrivateBalance: pendingPrivateBalance,
+        holdsNft: holdsNft,
+        roomOpen: effectiveRoomOpen,
+        roomEntered: roomEntered,
+        roomFull: roomFull,
+        entryNumber: postedEntryView.number,
+        entryUsername: postedEntryView.username,
+        entryActor: postedEntryView.displayActor,
+        entryMessage: postedEntryView.message,
+        claimBusy: claimBusy,
+        enterBusy: enterBusy
+    })
+    readonly property string currentStepId: stepsModel.current
+    onCurrentStepIdChanged: {
+        if (inspectStepId === currentStepId) inspectStepId = ""
+    }
+    readonly property var stepFaucet: stepsModel.steps[0]
+    readonly property var stepClaim: stepsModel.steps[1]
+    readonly property var stepEnter: stepsModel.steps[2]
+    readonly property var stepShare: stepsModel.steps[3]
+    readonly property var claimSummary: Ui.claimApprovalSummary()
+    readonly property var enterSummary: Ui.proofApprovalSummary(activePublicAccount, roomMessage, roomUsername)
+    readonly property var claimPartsList: Ui.claimParts(activeClaimReq ? {
+        state: activeClaimReq.state,
+        phase: activeClaimReq.phase,
+        step: activeClaimReq.step,
+        error: activeClaimReq.error,
+        failedPhase: activeClaimReq.failedPhase,
+        needShield: claimStartedNeedsShield,
+        elapsedSeconds: (typeof activeClaimReq.elapsedSeconds === "number")
+            ? activeClaimReq.elapsedSeconds
+            : (typeof activeClaimReq.elapsed_seconds === "number" ? activeClaimReq.elapsed_seconds : claimElapsedSeconds)
+    } : (claimBusy ? {
+        state: "running",
+        phase: claimStartedNeedsShield ? "shield" : "prove",
+        needShield: claimStartedNeedsShield,
+        elapsedSeconds: claimElapsedSeconds
+    } : {
+        state: "",
+        needShield: claimNeedsShieldNow
+    }))
+    readonly property var enterPartsList: Ui.enterParts((activeProofReq || activeEnterReq) ? {
+        proofReq: activeProofReq,
+        callReq: activeEnterReq,
+        elapsedSeconds: enterElapsedSeconds
+    } : (enterBusy ? {
+        state: "running",
+        phase: "prove",
+        elapsedSeconds: enterElapsedSeconds
+    } : null))
 
     // Hidden TextEdit used only to copy plain text to the system clipboard cleanly.
     TextEdit {
@@ -255,6 +325,85 @@ Item {
         interval: 150
         repeat: false
         onTriggered: root.runUsernameCheck(root.usernameCheckTarget)
+    }
+
+    Timer {
+        id: progressTickTimer
+        interval: 1000
+        repeat: true
+        running: root.stubMode === "" && (root.claimBusy || root.enterBusy)
+        onTriggered: {
+            var now = Date.now()
+            if (root.claimBusy && root.claimPartStartedMs > 0) {
+                root.claimElapsedSeconds = Math.max(0, Math.floor((now - root.claimPartStartedMs) / 1000))
+            }
+            if (root.enterBusy && root.enterPartStartedMs > 0) {
+                root.enterElapsedSeconds = Math.max(0, Math.floor((now - root.enterPartStartedMs) / 1000))
+            }
+        }
+    }
+
+    function stepGlyph(st) {
+        if (st === "done") return "✓"
+        if (st === "now") return "●"
+        return "○"
+    }
+
+    function partGlyph(st) {
+        if (st === "done") return "✓"
+        if (st === "running") return "●"
+        if (st === "failed") return "✕"
+        return "○"
+    }
+
+    function partLetter(idx) {
+        if (idx === 0) return "a."
+        if (idx === 1) return "b."
+        return "c."
+    }
+
+    function toggleInspectStep(stepId) {
+        if (inspectStepId === stepId) inspectStepId = ""
+        else inspectStepId = stepId
+    }
+
+    function syncClaimPartTimer(req) {
+        if (stubMode !== "") return
+        var parts = Ui.claimParts(req ? {
+            state: req.state,
+            phase: req.phase,
+            step: req.step,
+            needShield: claimStartedNeedsShield
+        } : null)
+        var runningId = ""
+        for (var i = 0; i < parts.length; i++) {
+            if (parts[i].state === "running") {
+                runningId = parts[i].id
+                break
+            }
+        }
+        if (runningId !== "" && runningId !== claimLastPartId) {
+            claimLastPartId = runningId
+            claimPartStartedMs = Date.now()
+            claimElapsedSeconds = 0
+        }
+    }
+
+    function syncEnterPartTimer(proofReq, callReq) {
+        if (stubMode !== "") return
+        var parts = Ui.enterParts({ proofReq: proofReq, callReq: callReq })
+        var runningId = ""
+        for (var i = 0; i < parts.length; i++) {
+            if (parts[i].state === "running") {
+                runningId = parts[i].id
+                break
+            }
+        }
+        if (runningId !== "" && runningId !== enterLastPartId) {
+            enterLastPartId = runningId
+            enterPartStartedMs = Date.now()
+            enterElapsedSeconds = 0
+        }
     }
 
     Component {
@@ -537,6 +686,21 @@ Item {
                 usernameUserEdited = true
                 setRoomUsernameField("satoshi")
                 scheduleUsernameCheck("satoshi", true)
+            } else if (stubMode === "claim_running_shield") {
+                claimBusy = true
+                claimStartedNeedsShield = true
+                claimElapsedSeconds = 95
+                activeClaimReq = { state: "running", phase: "shield", elapsedSeconds: 95 }
+                claimLine = Ui.claimStatusLine(activeClaimReq, false)
+            } else if (stubMode === "claim_running_prove") {
+                claimBusy = true
+                claimStartedNeedsShield = true
+                claimElapsedSeconds = 252
+                activeClaimReq = { state: "running", phase: "prove", elapsedSeconds: 252 }
+                claimLine = Ui.claimStatusLine(activeClaimReq, false)
+            } else if (stubMode === "claim_done") {
+                activeClaimReq = { state: "done", phase: "done" }
+                claimLine = Ui.CLAIM_DONE_LINE
             }
             // 2. Probe candidate wallets through Names Wallet SDK (`names` first, else built-in).
             var s = ensureSdk()
@@ -836,6 +1000,8 @@ Item {
                         reason: reason,
                         onApproved: runOnce
                     }
+                    // Built-in wallet: pressing the step button IS the approval (no surprise auth sheet).
+                    approvePendingAccess()
                 }
             },
             done: function(req) {
@@ -944,10 +1110,16 @@ Item {
     function startClaim() {
         claimIsProblem = false
         claimOfferBuiltin = false
+        claimStartedNeedsShield = claimNeedsShieldNow
+        claimLastPartId = ""
+        claimPartStartedMs = Date.now()
+        claimElapsedSeconds = 0
+        activeClaimReq = null
         connectWalletForAction("Claim a free Logos Pioneers NFT into your private account", function() {
             if (!activePrivateAccount) {
                 claimIsProblem = true
                 claimLine = "No private account was shared by this wallet."
+                activeClaimReq = { state: "failed", phase: claimStartedNeedsShield ? "shield" : "prove", error: claimLine }
                 if (usingNamesWallet) claimOfferBuiltin = true
                 return
             }
@@ -961,14 +1133,18 @@ Item {
                 sent: function(req) {
                     if (attempt !== claimAttempt) return
                     activeClaimReq = req
+                    syncClaimPartTimer(req)
                     claimLine = Ui.claimStatusLine(req, usingNamesWallet)
                     if (!usingNamesWallet && req && req.state === "pending") {
                         pendingClaimRequest = req
+                        // Built-in wallet: pressing "Claim my Pioneer" IS the approval (summary is inline).
+                        approveClaimSheet()
                     }
                 },
                 update: function(req) {
                     if (attempt !== claimAttempt) return
                     activeClaimReq = req
+                    syncClaimPartTimer(req)
                     claimLine = Ui.claimStatusLine(req, usingNamesWallet)
                 },
                 done: function(req) {
@@ -976,10 +1152,11 @@ Item {
                     activeClaimReq = req
                     pendingClaimRequest = null
                     claimBusy = false
-                    claimLine = Ui.claimStatusLine(req, usingNamesWallet)
+                    claimLine = req.state === "done" ? Ui.CLAIM_DONE_LINE : Ui.claimStatusLine(req, usingNamesWallet)
                     claimIsProblem = req.state !== "done"
                     if (req.state === "done") {
                         holdsNft = true
+                        inspectStepId = ""
                         refreshCoreStatus(null)
                         refreshActiveWalletBalances()
                     } else if (usingNamesWallet) {
@@ -992,6 +1169,11 @@ Item {
                     claimBusy = false
                     claimIsProblem = true
                     claimLine = String((err && err.error) || "Could not start claim.")
+                    activeClaimReq = {
+                        state: "failed",
+                        phase: claimLastPartId !== "" ? claimLastPartId : (claimStartedNeedsShield ? "shield" : "prove"),
+                        error: claimLine
+                    }
                     if (usingNamesWallet) claimOfferBuiltin = true
                 }
             })
@@ -1001,14 +1183,25 @@ Item {
     function approveClaimSheet() {
         if (!pendingClaimRequest) return
         var id = pendingClaimRequest.request
+        var attempt = claimAttempt
         pendingClaimRequest = null
-        claimLine = "Moving LEZ to your private account…"
+        claimLine = claimStartedNeedsShield ? "Moving LEZ to your private account…" : "Proving your claim on this computer…"
         callModule(Ui.CORE_MODULE, "approve_request", [id, ""], function(raw) {
+            if (attempt !== claimAttempt) return
             var res = SDK.reply(raw)
             if (!res.ok) {
                 claimBusy = false
                 claimIsProblem = true
                 claimLine = res.error
+                activeClaimReq = {
+                    state: "failed",
+                    phase: claimLastPartId !== "" ? claimLastPartId : (claimStartedNeedsShield ? "shield" : "prove"),
+                    error: res.error
+                }
+            } else if (res.value) {
+                activeClaimReq = res.value
+                syncClaimPartTimer(res.value)
+                claimLine = Ui.claimStatusLine(res.value, usingNamesWallet)
             }
         })
     }
@@ -1042,17 +1235,25 @@ Item {
             return
         }
         var chosenUsername = Ui.normalizeUsernameInput(roomUsername)
+        activeProofReq = null
+        activeEnterReq = null
+        enterLastPartId = ""
+        enterPartStartedMs = Date.now()
+        enterElapsedSeconds = 0
         connectWalletForAction("Enter the Logos Pioneers room with your public account", function() {
             enterBusy = true
             enterLine = "Preparing membership proof…"
             var reqObj = Ui.buildMembershipProofRequest(currentConfigObject(), activePublicAccount, roomMessage, chosenUsername)
             ensureSdk().call("request_membership_proof", [JSON.stringify(reqObj)], function(val) {
                 activeProofReq = val
+                syncEnterPartTimer(val, null)
                 enterLine = Ui.enterStatusLine(val, null, usingNamesWallet)
                 if (!usingNamesWallet && val && val.request) {
                     pendingProofMessage = roomMessage
                     pendingProofUsername = chosenUsername
                     pendingProofRequest = val
+                    // Built-in wallet: pressing "Prove and enter" IS the approval (summary is inline).
+                    approveProofAndEnterSheet()
                 } else {
                     pendingProofUsername = chosenUsername
                     ensureSdk().open()
@@ -1068,6 +1269,7 @@ Item {
                     enterLine = msg
                     if (usingNamesWallet) enterOfferBuiltin = true
                 }
+                activeProofReq = { state: "failed", status: { state: "failed", plain_message: enterLine } }
             })
         })
     }
@@ -1083,6 +1285,11 @@ Item {
                 enterBusy = false
                 enterIsProblem = true
                 enterLine = res.error
+                activeProofReq = { state: "failed", status: { state: "failed", plain_message: res.error } }
+            } else if (res.value) {
+                activeProofReq = res.value
+                syncEnterPartTimer(res.value, activeEnterReq)
+                enterLine = Ui.enterStatusLine(res.value, activeEnterReq, usingNamesWallet)
             }
         })
     }
@@ -1101,6 +1308,7 @@ Item {
         if (!activeProofReq || !activeProofReq.request) return
         ensureSdk().call("membership_proof_status", [activeProofReq.request], function(val) {
             activeProofReq = val
+            syncEnterPartTimer(val, activeEnterReq)
             enterLine = Ui.enterStatusLine(val, activeEnterReq, usingNamesWallet)
             var st = val && val.status ? String(val.status.state || "") : ""
             if (st === "ready" && val.status.proof && val.status.proof.slot) {
@@ -1108,7 +1316,6 @@ Item {
                 activeProofReq = null
                 submitRoomEnterCall(slotHex, pendingProofMessage || roomMessage, pendingProofUsername)
             } else if (st === "failed" || st === "rejected" || st === "cancelled" || st === "expired") {
-                activeProofReq = null
                 enterBusy = false
                 enterIsProblem = st === "failed"
             }
@@ -1125,29 +1332,34 @@ Item {
             enterBusy = false
             enterIsProblem = true
             enterLine = String(eEnc)
+            activeEnterReq = { state: "failed", phase: "post", error: enterLine }
             return
         }
         enterLine = "Sending your room entry…"
         ensureSdk().proposeCall(callSpec.programId, callSpec.accountsJson, callSpec.instructionHex, callSpec.summary, {
             sent: function(req) {
                 activeEnterReq = req
+                syncEnterPartTimer(null, req)
                 enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
-                // User already clicked "Prove and enter" on the separate approval sheet.
+                // User already approved inline in Step 3.
                 if (!usingNamesWallet && req && req.state === "pending" && req.request) {
                     callModule(Ui.CORE_MODULE, "approve_request", [req.request, ""], function() {})
                 }
             },
             update: function(req) {
                 activeEnterReq = req
+                syncEnterPartTimer(null, req)
                 enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
             },
             done: function(req) {
                 activeEnterReq = req
+                syncEnterPartTimer(null, req)
                 enterBusy = false
                 enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
                 enterIsProblem = req.state !== "done"
                 if (req.state === "done") {
                     roomEntered = true
+                    inspectStepId = ""
                     if (req.result && req.result.number) myEntryNumber = Number(req.result.number)
                     if (req.result && req.result.message !== undefined) myEntryMessage = String(req.result.message || "")
                     else myEntryMessage = pendingProofMessage !== "" ? pendingProofMessage : roomMessage
@@ -1165,6 +1377,7 @@ Item {
                 enterBusy = false
                 enterIsProblem = true
                 enterLine = String((err && err.error) || "Could not enter the room.")
+                activeEnterReq = { state: "failed", phase: "post", error: enterLine }
             }
         })
     }
@@ -1261,10 +1474,98 @@ Item {
                 }
             }
 
-            // Collection art card (painted onto Canvas from verified RGBA pixels)
+            // Step bar (fixed height; shape + weight + word — never colour alone)
             Rectangle {
+                id: stepBarCard
                 Layout.fillWidth: true
-                implicitHeight: artCol.implicitHeight + 28
+                Layout.preferredHeight: 68
+                implicitHeight: 68
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                RowLayout {
+                    anchors { fill: parent; leftMargin: 10; rightMargin: 10; topMargin: 8; bottomMargin: 8 }
+                    spacing: 4
+
+                    Repeater {
+                        model: root.stepsModel.steps
+                        delegate: RowLayout {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Layout.preferredWidth: index === 1 ? 190 : (index === 2 ? 155 : (index === 0 ? 150 : 125))
+                            spacing: 4
+
+                            readonly property bool isNow: modelData.state === "now"
+                            readonly property bool isDone: modelData.state === "done"
+                            readonly property bool isLater: modelData.state === "later"
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: index > 0
+                                text: "·"
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(15)
+                                font.weight: Font.Bold
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                radius: 6
+                                color: isNow ? look.raised : "transparent"
+                                border.width: isNow ? 1 : 0
+                                border.color: look.brass
+
+                                ColumnLayout {
+                                    anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 4; bottomMargin: 4 }
+                                    spacing: 2
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: root.stepGlyph(modelData.state) + " " + modelData.number + " " + modelData.title
+                                        color: isNow ? look.ink : (isDone ? look.ink : look.dim)
+                                        opacity: isLater ? 0.65 : 1.0
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(12)
+                                        font.weight: isNow ? Font.Bold : Font.Normal
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: modelData.state
+                                        color: isNow ? look.brass : (isDone ? look.good : look.dim)
+                                        opacity: isLater ? 0.65 : 1.0
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(11)
+                                        font.weight: isNow ? Font.Bold : Font.DemiBold
+                                    }
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    enabled: isDone
+                                    cursorShape: isDone ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: root.toggleInspectStep(modelData.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collection art card (fixed height so nothing above the current step jumps)
+            Rectangle {
+                id: artCard
+                Layout.fillWidth: true
+                Layout.preferredHeight: 300
+                implicitHeight: 300
                 radius: 8
                 color: look.card
                 border.width: 1
@@ -1324,7 +1625,8 @@ Item {
                     Rectangle {
                         visible: root.artState !== "ready" || root.artPixels === null
                         Layout.fillWidth: true
-                        implicitHeight: Math.max(120, artFallbackCol.implicitHeight + 32)
+                        Layout.preferredHeight: 240
+                        implicitHeight: 240
                         radius: 6
                         color: look.slate
                         border.width: 1
@@ -1368,12 +1670,14 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.artState === "ready" && root.artSourceLabel !== ""
-                        text: "Art verified from LEZ · " + root.artSourceLabel
+                        Layout.preferredHeight: 18
+                        text: (root.artState === "ready" && root.artSourceLabel !== "")
+                            ? ("Art verified from LEZ · " + root.artSourceLabel)
+                            : " "
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(13)
-                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
                 }
@@ -1449,171 +1753,134 @@ Item {
                 }
             }
 
-            // In-app account access approval sheet (for built-in wallet SDK request_access)
+            // ── Step 1: Get test LEZ ─────────────────────────────────────────
             Rectangle {
-                visible: root.pendingAccessRequest !== null
+                id: step1Card
+                readonly property bool isNow: root.stepFaucet.state === "now"
+                readonly property bool isDone: root.stepFaucet.state === "done"
+                readonly property bool isInspecting: isDone && root.inspectStepId === "faucet"
+                readonly property bool isOpen: isNow || isInspecting
                 Layout.fillWidth: true
-                implicitHeight: accSheetCol.implicitHeight + 28
+                implicitHeight: isOpen ? (step1OpenCol.implicitHeight + 32) : (step1CollapsedRow.implicitHeight + 24)
                 radius: 8
                 color: look.card
-                border.width: 2
-                border.color: look.brass
+                border.width: isNow ? 2 : 1
+                border.color: isNow ? look.brass : look.line
 
-                ColumnLayout {
-                    id: accSheetCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                // Collapsed done line (clickable to inspect)
+                RowLayout {
+                    id: step1CollapsedRow
+                    visible: !step1Card.isOpen
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 16; rightMargin: 16 }
                     spacing: 10
 
                     Text {
                         textFormat: Text.PlainText
-                        text: "Approve wallet access"
-                        color: look.ink
+                        text: root.stepGlyph(root.stepFaucet.state)
+                        color: look.good
                         font.family: look.sans
-                        font.pixelSize: look.px(18)
-                        font.weight: Font.DemiBold
+                        font.pixelSize: look.px(16)
+                        font.weight: Font.Bold
                     }
 
                     Text {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
-                        text: root.pendingAccessRequest ? root.pendingAccessRequest.reason : ""
-                        color: look.dim
+                        text: "Step 1 · done · " + root.stepFaucet.line
+                        color: look.ink
                         font.family: look.sans
-                        font.pixelSize: look.px(14)
+                        font.pixelSize: look.px(15)
                         wrapMode: Text.Wrap
                     }
 
-                    RowLayout {
-                        spacing: 10
-                        Action {
-                            look: root.look
-                            strong: true
-                            label: "Approve access"
-                            onPressed: root.approvePendingAccess()
-                        }
-                        Action {
-                            look: root.look
-                            label: "Decline"
-                            onPressed: root.rejectPendingAccess()
-                        }
-                    }
-                }
-            }
-
-            // 2. Your wallet
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: walletCol.implicitHeight + 32
-                radius: 8
-                color: look.card
-                border.width: 1
-                border.color: look.line
-
-                ColumnLayout {
-                    id: walletCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
-                    spacing: 10
-
                     Text {
                         textFormat: Text.PlainText
-                        text: "Your wallet"
-                        color: look.ink
+                        text: "View"
+                        color: look.dim
                         font.family: look.sans
-                        font.pixelSize: look.px(20)
+                        font.pixelSize: look.px(13)
                         font.weight: Font.DemiBold
                     }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    visible: !step1Card.isOpen && step1Card.isDone
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleInspectStep("faucet")
+                }
+
+                ColumnLayout {
+                    id: step1OpenCol
+                    visible: step1Card.isOpen
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        spacing: 8
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: root.stepGlyph(root.stepFaucet.state)
+                            color: step1Card.isNow ? look.brass : look.good
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.Bold
+                        }
 
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
-                            text: root.activePublicAccount !== "" ? root.activePublicAccount : "Creating wallet…"
+                            text: "Step 1 · Get test LEZ"
                             color: look.ink
-                            font.family: look.mono
+                            font.family: look.sans
+                            font.pixelSize: look.px(19)
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: step1Card.isNow
+                            text: "now"
+                            color: look.brass
+                            font.family: look.sans
                             font.pixelSize: look.px(13)
-                            wrapMode: Text.WrapAnywhere
+                            font.weight: Font.Bold
                         }
 
-                        Action {
+                        Link {
                             look: root.look
-                            label: (root.copyFeedback !== "" && root.copyFeedbackFor === "account") ? root.copyFeedback : "Copy"
-                            enabledNow: root.activePublicAccount !== ""
-                            onPressed: root.copyToClipboard(root.activePublicAccount)
+                            visible: step1Card.isInspecting
+                            text: "Hide"
+                            onPressed: root.toggleInspectStep("faucet")
                         }
                     }
 
-                    FactRow {
-                        look: root.look
-                        key: "Public balance"
-                        value: Ui.formatLez(root.publicBalance)
-                    }
-
-                    FactRow {
-                        look: root.look
-                        key: "Private balance"
-                        value: Ui.formatLez(root.privateBalance)
-                    }
-
+                    // Read-only view when re-opening a done Step 1
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.balanceLine !== ""
+                        visible: step1Card.isInspecting
                         Layout.fillWidth: true
-                        text: root.balanceLine
-                        color: (root.publicBalance === "0" && root.privateBalance === "0") ? look.dim : look.ink
+                        text: root.faucetClaimedNow ? Ui.faucetClaimedLine(root.faucetClaimedAmount) : root.stepFaucet.line
+                        color: look.good
                         font.family: look.sans
-                        font.pixelSize: look.px(14)
+                        font.pixelSize: look.px(15)
                         wrapMode: Text.Wrap
                     }
 
-                    Text {
-                        textFormat: Text.PlainText
-                        visible: !(root.holdsNft && root.roomEntered)
-                        Layout.fillWidth: true
-                        text: Ui.COST_SUMMARY_LINE
-                        color: look.dim
-                        font.family: look.sans
-                        font.pixelSize: look.px(13)
-                        wrapMode: Text.Wrap
-                    }
-
-                    Action {
+                    FactRow {
                         look: root.look
-                        visible: root.usingNamesWallet && !root.walletConnected
-                        label: "Connect Names Wallet"
-                        onPressed: root.connectWalletForAction("Read your public address and balances for Logos Pioneers", function() {})
-                    }
-                }
-            }
-
-            // 3. Get test LEZ (faucet pre-filled with active wallet's public address)
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: faucetCol.implicitHeight + 32
-                radius: 8
-                color: look.card
-                border.width: 1
-                border.color: look.line
-
-                ColumnLayout {
-                    id: faucetCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
-                    spacing: 12
-
-                    Text {
-                        textFormat: Text.PlainText
-                        text: "Get test LEZ"
-                        color: look.ink
-                        font.family: look.sans
-                        font.pixelSize: look.px(20)
-                        font.weight: Font.DemiBold
+                        visible: step1Card.isInspecting && root.faucetFieldAddress !== ""
+                        key: "Funded account"
+                        value: root.faucetFieldAddress
+                        monospace: true
                     }
 
+                    // Active Step 1 controls
                     Text {
                         textFormat: Text.PlainText
-                        visible: !root.faucetClaimedNow
+                        visible: step1Card.isNow && !root.faucetClaimedNow
                         Layout.fillWidth: true
                         text: root.faucetUrl === ""
                             ? "The faucet isn't set up yet."
@@ -1626,6 +1893,7 @@ Item {
 
                     Field {
                         id: faucetAddressField
+                        visible: step1Card.isNow
                         look: root.look
                         Layout.fillWidth: true
                         code: true
@@ -1634,25 +1902,14 @@ Item {
                         onTextChanged: if (text !== root.faucetFieldAddress) root.faucetFieldAddress = text
                     }
 
-                    Text {
-                        textFormat: Text.PlainText
-                        visible: root.faucetClaimedNow
-                        Layout.fillWidth: true
-                        text: Ui.faucetClaimedLine(root.faucetClaimedAmount)
-                        color: look.good
-                        font.family: look.sans
-                        font.pixelSize: look.px(15)
-                        wrapMode: Text.Wrap
-                    }
-
                     RowLayout {
                         spacing: 12
-                        visible: !root.faucetClaimedNow || root.faucetState === "waiting"
+                        visible: step1Card.isNow && (!root.faucetClaimedNow || root.faucetState === "waiting")
 
                         Action {
                             look: root.look
                             visible: !root.faucetClaimedNow
-                            strong: !root.holdsNft && root.publicBalance === "0" && root.privateBalance === "0"
+                            strong: true
                             label: "Claim test LEZ"
                             busyLabel: "Asking the faucet…"
                             working: root.faucetState === "asking"
@@ -1669,7 +1926,7 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.faucetLine !== "" && (!root.faucetClaimedNow || root.faucetState === "waiting")
+                        visible: step1Card.isNow && root.faucetLine !== ""
                         Layout.fillWidth: true
                         text: root.faucetLine
                         color: root.faucetState === "error" ? look.alarm : (root.faucetState === "arrived" ? look.good : look.ink)
@@ -1680,87 +1937,189 @@ Item {
                 }
             }
 
-            // 4. Claim your Pioneer
+            // ── Step 2: Claim your Pioneer ───────────────────────────────────
             Rectangle {
+                id: step2Card
+                readonly property bool isNow: root.stepClaim.state === "now"
+                readonly property bool isDone: root.stepClaim.state === "done"
+                readonly property bool isLater: root.stepClaim.state === "later"
+                readonly property bool isInspecting: isDone && root.inspectStepId === "claim"
+                readonly property bool isOpen: isNow || isInspecting
                 Layout.fillWidth: true
-                implicitHeight: claimCol.implicitHeight + 32
+                implicitHeight: isOpen ? (step2OpenCol.implicitHeight + 32) : (step2CollapsedRow.implicitHeight + 24)
                 radius: 8
                 color: look.card
-                border.width: 1
-                border.color: look.line
+                border.width: isNow ? 2 : 1
+                border.color: isNow ? look.brass : look.line
+                opacity: isLater ? 0.72 : 1.0
 
-                ColumnLayout {
-                    id: claimCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
-                    spacing: 12
+                // Collapsed done or later line
+                RowLayout {
+                    id: step2CollapsedRow
+                    visible: !step2Card.isOpen
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 16; rightMargin: 16 }
+                    spacing: 10
 
                     Text {
                         textFormat: Text.PlainText
-                        text: "Claim your Pioneer"
-                        color: look.ink
+                        text: root.stepGlyph(root.stepClaim.state)
+                        color: step2Card.isDone ? look.good : look.dim
                         font.family: look.sans
-                        font.pixelSize: look.px(20)
-                        font.weight: Font.DemiBold
+                        font.pixelSize: look.px(16)
+                        font.weight: step2Card.isDone ? Font.Bold : Font.Normal
                     }
 
                     Text {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
-                        text: root.holdsNft
-                            ? "You hold a Logos Pioneers NFT, in your private account."
-                            : ("Free mint (network fees only). " + Ui.PROVING_NOTE)
-                        color: root.holdsNft ? look.good : look.dim
+                        text: step2Card.isDone
+                            ? ("Step 2 · done · " + root.stepClaim.line)
+                            : ("Step 2 · Claim your Pioneer · " + root.stepClaim.line)
+                        color: step2Card.isDone ? look.ink : look.dim
                         font.family: look.sans
-                        font.pixelSize: look.px(14)
+                        font.pixelSize: look.px(15)
                         wrapMode: Text.Wrap
                     }
 
-                    // Separate in-app claim approval sheet (for built-in wallet)
-                    Rectangle {
-                        visible: root.pendingClaimRequest !== null
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: step2Card.isDone
+                        text: "View"
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    visible: !step2Card.isOpen && step2Card.isDone
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleInspectStep("claim")
+                }
+
+                ColumnLayout {
+                    id: step2OpenCol
+                    visible: step2Card.isOpen
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    RowLayout {
                         Layout.fillWidth: true
-                        implicitHeight: claimSheetCol.implicitHeight + 24
+                        spacing: 8
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: root.stepGlyph(root.stepClaim.state)
+                            color: step2Card.isNow ? look.brass : look.good
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: "Step 2 · Claim your Pioneer"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(19)
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: step2Card.isNow
+                            text: "now"
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            font.weight: Font.Bold
+                        }
+
+                        Link {
+                            look: root.look
+                            visible: step2Card.isInspecting
+                            text: "Hide"
+                            onPressed: root.toggleInspectStep("claim")
+                        }
+                    }
+
+                    // Read-only view when re-opening a done Step 2
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: step2Card.isInspecting
+                        Layout.fillWidth: true
+                        text: Ui.CLAIM_DONE_LINE
+                        color: look.good
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Active Step 2 checklist (becomes live progress while running)
+                    Rectangle {
+                        visible: step2Card.isNow
+                        Layout.fillWidth: true
+                        implicitHeight: claimPartsCol.implicitHeight + 24
                         radius: 6
                         color: look.raised
-                        border.width: 2
-                        border.color: look.brass
+                        border.width: 1
+                        border.color: look.line
 
                         ColumnLayout {
-                            id: claimSheetCol
+                            id: claimPartsCol
                             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
-                            spacing: 8
+                            spacing: 10
 
-                            Text {
-                                textFormat: Text.PlainText
-                                text: "Approve private claim"
-                                color: look.ink
-                                font.family: look.sans
-                                font.pixelSize: look.px(16)
-                                font.weight: Font.DemiBold
-                            }
+                            Repeater {
+                                model: root.claimPartsList
+                                delegate: ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
 
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                text: "Moves needed test LEZ to your private account (if needed) and claims one Logos Pioneers NFT privately. Your private account ID is not published."
-                                color: look.dim
-                                font.family: look.sans
-                                font.pixelSize: look.px(14)
-                                wrapMode: Text.Wrap
-                            }
+                                    readonly property bool partRun: modelData.state === "running"
+                                    readonly property bool partDone: modelData.state === "done"
+                                    readonly property bool partFail: modelData.state === "failed"
 
-                            RowLayout {
-                                spacing: 10
-                                Action {
-                                    look: root.look
-                                    strong: true
-                                    label: "Approve claim"
-                                    onPressed: root.approveClaimSheet()
-                                }
-                                Action {
-                                    look: root.look
-                                    label: "Decline"
-                                    onPressed: root.rejectClaimSheet()
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: root.partGlyph(modelData.state)
+                                            color: partFail ? look.alarm : (partDone ? look.good : (partRun ? look.brass : look.dim))
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(14)
+                                            font.weight: Font.Bold
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            Layout.fillWidth: true
+                                            text: root.partLetter(index) + " " + modelData.title
+                                            color: partFail ? look.alarm : (partRun ? look.ink : (partDone ? look.ink : look.dim))
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(14)
+                                            font.weight: partRun ? Font.Bold : Font.Normal
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: modelData.line !== ""
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 22
+                                        text: modelData.line
+                                        color: partFail ? look.alarm : (partDone ? look.good : (partRun ? look.brass : look.dim))
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(13)
+                                        font.weight: partRun || partFail ? Font.DemiBold : Font.Normal
+                                        wrapMode: Text.Wrap
+                                    }
                                 }
                             }
                         }
@@ -1768,7 +2127,104 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.claimPrereq !== ""
+                        visible: step2Card.isNow
+                        Layout.fillWidth: true
+                        text: root.claimSummary.keepOpenNote
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Inline what-becomes-public / what-stays-private summary (replaces surprise approval sheet)
+                    Rectangle {
+                        visible: step2Card.isNow
+                        Layout.fillWidth: true
+                        implicitHeight: claimTransCol.implicitHeight + 20
+                        radius: 6
+                        color: look.slate
+                        border.width: 1
+                        border.color: look.line
+
+                        ColumnLayout {
+                            id: claimTransCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                            spacing: 6
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "What becomes public"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Repeater {
+                                model: root.claimSummary.whatBecomesPublic
+                                delegate: Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: "• " + modelData
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.topMargin: 4
+                                text: "What stays private"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Repeater {
+                                model: root.claimSummary.whatStaysPrivate
+                                delegate: Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: "• " + modelData
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+                    }
+
+                    // Faucet funds still arriving helper
+                    RowLayout {
+                        visible: step2Card.isNow && root.faucetClaimedNow && !root.canAffordClaimNow
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: "Waiting for your test LEZ to arrive (about a minute)."
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            label: "Refresh balance"
+                            onPressed: root.refreshBalancesAfterFaucet()
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: step2Card.isNow && root.claimPrereq !== "" && !(root.faucetClaimedNow && !root.canAffordClaimNow)
                         Layout.fillWidth: true
                         text: root.claimPrereq
                         color: look.dim
@@ -1778,12 +2234,13 @@ Item {
                     }
 
                     RowLayout {
+                        visible: step2Card.isNow
                         spacing: 10
 
                         Action {
                             look: root.look
-                            strong: root.deployed && !root.holdsNft && root.canAffordClaimNow && (root.usingNamesWallet || root.proverReady)
-                            label: "Claim your Pioneer"
+                            strong: true
+                            label: root.claimIsProblem ? "Try again" : "Claim my Pioneer"
                             busyLabel: "Claiming…"
                             working: root.claimBusy
                             changes: true
@@ -1802,54 +2259,129 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.claimLine !== ""
+                        visible: step2Card.isNow && root.usingNamesWallet && root.claimLine !== ""
                         Layout.fillWidth: true
                         text: root.claimLine
-                        color: root.claimIsProblem ? look.alarm : (root.holdsNft ? look.good : look.ink)
+                        color: root.claimIsProblem ? look.alarm : look.ink
                         font.family: look.sans
-                        font.pixelSize: look.px(15)
+                        font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
                 }
             }
 
-            // 5. Enter the room (with SEPARATE proof approval sheet)
+            // ── Step 3: Enter the room ───────────────────────────────────────
             Rectangle {
+                id: step3Card
+                readonly property bool isNow: root.stepEnter.state === "now"
+                readonly property bool isDone: root.stepEnter.state === "done"
+                readonly property bool isLater: root.stepEnter.state === "later"
+                readonly property bool isInspecting: isDone && root.inspectStepId === "enter"
+                readonly property bool isOpen: isNow || isInspecting
                 Layout.fillWidth: true
-                implicitHeight: enterCol.implicitHeight + 32
+                implicitHeight: isOpen ? (step3OpenCol.implicitHeight + 32) : (step3CollapsedRow.implicitHeight + 24)
                 radius: 8
                 color: look.card
-                border.width: 1
-                border.color: look.line
+                border.width: isNow ? 2 : 1
+                border.color: isNow ? look.brass : look.line
+                opacity: isLater ? 0.72 : 1.0
 
-                ColumnLayout {
-                    id: enterCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
-                    spacing: 12
+                // Collapsed done or later line
+                RowLayout {
+                    id: step3CollapsedRow
+                    visible: !step3Card.isOpen
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 16; rightMargin: 16 }
+                    spacing: 10
 
                     Text {
                         textFormat: Text.PlainText
-                        text: "Enter the room"
-                        color: look.ink
+                        text: root.stepGlyph(root.stepEnter.state)
+                        color: step3Card.isDone ? look.good : look.dim
                         font.family: look.sans
-                        font.pixelSize: look.px(20)
-                        font.weight: Font.DemiBold
+                        font.pixelSize: look.px(16)
+                        font.weight: step3Card.isDone ? Font.Bold : Font.Normal
                     }
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: !root.roomOpen && !root.roomEntered
                         Layout.fillWidth: true
-                        text: root.roomSoonLine
-                        color: look.ink
+                        text: step3Card.isDone
+                            ? ("Step 3 · done · " + root.stepEnter.line)
+                            : ("Step 3 · Enter the room · " + root.stepEnter.line)
+                        color: step3Card.isDone ? look.ink : look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(15)
                         wrapMode: Text.Wrap
                     }
 
-                    // Posted entry view after entering: hacker CRT "ACCESS GRANTED" moment
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: step3Card.isDone
+                        text: "View"
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    visible: !step3Card.isOpen && step3Card.isDone
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleInspectStep("enter")
+                }
+
+                ColumnLayout {
+                    id: step3OpenCol
+                    visible: step3Card.isOpen
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: root.stepGlyph(root.stepEnter.state)
+                            color: step3Card.isNow ? look.brass : look.good
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: "Step 3 · Enter the room"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(19)
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: step3Card.isNow
+                            text: "now"
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            font.weight: Font.Bold
+                        }
+
+                        Link {
+                            look: root.look
+                            visible: step3Card.isInspecting
+                            text: "Hide"
+                            onPressed: root.toggleInspectStep("enter")
+                        }
+                    }
+
+                    // Posted entry view when re-opening a done Step 3: hacker CRT "ACCESS GRANTED" moment
                     Rectangle {
-                        visible: root.roomEntered
+                        visible: root.roomEntered && step3Card.isInspecting
                         Layout.fillWidth: true
                         implicitHeight: postedEntryCol.implicitHeight + 28
                         radius: 6
@@ -2013,17 +2545,6 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         visible: !root.roomEntered && !root.roomFull
-                        Layout.fillWidth: true
-                        text: "Enter the Logos Pioneers room with an optional username and optional note (up to 140 bytes). " + Ui.PROVING_NOTE
-                        color: look.dim
-                        font.family: look.sans
-                        font.pixelSize: look.px(14)
-                        wrapMode: Text.Wrap
-                    }
-
-                    Text {
-                        textFormat: Text.PlainText
-                        visible: !root.roomEntered && !root.roomFull
                         text: "Username (optional)"
                         color: look.ink
                         font.family: look.sans
@@ -2070,6 +2591,147 @@ Item {
                         font.pixelSize: look.px(13)
                     }
 
+                    // Active Step 3 checklist (live progress while entering)
+                    Rectangle {
+                        visible: !root.roomEntered && !root.roomFull
+                        Layout.fillWidth: true
+                        implicitHeight: enterPartsCol.implicitHeight + 24
+                        radius: 6
+                        color: look.raised
+                        border.width: 1
+                        border.color: look.line
+
+                        ColumnLayout {
+                            id: enterPartsCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                            spacing: 10
+
+                            Repeater {
+                                model: root.enterPartsList
+                                delegate: ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
+
+                                    readonly property bool partRun: modelData.state === "running"
+                                    readonly property bool partDone: modelData.state === "done"
+                                    readonly property bool partFail: modelData.state === "failed"
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: root.partGlyph(modelData.state)
+                                            color: partFail ? look.alarm : (partDone ? look.good : (partRun ? look.brass : look.dim))
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(14)
+                                            font.weight: Font.Bold
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            Layout.fillWidth: true
+                                            text: root.partLetter(index) + " " + modelData.title
+                                            color: partFail ? look.alarm : (partRun ? look.ink : (partDone ? look.ink : look.dim))
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(14)
+                                            font.weight: partRun ? Font.Bold : Font.Normal
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: modelData.line !== ""
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 22
+                                        text: modelData.line
+                                        color: partFail ? look.alarm : (partDone ? look.good : (partRun ? look.brass : look.dim))
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(13)
+                                        font.weight: partRun || partFail ? Font.DemiBold : Font.Normal
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: !root.roomEntered && !root.roomFull
+                        Layout.fillWidth: true
+                        text: root.enterSummary.keepOpenNote
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Inline transparency summary for entering the room (press = approval for built-in wallet)
+                    Rectangle {
+                        visible: !root.roomEntered && !root.roomFull
+                        Layout.fillWidth: true
+                        implicitHeight: enterTransCol.implicitHeight + 20
+                        radius: 6
+                        color: look.slate
+                        border.width: 1
+                        border.color: look.line
+
+                        ColumnLayout {
+                            id: enterTransCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                            spacing: 6
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "What becomes public"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Repeater {
+                                model: root.enterSummary.whatBecomesPublic
+                                delegate: Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: "• " + modelData
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.topMargin: 4
+                                text: "What stays private"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Repeater {
+                                model: root.enterSummary.whatStaysPrivate
+                                delegate: Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: "• " + modelData
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+                    }
+
                     Text {
                         textFormat: Text.PlainText
                         visible: !root.roomEntered && !root.roomFull && root.enterPrereq !== ""
@@ -2081,88 +2743,14 @@ Item {
                         wrapMode: Text.Wrap
                     }
 
-                    // SEPARATE membership proof approval sheet (never bundled with claim)
-                    Rectangle {
-                        visible: !root.roomEntered && !root.roomFull && root.pendingProofRequest !== null
-                        Layout.fillWidth: true
-                        implicitHeight: proofSheetCol.implicitHeight + 24
-                        radius: 6
-                        color: look.raised
-                        border.width: 2
-                        border.color: look.brass
-
-                        ColumnLayout {
-                            id: proofSheetCol
-                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
-                            spacing: 8
-
-                            Text {
-                                textFormat: Text.PlainText
-                                text: "Approve membership proof"
-                                color: look.ink
-                                font.family: look.sans
-                                font.pixelSize: look.px(17)
-                                font.weight: Font.DemiBold
-                            }
-
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                text: "What becomes public: your room account (" + root.activePublicAccount + "), "
-                                    + (root.pendingProofUsername !== "" ? ("Username: " + root.pendingProofUsername + ", ") : "")
-                                    + (root.pendingProofMessage !== "" ? ("your note (\"" + root.pendingProofMessage + "\")") : "no note")
-                                    + ", and a fresh proof slot."
-                                color: look.ink
-                                font.family: look.sans
-                                font.pixelSize: look.px(14)
-                                wrapMode: Text.Wrap
-                            }
-
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                text: "What is not shown: which Logos Pioneers NFT you hold or which private account holds it."
-                                color: look.dim
-                                font.family: look.sans
-                                font.pixelSize: look.px(14)
-                                wrapMode: Text.Wrap
-                            }
-
-                            Text {
-                                textFormat: Text.PlainText
-                                Layout.fillWidth: true
-                                text: Ui.PROVING_NOTE
-                                color: look.dim
-                                font.family: look.sans
-                                font.pixelSize: look.px(13)
-                                wrapMode: Text.Wrap
-                            }
-
-                            RowLayout {
-                                spacing: 10
-                                Action {
-                                    look: root.look
-                                    strong: true
-                                    label: "Prove and enter"
-                                    onPressed: root.approveProofAndEnterSheet()
-                                }
-                                Action {
-                                    look: root.look
-                                    label: "Decline"
-                                    onPressed: root.declineProofSheet()
-                                }
-                            }
-                        }
-                    }
-
                     RowLayout {
                         visible: !root.roomEntered && !root.roomFull
                         spacing: 10
 
                         Action {
                             look: root.look
-                            strong: root.roomOpen && root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && !root.usernameBlocked && (root.usingNamesWallet || root.proverReady)
-                            label: "Enter the room"
+                            strong: true
+                            label: root.enterIsProblem ? "Try again" : "Prove and enter"
                             busyLabel: "Proving and entering…"
                             working: root.enterBusy
                             changes: true
@@ -2181,39 +2769,92 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: !root.roomEntered && root.enterLine !== ""
+                        visible: !root.roomEntered && root.enterLine !== "" && (!root.roomOpen || root.usingNamesWallet)
                         Layout.fillWidth: true
                         text: root.enterLine
-                        color: root.enterIsProblem ? look.alarm : (root.roomEntered ? look.good : look.ink)
+                        color: root.enterIsProblem ? look.alarm : look.ink
                         font.family: look.sans
-                        font.pixelSize: look.px(15)
+                        font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
                 }
             }
 
-            // 5b. Share on X (the owner, 2026-12-17): copy only, the sandbox opens no links.
+            // ── Step 4: Share on X (copy only, the sandbox opens no links) ───
             Rectangle {
-                visible: root.holdsNft
+                id: step4Card
+                readonly property bool isNow: root.stepShare.state === "now"
+                readonly property bool isLater: root.stepShare.state === "later"
                 Layout.fillWidth: true
-                implicitHeight: shareCol.implicitHeight + 32
+                implicitHeight: isNow ? (shareCol.implicitHeight + 32) : (step4CollapsedRow.implicitHeight + 24)
                 radius: 8
                 color: look.card
-                border.width: 1
-                border.color: look.line
+                border.width: isNow ? 2 : 1
+                border.color: isNow ? look.brass : look.line
+                opacity: isLater ? 0.72 : 1.0
 
-                ColumnLayout {
-                    id: shareCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
-                    spacing: 12
+                RowLayout {
+                    id: step4CollapsedRow
+                    visible: !step4Card.isNow
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 16; rightMargin: 16 }
+                    spacing: 10
 
                     Text {
                         textFormat: Text.PlainText
-                        text: "Share on X"
-                        color: look.ink
+                        text: root.stepGlyph(root.stepShare.state)
+                        color: look.dim
                         font.family: look.sans
-                        font.pixelSize: look.px(20)
-                        font.weight: Font.DemiBold
+                        font.pixelSize: look.px(16)
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        text: "Step 4 · Share on X · " + root.stepShare.line
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                ColumnLayout {
+                    id: shareCol
+                    visible: step4Card.isNow && root.holdsNft
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: root.stepGlyph(root.stepShare.state)
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: "Step 4 · Share on X"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(19)
+                            font.weight: Font.Bold
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "now"
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            font.weight: Font.Bold
+                        }
                     }
 
                     Text {
@@ -2267,6 +2908,95 @@ Item {
                             font.family: look.sans
                             font.pixelSize: look.px(14)
                         }
+                    }
+                }
+            }
+
+            // ── Your wallet (reference card below the steps so balances never push the open step) ──
+            Rectangle {
+                id: walletCard
+                Layout.fillWidth: true
+                implicitHeight: walletCol.implicitHeight + 32
+                radius: 8
+                color: look.card
+                border.width: 1
+                border.color: look.line
+
+                ColumnLayout {
+                    id: walletCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    spacing: 10
+
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Your wallet"
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(18)
+                        font.weight: Font.DemiBold
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.activePublicAccount !== "" ? root.activePublicAccount : "Creating wallet…"
+                            color: look.ink
+                            font.family: look.mono
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.WrapAnywhere
+                        }
+
+                        Action {
+                            look: root.look
+                            label: (root.copyFeedback !== "" && root.copyFeedbackFor === "account") ? root.copyFeedback : "Copy"
+                            enabledNow: root.activePublicAccount !== ""
+                            onPressed: root.copyToClipboard(root.activePublicAccount)
+                        }
+                    }
+
+                    FactRow {
+                        look: root.look
+                        key: "Public balance"
+                        value: Ui.formatLez(root.publicBalance)
+                    }
+
+                    FactRow {
+                        look: root.look
+                        key: "Private balance"
+                        value: Ui.formatLez(root.privateBalance)
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.balanceLine !== ""
+                        Layout.fillWidth: true
+                        text: root.balanceLine
+                        color: (root.publicBalance === "0" && root.privateBalance === "0") ? look.dim : look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: !(root.holdsNft && root.roomEntered)
+                        Layout.fillWidth: true
+                        text: Ui.COST_SUMMARY_LINE
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Action {
+                        look: root.look
+                        visible: root.usingNamesWallet && !root.walletConnected
+                        label: "Connect Names Wallet"
+                        onPressed: root.connectWalletForAction("Read your public address and balances for Logos Pioneers", function() {})
                     }
                 }
             }
