@@ -874,6 +874,7 @@ test('B12: StubModule answers art_pixels from committed fixtures and Main.qml pa
   assert.ok(mainQml.includes('"art_pixels"'), 'Main.qml must call art_pixels');
   assert.ok(mainQml.includes('Art verified from LEZ'), 'Main.qml must keep Art verified from LEZ line');
   assert.ok(!mainQml.includes('artDataUrl'), 'Main.qml must not reference artDataUrl');
+});
 
 test('one wallet approval runs the action once (no double claim, 2026-12-17)', () => {
   const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
