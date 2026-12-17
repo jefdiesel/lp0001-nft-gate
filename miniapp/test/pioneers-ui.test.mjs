@@ -113,15 +113,15 @@ test('State -> plain words for balances, faucet, claim, and enter steps', () => 
   assert.ok(emptyNoteSummary.whatBecomesPublic.some((l) => l.includes('(none)')));
 });
 
-test('networks.mjs exposes empty testnet04 mint/room/collection slots and faucet URL', () => {
-  assert.equal(Networks.PIONEERS_TESTNET04.mintProgram, '');
-  assert.equal(Networks.PIONEERS_TESTNET04.roomProgram, '');
-  assert.equal(Networks.PIONEERS_TESTNET04.roomState, '');
-  assert.equal(Networks.PIONEERS_TESTNET04.collection, '');
+test('networks.mjs carries the official testnet04 deployment (2026-12-17) and faucet URL', () => {
+  assert.equal(Networks.PIONEERS_TESTNET04.mintProgram, 'ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN');
+  assert.equal(Networks.PIONEERS_TESTNET04.roomProgram, '3WDzj5SsG7kS8z4Jrzbb46MXHhkYDrYEDgHtfubwDsEY');
+  assert.equal(Networks.PIONEERS_TESTNET04.roomState, 'CxfHj8DYeui6xkZCWFutfxNXoGvE2uH8nAv6R7PbaGkU');
+  assert.equal(Networks.PIONEERS_TESTNET04.collection, 'BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb');
   assert.equal(Networks.PIONEERS_TESTNET04.faucetUrl, 'https://lez.itsremi.app/faucet/pioneers');
 
   const resolved = Networks.resolveConfig(Networks.NETWORKS.testnet04, {});
-  assert.equal(resolved.pioneersDeployed, false);
+  assert.equal(resolved.pioneersDeployed, true);
   assert.equal(resolved.faucetUrl, 'https://lez.itsremi.app/faucet/pioneers');
 
   const deployed = Networks.resolveConfig(Networks.NETWORKS.testnet04, {

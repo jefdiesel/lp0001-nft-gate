@@ -22,12 +22,12 @@ export var DEPLOYED_TESTNET04 = {
 
 // ── Logos Pioneers Mint + Room deployment slots (fill in after deploying) ──
 export var PIONEERS_TESTNET04 = {
-    mintProgram: "",
-    mintSalt: "",
-    mintStaging: "",
-    roomProgram: "",
-    roomState: "",
-    collection: "",
+    mintProgram: "ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN",
+    mintSalt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591",
+    mintStaging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r",
+    roomProgram: "3WDzj5SsG7kS8z4Jrzbb46MXHhkYDrYEDgHtfubwDsEY",
+    roomState: "CxfHj8DYeui6xkZCWFutfxNXoGvE2uH8nAv6R7PbaGkU",
+    collection: "BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb",
     faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
     helperUrl: "",
     proverUrl: ""
