@@ -98,6 +98,9 @@ Item {
     // ── In-app approval sheets (for built-in wallet SDK requests) ────────────
     property var pendingAccessRequest: null
     property var pendingClaimRequest: null
+    // Each Claim press gets a number; replies from an older attempt are ignored (an expired earlier
+    // request once reset a running claim to "problem", 2026-12-17).
+    property int claimAttempt: 0
     property var pendingProofRequest: null
     property string pendingProofMessage: ""
     property var pendingEnterCallRequest: null
@@ -814,10 +817,13 @@ Item {
             }
             claimBusy = true
             claimLine = "Preparing your claim…"
+            claimAttempt = claimAttempt + 1
+            var attempt = claimAttempt
             var callObj = Ui.buildClaimPrivateCall(currentConfigObject())
             var privId = "Private/" + Ui.stripAccountPrefix(activePrivateAccount)
             ensureSdk().proposePrivateCall(privId, callObj, "Claim a free Logos Pioneers NFT", {
                 sent: function(req) {
+                    if (attempt !== claimAttempt) return
                     activeClaimReq = req
                     claimLine = Ui.claimStatusLine(req, usingNamesWallet)
                     if (!usingNamesWallet && req && req.state === "pending") {
@@ -825,10 +831,12 @@ Item {
                     }
                 },
                 update: function(req) {
+                    if (attempt !== claimAttempt) return
                     activeClaimReq = req
                     claimLine = Ui.claimStatusLine(req, usingNamesWallet)
                 },
                 done: function(req) {
+                    if (attempt !== claimAttempt) return
                     activeClaimReq = req
                     pendingClaimRequest = null
                     claimBusy = false
@@ -843,6 +851,7 @@ Item {
                     }
                 },
                 failed: function(err) {
+                    if (attempt !== claimAttempt) return
                     pendingClaimRequest = null
                     claimBusy = false
                     claimIsProblem = true

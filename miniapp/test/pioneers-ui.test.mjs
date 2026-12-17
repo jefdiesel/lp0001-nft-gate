@@ -886,3 +886,14 @@ test('one wallet approval runs the action once (no double claim, 2026-12-17)', (
   const afterConnect = body.slice(body.indexOf('s.connect('));
   assert.ok(!/onConnected\(\)/.test(afterConnect), 'connect callbacks must call runOnce(), not onConnected()');
 });
+
+test('replies from an older claim attempt are ignored (2026-12-17)', () => {
+  const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  const start = src.indexOf('function startClaim()');
+  const body = src.slice(start, src.indexOf('function approveClaimSheet()', start));
+  assert.match(body, /var attempt = claimAttempt/);
+  for (const cb of ['sent', 'update', 'done', 'failed']) {
+    const re = new RegExp(cb + ': function\\((req|err)\\) \\{\\s*if \\(attempt !== claimAttempt\\) return');
+    assert.match(body, re, `${cb} must ignore an older attempt`);
+  }
+});
