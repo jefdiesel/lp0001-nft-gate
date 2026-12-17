@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Stub Basecamp bridge so `Main.qml` loads and renders every screen state in plain `qml`
 // without Basecamp or a live chain (e.g. set `stubMode` to: "empty", "funded", "claimed",
-// "entered", "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
-// "username_free", "username_taken", "username_lns_held", "entered_with_username",
-// "claim_running_shield", "claim_running_prove", "claim_done", or "room_closed_share").
+// "entered", "entered_pioneer_name", "names_wallet", "not_deployed", "prover_missing",
+// "room_full", "first_line_done", "claim_running_shield", "claim_running_prove",
+// "claim_done", or "room_closed_share").
 // Pure QML-safe (Qt 6.9.2 / 6.11 V4) JavaScript.
 
 import * as Codec from "./pioneers_codec.mjs"
@@ -557,65 +557,75 @@ function validateStubUsernameLabel(raw) {
 
 function initialRoomEntries(mode) {
     if (mode === "not_deployed") return []
-    if (mode === "entered_with_username") {
+    if (mode === "claim_done") {
         return [
             {
                 number: 1,
-                actor: STUB_PUB,
-                slot: STUB_SLOT,
-                message: "First in the Logos Pioneers room.",
-                username: "pioneer-one",
+                actor: STUB_OTHER_1,
+                slot: STUB_SLOT_2,
+                message: "First Pioneer checking in from testnet.",
                 blockTimeMs: 1797449400000,
                 blockId: 20412
             },
             {
                 number: 2,
-                actor: STUB_OTHER_1,
-                slot: STUB_SLOT_2,
-                message: "Glad to be here on LEZ testnet.",
-                username: "carol",
-                blockTimeMs: 1797450000000,
-                blockId: 20418
-            },
-            {
-                number: 3,
                 actor: STUB_OTHER_3,
                 slot: STUB_SLOT_3,
                 message: "",
-                username: "",
-                blockTimeMs: 1797450600000,
-                blockId: 20424
+                blockTimeMs: 1797450000000,
+                blockId: 20419
             },
             {
-                number: 4,
+                number: 3,
                 actor: STUB_OTHER_2,
                 slot: STUB_SLOT_4,
-                message: "No username and no LNS name.",
-                username: "",
+                message: "Private claim, private proof, public hello.",
+                blockTimeMs: 1797450600000,
+                blockId: 20425
+            },
+            {
+                number: 11,
+                actor: STUB_OTHER_4,
+                slot: STUB_SLOT_4,
+                message: "Eleven Pioneers in so far.",
                 blockTimeMs: 1797451200000,
-                blockId: 20430
+                blockId: 20431
             }
         ]
     }
-    if (mode === "username_taken") {
+    if (mode === "entered_pioneer_name") {
         return [
             {
                 number: 1,
-                actor: STUB_OTHER_2,
+                actor: STUB_OTHER_1,
                 slot: STUB_SLOT_2,
-                message: "First Pioneer checking in.",
-                username: "genesis",
+                message: "First Pioneer checking in from testnet.",
                 blockTimeMs: 1797449400000,
                 blockId: 20412
             },
             {
-                number: 12,
-                actor: STUB_OTHER_1,
+                number: 2,
+                actor: STUB_OTHER_3,
                 slot: STUB_SLOT_3,
-                message: "Claimed alice in the room.",
-                username: "alice",
+                message: "",
                 blockTimeMs: 1797450000000,
-                blockId: 20424
+                blockId: 20419
+            },
+            {
+                number: 11,
+                actor: STUB_OTHER_2,
+                slot: STUB_SLOT_4,
+                message: "Just ahead of #12.",
+                blockTimeMs: 1797450600000,
+                blockId: 20430
+            },
+            {
+                number: 12,
+                actor: STUB_PUB,
+                slot: STUB_SLOT,
+                message: "Pioneer #12 checking in.",
+                blockTimeMs: 1797451200000,
+                blockId: 20442
             }
         ]
     }
@@ -822,9 +832,9 @@ export function createStubBridge(mode) {
     var m = String(mode || "empty")
     var entries = initialRoomEntries(m)
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
-    var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || m === "username_free" || m === "username_taken" || m === "username_lns_held"
-    var isEnteredLike = m === "entered" || m === "first_line_done" || m === "entered_with_username"
-    var initialTotal = m === "room_full" ? Codec.DEFAULT_ROOM_CAP : (m === "first_line_done" ? 112 : (m === "username_taken" ? 12 : entries.length))
+    var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full"
+    var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done"
+    var initialTotal = m === "room_full" ? Codec.DEFAULT_ROOM_CAP : (m === "first_line_done" ? 112 : (m === "entered_pioneer_name" ? 12 : (m === "claim_done" ? 11 : entries.length)))
     var state = {
         mode: m,
         namesInstalled: m === "names_wallet",
@@ -837,7 +847,7 @@ export function createStubBridge(mode) {
         privBal: m === "claim_running_prove" ? "16000000" : (isClaimedLike ? "9500000" : (isEnteredLike ? "4900000" : "0")),
         holdsNft: isClaimedLike || isEnteredLike,
         entered: isEnteredLike,
-        entryNumber: (m === "entered" || m === "entered_with_username") ? 1 : (m === "first_line_done" ? 112 : null),
+        entryNumber: m === "entered" ? 1 : (m === "entered_pioneer_name" ? 12 : (m === "first_line_done" ? 112 : null)),
         roomCap: Codec.DEFAULT_ROOM_CAP,
         roomFirstLine: Codec.DEFAULT_FIRST_LINE,
         roomTotal: initialTotal,

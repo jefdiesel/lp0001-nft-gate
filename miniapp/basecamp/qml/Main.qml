@@ -5,9 +5,9 @@
 // (`logos_pioneers_core`) using the same SDK path. All chain reads and faucet requests go
 // through `logos_pioneers_core` (Basecamp's QML sandbox denies direct network access).
 // Supports plain `qml` preview via `stubMode` ("empty", "funded", "claimed", "entered",
-// "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
-// "username_free", "username_taken", "username_lns_held", "entered_with_username",
-// "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share").
+// "entered_pioneer_name", "names_wallet", "not_deployed", "prover_missing", "room_full",
+// "first_line_done", "claim_running_shield", "claim_running_prove", "claim_done",
+// "room_closed_share").
 
 import QtQuick
 import QtQuick.Layouts
@@ -24,9 +24,8 @@ Item {
     objectName: "logosPioneers.root"
     property Look look: Look {}
 
-    // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "names_wallet",
-    // "not_deployed", "prover_missing", "room_full", "first_line_done",
-    // "username_free", "username_taken", "username_lns_held", "entered_with_username",
+    // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "entered_pioneer_name",
+    // "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
     // "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share") to render screen states in plain `qml`.
     property string stubMode: ""
     property var activeBridge: null
@@ -60,7 +59,6 @@ Item {
     property bool roomEntered: false
     property int myEntryNumber: 0
     property string myEntryMessage: ""
-    property string myEntryUsername: ""
     property string myEntryDate: ""
     property int myEntryBlockId: 0
 
@@ -109,7 +107,6 @@ Item {
     property int claimAttempt: 0
     property var pendingProofRequest: null
     property string pendingProofMessage: ""
-    property string pendingProofUsername: ""
     property var pendingEnterCallRequest: null
 
     // ── Claim & Enter live status ────────────────────────────────────────────
@@ -123,13 +120,6 @@ Item {
     property string claimLastPartId: ""
     property int claimElapsedSeconds: 0
 
-    property string roomUsername: ""
-    property bool usernameUserEdited: false
-    property string usernameCheckTarget: ""
-    property var usernameCheckResult: null
-    property bool usernameChecking: false
-    property int usernameCheckSeq: 0
-    property string myLnsName: ""
     property string roomMessage: ""
     property bool enterBusy: false
     property var activeProofReq: null
@@ -149,6 +139,7 @@ Item {
     property bool roomLoading: false
     property var roomEntries: []
     property int roomTotal: 0
+    property bool roomCountKnown: false
     property int roomCap: 1111
     property int roomFirstLine: 111
     property bool roomFull: false
@@ -157,15 +148,12 @@ Item {
     property var lnsInFlight: ({})
 
     readonly property var messageCheck: Ui.validateRoomMessage(roomMessage)
-    readonly property var usernameStatus: Ui.formatUsernameStatus(roomUsername, usernameChecking, usernameCheckTarget, usernameCheckResult, myLnsName)
-    readonly property bool usernameBlocked: usernameStatus.blocked
     readonly property bool anyBusy: claimBusy || enterBusy || installingProver
-    // 0.4.3: entering is off. The room is being redeployed with usernames (the owner, 2026-12-17); the next
-    // update points at the new room and turns this on. Claiming works as before.
+    // Entering is off while the room is closed; the next update turns this on. Claiming works as before.
     readonly property bool roomOpen: false
-    readonly property bool stubShowsRoomStep: stubMode === "claimed" || stubMode === "claim_done" || stubMode === "room_full" || stubMode === "username_free" || stubMode === "username_taken" || stubMode === "username_lns_held"
+    readonly property bool stubShowsRoomStep: stubMode === "claimed" || stubMode === "claim_done" || stubMode === "room_full"
     readonly property bool effectiveRoomOpen: roomOpen || stubShowsRoomStep
-    readonly property string roomSoonLine: "The room opens soon, with usernames. Claim your Pioneer now; you can enter after the next update."
+    readonly property string roomSoonLine: "The room opens soon. Claim your Pioneer now; you can enter after the next update."
     readonly property bool canAffordClaimNow: Ui.canAffordClaim(publicBalance, privateBalance, pendingPrivateBalance)
     readonly property bool canAffordEnterNow: Ui.canAffordEnter(publicBalance, privateBalance, pendingPrivateBalance)
     readonly property bool claimNeedsShieldNow: Ui.claimNeedsShield(privateBalance, pendingPrivateBalance)
@@ -209,12 +197,12 @@ Item {
         claimedMap: faucetClaimedMap
     })
     readonly property var ownRoomEntry: Ui.findOwnRoomEntry(roomEntries, activePublicAccount, usingNamesWallet ? 0 : myEntryNumber)
-    readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate, myEntryBlockId, myEntryUsername, lnsNames, activePublicAccount)
+    readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate, myEntryBlockId, lnsNames, activePublicAccount)
     readonly property string shareText: Ui.shareText({
         holdsNft: holdsNft,
         entered: roomEntered,
         number: postedEntryView.number,
-        username: myEntryUsername,
+        username: Ui.pioneerName(postedEntryView.number),
         lnsName: lnsNames[Ui.stripAccountPrefix(activePublicAccount)] || ""
     })
     readonly property var stepsModel: Ui.pioneerSteps({
@@ -228,7 +216,6 @@ Item {
         roomEntered: roomEntered,
         roomFull: roomFull,
         entryNumber: postedEntryView.number,
-        entryUsername: postedEntryView.username,
         entryActor: postedEntryView.displayActor,
         entryMessage: postedEntryView.message,
         claimBusy: claimBusy,
@@ -243,7 +230,8 @@ Item {
     readonly property var stepEnter: stepsModel.steps[2]
     readonly property var stepShare: stepsModel.steps[3]
     readonly property var claimSummary: Ui.claimApprovalSummary()
-    readonly property var enterSummary: Ui.proofApprovalSummary(activePublicAccount, roomMessage, roomUsername)
+    readonly property var enterSummary: Ui.proofApprovalSummary(activePublicAccount, roomMessage)
+    readonly property string pioneerBeforeLine: Ui.pioneerBeforeEnterText(effectiveRoomOpen, roomCountKnown, roomTotal)
     readonly property var claimPartsList: Ui.claimParts(activeClaimReq ? {
         state: activeClaimReq.state,
         phase: activeClaimReq.phase,
@@ -318,13 +306,6 @@ Item {
         repeat: true
         running: root.installingProver && root.installJobId !== ""
         onTriggered: root.pollInstallJob()
-    }
-
-    Timer {
-        id: usernameCheckTimer
-        interval: 150
-        repeat: false
-        onTriggered: root.runUsernameCheck(root.usernameCheckTarget)
     }
 
     Timer {
@@ -523,82 +504,15 @@ Item {
             roomEntered = true
             myEntryNumber = Number(found.number || 0)
             myEntryMessage = String(found.message || "")
-            myEntryUsername = String(found.username || "")
             myEntryDate = String(found.date || "")
             myEntryBlockId = Number(found.blockId || 0)
         } else if (usingNamesWallet) {
             roomEntered = false
             myEntryNumber = 0
             myEntryMessage = ""
-            myEntryUsername = ""
             myEntryDate = ""
             myEntryBlockId = 0
         }
-    }
-
-    function setRoomUsernameField(val) {
-        var next = String(val || "")
-        roomUsername = next
-        if (typeof usernameField !== "undefined" && usernameField && usernameField.text !== next) {
-            usernameField.text = next
-        }
-    }
-
-    function onUsernameFieldEdited(rawText) {
-        usernameUserEdited = true
-        var norm = Ui.normalizeUsernameInput(rawText)
-        roomUsername = norm
-        if (typeof usernameField !== "undefined" && usernameField && usernameField.text !== norm) {
-            usernameField.text = norm
-        }
-        scheduleUsernameCheck(norm, false)
-    }
-
-    function scheduleUsernameCheck(rawName, immediate) {
-        var v = Ui.validateUsername(rawName)
-        usernameCheckSeq = usernameCheckSeq + 1
-        usernameCheckTimer.stop()
-        if (v.empty || !v.ok) {
-            usernameChecking = false
-            usernameCheckTarget = v.normalized
-            usernameCheckResult = null
-            return
-        }
-        usernameChecking = true
-        usernameCheckTarget = v.normalized
-        usernameCheckResult = null
-        if (immediate) {
-            runUsernameCheck(v.normalized)
-        } else {
-            usernameCheckTimer.restart()
-        }
-    }
-
-    function runUsernameCheck(targetName) {
-        var norm = Ui.normalizeUsernameInput(targetName)
-        if (norm === "") {
-            usernameChecking = false
-            return
-        }
-        var seq = usernameCheckSeq
-        callModule(Ui.CORE_MODULE, "username_check", [norm], function(raw) {
-            if (seq !== usernameCheckSeq) return
-            usernameChecking = false
-            var rep = SDK.reply(raw)
-            var data = (rep.ok && rep.value && typeof rep.value === "object") ? rep.value : parseJson(raw)
-            if (data && typeof data === "object" && data.valid !== undefined) {
-                usernameCheckResult = data
-            } else {
-                usernameCheckResult = {
-                    name: norm,
-                    valid: true,
-                    error: "",
-                    taken: false,
-                    taken_by: null,
-                    lns: { status: "error", error: "Could not check LNS right now." }
-                }
-            }
-        }, 15000)
     }
 
     function refreshOwnLnsName() {
@@ -607,15 +521,6 @@ Item {
         lookupLnsReverse(bare, function(name) {
             var clean = typeof name === "string" ? name.trim() : ""
             recordLnsName(bare, clean)
-            myLnsName = clean
-            var isUsernameStub = stubMode === "username_free" || stubMode === "username_taken" || stubMode === "username_lns_held"
-            if (clean !== "" && !roomEntered && !usernameUserEdited && roomUsername === "" && !isUsernameStub) {
-                var v = Ui.validateUsername(clean)
-                if (v.ok && !v.empty) {
-                    setRoomUsernameField(v.normalized)
-                    scheduleUsernameCheck(v.normalized, false)
-                }
-            }
         })
     }
 
@@ -674,19 +579,7 @@ Item {
         refreshCoreStatus(function() {
             loadCollectionArt()
             refreshRoomList()
-            if (stubMode === "username_free") {
-                usernameUserEdited = true
-                setRoomUsernameField("novapioneer")
-                scheduleUsernameCheck("novapioneer", true)
-            } else if (stubMode === "username_taken") {
-                usernameUserEdited = true
-                setRoomUsernameField("alice")
-                scheduleUsernameCheck("alice", true)
-            } else if (stubMode === "username_lns_held") {
-                usernameUserEdited = true
-                setRoomUsernameField("satoshi")
-                scheduleUsernameCheck("satoshi", true)
-            } else if (stubMode === "claim_running_shield") {
+            if (stubMode === "claim_running_shield") {
                 claimBusy = true
                 claimStartedNeedsShield = true
                 claimElapsedSeconds = 95
@@ -790,6 +683,7 @@ Item {
                 }
                 if (st.room && typeof st.room === "object") {
                     roomTotal = Number(st.room.total !== undefined ? st.room.total : roomTotal)
+                    if (st.room.initialized === true) roomCountKnown = true
                     if (st.room.cap) roomCap = Number(st.room.cap)
                     if (st.room.first_line) roomFirstLine = Number(st.room.first_line)
                     roomFull = st.room.full === true || (roomCap > 0 && roomTotal >= roomCap)
@@ -797,7 +691,6 @@ Item {
                         roomEntered = st.room.entered === true
                         myEntryNumber = Number(st.room.entry_number || 0)
                         if (st.room.entry_message !== undefined) myEntryMessage = String(st.room.entry_message || "")
-                        if (st.room.entry_username !== undefined) myEntryUsername = String(st.room.entry_username || "")
                         if (st.room.entry_block_time_ms) myEntryDate = Ui.formatUtcDate(st.room.entry_block_time_ms)
                         if (st.room.entry_block_id) myEntryBlockId = Number(st.room.entry_block_id)
                     }
@@ -964,6 +857,7 @@ Item {
             if (res && res.ok) {
                 roomEntries = res.entries || []
                 roomTotal = res.total || 0
+                if (res.initialized === true) roomCountKnown = true
                 if (res.cap) roomCap = res.cap
                 if (res.firstLine) roomFirstLine = res.firstLine
                 roomFull = res.full === true || (roomCap > 0 && roomTotal >= roomCap)
@@ -1224,17 +1118,11 @@ Item {
             enterLine = roomSoonLine
             return
         }
-        if (usernameBlocked) {
-            enterIsProblem = true
-            enterLine = usernameStatus.text || "Pick a different username."
-            return
-        }
         if (!messageCheck.ok) {
             enterIsProblem = true
             enterLine = messageCheck.error
             return
         }
-        var chosenUsername = Ui.normalizeUsernameInput(roomUsername)
         activeProofReq = null
         activeEnterReq = null
         enterLastPartId = ""
@@ -1243,19 +1131,17 @@ Item {
         connectWalletForAction("Enter the Logos Pioneers room with your public account", function() {
             enterBusy = true
             enterLine = "Preparing membership proof…"
-            var reqObj = Ui.buildMembershipProofRequest(currentConfigObject(), activePublicAccount, roomMessage, chosenUsername)
+            var reqObj = Ui.buildMembershipProofRequest(currentConfigObject(), activePublicAccount, roomMessage)
             ensureSdk().call("request_membership_proof", [JSON.stringify(reqObj)], function(val) {
                 activeProofReq = val
                 syncEnterPartTimer(val, null)
                 enterLine = Ui.enterStatusLine(val, null, usingNamesWallet)
                 if (!usingNamesWallet && val && val.request) {
                     pendingProofMessage = roomMessage
-                    pendingProofUsername = chosenUsername
                     pendingProofRequest = val
                     // Built-in wallet: pressing "Prove and enter" IS the approval (summary is inline).
                     approveProofAndEnterSheet()
                 } else {
-                    pendingProofUsername = chosenUsername
                     ensureSdk().open()
                 }
             }, function(err) {
@@ -1314,7 +1200,7 @@ Item {
             if (st === "ready" && val.status.proof && val.status.proof.slot) {
                 var slotHex = String(val.status.proof.slot)
                 activeProofReq = null
-                submitRoomEnterCall(slotHex, pendingProofMessage || roomMessage, pendingProofUsername)
+                submitRoomEnterCall(slotHex, pendingProofMessage || roomMessage)
             } else if (st === "failed" || st === "rejected" || st === "cancelled" || st === "expired") {
                 enterBusy = false
                 enterIsProblem = st === "failed"
@@ -1324,10 +1210,10 @@ Item {
         })
     }
 
-    function submitRoomEnterCall(slotHex, message, username) {
+    function submitRoomEnterCall(slotHex, message) {
         var callSpec
         try {
-            callSpec = Ui.buildRoomEnterCall(currentConfigObject(), slotHex, message, username)
+            callSpec = Ui.buildRoomEnterCall(currentConfigObject(), slotHex, message)
         } catch (eEnc) {
             enterBusy = false
             enterIsProblem = true
@@ -1363,8 +1249,6 @@ Item {
                     if (req.result && req.result.number) myEntryNumber = Number(req.result.number)
                     if (req.result && req.result.message !== undefined) myEntryMessage = String(req.result.message || "")
                     else myEntryMessage = pendingProofMessage !== "" ? pendingProofMessage : roomMessage
-                    if (req.result && req.result.username !== undefined) myEntryUsername = String(req.result.username || "")
-                    else myEntryUsername = pendingProofUsername || Ui.normalizeUsernameInput(roomUsername)
                     if (req.result && req.result.block_time_ms) myEntryDate = Ui.formatUtcDate(req.result.block_time_ms)
                     if (req.result && req.result.block_id) myEntryBlockId = Number(req.result.block_id)
                     else if (req.block) myEntryBlockId = Number(req.block)
@@ -2468,9 +2352,7 @@ Item {
                                 textFormat: Text.PlainText
                                 visible: root.postedEntryView.displayActor !== ""
                                 Layout.fillWidth: true
-                                text: root.postedEntryView.username !== ""
-                                    ? ("Username: " + root.postedEntryView.username)
-                                    : root.postedEntryView.displayActor
+                                text: root.postedEntryView.displayActor
                                 color: "#4af626"
                                 font.family: look.mono
                                 font.pixelSize: look.px(14)
@@ -2545,31 +2427,11 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         visible: !root.roomEntered && !root.roomFull
-                        text: "Username (optional)"
+                        Layout.fillWidth: true
+                        text: root.pioneerBeforeLine
                         color: look.ink
                         font.family: look.sans
                         font.pixelSize: look.px(14)
-                        font.weight: Font.DemiBold
-                    }
-
-                    Field {
-                        id: usernameField
-                        visible: !root.roomEntered && !root.roomFull
-                        look: root.look
-                        Layout.fillWidth: true
-                        hint: "Username (optional)"
-                        text: root.roomUsername
-                        onTextChanged: if (text !== root.roomUsername) root.onUsernameFieldEdited(text)
-                    }
-
-                    Text {
-                        textFormat: Text.PlainText
-                        visible: !root.roomEntered && !root.roomFull && root.usernameStatus.text !== ""
-                        Layout.fillWidth: true
-                        text: root.usernameStatus.text
-                        color: root.usernameStatus.tone === "alarm" ? look.alarm : (root.usernameStatus.tone === "good" ? look.good : look.dim)
-                        font.family: look.sans
-                        font.pixelSize: look.px(13)
                         wrapMode: Text.Wrap
                     }
 
@@ -2755,7 +2617,7 @@ Item {
                             working: root.enterBusy
                             changes: true
                             busy: root.anyBusy
-                            enabledNow: root.roomOpen && root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && root.messageCheck.ok && !root.usernameBlocked && (root.usingNamesWallet || root.proverReady)
+                            enabledNow: root.roomOpen && root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
                             onPressed: root.startEnterRoom()
                         }
 
@@ -3141,7 +3003,7 @@ Item {
                             spacing: 8
 
                             readonly property bool isOwnRow: Ui.stripAccountPrefix(modelData.account) === Ui.stripAccountPrefix(root.activePublicAccount)
-                            readonly property string actorDisplay: Ui.formatEntryActor(modelData.account, root.lnsNames, modelData.username)
+                            readonly property string actorDisplay: Ui.formatEntryActor(modelData.account, root.lnsNames, modelData.number)
                             readonly property bool hasNote: String(modelData.message || "") !== ""
 
                             Rectangle {
