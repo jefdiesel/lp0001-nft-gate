@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Logos Pioneers room program (LP-0001 consumer v2).
+//! Logos Pioneers room program (LP-0001 consumer v2, rules v2).
 //!
 //! Keeps every check of the LP-0001 reference consumer (gate fact binding to pinned NFT program,
 //! collection, zone, gate, submission id, actor, and per-actor nonce; `not_before`/`expires_at`
 //! against the LEZ block clock and transaction timestamp window; actor signature) and adds:
-//! - UTF-8 message validation (1..=140 bytes, no control characters),
+//! - Optional UTF-8 message validation (0..=140 bytes, empty allowed, no control characters),
 //! - one entry per gate slot and one per acting public account via marker PDAs,
-//! - a singleton room state PDA tracking `total`, `after_cutoff` (block time >= `CUTOFF_MS`),
-//!   and the compile-time constants the program was built with,
-//! - per-number entry record PDAs readable from LEZ with `getAccountView` alone,
+//! - a singleton room state PDA tracking `total`, `cap` (`PIONEERS_ROOM_CAP`, default 1,111),
+//!   `first_line` (`FIRST_LINE`, default 111), and the compile-time constants the program was built with,
+//! - hard cap enforcement (`Act` refuses with `"room: full"` when `total == cap`),
+//! - per-number entry record PDAs readable from LEZ with `getAccountView` alone (recording
+//!   `number`, `actor`, `slot`, `block_time_ms`, `block_id`, and `message`),
 //! - `RoomGated` events carrying `{ submission_id, slot, actor, nonce, expires_at, number, message }`,
-//! - `ReadState` replies (`{ total, after_cutoff, opening_time_ms, cutoff_ms }`) for the mint program,
-//! - refusal of entries before `OPENING_TIME_MS`.
+//! - `ReadState` replies (`{ total, cap, first_line }`) for cross-program readers.
 
 use borsh::BorshDeserialize as _;
 use gate_core::{Bytes32, Outcome};
@@ -27,8 +28,8 @@ use room_core::{
     room_state_pda, room_state_seed, sha256_parts, slot_marker_pda, slot_marker_seed,
     validate_message, ActorMarker, EntryRecord, PendingAct, RoomActorState, RoomGated,
     RoomInternal, RoomMessage, RoomReadReply, RoomState, SlotMarker, DEFAULT_CLOCK_GRANULARITY_MS,
-    DEFAULT_OPEN_PERIOD_MS, DEFAULT_SUBMISSION_ID_HEX, ENTRY_RECORD_VERSION, MARKER_VERSION,
-    ROOM_STATE_VERSION,
+    DEFAULT_FIRST_LINE, DEFAULT_ROOM_CAP, DEFAULT_SUBMISSION_ID_HEX, ENTRY_RECORD_VERSION,
+    MARKER_VERSION, ROOM_STATE_VERSION,
 };
 
 /// Pinned gate program account id (`LP0001_GATE`, 64 hex).
@@ -60,27 +61,20 @@ pub const SUBMISSION_ID: Bytes32 = deploy_constant_bytes32(
 /// Pinned LEZ zone id (`LP0001_ZONE_ID`, 64 hex, RPC `getZoneId`).
 pub const ZONE_ID: Bytes32 = deploy_constant_bytes32(option_env!("LP0001_ZONE_ID"), [0x2E; 32]);
 
-/// Opening timestamp in milliseconds since Unix epoch (`PIONEERS_OPENING_TIME_MS`).
-pub const OPENING_TIME_MS: u64 =
-    deploy_constant_u64(option_env!("PIONEERS_OPENING_TIME_MS"), 1_763_500_000_000);
+/// Maximum number of room entries (`PIONEERS_ROOM_CAP`, default 1,111). Entry `cap + 1` is refused.
+pub const ROOM_CAP: u64 = deploy_constant_u64(option_env!("PIONEERS_ROOM_CAP"), DEFAULT_ROOM_CAP);
 
-/// Unconditional open window after `OPENING_TIME_MS` in ms (`PIONEERS_OPEN_PERIOD_MS`, default 31 days).
-pub const OPEN_PERIOD_MS: u64 = deploy_constant_u64(
-    option_env!("PIONEERS_OPEN_PERIOD_MS"),
-    DEFAULT_OPEN_PERIOD_MS,
-);
-
-/// Cutoff timestamp in ms: `OPENING_TIME_MS + OPEN_PERIOD_MS`.
-pub const CUTOFF_MS: u64 = match OPENING_TIME_MS.checked_add(OPEN_PERIOD_MS) {
-    Some(v) => v,
-    None => panic!("room: OPENING_TIME_MS + OPEN_PERIOD_MS overflows"),
-};
+/// Number of entries in "the first line" (`PIONEERS_FIRST_LINE`, default 111).
+pub const FIRST_LINE: u64 =
+    deploy_constant_u64(option_env!("PIONEERS_FIRST_LINE"), DEFAULT_FIRST_LINE);
 
 /// Clock rounding granularity in ms (`PIONEERS_CLOCK_GRANULARITY_MS`, default 1 ms).
 pub const CLOCK_GRANULARITY_MS: u64 = deploy_constant_u64(
     option_env!("PIONEERS_CLOCK_GRANULARITY_MS"),
     DEFAULT_CLOCK_GRANULARITY_MS,
 );
+
+const _: () = assert!(ROOM_CAP > 0, "room: PIONEERS_ROOM_CAP must be positive");
 
 #[cfg(target_os = "zkvm")]
 const _: () = assert!(
@@ -89,9 +83,8 @@ const _: () = assert!(
         && option_env!("LP0001_NFT_PROGRAM").is_some()
         && option_env!("LP0001_COLLECTION").is_some()
         && option_env!("LP0001_SUBMISSION_ID").is_some()
-        && option_env!("LP0001_ZONE_ID").is_some()
-        && option_env!("PIONEERS_OPENING_TIME_MS").is_some(),
-    "set LP0001_GATE, LP0001_GATE_IMAGE_ID, LP0001_NFT_PROGRAM, LP0001_COLLECTION, LP0001_SUBMISSION_ID, LP0001_ZONE_ID, PIONEERS_OPENING_TIME_MS"
+        && option_env!("LP0001_ZONE_ID").is_some(),
+    "set LP0001_GATE, LP0001_GATE_IMAGE_ID, LP0001_NFT_PROGRAM, LP0001_COLLECTION, LP0001_SUBMISSION_ID, LP0001_ZONE_ID"
 );
 
 /// SHA-256 through `risc0_zkvm::sha`.
@@ -109,16 +102,14 @@ pub fn initial_room_state() -> RoomState {
     RoomState {
         version: ROOM_STATE_VERSION,
         total: 0,
-        after_cutoff: 0,
+        cap: ROOM_CAP,
+        first_line: FIRST_LINE,
         gate: GATE,
         gate_image_id: GATE_IMAGE_ID,
         nft_program: NFT_PROGRAM,
         collection: AccountId::new(COLLECTION),
         submission_id: SUBMISSION_ID,
         zone_id: ZONE_ID,
-        opening_time_ms: OPENING_TIME_MS,
-        open_period_ms: OPEN_PERIOD_MS,
-        cutoff_ms: CUTOFF_MS,
     }
 }
 
@@ -204,20 +195,26 @@ fn act_root(input: &ReceiveInput, slot: [u8; 32], message: String) -> Response {
             slot,
             message,
             clock_ms: None,
+            block_id: None,
             fact: None,
         }),
     };
 
     // Depth-first order:
     // 1. Read block timestamp from LEZ clock (zero grants lent).
-    // 2. Read gate fact from slot PDA (zero grants lent).
-    // 3. FinalizeAct on self (lends this actor's own grant).
+    // 2. Read block id from LEZ clock (zero grants lent).
+    // 3. Read gate fact from slot PDA (zero grants lent).
+    // 4. FinalizeAct on self (lends this actor's own grant).
     Response::set_state(next.encode())
         .send(SyncMessage::new(
             clock_actor(),
             &ClockMessage::ReadTimestamp {
                 granularity: CLOCK_GRANULARITY_MS,
             },
+        ))
+        .send(SyncMessage::new(
+            clock_actor(),
+            &ClockMessage::ReadBlockId { granularity: 1 },
         ))
         .send(SyncMessage::new(slot_actor(&slot), &GateMessage::ReadState))
         .send(SyncMessage::new(input.receiver, &RoomInternal::FinalizeAct).with_lent_grant(input))
@@ -229,12 +226,23 @@ fn clock_reply(input: &ReceiveInput) -> Response {
         .pending
         .as_mut()
         .expect("room: unexpected clock reply");
-    assert!(pending.clock_ms.is_none(), "room: duplicate clock reply");
     let reply = ClockReply::try_from_slice(&input.message).expect("room: clock reply must decode");
-    let ClockReply::Timestamp(now_ms) = reply else {
-        panic!("room: expected clock Timestamp reply");
-    };
-    pending.clock_ms = Some(now_ms);
+    match reply {
+        ClockReply::Timestamp(now_ms) => {
+            assert!(
+                pending.clock_ms.is_none(),
+                "room: duplicate clock timestamp reply"
+            );
+            pending.clock_ms = Some(now_ms);
+        }
+        ClockReply::BlockId(block_id) => {
+            assert!(
+                pending.block_id.is_none(),
+                "room: duplicate clock block_id reply"
+            );
+            pending.block_id = Some(block_id);
+        }
+    }
     Response::set_state(state.encode())
 }
 
@@ -274,6 +282,7 @@ fn internal(input: &ReceiveInput) -> Response {
             expires_at,
             message,
             block_time_ms,
+            block_id,
         } => record_entry(
             input,
             actor,
@@ -282,6 +291,7 @@ fn internal(input: &ReceiveInput) -> Response {
             expires_at,
             message,
             block_time_ms,
+            block_id,
         ),
         RoomInternal::WriteEntry(entry) => write_entry(input, entry),
     }
@@ -315,13 +325,13 @@ fn finalize_act(input: &ReceiveInput) -> Response {
         .pending
         .take()
         .expect("room: FinalizeAct without pending Act");
-    let now_ms = pending.clock_ms.expect("room: missing clock reply");
+    let now_ms = pending
+        .clock_ms
+        .expect("room: missing clock timestamp reply");
+    let block_id = pending
+        .block_id
+        .expect("room: missing clock block_id reply");
     let fact_bytes = pending.fact.expect("room: missing gate reply");
-
-    assert!(
-        now_ms >= OPENING_TIME_MS,
-        "room: not yet open (now {now_ms} < opening {OPENING_TIME_MS})"
-    );
 
     let room_program = input.receiver.program_account_id;
     let actor = input.receiver.account_id;
@@ -371,6 +381,7 @@ fn finalize_act(input: &ReceiveInput) -> Response {
                             expires_at: fact.expires_at,
                             message: pending.message,
                             block_time_ms: now_ms,
+                            block_id,
                         },
                     )
                     .with_pda_seeds([room_state_seed()]),
@@ -447,6 +458,7 @@ fn record_entry(
     expires_at: u64,
     message: String,
     block_time_ms: u64,
+    block_id: u64,
 ) -> Response {
     let room_program = input.receiver.program_account_id;
     assert_eq!(
@@ -460,14 +472,9 @@ fn record_entry(
         "room: RecordEntry must target room state PDA"
     );
     let mut state = RoomState::decode(&input.pre_state).unwrap_or_else(initial_room_state);
+    assert!(state.total < state.cap, "room: full");
     let number = state.total.checked_add(1).expect("room: total overflows");
     state.total = number;
-    if block_time_ms >= CUTOFF_MS {
-        state.after_cutoff = state
-            .after_cutoff
-            .checked_add(1)
-            .expect("room: after_cutoff overflows");
-    }
 
     let event = RoomGated {
         submission_id: SUBMISSION_ID,
@@ -484,6 +491,7 @@ fn record_entry(
         actor,
         slot,
         block_time_ms,
+        block_id,
         message,
     };
 
@@ -529,13 +537,14 @@ fn external_read_state(input: &ReceiveInput) -> Response {
     match message {
         RoomMessage::ReadState => {
             let reader = input.from.expect("room: ReadState needs a sender");
-            let (total, after_cutoff) =
-                RoomState::decode(&input.pre_state).map_or((0, 0), |s| (s.total, s.after_cutoff));
+            let (total, cap, first_line) = RoomState::decode(&input.pre_state)
+                .map_or((0, ROOM_CAP, FIRST_LINE), |s| {
+                    (s.total, s.cap, s.first_line)
+                });
             let reply = RoomReadReply {
                 total,
-                after_cutoff,
-                opening_time_ms: OPENING_TIME_MS,
-                cutoff_ms: CUTOFF_MS,
+                cap,
+                first_line,
             };
             Response::keep_state().send(SyncMessage::new(reader, &reply).with_lent_grant(input))
         }

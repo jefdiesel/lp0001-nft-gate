@@ -33,6 +33,7 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn request_status(&mut self, request_id: String) -> String;
     fn cancel_request(&mut self, request_id: String) -> String;
     fn drop_access(&mut self) -> String;
+    fn reverse(&mut self, account: String) -> String;
 
     // LP-0001 NFT & Membership Proof SDK methods
     fn request_nft_access(&mut self, reason: String) -> String;
@@ -205,6 +206,10 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     fn drop_access(&mut self) -> String {
         let caller = current_app_caller();
         self.safe_call(|m| m.drop_access(&caller))
+    }
+
+    fn reverse(&mut self, account: String) -> String {
+        self.safe_call(|m| m.reverse(&account))
     }
 
     fn request_nft_access(&mut self, reason: String) -> String {

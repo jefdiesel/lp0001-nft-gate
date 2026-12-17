@@ -19,9 +19,10 @@ import {
 
 export var PIONEERS_ART_URI = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw"
 export var MAX_MESSAGE_BYTES = 140
-export var DEFAULT_OPEN_PERIOD_MS = 2678400000
-export var DEFAULT_MIN_TOTAL = 100
-export var DEFAULT_MIN_AFTER_CUTOFF = 20
+export var DEFAULT_SUPPLY = "11112"
+export var DEFAULT_COPIES = "11111"
+export var DEFAULT_ROOM_CAP = 1111
+export var DEFAULT_FIRST_LINE = 111
 
 export var DOMAIN_MINT_CONFIG = utf8("lp0001/pioneers/mint/config/v1:")
 export var DOMAIN_MINT_DEFINITION = utf8("lp0001/pioneers/mint/definition/v1:")
@@ -216,39 +217,38 @@ export function encodeRoomInit() {
 
 // ── State, reply, and event decoders ────────────────────────────────────────────
 
-/** Decode `RoomState` (fixed 233 bytes). Returns null for empty state. */
+/** Decode `RoomState` (fixed 217 bytes). Returns null for empty state. */
 export function decodeRoomState(bytes) {
     if (!bytes || bytes.length === 0) return null
-    if (bytes.length !== 233) throw new Error("RoomState: expected 233 bytes, got " + bytes.length)
+    if (bytes.length !== 217) throw new Error("RoomState: expected 217 bytes, got " + bytes.length)
     var version = bytes[0] & 255
     if (version !== 1) throw new Error("RoomState: unsupported version " + version)
     return {
         version: version,
         total: readU64le(bytes, 1),
-        afterCutoff: readU64le(bytes, 9),
-        gate: b58encode(slice32(bytes, 17)),
-        gateImageId: hex(slice32(bytes, 49)),
-        nftProgram: b58encode(slice32(bytes, 81)),
-        collection: b58encode(slice32(bytes, 113)),
-        submissionId: hex(slice32(bytes, 145)),
-        zoneId: hex(slice32(bytes, 177)),
-        openingTimeMs: readU64le(bytes, 209),
-        openPeriodMs: readU64le(bytes, 217),
-        cutoffMs: readU64le(bytes, 225)
+        cap: readU64le(bytes, 9),
+        firstLine: readU64le(bytes, 17),
+        gate: b58encode(slice32(bytes, 25)),
+        gateImageId: hex(slice32(bytes, 57)),
+        nftProgram: b58encode(slice32(bytes, 89)),
+        collection: b58encode(slice32(bytes, 121)),
+        submissionId: hex(slice32(bytes, 153)),
+        zoneId: hex(slice32(bytes, 185))
     }
 }
 
 /** Decode `EntryRecord` at `entry_pda(room_program, number)`. Returns null for empty state. */
 export function decodeEntryRecord(bytes) {
     if (!bytes || bytes.length === 0) return null
-    if (bytes.length < 85) throw new Error("EntryRecord: truncated")
+    if (bytes.length < 93) throw new Error("EntryRecord: truncated")
     var version = bytes[0] & 255
     if (version !== 1) throw new Error("EntryRecord: unsupported version " + version)
     var number = readU64le(bytes, 1)
     var actor = slice32(bytes, 9)
     var slot = slice32(bytes, 41)
     var blockTimeMs = readU64le(bytes, 73)
-    var msg = readBorshString(bytes, 81)
+    var blockId = readU64le(bytes, 81)
+    var msg = readBorshString(bytes, 89)
     if (msg.next !== bytes.length) throw new Error("EntryRecord: trailing bytes")
     return {
         version: version,
@@ -257,6 +257,7 @@ export function decodeEntryRecord(bytes) {
         actorHex: hex(actor),
         slot: hex(slot),
         blockTimeMs: blockTimeMs,
+        blockId: blockId,
         message: msg.value
     }
 }
@@ -274,16 +275,10 @@ export function decodeMintState(bytes) {
     var master = b58encode(slice32(bytes, off)); off += 32
     var price = readU128leDec(bytes, off); off += 16
     var treasury = b58encode(slice32(bytes, off)); off += 32
-    var roomProgram = b58encode(slice32(bytes, off)); off += 32
-    var roomState = b58encode(slice32(bytes, off)); off += 32
     var nameRes = readBorshString(bytes, off); off = nameRes.next
     var uriRes = readBorshString(bytes, off); off = uriRes.next
     var supply = readU128leDec(bytes, off); off += 16
     var minted = readU64le(bytes, off); off += 8
-    if (off >= bytes.length) throw new Error("MintState: truncated pending_check")
-    var pendingTag = bytes[off] & 255
-    off += 1
-    if (pendingTag !== 0) throw new Error("MintState: unexpected pending_check tag " + pendingTag)
     if (off !== bytes.length) throw new Error("MintState: trailing bytes")
     return {
         version: version,
@@ -293,24 +288,20 @@ export function decodeMintState(bytes) {
         master: master,
         price: price,
         treasury: treasury,
-        roomProgram: roomProgram,
-        roomState: roomState,
         name: nameRes.value,
         uri: uriRes.value,
         supply: supply,
-        minted: minted,
-        pendingCheck: null
+        minted: minted
     }
 }
 
-/** Decode `RoomReadReply` (32 bytes). */
+/** Decode `RoomReadReply` (24 bytes). */
 export function decodeRoomReadReply(bytes) {
-    if (!bytes || bytes.length !== 32) throw new Error("RoomReadReply: expected 32 bytes")
+    if (!bytes || bytes.length !== 24) throw new Error("RoomReadReply: expected 24 bytes")
     return {
         total: readU64le(bytes, 0),
-        afterCutoff: readU64le(bytes, 8),
-        openingTimeMs: readU64le(bytes, 16),
-        cutoffMs: readU64le(bytes, 24)
+        cap: readU64le(bytes, 8),
+        firstLine: readU64le(bytes, 16)
     }
 }
 

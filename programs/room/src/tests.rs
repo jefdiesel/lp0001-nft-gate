@@ -15,15 +15,16 @@ use lee_core::{
 };
 use room_core::{
     actor_marker_pda,
-    clock_wire::{self, ClockMessage},
+    clock_wire::{self, ClockMessage, ClockReply},
     entry_pda, room_gated_selector, room_state_pda, slot_marker_pda, validate_message_bytes,
     EntryRecord, MessageError, RoomActorState, RoomGated, RoomMessage, RoomReadReply, RoomState,
-    DEFAULT_OPEN_PERIOD_MS, ENTRY_RECORD_VERSION, MAX_MESSAGE_BYTES, ROOM_STATE_VERSION,
+    DEFAULT_FIRST_LINE, DEFAULT_ROOM_CAP, ENTRY_RECORD_VERSION, MAX_MESSAGE_BYTES,
+    ROOM_STATE_VERSION,
 };
 
 use crate::{
-    expected_binding, handle_message, slot_actor, RiscZeroSha, COLLECTION, CUTOFF_MS, GATE,
-    GATE_IMAGE_ID, NFT_PROGRAM, OPENING_TIME_MS, OPEN_PERIOD_MS, SUBMISSION_ID, ZONE_ID,
+    expected_binding, handle_message, initial_room_state, slot_actor, RiscZeroSha, COLLECTION,
+    FIRST_LINE, GATE, GATE_IMAGE_ID, NFT_PROGRAM, ROOM_CAP, SUBMISSION_ID, ZONE_ID,
 };
 
 const ROOM_PROGRAM: AccountId = AccountId::new([0x22; 32]);
@@ -31,6 +32,7 @@ const READER_PROGRAM: AccountId = AccountId::new([0x99; 32]);
 const CALLER: AccountId = AccountId::new([0x33; 32]);
 const ACTOR1: AccountId = AccountId::new([0xA1; 32]);
 const ACTOR2: AccountId = AccountId::new([0xA2; 32]);
+const ACTOR3: AccountId = AccountId::new([0xA3; 32]);
 const SLOT1: [u8; 32] = [0x51; 32];
 const SLOT2: [u8; 32] = [0x52; 32];
 const NB: u64 = 1_763_500_200_000;
@@ -52,7 +54,7 @@ impl RoomTestChain {
 
         let clock = clock_wire::clock_actor();
         let clock_state = clock_core::ClockAccountData {
-            block_id: 1,
+            block_id: 20_412,
             timestamp: now_ms,
         }
         .to_bytes();
@@ -62,7 +64,7 @@ impl RoomTestChain {
             .set_actor_state(clock.program_account_id, clock_state.into());
         admitted.insert(clock.account_id);
 
-        for acct in [CALLER, ACTOR1, ACTOR2] {
+        for acct in [CALLER, ACTOR1, ACTOR2, ACTOR3] {
             admitted.insert(acct);
         }
 
@@ -70,7 +72,7 @@ impl RoomTestChain {
             accounts,
             admitted,
             now_ms,
-            block_id: 1,
+            block_id: 20_412,
             last_events: Vec::new(),
             last_reply: None,
         }
@@ -89,6 +91,15 @@ impl RoomTestChain {
             .entry(clock.account_id)
             .or_default()
             .set_actor_state(clock.program_account_id, clock_state.into());
+    }
+
+    fn set_room_state(&mut self, state: &RoomState) {
+        let pda = room_state_pda(&ROOM_PROGRAM);
+        self.accounts
+            .entry(pda)
+            .or_default()
+            .set_actor_state(ROOM_PROGRAM, state.encode().into());
+        self.admitted.insert(pda);
     }
 
     fn set_gate_slot_bytes(&mut self, slot: &[u8; 32], bytes: Vec<u8>) {
@@ -163,12 +174,19 @@ impl RoomTestChain {
                     let msg: clock_core::Message = borsh::from_slice(&input.message)
                         .map_err(|e| EnvErr::Program(e.to_string()))?;
                     let data = clock_core::ClockAccountData::from_bytes(&input.pre_state);
+                    let sender = input.from.expect("clock read needs sender");
                     let resp = match msg {
                         clock_core::Message::ReadTimestamp { granularity } => {
                             let rounded = data.timestamp - data.timestamp % granularity;
-                            let sender = input.from.expect("clock read needs sender");
                             Response::keep_state().send(
                                 SyncMessage::new(sender, &clock_core::Reply::Timestamp(rounded))
+                                    .with_lent_grant(input),
+                            )
+                        }
+                        clock_core::Message::ReadBlockId { granularity } => {
+                            let rounded = data.block_id - data.block_id % granularity;
+                            Response::keep_state().send(
+                                SyncMessage::new(sender, &clock_core::Reply::BlockId(rounded))
                                     .with_lent_grant(input),
                             )
                         }
@@ -342,18 +360,17 @@ fn room_init_populates_constants_and_refuses_reinit() {
         RoomState::decode(&chain.actor_state(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM)).unwrap();
     assert_eq!(state.version, ROOM_STATE_VERSION);
     assert_eq!(state.total, 0);
-    assert_eq!(state.after_cutoff, 0);
+    assert_eq!(state.cap, ROOM_CAP);
+    assert_eq!(state.first_line, FIRST_LINE);
+    assert_eq!(state.cap, DEFAULT_ROOM_CAP);
+    assert_eq!(state.first_line, DEFAULT_FIRST_LINE);
     assert_eq!(state.gate, GATE);
     assert_eq!(state.gate_image_id, GATE_IMAGE_ID);
     assert_eq!(state.nft_program, NFT_PROGRAM);
     assert_eq!(state.collection, AccountId::new(COLLECTION));
     assert_eq!(state.submission_id, SUBMISSION_ID);
     assert_eq!(state.zone_id, ZONE_ID);
-    assert_eq!(state.opening_time_ms, OPENING_TIME_MS);
-    assert_eq!(state.open_period_ms, OPEN_PERIOD_MS);
-    assert_eq!(state.cutoff_ms, CUTOFF_MS);
-    assert_eq!(state.open_period_ms, DEFAULT_OPEN_PERIOD_MS);
-    assert_eq!(state.encode().len(), 233);
+    assert_eq!(state.encode().len(), 217);
 
     let err = chain.init_room().expect_err("second init must refuse");
     assert!(
@@ -363,14 +380,15 @@ fn room_init_populates_constants_and_refuses_reinit() {
 }
 
 #[test]
-fn room_enter_records_entries_1_and_2_emits_gated_and_matches_consumer_state_layout() {
+fn room_enter_records_entries_including_empty_note_140_byte_note_and_block_id() {
     let mut chain = RoomTestChain::new(NB + 500);
     chain.init_room().unwrap();
 
+    // Entry #1: empty note (allowed under v2 rules: 0..=140 bytes).
     chain.plant_valid_fact(&SLOT1, ACTOR1, 0, NB);
     chain
-        .enter(ACTOR1, SLOT1, "First Pioneer in the room!", 1, true)
-        .expect("first entry must succeed");
+        .enter(ACTOR1, SLOT1, "", 1, true)
+        .expect("empty-note entry must succeed");
 
     // Verify per-actor state is 9 bytes and decodes byte-for-byte as gate_interface::ConsumerState.
     let raw_actor1 = chain.actor_state(ACTOR1, ROOM_PROGRAM);
@@ -382,7 +400,7 @@ fn room_enter_records_entries_1_and_2_emits_gated_and_matches_consumer_state_lay
     assert_eq!(as_room.nonce, 1);
     assert!(as_room.pending.is_none());
 
-    // Verify EntryRecord #1 readable via getAccountView alone.
+    // Verify EntryRecord #1 readable via getAccountView alone, with block_id recorded.
     let entry1 =
         EntryRecord::decode(&chain.actor_state(entry_pda(&ROOM_PROGRAM, 1), ROOM_PROGRAM)).unwrap();
     assert_eq!(
@@ -393,7 +411,8 @@ fn room_enter_records_entries_1_and_2_emits_gated_and_matches_consumer_state_lay
             actor: ACTOR1,
             slot: SLOT1,
             block_time_ms: NB + 500,
-            message: "First Pioneer in the room!".to_owned(),
+            block_id: 20_412,
+            message: String::new(),
         }
     );
 
@@ -410,17 +429,14 @@ fn room_enter_records_entries_1_and_2_emits_gated_and_matches_consumer_state_lay
             nonce: 0,
             expires_at: NB + TTL,
             number: 1,
-            message: "First Pioneer in the room!".to_owned(),
+            message: String::new(),
         }
     );
 
-    // Second account enters with a 140-byte multi-byte UTF-8 message after cutoff.
-    let post_cutoff = CUTOFF_MS + 600_000;
-    let post_nb = gate_core::not_before_for(post_cutoff);
-    chain.set_time(post_cutoff + 100);
-    chain.plant_valid_fact(&SLOT2, ACTOR2, 0, post_nb);
+    // Entry #2: exact 140-byte multi-byte UTF-8 message at the next block.
+    chain.set_time(NB + 60_500);
+    chain.plant_valid_fact(&SLOT2, ACTOR2, 0, NB);
 
-    // Construct an exact 140-byte multi-byte UTF-8 message:
     // "🚀" (4B) * 10 = 40B, "é" (2B) * 20 = 40B, "星" (3B) * 20 = 60B => 140 bytes.
     let utf8_140 = format!("{}{}{}", "🚀".repeat(10), "é".repeat(20), "星".repeat(20));
     assert_eq!(utf8_140.len(), MAX_MESSAGE_BYTES);
@@ -434,28 +450,29 @@ fn room_enter_records_entries_1_and_2_emits_gated_and_matches_consumer_state_lay
     assert_eq!(entry2.number, 2);
     assert_eq!(entry2.actor, ACTOR2);
     assert_eq!(entry2.slot, SLOT2);
-    assert_eq!(entry2.block_time_ms, post_cutoff + 100);
+    assert_eq!(entry2.block_time_ms, NB + 60_500);
+    assert_eq!(entry2.block_id, 20_413);
     assert_eq!(entry2.message, utf8_140);
 
     let rs =
         RoomState::decode(&chain.actor_state(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM)).unwrap();
     assert_eq!(rs.total, 2);
-    assert_eq!(rs.after_cutoff, 1);
+    assert_eq!(rs.cap, ROOM_CAP);
+    assert_eq!(rs.first_line, FIRST_LINE);
 
     let reply = chain.read_state_via_program().unwrap();
     assert_eq!(
         reply,
         RoomReadReply {
             total: 2,
-            after_cutoff: 1,
-            opening_time_ms: OPENING_TIME_MS,
-            cutoff_ms: CUTOFF_MS,
+            cap: ROOM_CAP,
+            first_line: FIRST_LINE,
         }
     );
 }
 
 #[test]
-fn room_read_state_returns_zero_counts_and_constants_even_before_entries() {
+fn room_read_state_returns_zero_total_cap_and_first_line_before_entries() {
     let mut chain = RoomTestChain::new(NB);
     chain.init_room().unwrap();
     let reply = chain.read_state_via_program().unwrap();
@@ -463,27 +480,54 @@ fn room_read_state_returns_zero_counts_and_constants_even_before_entries() {
         reply,
         RoomReadReply {
             total: 0,
-            after_cutoff: 0,
-            opening_time_ms: OPENING_TIME_MS,
-            cutoff_ms: CUTOFF_MS,
+            cap: ROOM_CAP,
+            first_line: FIRST_LINE,
         }
     );
+    assert_eq!(borsh::to_vec(&reply).unwrap().len(), 24);
 }
 
 #[test]
-fn room_refuses_empty_too_long_control_chars_and_invalid_utf8_messages() {
+fn room_enforces_cap_and_refuses_entry_after_cap_with_room_full() {
+    let mut chain = RoomTestChain::new(NB + 500);
+    // Start at total = cap - 1 so the next entry fills the room and the one after is refused.
+    let mut state = initial_room_state();
+    state.total = state.cap - 1;
+    chain.set_room_state(&state);
+
+    let last_number = state.cap;
+    chain.plant_valid_fact(&SLOT1, ACTOR1, 0, NB);
+    chain
+        .enter(ACTOR1, SLOT1, "Final spot", last_number, true)
+        .expect("entry at cap must succeed");
+
+    let rs =
+        RoomState::decode(&chain.actor_state(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM)).unwrap();
+    assert_eq!(rs.total, rs.cap);
+
+    // Entry cap + 1 is refused with "room: full", and neither slot nor actor marker is committed.
+    chain.plant_valid_fact(&SLOT2, ACTOR2, 0, NB);
+    let err = chain
+        .enter(ACTOR2, SLOT2, "Over cap", last_number + 1, true)
+        .expect_err("entry beyond cap must fail");
+    assert!(err.contains("room: full"), "unexpected error: {err}");
+
+    let rs_after =
+        RoomState::decode(&chain.actor_state(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM)).unwrap();
+    assert_eq!(rs_after.total, rs_after.cap);
+    assert!(chain
+        .actor_state(slot_marker_pda(&ROOM_PROGRAM, &SLOT2), ROOM_PROGRAM)
+        .is_empty());
+    assert!(chain
+        .actor_state(actor_marker_pda(&ROOM_PROGRAM, &ACTOR2), ROOM_PROGRAM)
+        .is_empty());
+}
+
+#[test]
+fn room_refuses_too_long_control_chars_and_invalid_utf8_messages() {
     let mut chain = RoomTestChain::new(NB + 10);
     chain.init_room().unwrap();
     chain.plant_valid_fact(&SLOT1, ACTOR1, 0, NB);
-
-    // Empty message.
-    let err = chain
-        .enter(ACTOR1, SLOT1, "", 1, true)
-        .expect_err("empty message must fail");
-    assert!(
-        err.contains("message must not be empty"),
-        "unexpected error: {err}"
-    );
 
     // 141 ASCII bytes.
     let too_long_ascii = "a".repeat(141);
@@ -539,27 +583,6 @@ fn room_refuses_empty_too_long_control_chars_and_invalid_utf8_messages() {
         err.contains("message must decode"),
         "unexpected error: {err}"
     );
-}
-
-#[test]
-fn room_refuses_entry_before_opening_time() {
-    // Fact window covers OPENING_TIME_MS - 1_000, but clock is before OPENING_TIME_MS.
-    let pre_open = OPENING_TIME_MS - 1;
-    let pre_nb = gate_core::not_before_for(pre_open);
-    let mut chain = RoomTestChain::new(pre_open);
-    chain.init_room().unwrap();
-    chain.plant_valid_fact(&SLOT1, ACTOR1, 0, pre_nb);
-
-    let err = chain
-        .enter(ACTOR1, SLOT1, "Too early", 1, true)
-        .expect_err("entry before opening must fail");
-    assert!(
-        err.contains("room: not yet open"),
-        "unexpected error: {err}"
-    );
-    let rs =
-        RoomState::decode(&chain.actor_state(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM)).unwrap();
-    assert_eq!(rs.total, 0);
 }
 
 #[test]
@@ -688,6 +711,7 @@ fn room_refuses_wrong_collection_wrong_submission_id_expired_not_yet_valid_and_u
             slot: SLOT1,
             message: "Malformed".to_owned(),
             clock_ms: Some(NB + 500),
+            block_id: Some(20_412),
             fact: Some(vec![1, 1, 9, 9]),
         }),
     };
@@ -731,7 +755,7 @@ fn room_refuses_wrong_collection_wrong_submission_id_expired_not_yet_valid_and_u
 }
 
 #[test]
-fn room_refuses_root_read_state_and_unexpected_senders() {
+fn room_refuses_root_read_state_and_clock_wire_matches_upstream() {
     let mut chain = RoomTestChain::new(NB);
     chain.init_room().unwrap();
     let state_pda = room_state_pda(&ROOM_PROGRAM);
@@ -749,10 +773,22 @@ fn room_refuses_root_read_state_and_unexpected_senders() {
         "unexpected error: {err}"
     );
 
-    // Also verify clock_wire matches upstream clock_core.
+    // Verify clock_wire matches upstream clock_core for both Timestamp and BlockId.
     assert_eq!(clock_wire::clock_actor(), clock_core::clock_actor());
     assert_eq!(
         borsh::to_vec(&ClockMessage::ReadTimestamp { granularity: 1 }).unwrap(),
         borsh::to_vec(&clock_core::Message::ReadTimestamp { granularity: 1 }).unwrap()
+    );
+    assert_eq!(
+        borsh::to_vec(&ClockMessage::ReadBlockId { granularity: 1 }).unwrap(),
+        borsh::to_vec(&clock_core::Message::ReadBlockId { granularity: 1 }).unwrap()
+    );
+    assert_eq!(
+        borsh::to_vec(&ClockReply::BlockId(20_412)).unwrap(),
+        borsh::to_vec(&clock_core::Reply::BlockId(20_412)).unwrap()
+    );
+    assert_eq!(
+        borsh::to_vec(&ClockReply::Timestamp(1_700_000_000_000)).unwrap(),
+        borsh::to_vec(&clock_core::Reply::Timestamp(1_700_000_000_000)).unwrap()
     );
 }

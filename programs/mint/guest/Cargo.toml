@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Standalone guest workspace for the Logos Pioneers mint program.
-# Build with LP0001_NFT_PROGRAM (64 hex) set (plus optional PIONEERS_MIN_TOTAL /
-# PIONEERS_MIN_AFTER_CUTOFF for local tests; production defaults are 100 / 20).
+# Build with LP0001_NFT_PROGRAM (64 hex) set.
 [package]
 name = "lp0001-mint-guest"
 version = "0.1.0"

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "room_program"
-description = "Logos Pioneers room program (LP-0001 consumer v2): gates one entry per slot and per actor, records numbered messages readable via getAccountView, and exposes ReadState for the mint close switch."
+description = "Logos Pioneers room program (LP-0001 consumer v2): gates one entry per slot and per actor up to PIONEERS_ROOM_CAP, records numbered entries readable via getAccountView, and exposes ReadState."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

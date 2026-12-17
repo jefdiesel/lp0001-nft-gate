@@ -20,16 +20,17 @@ use lee_core::{
     program::PdaSeed,
 };
 use mint_core::{
-    clock_wire::{clock_program_id, CLOCK_PROGRAM_ACCOUNT_ID},
     config_pda, config_seed, definition_pda, definition_seed, master_pda, master_seed,
     nft_wire::{MetadataStandard, NftMetadata},
-    MintMessage, MintState, PIONEERS_ART_URI,
+    MintMessage, MintState, DEFAULT_PIONEERS_SUPPLY, PIONEERS_ART_URI,
 };
 use network::NetworkProfile;
 use nft_core::NftState;
 use room_core::{
-    actor_marker_pda, actor_marker_seed, entry_pda, entry_seed, room_state_pda, room_state_seed,
-    slot_marker_pda, slot_marker_seed, validate_message, EntryRecord, RoomMessage, RoomState,
+    actor_marker_pda, actor_marker_seed,
+    clock_wire::{clock_program_id, CLOCK_PROGRAM_ACCOUNT_ID},
+    entry_pda, entry_seed, room_state_pda, room_state_seed, slot_marker_pda, slot_marker_seed,
+    validate_message, EntryRecord, RoomMessage, RoomState,
 };
 use wallet::{
     account::{AccountIdWithPrivacy, Label},
@@ -150,7 +151,7 @@ enum AppCommand {
         #[arg(long, default_value_t = 3_600_000)]
         ttl_ms: u64,
     },
-    /// Enter the Logos Pioneers room with a proven slot and message; outputs JSON.
+    /// Enter the Logos Pioneers room with a proven slot and optional note; outputs JSON.
     Enter {
         #[arg(long, env = "LEE_WALLET_HOME_DIR")]
         wallet_dir: std::path::PathBuf,
@@ -160,7 +161,7 @@ enum AppCommand {
         gate: String,
         #[arg(long)]
         slot: String,
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         message: String,
     },
     /// Check whether a previously submitted transaction hash is on chain; outputs JSON.
@@ -191,8 +192,6 @@ enum MintCommand {
         #[arg(long, env = "GATE_NFT_PROGRAM")]
         nft_program: Option<String>,
         #[arg(long)]
-        room_program: String,
-        #[arg(long)]
         staging: String,
         #[arg(long)]
         treasury: String,
@@ -201,8 +200,8 @@ enum MintCommand {
         salt: String,
         #[arg(long, default_value = "Logos Pioneers")]
         name: String,
-        /// Total printable supply including the master's own unit (N units = N-1 printable copies).
-        #[arg(long)]
+        /// Total printable supply including the master's own unit (11112 = 11,111 claimable copies).
+        #[arg(long, default_value_t = DEFAULT_PIONEERS_SUPPLY)]
         supply: u128,
         /// Price per copy in atomic native LEZ (default: 0, fees only).
         #[arg(long, default_value_t = 0)]
@@ -311,8 +310,8 @@ enum RoomCommand {
         /// Gate slot (64 hex) written by `gate-cli prove --onchain-actor <actor>`.
         #[arg(long)]
         slot: String,
-        /// Room entry message (UTF-8, 1..=140 bytes, no control characters).
-        #[arg(long)]
+        /// Optional room entry note (UTF-8, 0..=140 bytes, no control characters).
+        #[arg(long, default_value = "")]
         message: String,
         /// Optional separate public fee payer (default: same as `--actor`).
         #[arg(long)]
@@ -712,7 +711,6 @@ async fn handle_mint(
         MintCommand::Init {
             mint_program,
             nft_program,
-            room_program,
             staging,
             treasury,
             salt,
@@ -727,8 +725,6 @@ async fn handle_mint(
             let mint_program = resolve(wallet, &mint_program)?;
             let nft_program =
                 resolve_program(wallet, nft_program.as_deref(), &profile.programs.nft, "nft")?;
-            let room_program = resolve(wallet, &room_program)?;
-            let room_state = room_state_pda(&room_program);
             let staging = resolve(wallet, &staging)?;
             let treasury = resolve(wallet, &treasury)?;
             let payer = payer
@@ -741,9 +737,7 @@ async fn handle_mint(
             let cfg = config_pda(&mint_program, &salt, &staging);
             let def = definition_pda(&mint_program, &salt, &staging);
             let mstr = master_pda(&mint_program, &salt, &staging);
-            println!(
-                "derived config_pda {cfg} definition_pda {def} master_pda {mstr} room_state {room_state}"
-            );
+            println!("derived config_pda {cfg} definition_pda {def} master_pda {mstr}");
 
             let msg = MintMessage::Init {
                 salt,
@@ -756,8 +750,6 @@ async fn handle_mint(
                 },
                 price,
                 treasury,
-                room_program,
-                room_state,
             };
             let bytes = borsh::to_vec(&msg)?;
 
@@ -1020,12 +1012,6 @@ async fn claim_public(
         }
         .select_program_actor_state(mint_program)
         .without_authorization(),
-        AccountIdentity::PublicNoSign(CLOCK_PROGRAM_ACCOUNT_ID)
-            .select_program_actor_state(clock_program_id())
-            .without_authorization(),
-        AccountIdentity::PublicNoSign(state.room_state)
-            .select_program_actor_state(state.room_program)
-            .without_authorization(),
         AccountIdentity::PublicNoSign(state.definition)
             .select_program_actor_state(nft_program)
             .without_authorization(),
@@ -1150,12 +1136,6 @@ async fn claim_private(
         }
         .select_program_actor_state(mint_program)
         .without_authorization(),
-        AccountIdentity::PublicNoSign(CLOCK_PROGRAM_ACCOUNT_ID)
-            .select_program_actor_state(clock_program_id())
-            .without_authorization(),
-        AccountIdentity::PublicNoSign(state.room_state)
-            .select_program_actor_state(state.room_program)
-            .without_authorization(),
         AccountIdentity::PublicNoSign(state.definition)
             .select_program_actor_state(nft_program)
             .without_authorization(),
@@ -1191,16 +1171,7 @@ async fn claim_private(
         payer: payer_alias,
         to: hold_alias,
     })?;
-    let prog_catalog = build_catalog(
-        wallet,
-        &[
-            mint_program,
-            nft_program,
-            state.room_program,
-            clock_program_id(),
-        ],
-    )
-    .await?;
+    let prog_catalog = build_catalog(wallet, &[mint_program, nft_program]).await?;
 
     wallet.set_dry_run(true);
     let sim = wallet
@@ -1221,6 +1192,9 @@ async fn claim_private(
             let text = report.to_string();
             println!("{text}");
             if text.contains("action REVERTS:") {
+                if let Some(plain) = ops::parse_closed_claim_reason(&text) {
+                    bail!("{plain}");
+                }
                 bail!("dry-run reverted");
             }
         }
@@ -1462,18 +1436,16 @@ async fn handle_room(
                 None => println!("room_state_pda {state_pda} empty (uninitialized)"),
                 Some(s) => {
                     println!("room_state_pda {state_pda}");
-                    println!("  version:         {}", s.version);
-                    println!("  total:           {}", s.total);
-                    println!("  after_cutoff:    {}", s.after_cutoff);
-                    println!("  gate:            {}", s.gate);
-                    println!("  gate_image_id:   {}", hex32(&s.gate_image_id));
-                    println!("  nft_program:     {}", s.nft_program);
-                    println!("  collection:      {}", s.collection);
-                    println!("  submission_id:   {}", hex32(&s.submission_id));
-                    println!("  zone_id:         {}", hex32(&s.zone_id));
-                    println!("  opening_time_ms: {}", s.opening_time_ms);
-                    println!("  open_period_ms:  {}", s.open_period_ms);
-                    println!("  cutoff_ms:       {}", s.cutoff_ms);
+                    println!("  version:       {}", s.version);
+                    println!("  total:         {}", s.total);
+                    println!("  cap:           {}", s.cap);
+                    println!("  first_line:    {}", s.first_line);
+                    println!("  gate:          {}", s.gate);
+                    println!("  gate_image_id: {}", hex32(&s.gate_image_id));
+                    println!("  nft_program:   {}", s.nft_program);
+                    println!("  collection:    {}", s.collection);
+                    println!("  submission_id: {}", hex32(&s.submission_id));
+                    println!("  zone_id:       {}", hex32(&s.zone_id));
                 }
             }
             Ok(())
@@ -1489,10 +1461,11 @@ async fn handle_room(
                 None => println!("entry #{number} ({ep}) empty"),
                 Some(e) => {
                     println!(
-                        "#{} actor={} slot={} block_time_ms={} pda={} message={:?}",
+                        "#{} actor={} slot={} block_id={} block_time_ms={} pda={} message={:?}",
                         e.number,
                         e.actor,
                         hex32(&e.slot),
+                        e.block_id,
                         e.block_time_ms,
                         ep,
                         e.message
@@ -1505,16 +1478,24 @@ async fn handle_room(
             let room_program = resolve(wallet, &room_program)?;
             let state_pda = room_state_pda(&room_program);
             let raw = public_actor_state(wallet, state_pda, room_program).await?;
-            let total = RoomState::decode(&raw).map_or(0, |s| s.total);
-            println!("room {room_program} total {total}");
+            let state = RoomState::decode(&raw);
+            let total = state.as_ref().map_or(0, |s| s.total);
+            let cap = state
+                .as_ref()
+                .map_or(room_core::DEFAULT_ROOM_CAP, |s| s.cap);
+            let first_line = state
+                .as_ref()
+                .map_or(room_core::DEFAULT_FIRST_LINE, |s| s.first_line);
+            println!("room {room_program} total {total}/{cap} first_line {first_line}");
             for n in 1..=total {
                 let ep = entry_pda(&room_program, n);
                 let eraw = public_actor_state(wallet, ep, room_program).await?;
                 match EntryRecord::decode(&eraw) {
                     None => println!("  #{n} ({ep}) <missing>"),
                     Some(e) => println!(
-                        "  #{} [{}] actor={} slot={} message={:?}",
+                        "  #{} [block={} ts={}] actor={} slot={} message={:?}",
                         e.number,
+                        e.block_id,
                         e.block_time_ms,
                         e.actor,
                         hex32(&e.slot),
@@ -1557,6 +1538,9 @@ async fn print_public_dry_run(
             let text = report.to_string();
             println!("{text}");
             if text.contains("action REVERTS:") {
+                if let Some(plain) = ops::parse_closed_claim_reason(&text) {
+                    bail!("{plain}");
+                }
                 bail!("dry-run reverted");
             }
             Ok(())
@@ -1769,10 +1753,23 @@ mod tests {
             "a1",
             "--slot",
             &"51".repeat(32),
-            "--message",
-            "Hello Pioneers!",
         ]);
         assert!(c2.is_ok());
+
+        let c2_init = Cli::try_parse_from([
+            "pioneers-cli",
+            "mint",
+            "init",
+            "--mint-program",
+            "11111111111111111111111111111111",
+            "--staging",
+            "11111111111111111111111111111111",
+            "--treasury",
+            "11111111111111111111111111111111",
+            "--salt",
+            &"77".repeat(32),
+        ]);
+        assert!(c2_init.is_ok());
 
         let c3 = Cli::try_parse_from([
             "pioneers-cli",

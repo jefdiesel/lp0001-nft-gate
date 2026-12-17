@@ -95,7 +95,7 @@ fn entry_pda(room_program: &str, number: u64) -> String {
     pda_b58(room_program, &seed)
 }
 
-fn decode_entry_message(account_view: &Value, room_program: &str) -> (u64, String, String) {
+fn decode_entry_message(account_view: &Value, room_program: &str) -> (u64, String, u64, String) {
     let arr = account_view["data"]["actor_states"][room_program]
         .as_array()
         .expect("entry actor_state bytes");
@@ -106,9 +106,10 @@ fn decode_entry_message(account_view: &Value, room_program: &str) -> (u64, Strin
     assert_eq!(bytes[0], 1, "EntryRecord version 1");
     let number = u64::from_le_bytes(bytes[1..9].try_into().unwrap());
     let actor = bs58::encode(&bytes[9..41]).into_string();
-    let msg_len = u32::from_le_bytes(bytes[81..85].try_into().unwrap()) as usize;
-    let message = String::from_utf8(bytes[85..85 + msg_len].to_vec()).expect("utf8 message");
-    (number, actor, message)
+    let block_id = u64::from_le_bytes(bytes[81..89].try_into().unwrap());
+    let msg_len = u32::from_le_bytes(bytes[89..93].try_into().unwrap()) as usize;
+    let message = String::from_utf8(bytes[93..93 + msg_len].to_vec()).expect("utf8 message");
+    (number, actor, block_id, message)
 }
 
 fn run_pioneer(
@@ -173,7 +174,7 @@ fn run_pioneer(
 
     // 4. Claim via SDK propose_private_call -> approve_request -> wait done
     let claim_call = json!({
-        "programs": [cfg.mint_program, cfg.nft_program, cfg.room_program],
+        "programs": [cfg.mint_program, cfg.nft_program],
         "action": "pioneers_claim",
         "collection": cfg.collection
     })
@@ -303,7 +304,7 @@ fn main() {
     let work_dir = PathBuf::from(&args[3]);
 
     let msg1 = "First Pioneer via logos_pioneers_core!";
-    let msg2 = "Second Pioneer — café 星 🚀";
+    let msg2 = ""; // empty note allowed under rules v2!
 
     let (pub1, n1) = run_pioneer(
         "Pioneer-1",
@@ -345,7 +346,11 @@ fn main() {
         .map(|v| v.as_u64().unwrap() as u8)
         .collect();
     let total = u64::from_le_bytes(state_bytes[1..9].try_into().unwrap());
+    let cap = u64::from_le_bytes(state_bytes[9..17].try_into().unwrap());
+    let first_line = u64::from_le_bytes(state_bytes[17..25].try_into().unwrap());
     assert_eq!(total, 2, "room total should be 2");
+    assert_eq!(cap, 1111, "room cap should default to 1111");
+    assert_eq!(first_line, 111, "room first_line should default to 111");
 
     let e1_pda = entry_pda(&cfg.room_program, 1);
     let e1_reply: Value = serde_json::from_str(&reader.read(
@@ -354,11 +359,12 @@ fn main() {
     ))
     .unwrap();
     assert_eq!(e1_reply["ok"], true);
-    let (r_n1, r_a1, r_m1) = decode_entry_message(&e1_reply["result"], &cfg.room_program);
+    let (r_n1, r_a1, r_b1, r_m1) = decode_entry_message(&e1_reply["result"], &cfg.room_program);
     assert_eq!(
         (r_n1, r_a1.as_str(), r_m1.as_str()),
         (n1, pub1.as_str(), msg1)
     );
+    assert!(r_b1 > 0, "entry #1 should record clock block_id > 0");
 
     let e2_pda = entry_pda(&cfg.room_program, 2);
     let e2_reply: Value = serde_json::from_str(&reader.read(
@@ -367,14 +373,20 @@ fn main() {
     ))
     .unwrap();
     assert_eq!(e2_reply["ok"], true);
-    let (r_n2, r_a2, r_m2) = decode_entry_message(&e2_reply["result"], &cfg.room_program);
+    let (r_n2, r_a2, r_b2, r_m2) = decode_entry_message(&e2_reply["result"], &cfg.room_program);
     assert_eq!(
         (r_n2, r_a2.as_str(), r_m2.as_str()),
         (n2, pub2.as_str(), msg2)
     );
+    assert!(r_b2 > 0, "entry #2 should record clock block_id > 0");
 
-    println!("  room_list total={total}:");
-    println!("    #{r_n1} actor={r_a1} message={r_m1:?}");
-    println!("    #{r_n2} actor={r_a2} message={r_m2:?}");
+    // Verify read-only reverse() works cleanly on local chain (no LNS name -> value: null)
+    let rev1: Value = serde_json::from_str(&reader.reverse(&pub1)).unwrap();
+    assert_eq!(rev1["success"], true);
+    assert!(rev1["value"].is_null());
+
+    println!("  room_list total={total}/{cap} first_line={first_line}:");
+    println!("    #{r_n1} actor={r_a1} block={r_b1} message={r_m1:?}");
+    println!("    #{r_n2} actor={r_a2} block={r_b2} message={r_m2:?}");
     println!("\n=== MODULE E2E PASSED (2 fresh wallets through logos_pioneers_core API) ===");
 }

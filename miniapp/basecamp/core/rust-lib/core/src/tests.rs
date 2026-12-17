@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::config::{validate_faucet_url, NetworkConfig, OWNER_APP};
+use crate::lns;
 use crate::sdk::Caller;
 use crate::wallet;
 use crate::PioneersCore;
@@ -179,7 +180,7 @@ case "$sub" in
     pub_bal=40000000
     priv_bal=0
     [ -f "$wdir/shielded" ] && priv_bal=25000000
-    echo "{{\"public\":\"{TEST_PUB}\",\"private\":\"{TEST_PRIV}\",\"public_balance\":\"$pub_bal\",\"private_balance\":\"$priv_bal\",\"pending_private_native\":\"0\",\"holds_nft\":$holds,\"holding_checked\":true,\"room\":{{\"initialized\":true,\"total\":1,\"after_cutoff\":0,\"opening_time_ms\":1000,\"cutoff_ms\":9999999999999,\"entered\":$entered,\"entry_number\":$num}}}}"
+    echo "{{\"public\":\"{TEST_PUB}\",\"private\":\"{TEST_PRIV}\",\"public_balance\":\"$pub_bal\",\"private_balance\":\"$priv_bal\",\"pending_private_native\":\"0\",\"holds_nft\":$holds,\"holding_checked\":true,\"room\":{{\"initialized\":true,\"total\":1,\"cap\":1111,\"first_line\":111,\"full\":false,\"entered\":$entered,\"entry_number\":$num,\"entry_message\":\"\",\"entry_block_time_ms\":0,\"entry_block_id\":0}}}}"
     ;;
   shield)
     touch "$wdir/shielded"
@@ -714,6 +715,192 @@ fn sdk_full_flow_caller_isolation_and_standalone_membership_proof() {
     let enter_done = wait_for_sdk_request(&mut core, &owner, &enter_id);
     assert_eq!(enter_done["value"]["state"], "done");
     assert_eq!(enter_done["value"]["result"]["number"], 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn empty_note_room_act_decodes_and_validates() {
+    let mut act_bytes = vec![0u8];
+    act_bytes.extend_from_slice(&hex::decode(TEST_SLOT).unwrap());
+    act_bytes.extend_from_slice(&0u32.to_le_bytes());
+    let (slot, msg) = wallet::decode_room_act_hex(&hex::encode(act_bytes)).unwrap();
+    assert_eq!(slot, TEST_SLOT);
+    assert_eq!(msg, "");
+
+    assert!(wallet::validate_room_message("").is_ok());
+    assert!(wallet::validate_room_message(&"a".repeat(140)).is_ok());
+    assert!(wallet::validate_room_message(&"a".repeat(141)).is_err());
+    assert!(wallet::validate_room_message("bad\nline").is_err());
+}
+
+#[test]
+fn lns_reverse_lookup_confirms_holder_and_profile_rejects_spoof_expired_and_private() {
+    use aes_gcm::{
+        aead::{Aead, KeyInit, Payload},
+        Aes256Gcm, Nonce,
+    };
+
+    lns::clear_reverse_cache_for_test();
+
+    let registry: [u8; 32] = [0x42; 32];
+    let registry_b58 = lns::account_text(&registry);
+
+    let alice_acct: [u8; 32] = [0xA1; 32];
+    let bob_acct: [u8; 32] = [0xB2; 32];
+    let spoof_acct: [u8; 32] = [0xC3; 32];
+    let expired_acct: [u8; 32] = [0xD4; 32];
+
+    let encode_primary = |name: &str| -> Vec<u8> {
+        let mut out = vec![8u8];
+        out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out
+    };
+
+    // 1. "alice" held directly via owner_tag on v8 permanent record.
+    let alice_derived = lns::derive("alice");
+    let alice_slot = lns::slot_id("alice", &alice_derived.id);
+    let alice_rec_addr = lns::record_address(&registry, &alice_slot);
+    let mut alice_rec = vec![8u8];
+    alice_rec.extend_from_slice(&lns::owner_tag(&alice_slot, &alice_acct));
+    alice_rec.extend_from_slice(&u64::MAX.to_le_bytes()); // NEVER expires
+    alice_rec.extend_from_slice(&0u32.to_le_bytes()); // empty sealed profile
+    alice_rec.push(0u8); // claimed=false
+    alice_rec.push(0u8); // tier 0
+    alice_rec.extend_from_slice(&[0u8; 32]); // generation
+
+    // 2. "bob" held by someone else, but sealed profile publishes bob_acct.
+    let bob_derived = lns::derive("bob");
+    let bob_slot = lns::slot_id("bob", &bob_derived.id);
+    let bob_rec_addr = lns::record_address(&registry, &bob_slot);
+    let mut plain = Vec::new();
+    plain.extend_from_slice(&(3u32).to_le_bytes());
+    plain.extend_from_slice(b"bob");
+    plain.push(1u8); // Some(account)
+    plain.extend_from_slice(&bob_acct);
+    plain.push(0u8); // None npk
+    plain.extend_from_slice(&0u32.to_le_bytes()); // empty vpk
+    plain.extend_from_slice(&0u32.to_le_bytes()); // 0 texts
+    plain.resize(256, 0);
+    let nonce = [7u8; 12];
+    let ct = Aes256Gcm::new_from_slice(&bob_derived.key)
+        .unwrap()
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &plain,
+                aad: b"logos-names/v5/record",
+            },
+        )
+        .unwrap();
+    let sealed_bob = [nonce.as_slice(), &ct].concat();
+    let mut bob_rec = vec![8u8];
+    bob_rec.extend_from_slice(&[0xEE; 32]); // different owner_tag
+    bob_rec.extend_from_slice(&u64::MAX.to_le_bytes());
+    bob_rec.extend_from_slice(&(sealed_bob.len() as u32).to_le_bytes());
+    bob_rec.extend_from_slice(&sealed_bob);
+    bob_rec.push(0u8);
+    bob_rec.push(0u8);
+    bob_rec.extend_from_slice(&[0u8; 32]);
+
+    // 3. "oldname" expired long ago (past 30-day grace).
+    let old_derived = lns::derive("oldname");
+    let old_slot = lns::slot_id("oldname", &old_derived.id);
+    let old_rec_addr = lns::record_address(&registry, &old_slot);
+    let mut old_rec = vec![8u8];
+    old_rec.extend_from_slice(&lns::owner_tag(&old_slot, &expired_acct));
+    old_rec.extend_from_slice(&1_000u64.to_le_bytes()); // expired in 1970
+    old_rec.extend_from_slice(&0u32.to_le_bytes());
+    old_rec.push(0u8);
+    old_rec.push(1u8);
+    old_rec.extend_from_slice(&[0u8; 32]);
+
+    let mut states: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    states.insert(lns::account_text(&alice_acct), encode_primary("alice"));
+    states.insert(lns::account_text(&alice_rec_addr), alice_rec);
+    states.insert(lns::account_text(&bob_acct), encode_primary("bob"));
+    states.insert(lns::account_text(&bob_rec_addr), bob_rec);
+    states.insert(lns::account_text(&spoof_acct), encode_primary("alice"));
+    states.insert(lns::account_text(&expired_acct), encode_primary("oldname"));
+    states.insert(lns::account_text(&old_rec_addr), old_rec);
+
+    let reg_srv = registry_b58.clone();
+
+    let server = spawn_http_server(move |_path, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let acct = req["params"][0]["account_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let prog = req["params"][0]["program_account_id"]
+            .as_str()
+            .unwrap_or_default();
+        if prog == reg_srv {
+            if let Some(bytes) = states.get(&acct) {
+                let mut map = serde_json::Map::new();
+                map.insert(reg_srv.clone(), json!(bytes));
+                return (
+                    200,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": { "data": { "actor_states": map } }
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": null }).to_string(),
+        )
+    });
+
+    let dir = temp_dir("lns-reverse");
+    let mut cfg = test_cfg(&server.url, "");
+    cfg.lns_registry = registry_b58;
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+
+    // Holder-confirmed reverse lookup.
+    let r_alice: Value =
+        serde_json::from_str(&core.reverse(&format!("Public/{}", lns::account_text(&alice_acct))))
+            .unwrap();
+    assert_eq!(r_alice["success"], true);
+    assert_eq!(r_alice["value"]["name"], "alice");
+    assert_eq!(r_alice["value"]["display"], "alice");
+    let hits_after_alice = server.hits.load(Ordering::Relaxed);
+    assert_eq!(hits_after_alice, 2);
+
+    // Session cache hit: zero extra RPC calls.
+    let r_alice_cached: Value =
+        serde_json::from_str(&core.reverse(&lns::account_text(&alice_acct))).unwrap();
+    assert_eq!(r_alice_cached["value"]["name"], "alice");
+    assert_eq!(server.hits.load(Ordering::Relaxed), hits_after_alice);
+
+    // Profile-confirmed reverse lookup (different owner_tag, sealed profile publishes account).
+    let r_bob: Value = serde_json::from_str(&core.reverse(&lns::account_text(&bob_acct))).unwrap();
+    assert_eq!(r_bob["success"], true);
+    assert_eq!(r_bob["value"]["name"], "bob");
+
+    // Spoofed reverse claim rejected -> value: null.
+    let r_spoof: Value =
+        serde_json::from_str(&core.reverse(&lns::account_text(&spoof_acct))).unwrap();
+    assert_eq!(r_spoof["success"], true);
+    assert!(r_spoof["value"].is_null());
+
+    // Expired past grace rejected -> value: null.
+    let r_old: Value =
+        serde_json::from_str(&core.reverse(&lns::account_text(&expired_acct))).unwrap();
+    assert_eq!(r_old["success"], true);
+    assert!(r_old["value"].is_null());
+
+    // Private account refused WITHOUT making any RPC call.
+    let hits_before_priv = server.hits.load(Ordering::Relaxed);
+    let r_priv: Value =
+        serde_json::from_str(&core.reverse(&format!("Private/{TEST_PRIV}"))).unwrap();
+    assert_eq!(r_priv["success"], false);
+    assert_eq!(server.hits.load(Ordering::Relaxed), hits_before_priv);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -10,6 +10,7 @@ module logos_pioneers_core {
   method request_status(request_id: tstr) -> tstr description "Reads the state of a request created by the calling app."
   method cancel_request(request_id: tstr) -> tstr description "Withdraws a pending request created by the calling app."
   method drop_access() -> tstr description "Revokes the calling app's account access grant."
+  method reverse(account: tstr) -> tstr description "Read-only LNS reverse lookup for a public account via getAccountView (verified against the name's forward record, cached per session)."
 
   // ── LP-0001 NFT & Membership Proof SDK methods ──
   method request_nft_access(reason: tstr) -> tstr description "Asks to list NFTs held by the person's accounts (separate capability from account access)."

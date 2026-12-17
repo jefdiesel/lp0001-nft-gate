@@ -708,7 +708,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   assert.equal(meta.author, 'lns:names');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
-  assert.equal(meta.icon, 'src/icons/icon.svg');
+  assert.equal(meta.icon, 'src/icons/icon.png');
   assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.1.0' }]);
   assert.deepEqual(meta.optional_dependencies, ['names']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));

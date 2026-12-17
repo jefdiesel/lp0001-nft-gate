@@ -378,16 +378,13 @@ pub fn enter_room(
 
 pub fn validate_room_message(msg: &str) -> Result<(), String> {
     let len = msg.len();
-    if len == 0 {
-        return Err("Write a short message before entering the room.".to_owned());
-    }
     if len > 140 {
         return Err(format!(
-            "Your message is {len} bytes; the maximum is 140 bytes."
+            "Your note is {len} bytes; the maximum is 140 bytes."
         ));
     }
     if msg.chars().any(char::is_control) {
-        return Err("Your message cannot contain control characters or line breaks.".to_owned());
+        return Err("Your note cannot contain control characters or line breaks.".to_owned());
     }
     Ok(())
 }

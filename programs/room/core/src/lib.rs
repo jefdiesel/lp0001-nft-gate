@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared wire types, PDA derivations, message validation, and clock codecs for the
-//! Logos Pioneers room program (LP-0001 consumer v2).
+//! Logos Pioneers room program (LP-0001 consumer v2, rules v2).
 
 use std::fmt;
 
@@ -17,11 +17,13 @@ pub const ENTRY_RECORD_VERSION: u8 = 1;
 /// State version byte for [`SlotMarker`] and [`ActorMarker`].
 pub const MARKER_VERSION: u8 = 1;
 
-/// Maximum room entry message length in UTF-8 bytes.
+/// Maximum room entry message length in UTF-8 bytes (0..=140; empty note allowed).
 pub const MAX_MESSAGE_BYTES: usize = 140;
 
-/// Default unconditional open window after `opening_time_ms`: 31 days in milliseconds.
-pub const DEFAULT_OPEN_PERIOD_MS: u64 = 31 * 24 * 60 * 60 * 1_000;
+/// Default maximum number of room entries (`PIONEERS_ROOM_CAP`). Entry `cap + 1` is refused.
+pub const DEFAULT_ROOM_CAP: u64 = 1_111;
+/// Default number of entries in "the first line" (`FIRST_LINE`).
+pub const DEFAULT_FIRST_LINE: u64 = 111;
 /// Default clock timestamp granularity in milliseconds.
 pub const DEFAULT_CLOCK_GRANULARITY_MS: u64 = 1;
 
@@ -172,14 +174,13 @@ pub fn actor_marker_pda(room_program: &AccountId, actor: &AccountId) -> AccountI
 }
 
 // ---------------------------------------------------------------------------------------------
-// Message validation
+// Message validation (optional note: 0..=140 UTF-8 bytes, no control characters)
 // ---------------------------------------------------------------------------------------------
 
 /// Why a room entry message was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageError {
     InvalidUtf8,
-    Empty,
     TooLong { len: usize },
     ControlCharacter,
 }
@@ -188,7 +189,6 @@ impl fmt::Display for MessageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidUtf8 => f.write_str("message must be valid UTF-8"),
-            Self::Empty => f.write_str("message must not be empty"),
             Self::TooLong { len } => {
                 write!(f, "message is {len} bytes (max {MAX_MESSAGE_BYTES} bytes)")
             }
@@ -197,11 +197,8 @@ impl fmt::Display for MessageError {
     }
 }
 
-/// Validates a UTF-8 room message: 1..=140 bytes, no Unicode control characters.
+/// Validates a UTF-8 room message: 0..=140 bytes (empty allowed), no Unicode control characters.
 pub fn validate_message(message: &str) -> Result<(), MessageError> {
-    if message.is_empty() {
-        return Err(MessageError::Empty);
-    }
     if message.len() > MAX_MESSAGE_BYTES {
         return Err(MessageError::TooLong { len: message.len() });
     }
@@ -211,7 +208,7 @@ pub fn validate_message(message: &str) -> Result<(), MessageError> {
     Ok(())
 }
 
-/// Validates raw bytes as a UTF-8 room message: valid UTF-8, 1..=140 bytes, no control chars.
+/// Validates raw bytes as a UTF-8 room message: valid UTF-8, 0..=140 bytes, no control chars.
 pub fn validate_message_bytes(bytes: &[u8]) -> Result<&str, MessageError> {
     let s = std::str::from_utf8(bytes).map_err(|_| MessageError::InvalidUtf8)?;
     validate_message(s)?;
@@ -261,21 +258,19 @@ pub mod clock_wire {
 // ---------------------------------------------------------------------------------------------
 
 /// Singleton state stored at `room_state_pda(room_program)`.
-/// Fixed size: 233 bytes.
+/// Fixed size: 217 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct RoomState {
     pub version: u8,
     pub total: u64,
-    pub after_cutoff: u64,
+    pub cap: u64,
+    pub first_line: u64,
     pub gate: AccountId,
     pub gate_image_id: [u8; 32],
     pub nft_program: AccountId,
     pub collection: AccountId,
     pub submission_id: [u8; 32],
     pub zone_id: [u8; 32],
-    pub opening_time_ms: u64,
-    pub open_period_ms: u64,
-    pub cutoff_ms: u64,
 }
 
 impl RoomState {
@@ -302,6 +297,7 @@ pub struct EntryRecord {
     pub actor: AccountId,
     pub slot: [u8; 32],
     pub block_time_ms: u64,
+    pub block_id: u64,
     pub message: String,
 }
 
@@ -356,6 +352,7 @@ pub struct PendingAct {
     pub slot: [u8; 32],
     pub message: String,
     pub clock_ms: Option<u64>,
+    pub block_id: Option<u64>,
     pub fact: Option<Vec<u8>>,
 }
 
@@ -383,13 +380,12 @@ impl RoomActorState {
     }
 }
 
-/// Reply returned by `RoomMessage::ReadState` to the mint program (32 bytes fixed).
+/// Reply returned by `RoomMessage::ReadState` to other programs (24 bytes fixed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct RoomReadReply {
     pub total: u64,
-    pub after_cutoff: u64,
-    pub opening_time_ms: u64,
-    pub cutoff_ms: u64,
+    pub cap: u64,
+    pub first_line: u64,
 }
 
 /// Event emitted on every successful room entry (selector: [`room_gated_selector`]).
@@ -408,15 +404,16 @@ pub struct RoomGated {
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum RoomMessage {
     /// Transaction root on `(actor, room_program)`, authorized by `actor`.
-    /// Verifies the gate fact at `slot`, checks the block clock against `opening_time_ms` and
-    /// the fact window, enforces one entry per slot and one per actor, records entry `#number`,
-    /// bumps `actor`'s nonce, and emits [`RoomGated`].
+    /// Verifies the gate fact at `slot`, checks the block clock against the fact window,
+    /// enforces one entry per slot, one per actor, and the room cap (`room: full`),
+    /// records entry `#number` (including clock block time and block id), bumps `actor`'s nonce,
+    /// and emits [`RoomGated`].
     Act { slot: [u8; 32], message: String },
     /// Cross-program only, addressed to `room_state_pda(room_program)`: replies with
     /// [`RoomReadReply`].
     ReadState,
     /// Permissionless transaction root: admits and initializes `room_state_pda(room_program)`
-    /// with `total = 0`, `after_cutoff = 0`, and the room's compile-time constants.
+    /// with `total = 0`, `cap`, `first_line`, and the room's compile-time constants.
     Init,
 }
 
@@ -442,6 +439,7 @@ pub enum RoomInternal {
         expires_at: u64,
         message: String,
         block_time_ms: u64,
+        block_id: u64,
     },
     WriteEntry(EntryRecord),
 }

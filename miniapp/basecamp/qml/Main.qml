@@ -5,7 +5,7 @@
 // (`logos_pioneers_core`) using the same SDK path. All chain reads and faucet requests go
 // through `logos_pioneers_core` (Basecamp's QML sandbox denies direct network access).
 // Supports plain `qml` preview via `stubMode` ("empty", "funded", "claimed", "entered",
-// "names_wallet", "not_deployed", "prover_missing").
+// "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done").
 
 import QtQuick
 import QtQuick.Layouts
@@ -23,7 +23,7 @@ Item {
     property Look look: Look {}
 
     // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "names_wallet",
-    // "not_deployed", "prover_missing") to render screen states in plain `qml`.
+    // "not_deployed", "prover_missing", "room_full", "first_line_done") to render screen states in plain `qml`.
     property string stubMode: ""
     property var activeBridge: null
     property var sdkInst: null
@@ -57,6 +57,7 @@ Item {
     property int myEntryNumber: 0
     property string myEntryMessage: ""
     property string myEntryDate: ""
+    property int myEntryBlockId: 0
 
     // Network & program IDs (from core status, falling back to networks.mjs)
     property string networkLabel: "Logos LEZ testnet 0.4.1"
@@ -119,11 +120,16 @@ Item {
     property string installJobId: ""
     property string installLine: ""
 
-    // ── Room entries list (newest-last by number) ────────────────────────────
+    // ── Room entries list (newest-last by number) & LNS reverse cache ────────
     property bool roomLoading: false
     property var roomEntries: []
     property int roomTotal: 0
+    property int roomCap: 1111
+    property int roomFirstLine: 111
+    property bool roomFull: false
     property string roomError: ""
+    property var lnsNames: ({})
+    property var lnsInFlight: ({})
 
     readonly property var messageCheck: Ui.validateRoomMessage(roomMessage)
     readonly property bool anyBusy: claimBusy || enterBusy || installingProver
@@ -132,6 +138,7 @@ Item {
     readonly property string balanceLine: Ui.balanceSummaryLine(publicBalance, privateBalance, runCostNeeded, {
         holdsNft: holdsNft,
         entered: roomEntered,
+        roomFull: roomFull,
         pendingPrivateBal: pendingPrivateBalance
     })
     readonly property string claimPrereq: Ui.claimPrereqLine({
@@ -147,6 +154,8 @@ Item {
         deployed: deployed,
         holdsNft: holdsNft,
         entered: roomEntered,
+        roomFull: roomFull,
+        roomCap: roomCap,
         publicBal: publicBalance,
         privateBal: privateBalance,
         pendingPrivateBal: pendingPrivateBalance,
@@ -162,7 +171,7 @@ Item {
         claimedMap: faucetClaimedMap
     })
     readonly property var ownRoomEntry: Ui.findOwnRoomEntry(roomEntries, activePublicAccount, usingNamesWallet ? 0 : myEntryNumber)
-    readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate)
+    readonly property var postedEntryView: Ui.formatPostedEntry(ownRoomEntry, myEntryNumber, myEntryMessage, myEntryDate, myEntryBlockId)
 
     // Hidden TextEdit used only to copy plain text to the system clipboard cleanly.
     TextEdit {
@@ -328,11 +337,13 @@ Item {
             myEntryNumber = Number(found.number || 0)
             myEntryMessage = String(found.message || "")
             myEntryDate = String(found.date || "")
+            myEntryBlockId = Number(found.blockId || 0)
         } else if (usingNamesWallet) {
             roomEntered = false
             myEntryNumber = 0
             myEntryMessage = ""
             myEntryDate = ""
+            myEntryBlockId = 0
         }
     }
 
@@ -432,6 +443,7 @@ Item {
                 refreshCoreStatus(null)
             }
             syncOwnRoomEntry()
+            resolveRoomEntryNames(roomEntries)
         })
     }
 
@@ -475,12 +487,16 @@ Item {
                     holdsNft = st.holding.holds_nft === true
                 }
                 if (st.room && typeof st.room === "object") {
-                    roomTotal = Number(st.room.total || roomTotal)
+                    roomTotal = Number(st.room.total !== undefined ? st.room.total : roomTotal)
+                    if (st.room.cap) roomCap = Number(st.room.cap)
+                    if (st.room.first_line) roomFirstLine = Number(st.room.first_line)
+                    roomFull = st.room.full === true || (roomCap > 0 && roomTotal >= roomCap)
                     if (!usingNamesWallet) {
                         roomEntered = st.room.entered === true
                         myEntryNumber = Number(st.room.entry_number || 0)
-                        if (st.room.entry_message) myEntryMessage = String(st.room.entry_message)
+                        if (st.room.entry_message !== undefined) myEntryMessage = String(st.room.entry_message || "")
                         if (st.room.entry_block_time_ms) myEntryDate = Ui.formatUtcDate(st.room.entry_block_time_ms)
+                        if (st.room.entry_block_id) myEntryBlockId = Number(st.room.entry_block_id)
                     }
                 }
                 faucetUrl = String(st.faucet_url || "")
@@ -577,6 +593,52 @@ Item {
         })
     }
 
+    function recordLnsName(bareAccount, displayName) {
+        var next = {}
+        var keys = Object.keys(lnsNames || {})
+        for (var i = 0; i < keys.length; i++) {
+            next[keys[i]] = lnsNames[keys[i]]
+        }
+        next[bareAccount] = displayName
+        lnsNames = next
+    }
+
+    function lookupLnsReverse(bareAccount, done) {
+        var s = ensureSdk()
+        var finish = function(name) { if (done) done(name) }
+        var fallbackCore = function() {
+            callModule(Ui.CORE_MODULE, "reverse", [bareAccount], function(raw) {
+                var rep = SDK.reply(raw)
+                if (rep.ok && rep.value && (rep.value.display || rep.value.name)) {
+                    finish(String(rep.value.display || rep.value.name))
+                } else {
+                    finish("")
+                }
+            }, 15000)
+        }
+        if (s && s.current) {
+            s.reverse(bareAccount, function(r) {
+                if (r && r.ok) {
+                    finish(r.display || r.name || "")
+                    return
+                }
+                if (usingNamesWallet) {
+                    fallbackCore()
+                } else {
+                    finish("")
+                }
+            })
+        } else {
+            fallbackCore()
+        }
+    }
+
+    function resolveRoomEntryNames(entries) {
+        Ui.resolveEntryNames(entries, lnsNames, lnsInFlight, lookupLnsReverse, function(acct, display) {
+            recordLnsName(acct, display)
+        })
+    }
+
     function refreshRoomList() {
         if (!roomProgram) {
             roomEntries = []
@@ -590,8 +652,12 @@ Item {
             if (res && res.ok) {
                 roomEntries = res.entries || []
                 roomTotal = res.total || 0
+                if (res.cap) roomCap = res.cap
+                if (res.firstLine) roomFirstLine = res.firstLine
+                roomFull = res.full === true || (roomCap > 0 && roomTotal >= roomCap)
                 roomError = ""
                 syncOwnRoomEntry()
+                resolveRoomEntryNames(roomEntries)
             } else {
                 roomError = (res && res.error) ? String(res.error) : "Could not read the room."
             }
@@ -909,10 +975,11 @@ Item {
                 if (req.state === "done") {
                     roomEntered = true
                     if (req.result && req.result.number) myEntryNumber = Number(req.result.number)
-                    if (req.result && req.result.message) myEntryMessage = String(req.result.message)
-                    else if (pendingProofMessage !== "") myEntryMessage = pendingProofMessage
-                    else if (roomMessage !== "") myEntryMessage = roomMessage
+                    if (req.result && req.result.message !== undefined) myEntryMessage = String(req.result.message || "")
+                    else myEntryMessage = pendingProofMessage !== "" ? pendingProofMessage : roomMessage
                     if (req.result && req.result.block_time_ms) myEntryDate = Ui.formatUtcDate(req.result.block_time_ms)
+                    if (req.result && req.result.block_id) myEntryBlockId = Number(req.result.block_id)
+                    else if (req.block) myEntryBlockId = Number(req.block)
                     refreshRoomList()
                     refreshCoreStatus(null)
                     refreshActiveWalletBalances()
@@ -1557,27 +1624,86 @@ Item {
                         font.weight: Font.DemiBold
                     }
 
-                    // Posted entry view after entering (one entry per account, no second form)
+                    // Posted entry view after entering: hacker CRT "ACCESS GRANTED" moment
                     Rectangle {
                         visible: root.roomEntered
                         Layout.fillWidth: true
-                        implicitHeight: postedEntryCol.implicitHeight + 24
+                        implicitHeight: postedEntryCol.implicitHeight + 28
                         radius: 6
-                        color: look.slate
+                        color: "#070c08"
                         border.width: 1
-                        border.color: look.line
+                        border.color: "#39e75f"
+                        clip: true
+
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: "#184af626" }
+                                GradientStop { position: 0.45; color: "#00000000" }
+                                GradientStop { position: 1.0; color: "#14000000" }
+                            }
+                        }
+
+                        Repeater {
+                            model: Math.ceil(parent.height / 4)
+                            delegate: Rectangle {
+                                x: 0
+                                y: index * 4
+                                width: parent.width
+                                height: 1
+                                color: "#18000000"
+                            }
+                        }
 
                         ColumnLayout {
                             id: postedEntryCol
-                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
-                            spacing: 6
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: "> " + root.postedEntryView.accessGranted
+                                    color: "#4af626"
+                                    font.family: look.mono
+                                    font.pixelSize: look.px(13)
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: 1.4
+                                }
+
+                                Rectangle {
+                                    visible: root.postedEntryView.number > 0
+                                    radius: 3
+                                    color: root.postedEntryView.number <= root.roomFirstLine ? "#123819" : "#2b200a"
+                                    border.width: 1
+                                    border.color: root.postedEntryView.number <= root.roomFirstLine ? "#39e75f" : "#ffb84d"
+                                    implicitWidth: lineTagText.implicitWidth + 12
+                                    implicitHeight: lineTagText.implicitHeight + 4
+
+                                    Text {
+                                        id: lineTagText
+                                        anchors.centerIn: parent
+                                        textFormat: Text.PlainText
+                                        text: root.postedEntryView.number <= root.roomFirstLine
+                                            ? ("FIRST LINE · #1–#" + root.roomFirstLine)
+                                            : ("PAST THE FIRST " + root.roomFirstLine)
+                                        color: root.postedEntryView.number <= root.roomFirstLine ? "#4af626" : "#ffb84d"
+                                        font.family: look.mono
+                                        font.pixelSize: look.px(11)
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                            }
 
                             Text {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
                                 text: root.postedEntryView.headline
-                                color: look.good
-                                font.family: look.sans
+                                color: "#d7ffdc"
+                                font.family: look.mono
                                 font.pixelSize: look.px(16)
                                 font.weight: Font.DemiBold
                                 wrapMode: Text.Wrap
@@ -1587,21 +1713,61 @@ Item {
                                 textFormat: Text.PlainText
                                 visible: root.postedEntryView.message !== ""
                                 Layout.fillWidth: true
-                                text: root.postedEntryView.message
-                                color: look.ink
-                                font.family: look.sans
-                                font.pixelSize: look.px(15)
+                                text: "\"" + root.postedEntryView.message + "\""
+                                color: "#9ef7a8"
+                                font.family: look.mono
+                                font.pixelSize: look.px(14)
                                 wrapMode: Text.Wrap
                             }
 
                             Text {
                                 textFormat: Text.PlainText
-                                visible: root.postedEntryView.date !== ""
+                                visible: root.postedEntryView.blockId > 0 || root.postedEntryView.date !== ""
                                 Layout.fillWidth: true
-                                text: root.postedEntryView.date
-                                color: look.dim
-                                font.family: look.sans
+                                text: (root.postedEntryView.blockId > 0 ? ("block " + root.postedEntryView.blockId) : "")
+                                    + (root.postedEntryView.blockId > 0 && root.postedEntryView.date !== "" ? "  ·  " : "")
+                                    + root.postedEntryView.date
+                                color: "#5da86a"
+                                font.family: look.mono
+                                font.pixelSize: look.px(12)
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
+                    // Room full notice when cap (1,111) is reached and user hasn't entered
+                    Rectangle {
+                        visible: !root.roomEntered && root.roomFull
+                        Layout.fillWidth: true
+                        implicitHeight: fullCol.implicitHeight + 24
+                        radius: 6
+                        color: "#0b0905"
+                        border.width: 1
+                        border.color: "#ffb84d"
+                        clip: true
+
+                        ColumnLayout {
+                            id: fullCol
+                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                            spacing: 6
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "> ROOM FULL"
+                                color: "#ffb84d"
+                                font.family: look.mono
                                 font.pixelSize: look.px(13)
+                                font.weight: Font.Bold
+                                font.letterSpacing: 1.2
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: "All " + Ui.formatCount(root.roomCap) + " room spots are taken. Entry #" + Ui.formatCount(root.roomCap + 1) + " is closed."
+                                color: "#ffe3b0"
+                                font.family: look.mono
+                                font.pixelSize: look.px(14)
                                 wrapMode: Text.Wrap
                             }
                         }
@@ -1609,9 +1775,9 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: !root.roomEntered
+                        visible: !root.roomEntered && !root.roomFull
                         Layout.fillWidth: true
-                        text: "Post a permanent message to the Logos Pioneers room. " + Ui.PROVING_NOTE
+                        text: "Enter the Logos Pioneers room with an optional note (up to 140 bytes). " + Ui.PROVING_NOTE
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(14)
@@ -1619,26 +1785,26 @@ Item {
                     }
 
                     Field {
-                        visible: !root.roomEntered
+                        visible: !root.roomEntered && !root.roomFull
                         look: root.look
                         Layout.fillWidth: true
-                        hint: "Write your message for the room (1 to 140 bytes)"
+                        hint: "Optional note for the room (0 to 140 bytes)"
                         text: root.roomMessage
                         onTextChanged: if (text !== root.roomMessage) root.roomMessage = text
                     }
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: !root.roomEntered
-                        text: root.messageCheck.bytes + " / 140 bytes" + (root.messageCheck.error !== "" && root.roomMessage !== "" ? (" · " + root.messageCheck.error) : "")
-                        color: (root.roomMessage !== "" && !root.messageCheck.ok) ? look.alarm : look.dim
+                        visible: !root.roomEntered && !root.roomFull
+                        text: root.messageCheck.bytes + " / 140 bytes (optional)" + (root.messageCheck.error !== "" ? (" · " + root.messageCheck.error) : "")
+                        color: !root.messageCheck.ok ? look.alarm : look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(13)
                     }
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: !root.roomEntered && root.enterPrereq !== ""
+                        visible: !root.roomEntered && !root.roomFull && root.enterPrereq !== ""
                         Layout.fillWidth: true
                         text: root.enterPrereq
                         color: look.dim
@@ -1649,7 +1815,7 @@ Item {
 
                     // SEPARATE membership proof approval sheet (never bundled with claim)
                     Rectangle {
-                        visible: !root.roomEntered && root.pendingProofRequest !== null
+                        visible: !root.roomEntered && !root.roomFull && root.pendingProofRequest !== null
                         Layout.fillWidth: true
                         implicitHeight: proofSheetCol.implicitHeight + 24
                         radius: 6
@@ -1674,7 +1840,9 @@ Item {
                             Text {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
-                                text: "What becomes public: your room account (" + root.activePublicAccount + "), your message (\"" + root.pendingProofMessage + "\"), and a fresh proof slot."
+                                text: "What becomes public: your room account (" + root.activePublicAccount + "), "
+                                    + (root.pendingProofMessage !== "" ? ("your note (\"" + root.pendingProofMessage + "\")") : "no note")
+                                    + ", and a fresh proof slot."
                                 color: look.ink
                                 font.family: look.sans
                                 font.pixelSize: look.px(14)
@@ -1719,18 +1887,18 @@ Item {
                     }
 
                     RowLayout {
-                        visible: !root.roomEntered
+                        visible: !root.roomEntered && !root.roomFull
                         spacing: 10
 
                         Action {
                             look: root.look
-                            strong: root.deployed && root.holdsNft && !root.roomEntered && root.canAffordEnterNow && (root.usingNamesWallet || root.proverReady)
+                            strong: root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && (root.usingNamesWallet || root.proverReady)
                             label: "Enter the room"
                             busyLabel: "Proving and entering…"
                             working: root.enterBusy
                             changes: true
                             busy: root.anyBusy
-                            enabledNow: root.deployed && root.holdsNft && !root.roomEntered && root.canAffordEnterNow && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
+                            enabledNow: root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
                             onPressed: root.startEnterRoom()
                         }
 
@@ -1755,47 +1923,124 @@ Item {
                 }
             }
 
-            // 6. The room (entries newest-last by number)
+            // 6. The room (dark CRT terminal log, monospace phosphor green on near-black)
             Rectangle {
+                id: secretRoomCard
                 Layout.fillWidth: true
-                implicitHeight: roomCol.implicitHeight + 32
+                implicitHeight: roomCol.implicitHeight + 36
                 radius: 8
-                color: look.card
+                color: "#070c08"
                 border.width: 1
-                border.color: look.line
+                border.color: root.roomFull ? "#8c6320" : "#1f5c2b"
+                clip: true
+
+                // Subtle CRT phosphor top glow (plain QtQuick Gradient, zero shader modules)
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: root.roomFull ? "#14ffb84d" : "#144af626" }
+                        GradientStop { position: 0.22; color: "#00000000" }
+                        GradientStop { position: 1.0; color: "#1c000000" }
+                    }
+                }
+
+                // Subtle CRT horizontal scanlines (plain Rectangles, Qt 6.11 only)
+                Repeater {
+                    model: Math.ceil(secretRoomCard.height / 4)
+                    delegate: Rectangle {
+                        x: 0
+                        y: index * 4
+                        width: secretRoomCard.width
+                        height: 1
+                        color: "#18000000"
+                    }
+                }
 
                 ColumnLayout {
                     id: roomCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
                     spacing: 12
 
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: 10
+
                         Text {
                             textFormat: Text.PlainText
-                            text: "The room" + (root.roomTotal > 0 ? (" (" + root.roomTotal + ")") : "")
-                            color: look.ink
-                            font.family: look.sans
-                            font.pixelSize: look.px(20)
-                            font.weight: Font.DemiBold
-                            Layout.fillWidth: true
+                            text: "> THE ROOM"
+                            color: "#4af626"
+                            font.family: look.mono
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.Bold
+                            font.letterSpacing: 1.2
                         }
-                        Action {
-                            look: root.look
-                            label: "Refresh"
-                            busyLabel: "Refreshing…"
-                            working: root.roomLoading
-                            onPressed: root.refreshRoomList()
+
+                        Rectangle {
+                            radius: 3
+                            color: root.roomFull ? "#291d08" : "#0e2413"
+                            border.width: 1
+                            border.color: root.roomFull ? "#ffb84d" : "#2a6e37"
+                            implicitWidth: roomCapBadge.implicitWidth + 14
+                            implicitHeight: roomCapBadge.implicitHeight + 6
+
+                            Text {
+                                id: roomCapBadge
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: (root.roomFull ? "FULL · " : "") + Ui.formatCount(root.roomTotal) + " / " + Ui.formatCount(root.roomCap)
+                                color: root.roomFull ? "#ffb84d" : "#9ef7a8"
+                                font.family: look.mono
+                                font.pixelSize: look.px(12)
+                                font.weight: Font.DemiBold
+                            }
                         }
+
+                        Item { Layout.fillWidth: true }
+
+                        Rectangle {
+                            id: roomRefreshBtn
+                            radius: 4
+                            color: refreshMouse.containsMouse ? "#16381d" : "#0c1c10"
+                            border.width: 1
+                            border.color: "#2a6e37"
+                            implicitWidth: refreshLabel.implicitWidth + 18
+                            implicitHeight: refreshLabel.implicitHeight + 10
+
+                            Text {
+                                id: refreshLabel
+                                anchors.centerIn: parent
+                                textFormat: Text.PlainText
+                                text: root.roomLoading ? "[ SYNCING… ]" : "[ REFRESH ]"
+                                color: "#4af626"
+                                font.family: look.mono
+                                font.pixelSize: look.px(12)
+                                font.weight: Font.DemiBold
+                            }
+
+                            MouseArea {
+                                id: refreshMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                enabled: !root.roomLoading
+                                onClicked: root.refreshRoomList()
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: "#1a4222"
                     }
 
                     Text {
                         textFormat: Text.PlainText
                         visible: root.roomError !== ""
                         Layout.fillWidth: true
-                        text: root.roomError
-                        color: look.alarm
-                        font.family: look.sans
+                        text: "! ERROR: " + root.roomError
+                        color: "#ffb84d"
+                        font.family: look.mono
                         font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
@@ -1804,64 +2049,71 @@ Item {
                         textFormat: Text.PlainText
                         visible: !root.roomLoading && root.roomError === "" && root.roomEntries.length === 0
                         Layout.fillWidth: true
-                        text: root.deployed ? "No entries in the room yet. Be #1." : "Room entries appear here once Logos Pioneers is deployed."
-                        color: look.dim
-                        font.family: look.sans
+                        text: root.deployed ? "> NO ENTRIES YET. BE #0001." : "> STANDING BY — ROOM LOG APPEARS ONCE DEPLOYED."
+                        color: "#5da86a"
+                        font.family: look.mono
                         font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
 
                     Repeater {
                         model: root.roomEntries
-                        delegate: Rectangle {
+                        delegate: ColumnLayout {
                             Layout.fillWidth: true
-                            implicitHeight: entryRowCol.implicitHeight + 18
-                            radius: 6
-                            color: look.slate
-                            border.width: 1
-                            border.color: look.line
+                            spacing: 8
 
-                            ColumnLayout {
-                                id: entryRowCol
-                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
-                                spacing: 4
+                            readonly property bool isOwnRow: Ui.stripAccountPrefix(modelData.account) === Ui.stripAccountPrefix(root.activePublicAccount)
+                            readonly property string actorDisplay: Ui.formatEntryActor(modelData.account, root.lnsNames)
+                            readonly property bool hasNote: String(modelData.message || "") !== ""
 
-                                RowLayout {
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: logText.implicitHeight + 14
+                                radius: 4
+                                color: isOwnRow ? "#102816" : "#0b140d"
+                                border.width: 1
+                                border.color: isOwnRow ? "#39e75f" : "#15361c"
+
+                                Text {
+                                    id: logText
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 7 }
+                                    textFormat: Text.PlainText
+                                    text: Ui.formatRoomLogLine(modelData, root.lnsNames)
+                                    color: isOwnRow ? "#d7ffdc" : (hasNote ? "#a8f7b0" : "#7cd988")
+                                    font.family: look.mono
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            // Visible divider after #111 ("— the first 111 —")
+                            RowLayout {
+                                visible: Number(modelData.number) === root.roomFirstLine
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                Layout.bottomMargin: 4
+                                spacing: 10
+
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    spacing: 10
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: "#" + modelData.number
-                                        color: look.brass
-                                        font.family: look.mono
-                                        font.pixelSize: look.px(14)
-                                        font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: modelData.shortAccount
-                                        color: look.dim
-                                        font.family: look.mono
-                                        font.pixelSize: look.px(13)
-                                    }
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        text: modelData.date
-                                        color: look.dim
-                                        font.family: look.sans
-                                        font.pixelSize: look.px(12)
-                                        Layout.fillWidth: true
-                                    }
+                                    height: 1
+                                    color: "#ffb84d"
                                 }
 
                                 Text {
                                     textFormat: Text.PlainText
+                                    text: Ui.FIRST_LINE_DIVIDER
+                                    color: "#ffb84d"
+                                    font.family: look.mono
+                                    font.pixelSize: look.px(13)
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: 1.0
+                                }
+
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    text: modelData.message
-                                    color: look.ink
-                                    font.family: look.sans
-                                    font.pixelSize: look.px(15)
-                                    wrapMode: Text.Wrap
+                                    height: 1
+                                    color: "#ffb84d"
                                 }
                             }
                         }

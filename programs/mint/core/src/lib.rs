@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Shared wire types, initializer-bound PDA derivations, close-switch policy, and NFT wire
-//! codecs for the Logos Pioneers mint program.
+//! Shared wire types, initializer-bound PDA derivations, and NFT wire codecs for the
+//! Logos Pioneers mint program.
 
 use borsh::{BorshDeserialize, BorshSerialize};
 use lee_core::{account::AccountId, program::PdaSeed};
-pub use room_core::{
-    clock_wire, deploy_constant_bytes32, deploy_constant_u64, sha256_parts, RoomMessage,
-    RoomReadReply, DEFAULT_CLOCK_GRANULARITY_MS, DEFAULT_OPEN_PERIOD_MS,
-};
 
 /// State version byte for [`MintState`].
 pub const MINT_STATE_VERSION: u8 = 1;
 
-/// Default minimum entries landed after cutoff required (with `DEFAULT_MIN_TOTAL`) to close claims.
-pub const DEFAULT_MIN_AFTER_CUTOFF: u64 = 20;
-/// Default minimum total entries required (with `DEFAULT_MIN_AFTER_CUTOFF`) to close claims.
-pub const DEFAULT_MIN_TOTAL: u64 = 100;
+/// Default supply passed to `NewDefinition` for Logos Pioneers: 11,112 total units
+/// (the master keeps 1 unit; 11,111 copies are claimable).
+pub const DEFAULT_PIONEERS_SUPPLY: u128 = 11_112;
+/// Number of claimable Logos Pioneers copies (`DEFAULT_PIONEERS_SUPPLY - 1`).
+pub const DEFAULT_PIONEERS_COPIES: u128 = 11_111;
 
 /// Logos Pioneers ChunkTech art CID URI (59 bytes; Logos reference NFT `MAX_URI_LEN` is 256).
 pub const PIONEERS_ART_URI: &str = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
@@ -24,6 +21,50 @@ pub const PIONEERS_ART_URI: &str = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNza
 pub const DOMAIN_MINT_CONFIG: &[u8] = b"lp0001/pioneers/mint/config/v1:";
 pub const DOMAIN_MINT_DEFINITION: &[u8] = b"lp0001/pioneers/mint/definition/v1:";
 pub const DOMAIN_MINT_MASTER: &[u8] = b"lp0001/pioneers/mint/master/v1:";
+
+// ---------------------------------------------------------------------------------------------
+// Deploy-constant parsing & SHA-256 helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Parses a 64-hex-character deploy constant into 32 bytes, or returns `fallback` if `None`.
+#[must_use]
+pub const fn deploy_constant_bytes32(hex_opt: Option<&str>, fallback: [u8; 32]) -> [u8; 32] {
+    let Some(hex) = hex_opt else {
+        return fallback;
+    };
+    let bytes = hex.as_bytes();
+    assert!(bytes.len() == 64, "deploy constant must be 64 hex chars");
+    let mut out = [0_u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = (hex_nibble(bytes[i * 2]) << 4) | hex_nibble(bytes[i * 2 + 1]);
+        i += 1;
+    }
+    out
+}
+
+const fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => panic!("invalid hex digit in deploy constant"),
+    }
+}
+
+/// Computes SHA-256 over the concatenation of `parts` using `risc0_zkvm::sha`.
+#[must_use]
+pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
+    use risc0_zkvm::sha::{Impl, Sha256 as _};
+    let mut buf = Vec::with_capacity(parts.iter().map(|p| p.len()).sum());
+    for part in parts {
+        buf.extend_from_slice(part);
+    }
+    let digest = Impl::hash_bytes(&buf);
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(digest.as_bytes());
+    out
+}
 
 // ---------------------------------------------------------------------------------------------
 // Initializer-bound PDA derivations for the mint program
@@ -122,52 +163,8 @@ pub mod nft_wire {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Close-switch policy
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseReason {
-    /// Block timestamp is strictly before `opening_time_ms`.
-    NotYetOpen,
-    /// Block timestamp is at or past `cutoff_ms`, AND `total >= min_total` AND
-    /// `after_cutoff >= min_after_cutoff`.
-    ClosedAfterPeriod,
-}
-
-/// Evaluates the Logos Pioneers claim close rule:
-/// - Refused before `opening_time_ms` (`NotYetOpen`).
-/// - Open iff `now_ms < cutoff_ms || total < min_total || after_cutoff < min_after_cutoff`.
-/// - Closed once `now_ms >= cutoff_ms && total >= min_total && after_cutoff >= min_after_cutoff`.
-pub const fn check_claim_open(
-    now_ms: u64,
-    opening_time_ms: u64,
-    cutoff_ms: u64,
-    total: u64,
-    after_cutoff: u64,
-    min_total: u64,
-    min_after_cutoff: u64,
-) -> Result<(), CloseReason> {
-    if now_ms < opening_time_ms {
-        return Err(CloseReason::NotYetOpen);
-    }
-    if now_ms < cutoff_ms {
-        return Ok(());
-    }
-    if total >= min_total && after_cutoff >= min_after_cutoff {
-        return Err(CloseReason::ClosedAfterPeriod);
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------------------------
 // Mint program state and messages
 // ---------------------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub struct PendingCheck {
-    pub clock_ms: Option<u64>,
-    pub room: Option<RoomReadReply>,
-}
 
 /// Immutable configuration + `minted` counter stored at `config_pda(mint_program, salt, staging)`.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -179,13 +176,10 @@ pub struct MintState {
     pub master: AccountId,
     pub price: u128,
     pub treasury: AccountId,
-    pub room_program: AccountId,
-    pub room_state: AccountId,
     pub name: String,
     pub uri: String,
     pub supply: u128,
     pub minted: u64,
-    pub pending_check: Option<PendingCheck>,
 }
 
 impl MintState {
@@ -215,13 +209,11 @@ pub enum MintMessage {
         metadata: nft_wire::NftMetadata,
         price: u128,
         treasury: AccountId,
-        room_program: AccountId,
-        room_state: AccountId,
     },
-    /// Root call on `config_pda`. Reads LEZ clock + `room_state`, verifies the close rule,
-    /// transfers `price` native LEZ from `payer` to `treasury`, optionally initializes `to`'s
-    /// NFT holding when `Actor(to, NFT_PROGRAM)`'s grant is supplied (enabling 1-tx private
-    /// claims for brand-new accounts), and prints one copy from `master_pda` to `to`, atomically.
+    /// Root call on `config_pda`. Transfers `price` native LEZ from `payer` to `treasury` (only
+    /// when `price > 0`), optionally initializes `to`'s NFT holding when `Actor(to, NFT_PROGRAM)`'s
+    /// grant is supplied (enabling 1-tx private claims for brand-new accounts), and prints one copy
+    /// from `master_pda` to `to`, atomically. Claims stay open until the NFT master's supply runs out.
     Claim { payer: AccountId, to: AccountId },
 }
 
@@ -236,10 +228,5 @@ pub enum MintInternal {
         metadata: nft_wire::NftMetadata,
         price: u128,
         treasury: AccountId,
-        room_program: AccountId,
-        room_state: AccountId,
     },
-    /// Runs after both `clock` and `room` replies have arrived; asserts the close rule is open,
-    /// clears `pending_check`, and increments `minted`.
-    VerifyOpen,
 }

@@ -4,12 +4,11 @@
 //! - `Init`: 1-transaction staging custody transfer (`NewDefinition { master: staging }` ->
 //!   `InitializeHolding(master_pda)` -> `Transfer(staging -> master_pda)`). All three PDAs
 //!   (`config`, `definition`, `master`) bind `(salt, staging)` so nobody can front-run `Init`
-//!   for our salt. Stores price, treasury, room program + room state PDA, collection name,
-//!   art URI, and supply once; nothing in the config can change afterwards.
-//! - `Claim`: depth-first sibling order (`clock` -> `room ReadState` -> `VerifyOpen` ->
-//!   native LEZ `Transfer` -> optional `InitializeHolding` -> `PrintNft`), with zero grants lent
-//!   to `clock` or `room`. Takes `opening_time_ms` and `cutoff_ms` from the room's `ReadState`
-//!   reply so the two programs cannot disagree.
+//!   for our salt. Stores price, treasury, collection name, art URI, and supply once; nothing
+//!   in the config can change afterwards.
+//! - `Claim`: depth-first sibling order (native LEZ `Transfer` only if `price > 0` -> optional
+//!   folded `InitializeHolding` -> `PrintNft`). No clock read and no room dependency; claims stay
+//!   open until the reference NFT program's supply runs out (`insufficient print balance`).
 
 use borsh::BorshDeserialize as _;
 use lee_core::{
@@ -18,39 +17,17 @@ use lee_core::{
     program::{ReceiveInput, Response, SyncMessage},
 };
 use mint_core::{
-    check_claim_open,
-    clock_wire::{clock_actor, clock_program_id, ClockMessage, ClockReply},
-    config_pda, config_seed, definition_pda, definition_seed, deploy_constant_bytes32,
-    deploy_constant_u64, master_pda, master_seed,
+    config_pda, config_seed, definition_pda, definition_seed, deploy_constant_bytes32, master_pda,
+    master_seed,
     nft_wire::{NftMessage, NftMetadata},
-    CloseReason, MintInternal, MintMessage, MintState, PendingCheck, RoomMessage, RoomReadReply,
-    DEFAULT_CLOCK_GRANULARITY_MS, DEFAULT_MIN_AFTER_CUTOFF, DEFAULT_MIN_TOTAL, MINT_STATE_VERSION,
+    MintInternal, MintMessage, MintState, MINT_STATE_VERSION,
 };
-use room_core::room_state_pda;
 
 /// Pinned Logos reference NFT program account id (64 hex in `LP0001_NFT_PROGRAM`).
 pub const NFT_PROGRAM: AccountId = AccountId::new(deploy_constant_bytes32(
     option_env!("LP0001_NFT_PROGRAM"),
     [0xAA; 32],
 ));
-
-/// Minimum total room entries required (with `MIN_AFTER_CUTOFF`) to close claims after cutoff.
-/// Defaults to `100`; overridable at build time via `PIONEERS_MIN_TOTAL` for local tests.
-pub const MIN_TOTAL: u64 =
-    deploy_constant_u64(option_env!("PIONEERS_MIN_TOTAL"), DEFAULT_MIN_TOTAL);
-
-/// Minimum room entries after cutoff required (with `MIN_TOTAL`) to close claims after cutoff.
-/// Defaults to `20`; overridable at build time via `PIONEERS_MIN_AFTER_CUTOFF` for local tests.
-pub const MIN_AFTER_CUTOFF: u64 = deploy_constant_u64(
-    option_env!("PIONEERS_MIN_AFTER_CUTOFF"),
-    DEFAULT_MIN_AFTER_CUTOFF,
-);
-
-/// Clock timestamp rounding granularity in milliseconds (`PIONEERS_CLOCK_GRANULARITY_MS`).
-pub const CLOCK_GRANULARITY_MS: u64 = deploy_constant_u64(
-    option_env!("PIONEERS_CLOCK_GRANULARITY_MS"),
-    DEFAULT_CLOCK_GRANULARITY_MS,
-);
 
 #[cfg(target_os = "zkvm")]
 const _: () = assert!(
@@ -66,7 +43,7 @@ pub fn handle_message(input: &ReceiveInput) -> Response {
     if input.from_own_program() {
         return internal(input);
     }
-    external_reply(input)
+    panic!("mint: unexpected external message");
 }
 
 fn root(input: &ReceiveInput) -> Response {
@@ -80,8 +57,6 @@ fn root(input: &ReceiveInput) -> Response {
             metadata,
             price,
             treasury,
-            room_program,
-            room_state,
         } => init_root(
             input,
             salt,
@@ -90,8 +65,6 @@ fn root(input: &ReceiveInput) -> Response {
             metadata,
             price,
             treasury,
-            room_program,
-            room_state,
         ),
         MintMessage::Claim { payer, to } => claim_root(input, payer, to),
     }
@@ -106,8 +79,6 @@ fn init_root(
     metadata: NftMetadata,
     price: u128,
     treasury: AccountId,
-    room_program: AccountId,
-    room_state: AccountId,
 ) -> Response {
     assert!(input.is_authorized(), "mint: Init root must be authorized");
     let staging = input.receiver.account_id;
@@ -131,8 +102,6 @@ fn init_root(
                 metadata,
                 price,
                 treasury,
-                room_program,
-                room_state,
             },
         )
         .with_pda_seeds([cfg_seed])
@@ -152,8 +121,6 @@ fn internal(input: &ReceiveInput) -> Response {
             metadata,
             price,
             treasury,
-            room_program,
-            room_state,
         } => init_config(
             input,
             staging,
@@ -163,10 +130,7 @@ fn internal(input: &ReceiveInput) -> Response {
             metadata,
             price,
             treasury,
-            room_program,
-            room_state,
         ),
-        MintInternal::VerifyOpen => verify_open(input),
     }
 }
 
@@ -180,8 +144,6 @@ fn init_config(
     metadata: NftMetadata,
     price: u128,
     treasury: AccountId,
-    room_program: AccountId,
-    room_state: AccountId,
 ) -> Response {
     assert!(
         input.pre_state.is_empty(),
@@ -198,24 +160,6 @@ fn init_config(
         config_pda(&mint_program, &salt, &staging),
         "mint: InitConfig must target config PDA"
     );
-    assert_ne!(
-        room_program,
-        clock_program_id(),
-        "mint: room program must not be the clock program"
-    );
-    assert_ne!(
-        room_program, mint_program,
-        "mint: room program must be another program"
-    );
-    assert_ne!(
-        room_program, NFT_PROGRAM,
-        "mint: room program must not be the NFT program"
-    );
-    assert_eq!(
-        room_state,
-        room_state_pda(&room_program),
-        "mint: room_state must be room_state_pda(room_program)"
-    );
 
     let def_seed = definition_seed(&salt, &staging);
     let def_pda = definition_pda(&mint_program, &salt, &staging);
@@ -230,13 +174,10 @@ fn init_config(
         master: mstr_pda,
         price,
         treasury,
-        room_program,
-        room_state,
         name: name.clone(),
         uri: metadata.uri.clone(),
         supply: printable_supply,
         minted: 0,
-        pending_check: None,
     };
 
     // 1-transaction staging custody transfer:
@@ -279,34 +220,22 @@ fn init_config(
 
 fn claim_root(input: &ReceiveInput, payer: AccountId, to: AccountId) -> Response {
     let mut state = MintState::decode(&input.pre_state).expect("mint: config not initialized");
-    assert!(state.pending_check.is_none(), "mint: claim already pending");
+    state.minted = state
+        .minted
+        .checked_add(1)
+        .expect("mint: minted count overflows");
 
-    state.pending_check = Some(PendingCheck {
-        clock_ms: None,
-        room: None,
-    });
-
-    let room_actor = Actor::new(state.room_state, state.room_program);
     let holding_actor = Actor::new(to, NFT_PROGRAM);
 
     // Depth-first execution order:
-    // 1. ReadTimestamp from LEZ clock (zero grants lent) -> writes pending_check.clock_ms.
-    // 2. ReadState from room_state PDA (zero grants lent) -> writes pending_check.room.
-    // 3. VerifyOpen on self (zero grants lent) -> asserts both replies arrived and close rule
-    //    is open, clears pending_check, increments minted. Panics here BEFORE payment or print!
-    // 4. Native LEZ Transfer from `payer` to `treasury` (lends payer's native balance grant).
-    // 5. Optional InitializeHolding { definition } on `to` when buyer supplies the grant over
+    // 1. Native LEZ Transfer from `payer` to `treasury` (only when `price > 0`, lending payer's
+    //    native balance grant).
+    // 2. Optional InitializeHolding { definition } on `to` when buyer supplies the grant over
     //    `Actor(to, NFT_PROGRAM)` (idempotent; enables 1-tx claims for fresh private/public buyers).
-    // 6. NFT PrintNft from `master` PDA to `to` (authorized by initializer-bound `master_seed`).
-    let mut response = Response::set_state(state.encode())
-        .send(SyncMessage::new(
-            clock_actor(),
-            &ClockMessage::ReadTimestamp {
-                granularity: CLOCK_GRANULARITY_MS,
-            },
-        ))
-        .send(SyncMessage::new(room_actor, &RoomMessage::ReadState))
-        .send(SyncMessage::new(input.receiver, &MintInternal::VerifyOpen));
+    // 3. NFT PrintNft from `master` PDA to `to` (authorized by initializer-bound `master_seed`).
+    //    If PrintNft refuses (e.g. sold out or recipient already holds an NFT), the entire atomic
+    //    transaction reverts, including `state.minted` and any transfer.
+    let mut response = Response::set_state(state.encode());
 
     if state.price > 0 {
         response = response.send(
@@ -340,79 +269,4 @@ fn claim_root(input: &ReceiveInput, payer: AccountId, to: AccountId) -> Response
         )
         .with_pda_seeds([master_seed(&state.salt, &state.staging)]),
     )
-}
-
-fn external_reply(input: &ReceiveInput) -> Response {
-    let sender = input.from.expect("external reply has a sender");
-    let mut state = MintState::decode(&input.pre_state).expect("mint: config not initialized");
-    let pending = state
-        .pending_check
-        .as_mut()
-        .expect("mint: unexpected external message");
-
-    if sender == clock_actor() {
-        assert!(pending.clock_ms.is_none(), "mint: duplicate clock reply");
-        let reply =
-            ClockReply::try_from_slice(&input.message).expect("mint: clock reply must decode");
-        let ClockReply::Timestamp(now_ms) = reply else {
-            panic!("mint: expected clock Timestamp reply");
-        };
-        pending.clock_ms = Some(now_ms);
-        return Response::set_state(state.encode());
-    }
-
-    if sender == Actor::new(state.room_state, state.room_program) {
-        assert!(pending.room.is_none(), "mint: duplicate room reply");
-        let reply =
-            RoomReadReply::try_from_slice(&input.message).expect("mint: room reply must decode");
-        pending.room = Some(reply);
-        return Response::set_state(state.encode());
-    }
-
-    panic!("mint: unexpected sender");
-}
-
-fn verify_open(input: &ReceiveInput) -> Response {
-    assert_eq!(
-        input.from,
-        Some(input.receiver),
-        "mint: VerifyOpen must be sent by self"
-    );
-    let mut state = MintState::decode(&input.pre_state).expect("mint: config not initialized");
-    let pending = state
-        .pending_check
-        .take()
-        .expect("mint: VerifyOpen without pending check");
-    let now_ms = pending.clock_ms.expect("mint: missing clock reply");
-    let room = pending.room.expect("mint: missing room reply");
-
-    match check_claim_open(
-        now_ms,
-        room.opening_time_ms,
-        room.cutoff_ms,
-        room.total,
-        room.after_cutoff,
-        MIN_TOTAL,
-        MIN_AFTER_CUTOFF,
-    ) {
-        Ok(()) => {
-            state.minted = state
-                .minted
-                .checked_add(1)
-                .expect("mint: minted count overflows");
-            Response::set_state(state.encode())
-        }
-        Err(CloseReason::NotYetOpen) => {
-            panic!(
-                "mint: not yet open (now {} < opening {})",
-                now_ms, room.opening_time_ms
-            );
-        }
-        Err(CloseReason::ClosedAfterPeriod) => {
-            panic!(
-                "mint: closed (now {} >= cutoff {}, total {} >= {}, after_cutoff {} >= {})",
-                now_ms, room.cutoff_ms, room.total, MIN_TOTAL, room.after_cutoff, MIN_AFTER_CUTOFF
-            );
-        }
-    }
 }

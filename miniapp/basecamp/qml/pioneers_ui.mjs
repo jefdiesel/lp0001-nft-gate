@@ -38,6 +38,10 @@ export var ART_ERROR_LINE = "The collection picture couldn't be loaded right now
 export var CLAIM_NEED_FUNDS_LINE = "Get test LEZ first (step above)."
 export var ENTER_NEED_NFT_LINE = "Claim your Pioneer first."
 export var FAUCET_CLAIMED_LINE = "Claimed 25,000,000 test LEZ from the faucet."
+export var SOLD_OUT_LINE = "All 11,111 Logos Pioneers are claimed."
+export var ROOM_FULL_LINE = "The room is full (all 1,111 entries are taken)."
+export var FIRST_LINE_DIVIDER = "— the first 111 —"
+export var ACCESS_GRANTED_TAG = "ACCESS GRANTED"
 
 export var PROVING_NOTE =
     "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
@@ -130,8 +134,8 @@ export function addDecimalStrings(a, b) {
     return out
 }
 
-export function formatLez(raw) {
-    var d = normalizeDigits(raw)
+export function formatCount(n) {
+    var d = normalizeDigits(n)
     var out = ""
     var count = 0
     for (var i = d.length - 1; i >= 0; i--) {
@@ -139,7 +143,43 @@ export function formatLez(raw) {
         out = d.charAt(i) + out
         count += 1
     }
-    return out + " LEZ"
+    return out
+}
+
+export function formatLez(raw) {
+    return formatCount(raw) + " LEZ"
+}
+
+export function formatEntryNumber(num) {
+    var n = Math.max(0, Math.floor(Number(num) || 0))
+    var s = String(n)
+    while (s.length < 4) s = "0" + s
+    return "#" + s
+}
+
+export function formatEntryActor(account, nameCache) {
+    var bare = stripAccountPrefix(account)
+    if (bare !== "" && nameCache && typeof nameCache === "object") {
+        var found = nameCache[bare]
+        if (typeof found === "string" && found.trim() !== "") {
+            return found.trim()
+        }
+    }
+    return shortAccount(bare)
+}
+
+export function formatRoomLogLine(entry, nameCache) {
+    if (!entry) return ""
+    var num = formatEntryNumber(entry.number)
+    var actor = formatEntryActor(entry.account, nameCache)
+    var blkNum = Number(entry.blockId || 0)
+    var blk = blkNum > 0 ? ("block " + blkNum) : (entry.date ? String(entry.date) : "")
+    var msg = entry.message !== undefined && entry.message !== null ? String(entry.message) : ""
+    var head = num + "  " + actor + (blk !== "" ? ("  " + blk) : "")
+    if (msg !== "") {
+        return head + '  "' + msg + '"'
+    }
+    return head
 }
 
 export function canAffordClaim(publicBal, privateBal, pendingPrivateBal) {
@@ -173,6 +213,9 @@ export function balanceSummaryLine(publicBal, privateBal, runCostNeeded, opts) {
     var priv = addDecimalStrings(privateBal, o.pendingPrivateBal || "0")
     var total = addDecimalStrings(pub, priv)
     if (holdsNft && !entered) {
+        if (o.roomFull === true) {
+            return ""
+        }
         if (canAffordEnter(pub, priv, "0")) {
             return "Ready to enter the room."
         }
@@ -210,6 +253,10 @@ export function claimPrereqLine(opts) {
 export function enterPrereqLine(opts) {
     var o = opts || {}
     if (!o.deployed || o.entered === true) return ""
+    if (o.roomFull === true) {
+        var cap = Number(o.roomCap || Codec.DEFAULT_ROOM_CAP)
+        return "The room is full (all " + formatCount(cap) + " entries are taken)."
+    }
     if (o.holdsNft !== true) {
         return ENTER_NEED_NFT_LINE
     }
@@ -270,19 +317,22 @@ export function findOwnRoomEntry(entries, publicAccount, entryNumber) {
     return null
 }
 
-export function formatPostedEntry(entry, fallbackNumber, fallbackMessage, fallbackDate) {
+export function formatPostedEntry(entry, fallbackNumber, fallbackMessage, fallbackDate, fallbackBlockId) {
     var num = entry && entry.number ? Number(entry.number) : Number(fallbackNumber || 0)
     var msg = entry && entry.message !== undefined ? String(entry.message) : String(fallbackMessage || "")
     var date = entry && entry.date ? String(entry.date) : String(fallbackDate || "")
+    var blk = entry && entry.blockId ? Number(entry.blockId) : Number(fallbackBlockId || 0)
     return {
         number: num,
-        headline: num > 0 ? ("You're #" + num + " in the room.") : "You're in the room.",
+        accessGranted: ACCESS_GRANTED_TAG,
+        headline: num > 0 ? ("You entered the room. You are Pioneer #" + num + ".") : "You entered the room.",
         message: msg,
-        date: date
+        date: date,
+        blockId: blk
     }
 }
 
-// ── UTF-8 byte counter & room message validation ─────────────────────────────
+// ── UTF-8 byte counter & room note validation (0..=140 bytes, empty allowed) ─
 
 export function utf8ByteLength(str) {
     var s = String(str || "")
@@ -323,14 +373,11 @@ export function validateRoomMessage(msg) {
     var s = String(msg || "")
     var bytes = utf8ByteLength(s)
     var remaining = 140 - bytes
-    if (bytes === 0) {
-        return { ok: false, bytes: 0, remaining: 140, error: "Write a message (1 to 140 bytes)." }
-    }
     if (bytes > 140) {
-        return { ok: false, bytes: bytes, remaining: remaining, error: "Message is " + bytes + " bytes; maximum is 140 bytes." }
+        return { ok: false, bytes: bytes, remaining: remaining, error: "Note is " + bytes + " bytes; maximum is 140 bytes." }
     }
     if (hasControlChars(s)) {
-        return { ok: false, bytes: bytes, remaining: remaining, error: "Remove line breaks or control characters from your message." }
+        return { ok: false, bytes: bytes, remaining: remaining, error: "Remove line breaks or control characters from your note." }
     }
     return { ok: true, bytes: bytes, remaining: remaining, error: "" }
 }
@@ -379,7 +426,13 @@ export function claimStatusLine(req, isNamesWallet) {
     if (s === "rejected") return "You declined the claim. Nothing was sent."
     if (s === "cancelled") return "You withdrew the claim. Nothing was sent."
     if (s === "expired") return "The claim request expired after 10 minutes. Nothing was sent."
-    if (s === "failed") return String(req.error || "Could not claim your Logos Pioneers NFT.")
+    if (s === "failed") {
+        var err = String(req.error || "")
+        if (err.indexOf("insufficient print balance") >= 0 || err.toLowerCase().indexOf("sold out") >= 0) {
+            return SOLD_OUT_LINE
+        }
+        return err || "Could not claim your Logos Pioneers NFT."
+    }
     return ""
 }
 
@@ -392,11 +445,17 @@ export function enterStatusLine(proofReq, callReq, isNamesWallet) {
         if (cs === "sent") return "Room entry sent; waiting for the block…"
         if (cs === "done") {
             var num = callReq.result && callReq.result.number ? callReq.result.number : 0
-            return num > 0 ? ("You're #" + num + " in the room.") : "You entered the room."
+            return num > 0
+                ? (ACCESS_GRANTED_TAG + " — You entered the room. You are Pioneer #" + num + ".")
+                : (ACCESS_GRANTED_TAG + " — You entered the room.")
         }
         if (cs === "rejected") return "You declined entering the room. Nothing was sent."
         if (cs === "cancelled") return "You withdrew the room entry. Nothing was sent."
-        if (cs === "failed") return String(callReq.error || "Could not enter the room.")
+        if (cs === "failed") {
+            var cerr = String(callReq.error || "")
+            if (cerr.indexOf("room: full") >= 0) return ROOM_FULL_LINE
+            return cerr || "Could not enter the room."
+        }
     }
     if (proofReq) {
         var st = proofReq.status && proofReq.status.state ? String(proofReq.status.state) : String(proofReq.state || "")
@@ -436,10 +495,11 @@ export function formatUtcDate(ms) {
 
 export function proofApprovalSummary(publicAccount, message) {
     var pub = stripAccountPrefix(publicAccount)
+    var msg = String(message || "")
     return {
         whatBecomesPublic: [
             "Your room account: " + (pub || "(public account)"),
-            "Your room message: \"" + String(message || "") + "\"",
+            msg !== "" ? ('Your room note: "' + msg + '"') : "Your room note: (none)",
             "A fresh proof slot on chain (not linked to your private account)"
         ],
         whatStaysPrivate: [
@@ -457,7 +517,6 @@ export function buildClaimPrivateCall(cfg) {
     var programs = []
     if (cfg && cfg.mintProgram) programs.push(cfg.mintProgram)
     if (cfg && cfg.nftProgram) programs.push(cfg.nftProgram)
-    if (cfg && cfg.roomProgram) programs.push(cfg.roomProgram)
     return {
         programs: programs,
         action: "pioneers_claim",
@@ -491,6 +550,43 @@ export function buildRoomEnterCall(cfg, slotHex, message) {
     }
 }
 
+// ── Non-blocking per-account LNS reverse lookup with session cache ───────────
+
+/**
+ * Resolves LNS names for `entries` without blocking the list:
+ * - Skips any account already present in `cache` (including `""` for confirmed-no-name)
+ *   or currently in `inFlight`.
+ * - Calls `lookupFn(bareAccount, done)` asynchronously for each uncached account.
+ * - Calls `onUpdate(bareAccount, displayName)` as each lookup completes.
+ */
+export function resolveEntryNames(entries, cache, inFlight, lookupFn, onUpdate) {
+    var list = Array.isArray(entries) ? entries : []
+    var c = cache && typeof cache === "object" ? cache : {}
+    var inflight = inFlight && typeof inFlight === "object" ? inFlight : {}
+    if (typeof lookupFn !== "function") return 0
+
+    var queued = 0
+    for (var i = 0; i < list.length; i++) {
+        var e = list[i]
+        if (!e || !e.account) continue
+        var acct = stripAccountPrefix(e.account)
+        if (acct === "") continue
+        if (Object.prototype.hasOwnProperty.call(c, acct)) continue
+        if (inflight[acct] === true) continue
+        inflight[acct] = true
+        queued += 1
+        ;(function(target) {
+            lookupFn(target, function(displayName) {
+                delete inflight[target]
+                var resolved = typeof displayName === "string" ? displayName.trim() : ""
+                c[target] = resolved
+                if (onUpdate) onUpdate(target, resolved)
+            })
+        })(acct)
+    }
+    return queued
+}
+
 // ── Module-backed read-only RPC transport (bypasses Basecamp QML deny-all NAM) ──
 
 /**
@@ -520,12 +616,21 @@ export function makeModuleRpcTransport(callCoreRead) {
 
 /**
  * Reads `RoomState` and all `EntryRecord`s (`1..=total`, newest-last) via `rpcCall`
- * (`getAccountView`) and `pioneers_codec.mjs`.
+ * (`getAccountView`) and `pioneers_codec.mjs`. Trampoline-safe for synchronous stubs up to cap.
  */
 export function loadRoomEntries(rpcCall, roomProgram, onDone) {
     var rp = String(roomProgram || "").trim()
     if (!rp) {
-        onDone({ ok: true, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: "" })
+        onDone({
+            ok: true,
+            initialized: false,
+            total: 0,
+            cap: Codec.DEFAULT_ROOM_CAP,
+            firstLine: Codec.DEFAULT_FIRST_LINE,
+            full: false,
+            entries: [],
+            error: ""
+        })
         return
     }
     var progBytes
@@ -534,57 +639,117 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
         progBytes = Verify.b58decode32(rp)
         statePda = Verify.b58encode(Codec.roomStatePda(rp))
     } catch (eId) {
-        onDone({ ok: false, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: String(eId) })
+        onDone({
+            ok: false,
+            initialized: false,
+            total: 0,
+            cap: Codec.DEFAULT_ROOM_CAP,
+            firstLine: Codec.DEFAULT_FIRST_LINE,
+            full: false,
+            entries: [],
+            error: String(eId)
+        })
         return
     }
 
     rpcCall("getAccountView", [{ account_id: statePda, program_account_id: rp }], function(err, account) {
         if (err) {
-            onDone({ ok: false, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: String(err) })
+            onDone({
+                ok: false,
+                initialized: false,
+                total: 0,
+                cap: Codec.DEFAULT_ROOM_CAP,
+                firstLine: Codec.DEFAULT_FIRST_LINE,
+                full: false,
+                entries: [],
+                error: String(err)
+            })
             return
         }
         var raw = Verify.actorStateFromAccount(account, progBytes)
         var state = Codec.decodeRoomState(raw)
         if (!state) {
-            onDone({ ok: true, initialized: false, total: 0, afterCutoff: 0, openingTimeMs: 0, cutoffMs: 0, entries: [], error: "" })
+            onDone({
+                ok: true,
+                initialized: false,
+                total: 0,
+                cap: Codec.DEFAULT_ROOM_CAP,
+                firstLine: Codec.DEFAULT_FIRST_LINE,
+                full: false,
+                entries: [],
+                error: ""
+            })
             return
         }
         var total = state.total
+        var cap = state.cap
+        var firstLine = state.firstLine
         var entries = []
-        function readNext(n) {
-            if (n > total) {
-                onDone({
-                    ok: true,
-                    initialized: true,
-                    total: total,
-                    afterCutoff: state.afterCutoff,
-                    openingTimeMs: state.openingTimeMs,
-                    cutoffMs: state.cutoffMs,
-                    entries: entries,
-                    error: ""
-                })
-                return
-            }
-            var ep = Verify.b58encode(Codec.roomEntryPda(rp, n))
-            rpcCall("getAccountView", [{ account_id: ep, program_account_id: rp }], function(errE, accE) {
-                if (!errE && accE) {
-                    var eraw = Verify.actorStateFromAccount(accE, progBytes)
-                    var rec = Codec.decodeEntryRecord(eraw)
-                    if (rec) {
-                        entries.push({
-                            number: rec.number,
-                            account: rec.actor,
-                            shortAccount: shortAccount(rec.actor),
-                            slot: rec.slot,
-                            message: rec.message,
-                            blockTimeMs: rec.blockTimeMs,
-                            date: formatUtcDate(rec.blockTimeMs)
-                        })
-                    }
-                }
-                readNext(n + 1)
+        var cursor = 1
+        var pumping = false
+
+        function finish() {
+            onDone({
+                ok: true,
+                initialized: true,
+                total: total,
+                cap: cap,
+                firstLine: firstLine,
+                full: total >= cap,
+                entries: entries,
+                error: ""
             })
         }
-        readNext(1)
+
+        function pump() {
+            if (pumping) return
+            pumping = true
+            while (cursor <= total) {
+                var n = cursor
+                cursor += 1
+                var ep = Verify.b58encode(Codec.roomEntryPda(rp, n))
+                var syncDone = false
+                var syncErr = null
+                var syncAcc = null
+                rpcCall("getAccountView", [{ account_id: ep, program_account_id: rp }], function(errE, accE) {
+                    if (pumping) {
+                        syncDone = true
+                        syncErr = errE
+                        syncAcc = accE
+                        return
+                    }
+                    handleEntry(errE, accE)
+                    pump()
+                })
+                if (!syncDone) {
+                    pumping = false
+                    return
+                }
+                handleEntry(syncErr, syncAcc)
+            }
+            pumping = false
+            finish()
+        }
+
+        function handleEntry(errE, accE) {
+            if (!errE && accE) {
+                var eraw = Verify.actorStateFromAccount(accE, progBytes)
+                var rec = Codec.decodeEntryRecord(eraw)
+                if (rec) {
+                    entries.push({
+                        number: rec.number,
+                        account: rec.actor,
+                        shortAccount: shortAccount(rec.actor),
+                        slot: rec.slot,
+                        message: rec.message,
+                        blockTimeMs: rec.blockTimeMs,
+                        blockId: rec.blockId,
+                        date: formatUtcDate(rec.blockTimeMs)
+                    })
+                }
+            }
+        }
+
+        pump()
     })
 }

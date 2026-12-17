@@ -8,16 +8,16 @@ use lee_core::account::AccountId;
 use mint_core::{
     config_pda, config_seed, definition_pda, definition_seed, master_pda, master_seed,
     nft_wire::{MetadataStandard, NftMetadata},
-    MintMessage, MintState, DEFAULT_MIN_AFTER_CUTOFF, DEFAULT_MIN_TOTAL, DEFAULT_OPEN_PERIOD_MS,
-    DOMAIN_MINT_CONFIG, DOMAIN_MINT_DEFINITION, DOMAIN_MINT_MASTER, MINT_STATE_VERSION,
-    PIONEERS_ART_URI,
+    MintMessage, MintState, DEFAULT_PIONEERS_COPIES, DEFAULT_PIONEERS_SUPPLY, DOMAIN_MINT_CONFIG,
+    DOMAIN_MINT_DEFINITION, DOMAIN_MINT_MASTER, MINT_STATE_VERSION, PIONEERS_ART_URI,
 };
 use room_core::{
     actor_marker_pda, actor_marker_seed, entry_pda, entry_seed, room_gated_selector,
     room_state_pda, room_state_seed, slot_marker_pda, slot_marker_seed, EntryRecord,
-    RoomActorState, RoomGated, RoomMessage, RoomReadReply, RoomState, DEFAULT_SUBMISSION_ID_HEX,
-    DOMAIN_ROOM_ACTOR, DOMAIN_ROOM_ENTRY, DOMAIN_ROOM_SLOT, DOMAIN_ROOM_STATE,
-    ENTRY_RECORD_VERSION, MAX_MESSAGE_BYTES, ROOM_GATED_SELECTOR_NAME, ROOM_STATE_VERSION,
+    RoomActorState, RoomGated, RoomMessage, RoomReadReply, RoomState, DEFAULT_FIRST_LINE,
+    DEFAULT_ROOM_CAP, DEFAULT_SUBMISSION_ID_HEX, DOMAIN_ROOM_ACTOR, DOMAIN_ROOM_ENTRY,
+    DOMAIN_ROOM_SLOT, DOMAIN_ROOM_STATE, ENTRY_RECORD_VERSION, MAX_MESSAGE_BYTES,
+    ROOM_GATED_SELECTOR_NAME, ROOM_STATE_VERSION,
 };
 use serde_json::json;
 
@@ -78,9 +78,7 @@ fn main() {
     let am_seed = actor_marker_seed(&actor);
     let am_pda = actor_marker_pda(&room_program, &actor);
 
-    let opening_time_ms: u64 = 1_797_500_000_000;
-    let open_period_ms: u64 = DEFAULT_OPEN_PERIOD_MS;
-    let cutoff_ms: u64 = opening_time_ms + open_period_ms;
+    let base_time_ms: u64 = 1_797_500_000_000;
 
     let msg_ascii = "Hello Logos Pioneers!";
     // Exact 140-byte multi-byte UTF-8 message:
@@ -106,20 +104,23 @@ fn main() {
     let mint_init_bytes = borsh::to_vec(&MintMessage::Init {
         salt,
         name: "Logos Pioneers".to_owned(),
-        printable_supply: 1001,
+        printable_supply: DEFAULT_PIONEERS_SUPPLY,
         metadata: NftMetadata {
             standard: MetadataStandard::Simple,
             uri: PIONEERS_ART_URI.to_owned(),
             creators: "Logos Pioneers".to_owned(),
         },
-        price: 100_000_000,
+        price: 0,
         treasury,
-        room_program,
-        room_state: rs_pda,
     })
     .unwrap();
     let room_init_bytes = borsh::to_vec(&RoomMessage::Init).unwrap();
     let room_read_state_bytes = borsh::to_vec(&RoomMessage::ReadState).unwrap();
+    let room_act_empty_bytes = borsh::to_vec(&RoomMessage::Act {
+        slot,
+        message: String::new(),
+    })
+    .unwrap();
     let room_act_ascii_bytes = borsh::to_vec(&RoomMessage::Act {
         slot,
         message: msg_ascii.to_owned(),
@@ -134,20 +135,17 @@ fn main() {
     let room_state_initial = RoomState {
         version: ROOM_STATE_VERSION,
         total: 0,
-        after_cutoff: 0,
+        cap: DEFAULT_ROOM_CAP,
+        first_line: DEFAULT_FIRST_LINE,
         gate,
         gate_image_id,
         nft_program,
         collection: def_pda,
         submission_id,
         zone_id,
-        opening_time_ms,
-        open_period_ms,
-        cutoff_ms,
     };
     let room_state_active = RoomState {
         total: 42,
-        after_cutoff: 7,
         ..room_state_initial.clone()
     };
 
@@ -156,7 +154,8 @@ fn main() {
         number: 1,
         actor,
         slot,
-        block_time_ms: opening_time_ms + 12_345,
+        block_time_ms: base_time_ms + 12_345,
+        block_id: 20_412,
         message: msg_ascii.to_owned(),
     };
     let entry_utf8_140 = EntryRecord {
@@ -164,8 +163,18 @@ fn main() {
         number: 2,
         actor,
         slot,
-        block_time_ms: cutoff_ms + 5_000,
+        block_time_ms: base_time_ms + 72_345,
+        block_id: 20_413,
         message: msg_utf8_140.clone(),
+    };
+    let entry_empty = EntryRecord {
+        version: ENTRY_RECORD_VERSION,
+        number: 3,
+        actor,
+        slot,
+        block_time_ms: base_time_ms + 132_345,
+        block_id: 20_414,
+        message: String::new(),
     };
 
     let mint_state = MintState {
@@ -174,15 +183,12 @@ fn main() {
         staging,
         definition: def_pda,
         master: mstr_pda,
-        price: 100_000_000,
+        price: 0,
         treasury,
-        room_program,
-        room_state: rs_pda,
         name: "Logos Pioneers".to_owned(),
         uri: PIONEERS_ART_URI.to_owned(),
-        supply: 1001,
+        supply: DEFAULT_PIONEERS_SUPPLY,
         minted: 12,
-        pending_check: None,
     };
 
     let actor_state_0 = RoomActorState {
@@ -196,9 +202,8 @@ fn main() {
 
     let read_reply = RoomReadReply {
         total: 42,
-        after_cutoff: 7,
-        opening_time_ms,
-        cutoff_ms,
+        cap: DEFAULT_ROOM_CAP,
+        first_line: DEFAULT_FIRST_LINE,
     };
 
     let selector = room_gated_selector();
@@ -207,7 +212,7 @@ fn main() {
         slot,
         actor,
         nonce: 0,
-        expires_at: opening_time_ms + 3_600_000,
+        expires_at: base_time_ms + 3_600_000,
         number: 1,
         message: msg_ascii.to_owned(),
     };
@@ -216,21 +221,22 @@ fn main() {
         slot,
         actor,
         nonce: 0,
-        expires_at: cutoff_ms + 3_600_000,
+        expires_at: base_time_ms + 7_200_000,
         number: 2,
         message: msg_utf8_140.clone(),
     };
 
     let doc = json!({
-        "version": 1,
+        "version": 2,
         "product": "Logos Pioneers",
         "constants": {
             "pioneers_art_uri": PIONEERS_ART_URI,
             "pioneers_art_uri_bytes": PIONEERS_ART_URI.len(),
             "max_message_bytes": MAX_MESSAGE_BYTES,
-            "default_open_period_ms": DEFAULT_OPEN_PERIOD_MS,
-            "default_min_total": DEFAULT_MIN_TOTAL,
-            "default_min_after_cutoff": DEFAULT_MIN_AFTER_CUTOFF,
+            "default_supply": DEFAULT_PIONEERS_SUPPLY.to_string(),
+            "default_copies": DEFAULT_PIONEERS_COPIES.to_string(),
+            "default_room_cap": DEFAULT_ROOM_CAP,
+            "default_first_line": DEFAULT_FIRST_LINE,
             "submission_id_hex": DEFAULT_SUBMISSION_ID_HEX,
             "room_gated_selector_name": std::str::from_utf8(ROOM_GATED_SELECTOR_NAME).unwrap(),
             "room_gated_selector_hex": hex(&selector),
@@ -312,14 +318,12 @@ fn main() {
                 "tag": 0,
                 "salt_hex": hex(&salt),
                 "name": "Logos Pioneers",
-                "printable_supply": "1001",
+                "printable_supply": DEFAULT_PIONEERS_SUPPLY.to_string(),
                 "standard": "Simple",
                 "uri": PIONEERS_ART_URI,
                 "creators": "Logos Pioneers",
-                "price": "100000000",
+                "price": "0",
                 "treasury_b58": treasury.to_string(),
-                "room_program_b58": room_program.to_string(),
-                "room_state_b58": rs_pda.to_string(),
                 "borsh_hex": hex(&mint_init_bytes),
                 "borsh_bytes": mint_init_bytes,
             },
@@ -334,6 +338,15 @@ fn main() {
                 "tag": 1,
                 "borsh_hex": hex(&room_read_state_bytes),
                 "borsh_bytes": room_read_state_bytes,
+            },
+            "room_act_empty": {
+                "variant": "RoomMessage::Act",
+                "tag": 0,
+                "slot_hex": hex(&slot),
+                "message": "",
+                "message_utf8_len": 0,
+                "borsh_hex": hex(&room_act_empty_bytes),
+                "borsh_bytes": room_act_empty_bytes,
             },
             "room_act_ascii": {
                 "variant": "RoomMessage::Act",
@@ -359,16 +372,14 @@ fn main() {
                 "decoded": {
                     "version": room_state_initial.version,
                     "total": room_state_initial.total,
-                    "after_cutoff": room_state_initial.after_cutoff,
+                    "cap": room_state_initial.cap,
+                    "first_line": room_state_initial.first_line,
                     "gate_b58": room_state_initial.gate.to_string(),
                     "gate_image_id_hex": hex(&room_state_initial.gate_image_id),
                     "nft_program_b58": room_state_initial.nft_program.to_string(),
                     "collection_b58": room_state_initial.collection.to_string(),
                     "submission_id_hex": hex(&room_state_initial.submission_id),
                     "zone_id_hex": hex(&room_state_initial.zone_id),
-                    "opening_time_ms": room_state_initial.opening_time_ms,
-                    "open_period_ms": room_state_initial.open_period_ms,
-                    "cutoff_ms": room_state_initial.cutoff_ms,
                 },
                 "borsh_hex": hex(&room_state_initial.encode()),
                 "borsh_bytes": room_state_initial.encode(),
@@ -377,16 +388,14 @@ fn main() {
                 "decoded": {
                     "version": room_state_active.version,
                     "total": room_state_active.total,
-                    "after_cutoff": room_state_active.after_cutoff,
+                    "cap": room_state_active.cap,
+                    "first_line": room_state_active.first_line,
                     "gate_b58": room_state_active.gate.to_string(),
                     "gate_image_id_hex": hex(&room_state_active.gate_image_id),
                     "nft_program_b58": room_state_active.nft_program.to_string(),
                     "collection_b58": room_state_active.collection.to_string(),
                     "submission_id_hex": hex(&room_state_active.submission_id),
                     "zone_id_hex": hex(&room_state_active.zone_id),
-                    "opening_time_ms": room_state_active.opening_time_ms,
-                    "open_period_ms": room_state_active.open_period_ms,
-                    "cutoff_ms": room_state_active.cutoff_ms,
                 },
                 "borsh_hex": hex(&room_state_active.encode()),
                 "borsh_bytes": room_state_active.encode(),
@@ -399,6 +408,7 @@ fn main() {
                     "actor_hex": hex(entry_ascii.actor.value()),
                     "slot_hex": hex(&entry_ascii.slot),
                     "block_time_ms": entry_ascii.block_time_ms,
+                    "block_id": entry_ascii.block_id,
                     "message": entry_ascii.message,
                 },
                 "borsh_hex": hex(&entry_ascii.encode()),
@@ -412,10 +422,25 @@ fn main() {
                     "actor_hex": hex(entry_utf8_140.actor.value()),
                     "slot_hex": hex(&entry_utf8_140.slot),
                     "block_time_ms": entry_utf8_140.block_time_ms,
+                    "block_id": entry_utf8_140.block_id,
                     "message": entry_utf8_140.message,
                 },
                 "borsh_hex": hex(&entry_utf8_140.encode()),
                 "borsh_bytes": entry_utf8_140.encode(),
+            },
+            "entry_record_empty": {
+                "decoded": {
+                    "version": entry_empty.version,
+                    "number": entry_empty.number,
+                    "actor_b58": entry_empty.actor.to_string(),
+                    "actor_hex": hex(entry_empty.actor.value()),
+                    "slot_hex": hex(&entry_empty.slot),
+                    "block_time_ms": entry_empty.block_time_ms,
+                    "block_id": entry_empty.block_id,
+                    "message": entry_empty.message,
+                },
+                "borsh_hex": hex(&entry_empty.encode()),
+                "borsh_bytes": entry_empty.encode(),
             },
             "mint_state": {
                 "decoded": {
@@ -426,13 +451,10 @@ fn main() {
                     "master_b58": mint_state.master.to_string(),
                     "price": mint_state.price.to_string(),
                     "treasury_b58": mint_state.treasury.to_string(),
-                    "room_program_b58": mint_state.room_program.to_string(),
-                    "room_state_b58": mint_state.room_state.to_string(),
                     "name": mint_state.name,
                     "uri": mint_state.uri,
                     "supply": mint_state.supply.to_string(),
                     "minted": mint_state.minted,
-                    "pending_check": null,
                 },
                 "borsh_hex": hex(&mint_state.encode()),
                 "borsh_bytes": mint_state.encode(),
@@ -450,9 +472,8 @@ fn main() {
             "room_read_reply": {
                 "decoded": {
                     "total": read_reply.total,
-                    "after_cutoff": read_reply.after_cutoff,
-                    "opening_time_ms": read_reply.opening_time_ms,
-                    "cutoff_ms": read_reply.cutoff_ms,
+                    "cap": read_reply.cap,
+                    "first_line": read_reply.first_line,
                 },
                 "borsh_hex": hex(&borsh::to_vec(&read_reply).unwrap()),
                 "borsh_bytes": borsh::to_vec(&read_reply).unwrap(),

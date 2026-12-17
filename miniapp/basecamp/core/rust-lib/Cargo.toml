@@ -18,3 +18,9 @@ pioneers_core = { path = "core" }
 serde_json = "1"
 # Staged by logos-module-builder from the same logos-rust-sdk revision as lidl-gen.
 logos-rust-sdk = { path = "../logos-rust-sdk-src" }
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

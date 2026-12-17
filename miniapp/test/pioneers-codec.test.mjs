@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 import { b58encode, hex } from '../basecamp/qml/verify.mjs';
 import {
-  DEFAULT_MIN_AFTER_CUTOFF,
-  DEFAULT_MIN_TOTAL,
-  DEFAULT_OPEN_PERIOD_MS,
+  DEFAULT_COPIES,
+  DEFAULT_FIRST_LINE,
+  DEFAULT_ROOM_CAP,
+  DEFAULT_SUPPLY,
   MAX_MESSAGE_BYTES,
   PIONEERS_ART_URI,
   decodeEntryRecord,
@@ -46,9 +47,10 @@ const VEC = JSON.parse(
 test('constants match Rust pioneers-vectors.json', () => {
   assert.equal(PIONEERS_ART_URI, VEC.constants.pioneers_art_uri);
   assert.equal(MAX_MESSAGE_BYTES, VEC.constants.max_message_bytes);
-  assert.equal(DEFAULT_OPEN_PERIOD_MS, VEC.constants.default_open_period_ms);
-  assert.equal(DEFAULT_MIN_TOTAL, VEC.constants.default_min_total);
-  assert.equal(DEFAULT_MIN_AFTER_CUTOFF, VEC.constants.default_min_after_cutoff);
+  assert.equal(DEFAULT_SUPPLY, VEC.constants.default_supply);
+  assert.equal(DEFAULT_COPIES, VEC.constants.default_copies);
+  assert.equal(DEFAULT_ROOM_CAP, VEC.constants.default_room_cap);
+  assert.equal(DEFAULT_FIRST_LINE, VEC.constants.default_first_line);
   assert.equal(hex(roomGatedSelector()), VEC.constants.room_gated_selector_hex);
 });
 
@@ -80,7 +82,7 @@ test('mint and room PDA derivations match Rust vectors byte-for-byte', () => {
   assert.equal(b58encode(roomActorMarkerPda(rp, actor)), VEC.pdas.room.actor_marker_pda_b58);
 });
 
-test('message encoders match Rust vectors (public/private Claim, Act ASCII and 140B multi-byte UTF-8)', () => {
+test('message encoders match Rust vectors (public/private Claim, Act empty, ASCII, and 140B UTF-8)', () => {
   const pubClaim = VEC.messages.mint_claim_public;
   assert.deepEqual(encodeMintClaim(pubClaim.payer_b58, pubClaim.to_b58), pubClaim.borsh_bytes);
 
@@ -92,6 +94,10 @@ test('message encoders match Rust vectors (public/private Claim, Act ASCII and 1
 
   assert.deepEqual(encodeRoomInit(), VEC.messages.room_init.borsh_bytes);
   assert.deepEqual(encodeRoomReadState(), VEC.messages.room_read_state.borsh_bytes);
+
+  const actEmpty = VEC.messages.room_act_empty;
+  assert.equal(actEmpty.message_utf8_len, 0);
+  assert.deepEqual(encodeRoomAct(actEmpty.slot_hex, actEmpty.message), actEmpty.borsh_bytes);
 
   const actAscii = VEC.messages.room_act_ascii;
   assert.deepEqual(encodeRoomAct(actAscii.slot_hex, actAscii.message), actAscii.borsh_bytes);
@@ -108,21 +114,19 @@ test('state, reply, and event decoders match Rust vectors byte-for-byte', () => 
     assert.deepEqual(got, {
       version: v.decoded.version,
       total: v.decoded.total,
-      afterCutoff: v.decoded.after_cutoff,
+      cap: v.decoded.cap,
+      firstLine: v.decoded.first_line,
       gate: v.decoded.gate_b58,
       gateImageId: v.decoded.gate_image_id_hex,
       nftProgram: v.decoded.nft_program_b58,
       collection: v.decoded.collection_b58,
       submissionId: v.decoded.submission_id_hex,
       zoneId: v.decoded.zone_id_hex,
-      openingTimeMs: v.decoded.opening_time_ms,
-      openPeriodMs: v.decoded.open_period_ms,
-      cutoffMs: v.decoded.cutoff_ms,
     });
   }
   assert.equal(decodeRoomState([]), null);
 
-  for (const key of ['entry_record_ascii', 'entry_record_utf8_140']) {
+  for (const key of ['entry_record_ascii', 'entry_record_utf8_140', 'entry_record_empty']) {
     const v = VEC.states[key];
     const got = decodeEntryRecord(v.borsh_bytes);
     assert.deepEqual(got, {
@@ -132,6 +136,7 @@ test('state, reply, and event decoders match Rust vectors byte-for-byte', () => 
       actorHex: v.decoded.actor_hex,
       slot: v.decoded.slot_hex,
       blockTimeMs: v.decoded.block_time_ms,
+      blockId: v.decoded.block_id,
       message: v.decoded.message,
     });
   }
@@ -146,22 +151,18 @@ test('state, reply, and event decoders match Rust vectors byte-for-byte', () => 
     master: ms.decoded.master_b58,
     price: ms.decoded.price,
     treasury: ms.decoded.treasury_b58,
-    roomProgram: ms.decoded.room_program_b58,
-    roomState: ms.decoded.room_state_b58,
     name: ms.decoded.name,
     uri: ms.decoded.uri,
     supply: ms.decoded.supply,
     minted: ms.decoded.minted,
-    pendingCheck: null,
   });
   assert.equal(decodeMintState([]), null);
 
   const rr = VEC.states.room_read_reply;
   assert.deepEqual(decodeRoomReadReply(rr.borsh_bytes), {
     total: rr.decoded.total,
-    afterCutoff: rr.decoded.after_cutoff,
-    openingTimeMs: rr.decoded.opening_time_ms,
-    cutoffMs: rr.decoded.cutoff_ms,
+    cap: rr.decoded.cap,
+    firstLine: rr.decoded.first_line,
   });
 
   for (const key of ['room_gated_ascii', 'room_gated_utf8_140']) {

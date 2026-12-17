@@ -274,7 +274,8 @@ impl SdkProvider {
                 "private_call",
                 "nft_list",
                 "membership_proof",
-                "membership_proof_onchain"
+                "membership_proof_onchain",
+                "reverse"
             ],
             "wallet_sdk": {
                 "name": WALLET_SDK_NAME,
@@ -662,6 +663,11 @@ impl SdkProvider {
 
         let id = random_hex(16);
         let sheet = if let Some((slot_hex, message)) = &room_decoded {
+            let note_line = if message.is_empty() {
+                "No note attached".to_owned()
+            } else {
+                format!("Your note: \"{message}\"")
+            };
             json!({
                 "title": "Approve room entry",
                 "app": app,
@@ -672,7 +678,7 @@ impl SdkProvider {
                 "summary": clean_summary,
                 "what_becomes_public": [
                     format!("Your room account ({pub_acct})"),
-                    format!("Your message: \"{message}\""),
+                    note_line,
                     format!("Your proof slot ({}…)", &slot_hex[..12.min(slot_hex.len())])
                 ],
                 "what_stays_private": [

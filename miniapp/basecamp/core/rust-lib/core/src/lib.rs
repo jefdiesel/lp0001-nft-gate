@@ -12,6 +12,7 @@
 pub mod config;
 pub mod faucet;
 pub mod jobs;
+pub mod lns;
 pub mod prover;
 pub mod rpc;
 pub mod sdk;
@@ -170,6 +171,31 @@ impl PioneersCore {
 
     pub fn drop_access(&mut self, caller: &Caller) -> String {
         self.sdk.drop_access(caller).to_string()
+    }
+
+    /// Read-only LNS reverse lookup through `getAccountView` (cached per session).
+    /// Returns the Names Wallet SDK 1.1 envelope `{success, value: {name, display} | null, error}`.
+    pub fn reverse(&mut self, account: &str) -> String {
+        match lns::reverse_lookup(&self.cfg.rpc, &self.cfg.lns_registry, account) {
+            Ok(Some(name)) => json!({
+                "success": true,
+                "value": { "name": name, "display": name },
+                "error": null
+            })
+            .to_string(),
+            Ok(None) => json!({
+                "success": true,
+                "value": null,
+                "error": null
+            })
+            .to_string(),
+            Err(e) => json!({
+                "success": false,
+                "value": null,
+                "error": e
+            })
+            .to_string(),
+        }
     }
 
     // ── LP-0001 NFT & Membership Proof SDK methods ───────────────────────────

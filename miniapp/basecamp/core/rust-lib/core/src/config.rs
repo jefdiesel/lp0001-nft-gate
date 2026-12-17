@@ -28,6 +28,7 @@ pub const DEFAULT_ENTER_FEE_RESERVE: u128 = 3_000_000;
 /// Total upfront public LEZ for a full run (about 18M spent, 25M given by the Pioneers faucet).
 pub const DEFAULT_FULL_RUN_NEEDED: u128 = 25_000_000;
 pub const DEFAULT_FAUCET_URL: &str = "https://lez.itsremi.app/faucet/pioneers";
+pub const DEFAULT_LNS_REGISTRY: &str = "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkConfig {
@@ -72,6 +73,9 @@ pub struct NetworkConfig {
     pub prover_url: String,
     #[serde(default)]
     pub prover_sha256: String,
+    /// LNS registry program ID on this network for read-only reverse lookups via `getAccountView`.
+    #[serde(default = "default_lns_registry")]
+    pub lns_registry: String,
     /// Network profile name passed to `pioneers-cli --network` (`lez-testnet` or `local`).
     #[serde(default = "default_cli_network")]
     pub cli_network: String,
@@ -92,6 +96,9 @@ fn default_submission_id() -> String {
 }
 fn default_art_cid() -> String {
     DEFAULT_ART_CID.to_owned()
+}
+fn default_lns_registry() -> String {
+    DEFAULT_LNS_REGISTRY.to_owned()
 }
 fn default_cli_network() -> String {
     "lez-testnet".to_owned()
@@ -138,6 +145,7 @@ impl Default for NetworkConfig {
             helper_sha256: String::new(),
             prover_url: String::new(),
             prover_sha256: String::new(),
+            lns_registry: DEFAULT_LNS_REGISTRY.to_owned(),
             cli_network: "lez-testnet".to_owned(),
             claim_fee_reserve: DEFAULT_CLAIM_FEE_RESERVE,
             prove_fee_reserve: DEFAULT_PROVE_FEE_RESERVE,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Stub Basecamp bridge so `Main.qml` loads and renders every screen state in plain `qml`
 // without Basecamp or a live chain (e.g. set `stubMode` to: "empty", "funded", "claimed",
-// "entered", "names_wallet", "not_deployed", or "prover_missing").
+// "entered", "names_wallet", "not_deployed", "prover_missing", "room_full", or "first_line_done").
 // Pure QML-safe (Qt 6.11 V4) JavaScript.
 
 import * as Codec from "./pioneers_codec.mjs"
@@ -14,6 +14,8 @@ var STUB_NAMES_PUB = "eeqJ2zdj2usZ7BZRFFoVnb4c5bwizaomERtu6kftE8G"
 var STUB_NAMES_PRIV = "6fh2cp2gE5Whr7N8GLcdh6smYYKkNpRoRB9PzC7sjqLG"
 var STUB_OTHER_1 = "4dpBX5AUouGXvRheG2bDmuMNDMiVsLwXh1tenYbVS4BH"
 var STUB_OTHER_2 = "GNpvHUysteEUvNMPqLt3LNhyfpdyDmHF7oYtdx6uAy8t"
+var STUB_OTHER_3 = "9XuNhcevJC8jh14aaHavtwVJPfGCKdWdpu62m5DEqE6b"
+var STUB_OTHER_4 = "DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw"
 var STUB_MINT = "FAnREHctQDkcrUZfFY5Y8ZAWhuafeyb3Fq825RK1uwLn"
 var STUB_ROOM = "GpZ7aUR7bMARyUQgE5C3P4Jo8H1SQSMWN6BezRhphWrb"
 var STUB_COL = "B2e1gwSF9xviUUVPihGrt6ELmATiFnSMWp86RTbDijMH"
@@ -26,8 +28,14 @@ var STUB_CHANNEL = "040404040404040404040404040404040404040404040404040404040404
 var STUB_SLOT = "438e21170ab72c8dbd30810db869705200a6bece732c585481340369e72f7dbf"
 var STUB_SLOT_2 = "730c92301cbd4ef57b1ee4f8a45ab35f6ff396e0f23be7ab0b09fc152857e69f"
 var STUB_SLOT_3 = "f951b2d2143e4b407da8f02b0a67b61bd388bd6553647e74edcdb653a4618bd6"
+var STUB_SLOT_4 = "11fab4344b0acd4a57368ff1cced88e0ffc2bdf74abb99a891ad815b7b8a0cab"
 var STUB_TX = "a83aee10e7d635a1f277423573d8e2a1d6e160109b69740ae282b383537094c5"
 var STUB_ART_CID = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw"
+
+var STUB_LNS_NAMES = {}
+STUB_LNS_NAMES[STUB_OTHER_1] = { name: "alice", display: "alice.lez" }
+STUB_LNS_NAMES[STUB_OTHER_3] = { name: "bob", display: "bob.lez" }
+STUB_LNS_NAMES[STUB_NAMES_PUB] = { name: "pioneer", display: "pioneer.lez" }
 
 // Committed ChunkTech v2 zstd art fixtures (miniapp/test/fixtures/v2-zstd-manifest.json
 // and v2-zstd-piece-0.json) for the owner's Logos Pioneers CID so every stub state renders the picture.
@@ -473,19 +481,17 @@ function actorStateAccount(programId, bytes) {
     return { data: { actor_states: map } }
 }
 
-function encodeStubRoomState(total) {
+function encodeStubRoomState(total, cap, firstLine) {
     return [1].concat(
         Verify.u64le(total),
-        Verify.u64le(0),
+        Verify.u64le(cap),
+        Verify.u64le(firstLine),
         Verify.b58decode32(STUB_GATE),
         Verify.unhex(STUB_GATE_IMAGE_ID),
         Verify.b58decode32(STUB_NFT),
         Verify.b58decode32(STUB_COL),
         Verify.unhex(STUB_SUBMISSION_ID),
-        Verify.unhex(STUB_ZONE_ID),
-        Verify.u64le(1797449039201),
-        Verify.u64le(2678400000),
-        Verify.u64le(1800127439201)
+        Verify.unhex(STUB_ZONE_ID)
     )
 }
 
@@ -496,6 +502,7 @@ function encodeStubEntryRecord(entry) {
         Verify.b58decode32(entry.actor),
         Verify.unhex(entry.slot),
         Verify.u64le(entry.blockTimeMs),
+        Verify.u64le(entry.blockId || 20412),
         Codec.u32le(msgBytes.length),
         msgBytes
     )
@@ -525,14 +532,144 @@ function initialRoomEntries(mode) {
                 actor: STUB_PUB,
                 slot: STUB_SLOT,
                 message: "First in the Logos Pioneers room.",
-                blockTimeMs: 1797449400000
+                blockTimeMs: 1797449400000,
+                blockId: 20412
             },
             {
                 number: 2,
                 actor: STUB_OTHER_1,
                 slot: STUB_SLOT_2,
                 message: "Glad to be here on LEZ testnet.",
-                blockTimeMs: 1797450000000
+                blockTimeMs: 1797450000000,
+                blockId: 20418
+            },
+            {
+                number: 3,
+                actor: STUB_OTHER_3,
+                slot: STUB_SLOT_3,
+                message: "",
+                blockTimeMs: 1797450600000,
+                blockId: 20424
+            },
+            {
+                number: 4,
+                actor: STUB_OTHER_2,
+                slot: STUB_SLOT_4,
+                message: "",
+                blockTimeMs: 1797451200000,
+                blockId: 20430
+            }
+        ]
+    }
+    if (mode === "first_line_done") {
+        return [
+            {
+                number: 1,
+                actor: STUB_OTHER_1,
+                slot: STUB_SLOT_2,
+                message: "First Pioneer checking in from testnet.",
+                blockTimeMs: 1797449400000,
+                blockId: 20412
+            },
+            {
+                number: 2,
+                actor: STUB_OTHER_3,
+                slot: STUB_SLOT_3,
+                message: "",
+                blockTimeMs: 1797450000000,
+                blockId: 20419
+            },
+            {
+                number: 3,
+                actor: STUB_OTHER_2,
+                slot: STUB_SLOT_4,
+                message: "Private claim, private proof, public hello.",
+                blockTimeMs: 1797450600000,
+                blockId: 20425
+            },
+            {
+                number: 4,
+                actor: STUB_OTHER_4,
+                slot: STUB_SLOT_4,
+                message: "",
+                blockTimeMs: 1797451200000,
+                blockId: 20431
+            },
+            {
+                number: 111,
+                actor: STUB_OTHER_1,
+                slot: STUB_SLOT_2,
+                message: "Last seat in the first 111.",
+                blockTimeMs: 1797510000000,
+                blockId: 21111
+            },
+            {
+                number: 112,
+                actor: STUB_PUB,
+                slot: STUB_SLOT,
+                message: "Pioneer #112 reporting in.",
+                blockTimeMs: 1797510600000,
+                blockId: 21118
+            }
+        ]
+    }
+    if (mode === "room_full") {
+        return [
+            {
+                number: 1,
+                actor: STUB_OTHER_1,
+                slot: STUB_SLOT_2,
+                message: "First Pioneer checking in from testnet.",
+                blockTimeMs: 1797449400000,
+                blockId: 20412
+            },
+            {
+                number: 2,
+                actor: STUB_OTHER_3,
+                slot: STUB_SLOT_3,
+                message: "",
+                blockTimeMs: 1797450000000,
+                blockId: 20419
+            },
+            {
+                number: 3,
+                actor: STUB_OTHER_2,
+                slot: STUB_SLOT_4,
+                message: "Private claim, private proof, public hello.",
+                blockTimeMs: 1797450600000,
+                blockId: 20425
+            },
+            {
+                number: 4,
+                actor: STUB_OTHER_4,
+                slot: STUB_SLOT_4,
+                message: "",
+                blockTimeMs: 1797451200000,
+                blockId: 20431
+            },
+            {
+                number: 111,
+                actor: STUB_OTHER_1,
+                slot: STUB_SLOT_2,
+                message: "Closing out the first 111.",
+                blockTimeMs: 1797510000000,
+                blockId: 21111
+            },
+            {
+                number: 112,
+                actor: STUB_OTHER_2,
+                slot: STUB_SLOT_3,
+                message: "First past the line.",
+                blockTimeMs: 1797510600000,
+                blockId: 21118
+            },
+            {
+                number: 1111,
+                actor: STUB_OTHER_3,
+                slot: STUB_SLOT_4,
+                message: "Final entry — room capped at 1,111.",
+                blockTimeMs: 1797600000000,
+                blockId: 22999
             }
         ]
     }
@@ -542,16 +679,44 @@ function initialRoomEntries(mode) {
             actor: STUB_OTHER_1,
             slot: STUB_SLOT_2,
             message: "First Pioneer checking in from testnet.",
-            blockTimeMs: 1797449400000
+            blockTimeMs: 1797449400000,
+            blockId: 20412
         },
         {
             number: 2,
-            actor: STUB_OTHER_2,
+            actor: STUB_OTHER_3,
             slot: STUB_SLOT_3,
+            message: "",
+            blockTimeMs: 1797450000000,
+            blockId: 20419
+        },
+        {
+            number: 3,
+            actor: STUB_OTHER_2,
+            slot: STUB_SLOT_4,
             message: "Private claim, private proof, public hello.",
-            blockTimeMs: 1797450000000
+            blockTimeMs: 1797450600000,
+            blockId: 20425
+        },
+        {
+            number: 4,
+            actor: STUB_OTHER_4,
+            slot: STUB_SLOT_4,
+            message: "",
+            blockTimeMs: 1797451200000,
+            blockId: 20431
         }
     ]
+}
+
+function stubReverseReply(account) {
+    var s = String(account || "").trim()
+    if (s.indexOf("Private/") === 0) {
+        return envErr("a private account has no public name; the wallet doesn't ask the network about it")
+    }
+    var bare = s.indexOf("Public/") === 0 ? s.slice(7) : s
+    var hit = STUB_LNS_NAMES[bare] || null
+    return envOk(hit)
 }
 
 /**
@@ -561,6 +726,8 @@ function initialRoomEntries(mode) {
  */
 export function createStubBridge(mode) {
     var m = String(mode || "empty")
+    var entries = initialRoomEntries(m)
+    var initialTotal = m === "room_full" ? Codec.DEFAULT_ROOM_CAP : (m === "first_line_done" ? 112 : entries.length)
     var state = {
         mode: m,
         namesInstalled: m === "names_wallet",
@@ -568,16 +735,28 @@ export function createStubBridge(mode) {
         proverReady: m !== "prover_missing",
         faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
         faucetCustom: false,
-        faucetClaimed: m === "funded" || m === "claimed" || m === "entered",
-        pubBal: (m === "funded" || m === "names_wallet") ? "25000000" : (m === "claimed" ? "3500000" : (m === "entered" ? "2050000" : "0")),
-        privBal: m === "claimed" ? "9500000" : (m === "entered" ? "4900000" : "0"),
-        holdsNft: m === "claimed" || m === "entered",
-        entered: m === "entered",
-        entryNumber: m === "entered" ? 1 : null,
-        roomEntries: initialRoomEntries(m),
+        faucetClaimed: m === "funded" || m === "claimed" || m === "entered" || m === "room_full" || m === "first_line_done",
+        pubBal: (m === "funded" || m === "names_wallet") ? "25000000" : ((m === "claimed" || m === "room_full") ? "3500000" : ((m === "entered" || m === "first_line_done") ? "2050000" : "0")),
+        privBal: (m === "claimed" || m === "room_full") ? "9500000" : ((m === "entered" || m === "first_line_done") ? "4900000" : "0"),
+        holdsNft: m === "claimed" || m === "entered" || m === "room_full" || m === "first_line_done",
+        entered: m === "entered" || m === "first_line_done",
+        entryNumber: m === "entered" ? 1 : (m === "first_line_done" ? 112 : null),
+        roomCap: Codec.DEFAULT_ROOM_CAP,
+        roomFirstLine: Codec.DEFAULT_FIRST_LINE,
+        roomTotal: initialTotal,
+        roomEntries: entries,
+        entryByPda: {},
         connected: m !== "empty",
         requests: {},
         seq: 1
+    }
+
+    function indexEntry(ent) {
+        var ep = Verify.b58encode(Codec.roomEntryPda(STUB_ROOM, ent.number))
+        state.entryByPda[ep] = ent
+    }
+    for (var ei = 0; ei < state.roomEntries.length; ei++) {
+        indexEntry(state.roomEntries[ei])
     }
 
     function nextId(prefix) {
@@ -609,18 +788,15 @@ export function createStubBridge(mode) {
                 if (req.account_id === STUB_ROOM_STATE_PDA) {
                     return JSON.stringify({
                         ok: true,
-                        result: actorStateAccount(STUB_ROOM, encodeStubRoomState(state.roomEntries.length))
+                        result: actorStateAccount(STUB_ROOM, encodeStubRoomState(state.roomTotal, state.roomCap, state.roomFirstLine))
                     })
                 }
-                for (var i = 0; i < state.roomEntries.length; i++) {
-                    var ent = state.roomEntries[i]
-                    var ep = Verify.b58encode(Codec.roomEntryPda(STUB_ROOM, ent.number))
-                    if (req.account_id === ep) {
-                        return JSON.stringify({
-                            ok: true,
-                            result: actorStateAccount(STUB_ROOM, encodeStubEntryRecord(ent))
-                        })
-                    }
+                var hit = state.entryByPda[req.account_id]
+                if (hit) {
+                    return JSON.stringify({
+                        ok: true,
+                        result: actorStateAccount(STUB_ROOM, encodeStubEntryRecord(hit))
+                    })
                 }
             }
             return JSON.stringify({ ok: true, result: null })
@@ -641,7 +817,7 @@ export function createStubBridge(mode) {
                     home: true
                 },
                 module_version: "0.1.0",
-                features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain"],
+                features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
         }
@@ -686,14 +862,15 @@ export function createStubBridge(mode) {
                 holding: { holds_nft: state.holdsNft, checked: true },
                 room: {
                     initialized: state.deployed,
-                    total: state.roomEntries.length,
-                    after_cutoff: 0,
-                    opening_time_ms: 1797449039201,
-                    cutoff_ms: 1800127439201,
+                    total: state.roomTotal,
+                    cap: state.roomCap,
+                    first_line: state.roomFirstLine,
+                    full: state.roomTotal >= state.roomCap,
                     entered: state.entered,
                     entry_number: state.entryNumber,
                     entry_message: own ? own.message : "",
-                    entry_block_time_ms: own ? own.blockTimeMs : 0
+                    entry_block_time_ms: own ? own.blockTimeMs : 0,
+                    entry_block_id: own ? (own.blockId || 0) : 0
                 },
                 faucet_url: state.faucetUrl,
                 faucet_default_url: "https://lez.itsremi.app/faucet/pioneers",
@@ -785,24 +962,34 @@ export function createStubBridge(mode) {
                 r.state = "done"
                 r.status = { state: "ready", proof: { gate: STUB_GATE, slot: STUB_SLOT, not_before: 1000, expires_at: 4600000, tx_hash: STUB_TX, block: 50 } }
             } else if (r.kind === "call") {
+                if (state.roomTotal >= state.roomCap) {
+                    r.state = "failed"
+                    r.error = "room: full"
+                    return envOk(r)
+                }
                 var act = decodeStubRoomAct(r.instructionHex)
-                var nextNum = state.roomEntries.length + 1
+                var nextNum = state.roomTotal + 1
                 var ts = 1797451200000
-                state.roomEntries.push({
+                var blk = 20455
+                var newEntry = {
                     number: nextNum,
                     actor: STUB_PUB,
                     slot: act.slot,
                     message: act.message,
-                    blockTimeMs: ts
-                })
+                    blockTimeMs: ts,
+                    blockId: blk
+                }
+                state.roomEntries.push(newEntry)
+                indexEntry(newEntry)
+                state.roomTotal = nextNum
                 state.entered = true
                 state.entryNumber = nextNum
                 state.pubBal = "2050000"
                 state.privBal = "4900000"
                 r.state = "done"
                 r.tx = STUB_TX
-                r.block = 55
-                r.result = { number: nextNum, message: act.message, block_time_ms: ts }
+                r.block = blk
+                r.result = { number: nextNum, message: act.message, block_time_ms: ts, block_id: blk }
             }
             return envOk(r)
         }
@@ -830,10 +1017,14 @@ export function createStubBridge(mode) {
         if (method === "read") {
             return handleRead(String(a[0] || ""), String(a[1] || "[]"))
         }
+        if (method === "reverse") {
+            return stubReverseReply(a[0])
+        }
         return envErr("Stub method not implemented: " + method)
     }
 
-    function handleNames(method) {
+    function handleNames(method, args) {
+        var a = args || []
         if (!state.namesInstalled) {
             return "unknown module: names"
         }
@@ -847,9 +1038,12 @@ export function createStubBridge(mode) {
                     home: true
                 },
                 module_version: "0.25.0",
-                features: ["request_access_with", "sent_state", "call_reads_clock"],
+                features: ["request_access_with", "sent_state", "call_reads_clock", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "names_ui" }
             })
+        }
+        if (method === "reverse") {
+            return stubReverseReply(a[0])
         }
         if (method === "granted_accounts") {
             return envOk({

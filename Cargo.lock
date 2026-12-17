@@ -1786,7 +1786,7 @@ version = "0.1.0"
 dependencies = [
  "borsh",
  "lee_core",
- "room_core",
+ "risc0-zkvm",
 ]
 
 [[package]]

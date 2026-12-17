@@ -1,10 +1,18 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Rerunnable local-chain end-to-end test for Logos Pioneers (mint + room + gate + NFT) on
+# Rerunnable local-chain end-to-end test for Logos Pioneers v2 (mint + room + gate + NFT) on
 # standalone LEZ v0.4.1 sequencer in dev mode (`RISC0_DEV_MODE=1`).
 #
 # Uses ONLY fresh local test accounts generated under `e2e-run/` (never any external keys,
 # never any public chain) and stops the local sequencer cleanly on exit.
+#
+# Tests:
+# - Deploy order: mint -> collection (`mint pdas`) -> room (`PIONEERS_ROOM_CAP=3`) -> room init -> mint init
+# - Public & 1-tx private Mode 3A claims (`price=0` and paid `price=10_000_000`)
+# - Sold-out refusal ("All 11,111 Logos Pioneers are claimed." / "insufficient print balance")
+# - Duplicate slot and duplicate actor refusals
+# - Non-empty UTF-8 note (#1), empty note (#2), cap-filling entry (#3), and cap refusal (#4 -> "room: full")
+# - On-chain `block_id` recorded in `EntryRecord`
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,7 +29,6 @@ for f in "$SEQ_BIN" "$PACKAGER" "$REF_NFT_BIN" "$CLI" "$PCLI"; do
   [ -f "$f" ] || { echo "missing required binary: $f" >&2; exit 2; }
 done
 
-# Pick a free loopback port (avoid 3320 if busy).
 pick_port() {
   python3 -I - <<'PY'
 import socket
@@ -39,13 +46,10 @@ RPC="http://127.0.0.1:$PORT"
 SUBMISSION_ID="a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa"
 SALT="0101010101010101010101010101010101010101010101010101010101010101"
 SALT_PAID="0202020202020202020202020202020202020202020202020202020202020202"
-OPEN_PERIOD_MS=${PIONEERS_E2E_OPEN_PERIOD_MS:-360000}
-MIN_TOTAL=3
-MIN_AFTER_CUTOFF=2
+ROOM_CAP=${PIONEERS_E2E_ROOM_CAP:-3}
 
-echo "=== Logos Pioneers local-chain e2e (port=$PORT, open_period=${OPEN_PERIOD_MS}ms, min_total=$MIN_TOTAL, min_after=$MIN_AFTER_CUTOFF) ==="
+echo "=== Logos Pioneers v2 local-chain e2e (port=$PORT, room_cap=$ROOM_CAP) ==="
 
-# Fresh state under e2e-run/ (keep guest-target cached for fast reruns).
 rm -rf "$E2E_DIR/seq" "$E2E_DIR/wallet" "$E2E_DIR/out" "$E2E_DIR/logs"
 mkdir -p "$E2E_DIR/seq" "$E2E_DIR/wallet" "$E2E_DIR/out" "$E2E_DIR/logs" "$E2E_DIR/guest-target"
 
@@ -56,9 +60,8 @@ export LEE_WALLET_PASSWORD=""
 export GATE_CONFIG="$E2E_DIR/gate-config.json"
 export GATE_CLI_WAIT_MS=180000
 export RISC0_DEV_MODE=1
-export RISC0_PROVER=local
 export RAYON_NUM_THREADS=4
-unset RISC0_EXECUTOR RISC0_SERVER_PATH || true
+unset RISC0_PROVER RISC0_EXECUTOR RISC0_SERVER_PATH || true
 
 SEQ_PID=""
 cleanup() {
@@ -103,10 +106,6 @@ acct() {
   "$CLI" wallet account list 2>/dev/null | grep "\[$1\]" | awk '{print $2}' | sed 's|^Public/||; s|^Private/||' | head -1
 }
 
-init_key_of() {
-  "$CLI" wallet account get --keys --account-id "Public/$1" 2>/dev/null | grep -oE '[0-9a-fA-F]{66}' | head -1
-}
-
 deploy_bin() { # bin_path [--immutable]
   local bin=$1 imm=${2:-}
   local segs hdr seg i
@@ -132,10 +131,9 @@ deploy_bin() { # bin_path [--immutable]
 echo "--- creating fresh local wallet under $LEE_WALLET_HOME_DIR ---"
 mkdir -p "$LEE_WALLET_HOME_DIR"
 
-PUB_LABELS=(pay staging staging_paid treasury pub_buyer1 pub_buyer_paid pub_buyer_extra actor1 actor2 actor3 actor4 actor_dup)
-PRIV_LABELS=(priv1 priv2 priv3 priv4 priv_paid priv_closed_test)
+PUB_LABELS=(pay staging staging_paid treasury pub_buyer1 pub_buyer_paid pub_buyer_soldout actor1 actor2 actor3 actor4 actor_dup)
+PRIV_LABELS=(priv1 priv2 priv3 priv4 priv_paid)
 
-# Capture initial keys printed by `wallet account new public` offline (before sequencer starts).
 PUB_KEYS_FILE="$E2E_DIR/logs/pub-keys.txt"
 : > "$PUB_KEYS_FILE"
 for lbl in "${PUB_LABELS[@]}"; do
@@ -151,27 +149,13 @@ done
 # 2. Build fresh local sequencer genesis config funding only our fresh local accounts.
 GENESIS_JSON="$E2E_DIR/local.json"
 python3 -I - "$GENESIS_JSON" "$PUB_KEYS_FILE" <<PY
-import json, subprocess, sys
-
-cli = "$CLI"
-priv_labels = "${PRIV_LABELS[*]}".split()
+import json, sys
 
 pub_keys = {}
 with open(sys.argv[2]) as f:
     for line in f:
         lbl, key = line.strip().split()
         pub_keys[lbl] = key
-
-out = subprocess.check_output([cli, "wallet", "account", "list"], text=True)
-accts = {}
-for line in out.splitlines():
-    parts = line.split()
-    for p in parts:
-        if p.startswith("[") and p.endswith("]"):
-            lbl = p[1:-1]
-            for q in parts:
-                if q.startswith("Public/") or q.startswith("Private/"):
-                    accts[lbl] = q
 
 actions = []
 for lbl, key in pub_keys.items():
@@ -235,7 +219,7 @@ ZONE_ID=$("$CLI" --network local --sequencer "$RPC" zone-id)
 CHANNEL_ID=$("$CLI" --network local --sequencer "$RPC" channel-id)
 echo "zone_id=$ZONE_ID channel_id=$CHANNEL_ID"
 
-echo "--- shielding test funds from pay -> priv1..priv4 + priv_closed_test ---"
+echo "--- shielding test funds from pay -> priv1..priv4 + priv_paid ---"
 for lbl in "${PRIV_LABELS[@]}"; do
   "$CLI" --network local --sequencer "$RPC" wallet auth-transfer send \
     --from pay --to "Private/$(acct "$lbl")" --amount 500000000 > "$E2E_DIR/logs/shield-$lbl.log" 2>&1 || {
@@ -259,9 +243,8 @@ GATE_IMAGE_ID=$(echo "$GATE_HEADER" | grep -oE '[0-9a-f]{64}' | head -1)
 echo "GATE_PROGRAM=$GATE_PROGRAM ($GATE_HEX)"
 echo "GATE_IMAGE_ID=$GATE_IMAGE_ID"
 
-# 5. Deploy order Step 1: Build + deploy Mint program (immutable).
-PIONEERS_MIN_TOTAL="$MIN_TOTAL" PIONEERS_MIN_AFTER_CUTOFF="$MIN_AFTER_CUTOFF" \
-  build_guest programs/mint/guest lp0001-mint lp0001-mint
+# 5. Deploy order Step 1: Build + deploy Mint program (immutable, no room/clock dependency).
+build_guest programs/mint/guest lp0001-mint lp0001-mint
 MINT_PROGRAM=$(deploy_bin "$E2E_DIR/out/lp0001-mint.bin" --immutable)
 echo "MINT_PROGRAM=$MINT_PROGRAM"
 
@@ -275,20 +258,14 @@ COLLECTION_ID=$(echo "$PDAS_OUT" | awk '/^definition_pda/{print $2}')
 COLLECTION_HEX=$(hex_of "$COLLECTION_ID")
 echo "COLLECTION_ID=$COLLECTION_ID ($COLLECTION_HEX)"
 
-# 7. Deploy order Step 3: Build + deploy Room program (immutable) with COLLECTION_ID pinned.
-NOW_MS=$("$PCLI" --network local --sequencer "$RPC" clock-now | awk '{print $4}')
-OPENING_TIME_MS=$NOW_MS
-CUTOFF_MS=$((OPENING_TIME_MS + OPEN_PERIOD_MS))
-echo "OPENING_TIME_MS=$OPENING_TIME_MS OPEN_PERIOD_MS=$OPEN_PERIOD_MS CUTOFF_MS=$CUTOFF_MS"
-
+# 7. Deploy order Step 3: Build + deploy Room program (immutable, PIONEERS_ROOM_CAP=3, no opening time).
 LP0001_GATE="$GATE_HEX" \
 LP0001_GATE_IMAGE_ID="$GATE_IMAGE_ID" \
 LP0001_NFT_PROGRAM="$NFT_HEX" \
 LP0001_COLLECTION="$COLLECTION_HEX" \
 LP0001_SUBMISSION_ID="$SUBMISSION_ID" \
 LP0001_ZONE_ID="$ZONE_ID" \
-PIONEERS_OPENING_TIME_MS="$OPENING_TIME_MS" \
-PIONEERS_OPEN_PERIOD_MS="$OPEN_PERIOD_MS" \
+PIONEERS_ROOM_CAP="$ROOM_CAP" \
   build_guest programs/room/guest lp0001-room lp0001-room
 ROOM_PROGRAM=$(deploy_bin "$E2E_DIR/out/lp0001-room.bin" --immutable)
 echo "ROOM_PROGRAM=$ROOM_PROGRAM"
@@ -296,8 +273,8 @@ echo "ROOM_PROGRAM=$ROOM_PROGRAM"
 echo "--- room init ---"
 "$PCLI" --network local --sequencer "$RPC" room init \
   --room-program "$ROOM_PROGRAM" --caller pay
+"$PCLI" --network local --sequencer "$RPC" room state --room-program "$ROOM_PROGRAM"
 
-# Write gate-config.json pointing consumer at ROOM_PROGRAM so gate-cli prove works out of the box!
 cat > "$GATE_CONFIG" <<EOF
 {
   "gate": "$GATE_PROGRAM",
@@ -311,12 +288,11 @@ cat > "$GATE_CONFIG" <<EOF
 }
 EOF
 
-# 8. Deploy order Step 4: Mint Init (price 0 — production setting, default ChunkTech CID URI).
-echo "=== STEP A: Mint Init (price=0, 1-tx staging) ==="
+# 8. Deploy order Step 4: Mint Init (price 0, no room args, default ChunkTech CID URI).
+echo "=== STEP A: Mint Init (price=0, 1-tx staging, no room args) ==="
 "$PCLI" --network local --sequencer "$RPC" mint init \
   --mint-program "$MINT_PROGRAM" \
   --nft-program "$NFT_PROGRAM" \
-  --room-program "$ROOM_PROGRAM" \
   --staging staging \
   --treasury treasury \
   --salt "$SALT" \
@@ -358,17 +334,16 @@ if echo "$DECODE_PRIV1" | grep -q "$PRIV1_ID"; then
 fi
 echo "privacy_verified: priv1 canonical id $PRIV1_ID absent from tx $PRIV1_TX"
 
-# 10b. Paid path (price=10_000_000) on a second salt: both public and 1-tx private claim.
-echo "=== STEP C2: Paid Path Check (price=10000000, public + 1-tx private claim) ==="
+# 10b. Paid path (price=10_000_000, supply=3 -> 2 copies) + sold-out refusal on 3rd claim!
+echo "=== STEP C2: Paid Path & Sold-Out Check (price=10000000, supply=3 -> 2 copies) ==="
 "$PCLI" --network local --sequencer "$RPC" mint init \
   --mint-program "$MINT_PROGRAM" \
   --nft-program "$NFT_PROGRAM" \
-  --room-program "$ROOM_PROGRAM" \
   --staging staging_paid \
   --treasury treasury \
   --salt "$SALT_PAID" \
   --name "Logos Pioneers Paid" \
-  --supply 10 \
+  --supply 3 \
   --price 10000000 \
   --payer pay
 
@@ -380,8 +355,18 @@ echo "=== STEP C2: Paid Path Check (price=10000000, public + 1-tx private claim)
   --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
   --salt "$SALT_PAID" --staging staging_paid --buyer priv_paid --private
 
-# 11. On-chain gate-cli prove for priv1 -> room enter -> Entry #1!
-echo "=== STEP D: On-chain gate-cli prove (priv1 -> actor1) + room enter (#1) ==="
+echo "--- Refusal check: sold-out collection refuses 3rd claim with plain sold-out copy ---"
+if "$PCLI" --network local --sequencer "$RPC" mint claim \
+  --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
+  --salt "$SALT_PAID" --staging staging_paid --buyer pub_buyer_soldout --dry-run \
+  2>&1 | tee "$E2E_DIR/logs/refuse-soldout.log"; then
+  echo "ERROR: sold-out claim unexpectedly succeeded!" >&2
+  exit 1
+fi
+grep -q "All 11,111 Logos Pioneers are claimed." "$E2E_DIR/logs/refuse-soldout.log"
+
+# 11. On-chain gate-cli prove for priv1 -> room enter -> Entry #1 (with note)!
+echo "=== STEP D: On-chain gate-cli prove (priv1 -> actor1) + room enter (#1, with note) ==="
 "$CLI" --network local --sequencer "$RPC" prove \
   --holder priv1 --payer priv1 --onchain-actor actor1 --out "$E2E_DIR/proof1.json"
 SLOT1=$(python3 -I -c "import json;print(json.load(open('$E2E_DIR/proof1.json'))['slot'])")
@@ -391,7 +376,9 @@ echo "SLOT1=$SLOT1"
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
   --actor actor1 --slot "$SLOT1" --message "First Pioneer in the room! 🚀"
 
-"$PCLI" --network local --sequencer "$RPC" room entry --room-program "$ROOM_PROGRAM" 1
+ENTRY1_OUT=$("$PCLI" --network local --sequencer "$RPC" room entry --room-program "$ROOM_PROGRAM" 1)
+echo "$ENTRY1_OUT"
+echo "$ENTRY1_OUT" | grep -qE 'block_id=[1-9][0-9]*'
 
 # 12. Refusals for second entry: (a) same slot with another actor, (b) same actor with another slot.
 echo "=== STEP E: Refusals for second entry (same slot & same actor) ==="
@@ -423,71 +410,46 @@ if "$PCLI" --network local --sequencer "$RPC" room enter \
 fi
 grep -q "room: actor already entered" "$E2E_DIR/logs/refuse-dup-actor.log"
 
-# 13. Second account enters room -> Entry #2!
-echo "=== STEP F: Second account enters room (priv2 -> actor2 -> #2) ==="
+# 13. Second account enters room with an EMPTY NOTE -> Entry #2!
+echo "=== STEP F: Second account enters room with EMPTY NOTE (priv2 -> actor2 -> #2) ==="
 "$CLI" --network local --sequencer "$RPC" prove \
   --holder priv2 --payer priv2 --onchain-actor actor2 --out "$E2E_DIR/proof2.json"
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
-  --actor actor2 --slot "$SLOT2" --message "Second Pioneer entry — café 星 ✨"
+  --actor actor2 --slot "$SLOT2"
 
-"$PCLI" --network local --sequencer "$RPC" room list --room-program "$ROOM_PROGRAM"
+ENTRY2_OUT=$("$PCLI" --network local --sequencer "$RPC" room entry --room-program "$ROOM_PROGRAM" 2)
+echo "$ENTRY2_OUT"
+echo "$ENTRY2_OUT" | grep -q 'message=""'
 
-# 14. Wait past cutoff and verify claims close EXACTLY by the rule (min_total=3, min_after_cutoff=2).
-echo "=== STEP G: Close switch across cutoff (min_total=$MIN_TOTAL, min_after_cutoff=$MIN_AFTER_CUTOFF) ==="
-while true; do
-  CUR_MS=$("$PCLI" --network local --sequencer "$RPC" clock-now | awk '{print $4}')
-  if [ "$CUR_MS" -ge "$CUTOFF_MS" ]; then
-    echo "passed cutoff: now=$CUR_MS >= cutoff=$CUTOFF_MS"
-    break
-  fi
-  REM_S=$(( (CUTOFF_MS - CUR_MS + 999) / 1000 ))
-  echo "waiting for cutoff (${REM_S}s remaining)..."
-  sleep 3
-done
-
-echo "--- After cutoff, room=(total=2, after_cutoff=0): claim STILL OPEN (priv3) ---"
+# 14. Third account enters room -> Entry #3 (reaches cap=3)!
+echo "=== STEP G: Third account enters room (priv3 -> actor3 -> #3, fills cap=$ROOM_CAP) ==="
 "$PCLI" --network local --sequencer "$RPC" mint claim \
   --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
   --salt "$SALT" --staging staging --buyer priv3 --private
-
 "$CLI" --network local --sequencer "$RPC" prove \
   --holder priv3 --payer priv3 --onchain-actor actor3 --out "$E2E_DIR/proof3.json"
 SLOT3=$(python3 -I -c "import json;print(json.load(open('$E2E_DIR/proof3.json'))['slot'])")
 "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
-  --actor actor3 --slot "$SLOT3" --message "Entry #3 (first after cutoff)"
+  --actor actor3 --slot "$SLOT3" --message "Third Pioneer — café 星 ✨ (cap reached)"
 
-echo "--- After cutoff, room=(total=3 >= 3, after_cutoff=1 < 2): claim STILL OPEN (priv4) ---"
+# 15. Fourth account claims NFT (still open!) and tries to enter -> REFUSED with "room: full"!
+echo "=== STEP H: Fourth account claims NFT (open) and tries Entry #4 -> refused 'room: full' ==="
 "$PCLI" --network local --sequencer "$RPC" mint claim \
   --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
   --salt "$SALT" --staging staging --buyer priv4 --private
-
 "$CLI" --network local --sequencer "$RPC" prove \
   --holder priv4 --payer priv4 --onchain-actor actor4 --out "$E2E_DIR/proof4.json"
 SLOT4=$(python3 -I -c "import json;print(json.load(open('$E2E_DIR/proof4.json'))['slot'])")
-"$PCLI" --network local --sequencer "$RPC" room enter \
+if "$PCLI" --network local --sequencer "$RPC" room enter \
   --room-program "$ROOM_PROGRAM" --gate "$GATE_PROGRAM" \
-  --actor actor4 --slot "$SLOT4" --message "Entry #4 (second after cutoff -> closes mint)"
-
-echo "--- After cutoff, room=(total=4 >= 3, after_cutoff=2 >= 2): claims MUST NOW BE CLOSED ---"
-if "$PCLI" --network local --sequencer "$RPC" mint claim \
-  --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
-  --salt "$SALT" --staging staging --buyer pub_buyer_extra --dry-run \
-  2>&1 | tee "$E2E_DIR/logs/refuse-closed-public.log"; then
-  echo "ERROR: public claim unexpectedly succeeded after close!" >&2
+  --actor actor4 --slot "$SLOT4" --message "Should be refused: room full" --dry-run \
+  2>&1 | tee "$E2E_DIR/logs/refuse-room-full.log"; then
+  echo "ERROR: entry #4 beyond cap=$ROOM_CAP unexpectedly succeeded!" >&2
   exit 1
 fi
-grep -q "mint: closed" "$E2E_DIR/logs/refuse-closed-public.log"
-
-if "$PCLI" --network local --sequencer "$RPC" mint claim \
-  --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
-  --salt "$SALT" --staging staging --buyer priv_closed_test --private --dry-run \
-  2>&1 | tee "$E2E_DIR/logs/refuse-closed-private.log"; then
-  echo "ERROR: private claim unexpectedly succeeded after close!" >&2
-  exit 1
-fi
-grep -q "mint: closed" "$E2E_DIR/logs/refuse-closed-private.log"
+grep -q "room: full" "$E2E_DIR/logs/refuse-room-full.log"
 
 echo "=== FINAL ON-CHAIN STATE ==="
 "$PCLI" --network local --sequencer "$RPC" room state --room-program "$ROOM_PROGRAM"

@@ -1,0 +1,177 @@
+# Deploying Logos Pioneers (Rules v2)
+
+Production deploy runbook for the Logos Pioneers Mint program, Collection, and Room program on LEZ v0.4.1.
+
+## Rules Summary (v2)
+
+- **Supply**: **11,111** claimable Logos Pioneers NFTs (`--supply 11112`; the reference NFT program's master keeps 1 unit). Claims stay open until the supply runs out (no time rule, no room dependency on Mint).
+- **Room**: One room capped at **1,111** entries (`PIONEERS_ROOM_CAP=1111`, default). Entry `#1,112` is refused (`"room: full"`). Entries `#1`–`#111` are **the first line** (`PIONEERS_FIRST_LINE=111`, default).
+- **Notes**: Optional UTF-8 note of `0..=140` bytes (empty allowed, no Unicode control characters).
+- **Deploy order**: **mint → collection (`mint pdas`) → room → `room init` → `mint init`**. No opening time is required.
+
+---
+
+## Prerequisites & Placeholders
+
+Fill in the placeholders before running:
+
+- `<SALT>`: 64-hex salt for this collection (e.g. `openssl rand -hex 32`)
+- `<STAGING>`: base58 account ID (or wallet label) of a fresh public staging account with empty NFT state
+- `<TREASURY>`: base58 account ID (or wallet label) of the treasury account (recorded even when `PRICE=0`)
+- `<PAYER>`: base58 public fee payer (or wallet label)
+- `<PACKAGER>`: path to `risc0-packager` binary
+
+Official LEZ v0.4.1 testnet constants (from `networks/lez-testnet.json`):
+
+```bash
+export GATE_NETWORK=lez-testnet
+export NFT_PROGRAM=DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w
+export GATE_PROGRAM=2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je
+export GATE_IMAGE_ID=614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d
+export ZONE_ID=52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb
+export SUBMISSION_ID=a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa
+export ART_URI="cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw"
+
+export SALT="<64-hex-salt>"
+export STAGING="<staging-account-id-or-label>"
+export TREASURY="<treasury-account-id-or-label>"
+export PAYER="<payer-account-id-or-label>"
+export PRICE=0
+export SUPPLY=11112   # 11,111 claimable copies + 1 master unit
+export PACKAGER="<path-to-risc0-packager>"
+
+export NFT_HEX=$(python3 -I tools/b58.py hex "$NFT_PROGRAM")
+export GATE_HEX=$(python3 -I tools/b58.py hex "$GATE_PROGRAM")
+US=$(printf '\037')
+export GUEST_FLAGS="-C${US}passes=lower-atomic${US}-C${US}link-arg=-Ttext=0x00200800${US}-C${US}link-arg=--fatal-warnings${US}-C${US}panic=abort${US}--cfg${US}getrandom_backend=\"custom\""
+```
+
+---
+
+## Step 1 — Build and deploy the Mint program (`--immutable`)
+
+The Mint program pins only `LP0001_NFT_PROGRAM` (no clock or room dependency).
+
+```bash
+mkdir -p out
+LP0001_NFT_PROGRAM="$NFT_HEX" \
+CARGO_ENCODED_RUSTFLAGS="$GUEST_FLAGS" \
+  nice -n 10 cargo +risc0 build --release --target riscv32im-risc0-zkvm-elf \
+    --manifest-path programs/mint/guest/Cargo.toml -j 4
+"$PACKAGER" programs/mint/guest/target/riscv32im-risc0-zkvm-elf/release/lp0001-mint out/lp0001-mint.bin
+
+# Check segment count (typically 3) and allocate header + segment accounts:
+MINT_HDR=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+MINT_S1=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+MINT_S2=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+MINT_S3=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+gate-cli wallet program-loader deploy --elf out/lp0001-mint.bin \
+  --header "$MINT_HDR" --segments "$MINT_S1" "$MINT_S2" "$MINT_S3" \
+  --payer "$PAYER" --immutable
+
+export MINT_PROGRAM="${MINT_HDR#Public/}"
+gate-cli header --program "$MINT_PROGRAM"
+```
+
+---
+
+## Step 2 — Derive the Collection (`definition_pda`)
+
+The collection ID is deterministically derived from `(MINT_PROGRAM, SALT, STAGING)` (initializer-bound, front-run immune):
+
+```bash
+pioneers-cli mint pdas \
+  --mint-program "$MINT_PROGRAM" \
+  --salt "$SALT" \
+  --staging "$STAGING"
+
+# Set COLLECTION_ID to the printed `definition_pda` base58 address:
+export COLLECTION_ID="<definition_pda-from-above>"
+export COLLECTION_HEX=$(python3 -I tools/b58.py hex "$COLLECTION_ID")
+```
+
+---
+
+## Step 3 — Build and deploy the Room program (`--immutable`)
+
+The Room program pins the gate, gate image ID, NFT program, collection ID, submission ID, and zone ID. `PIONEERS_ROOM_CAP` defaults to `1111` and `PIONEERS_FIRST_LINE` defaults to `111`. No opening time is required.
+
+```bash
+LP0001_GATE="$GATE_HEX" \
+LP0001_GATE_IMAGE_ID="$GATE_IMAGE_ID" \
+LP0001_NFT_PROGRAM="$NFT_HEX" \
+LP0001_COLLECTION="$COLLECTION_HEX" \
+LP0001_SUBMISSION_ID="$SUBMISSION_ID" \
+LP0001_ZONE_ID="$ZONE_ID" \
+CARGO_ENCODED_RUSTFLAGS="$GUEST_FLAGS" \
+  nice -n 10 cargo +risc0 build --release --target riscv32im-risc0-zkvm-elf \
+    --manifest-path programs/room/guest/Cargo.toml -j 4
+"$PACKAGER" programs/room/guest/target/riscv32im-risc0-zkvm-elf/release/lp0001-room out/lp0001-room.bin
+
+# Allocate header + segment accounts and deploy immutable:
+ROOM_HDR=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+ROOM_S1=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+ROOM_S2=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+ROOM_S3=$(gate-cli wallet account new public | grep -oE 'Public/[1-9A-HJ-NP-Za-km-z]{32,44}' | tail -1)
+gate-cli wallet program-loader deploy --elf out/lp0001-room.bin \
+  --header "$ROOM_HDR" --segments "$ROOM_S1" "$ROOM_S2" "$ROOM_S3" \
+  --payer "$PAYER" --immutable
+
+export ROOM_PROGRAM="${ROOM_HDR#Public/}"
+gate-cli header --program "$ROOM_PROGRAM"
+```
+
+---
+
+## Step 4 — Initialize the Room (`room init`)
+
+Admits the singleton `room_state_pda` with `total = 0`, `cap = 1111`, `first_line = 111`, and all pinned constants:
+
+```bash
+pioneers-cli room init \
+  --room-program "$ROOM_PROGRAM" \
+  --caller "$PAYER" \
+  --payer "$PAYER"
+
+pioneers-cli room state --room-program "$ROOM_PROGRAM"
+```
+
+Verify output shows `total: 0`, `cap: 1111`, `first_line: 111`, and the expected `collection` / `gate` / `zone_id`. Record `room_state_pda`.
+
+---
+
+## Step 5 — Initialize the Mint Collection (`mint init`)
+
+Runs the 1-transaction staging custody transfer (`NewDefinition` → `InitializeHolding(master_pda)` → `Transfer(staging → master_pda)`) with `--supply 11112` (11,111 claimable copies; master retains 1) and `--price 0`:
+
+```bash
+pioneers-cli mint init \
+  --mint-program "$MINT_PROGRAM" \
+  --nft-program "$NFT_PROGRAM" \
+  --staging "$STAGING" \
+  --treasury "$TREASURY" \
+  --salt "$SALT" \
+  --name "Logos Pioneers" \
+  --supply "$SUPPLY" \
+  --price "$PRICE" \
+  --uri "$ART_URI" \
+  --payer "$PAYER"
+
+# Verify on-chain config, NFT definition (ChunkTech CID), and program-owned master PDA:
+pioneers-cli mint state \
+  --mint-program "$MINT_PROGRAM" \
+  --nft-program "$NFT_PROGRAM" \
+  --salt "$SALT" \
+  --staging "$STAGING"
+```
+
+---
+
+## Step 6 — Record Deployed IDs in the App & Module
+
+Update the testnet04 deployment slots in:
+
+1. `miniapp/basecamp/qml/networks.mjs` (`PIONEERS_TESTNET04`: `mintProgram`, `mintSalt`, `mintStaging`, `roomProgram`, `roomState`, `collection`)
+2. `miniapp/basecamp/core/rust-lib/core/src/config.rs` (`NetworkConfig::default()`: matching IDs plus `helper_url` / `helper_sha256` / `prover_url` / `prover_sha256`)
+
+Note: `faucetUrl` is already set to `https://lez.itsremi.app/faucet/pioneers` and `lns_registry` is already set to `7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U`.

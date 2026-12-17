@@ -41,7 +41,6 @@ RPC="http://127.0.0.1:$SEQ_PORT"
 FAUCET_URL="http://127.0.0.1:$FAUCET_PORT/faucet/pioneers"
 SUBMISSION_ID="a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa"
 SALT="1111111111111111111111111111111111111111111111111111111111111111"
-OPEN_PERIOD_MS=3600000
 
 echo "=== Logos Pioneers Module-API Local-Chain E2E (seq=$SEQ_PORT, faucet=$FAUCET_PORT) ==="
 
@@ -209,22 +208,19 @@ COLLECTION_ID=$("$PCLI" --network local --sequencer "$RPC" mint pdas \
   | awk '/^definition_pda/{print $2}')
 COLLECTION_HEX=$(hex_of "$COLLECTION_ID")
 
-NOW_MS=$("$PCLI" --network local --sequencer "$RPC" clock-now | awk '{print $4}')
 LP0001_GATE="$GATE_HEX" \
 LP0001_GATE_IMAGE_ID="$GATE_IMAGE_ID" \
 LP0001_NFT_PROGRAM="$NFT_HEX" \
 LP0001_COLLECTION="$COLLECTION_HEX" \
 LP0001_SUBMISSION_ID="$SUBMISSION_ID" \
 LP0001_ZONE_ID="$ZONE_ID" \
-PIONEERS_OPENING_TIME_MS="$NOW_MS" \
-PIONEERS_OPEN_PERIOD_MS="$OPEN_PERIOD_MS" \
   build_guest programs/room/guest lp0001-room lp0001-room
 ROOM_PROGRAM=$(deploy_bin "$E2E_DIR/out/lp0001-room.bin" --immutable)
 ROOM_STATE=$("$PCLI" --network local --sequencer "$RPC" room pdas --room-program "$ROOM_PROGRAM" | awk '/^room_state_pda/{print $2}')
 
 "$PCLI" --network local --sequencer "$RPC" room init --room-program "$ROOM_PROGRAM" --caller pay > "$E2E_DIR/logs/room-init.log" 2>&1
 "$PCLI" --network local --sequencer "$RPC" mint init \
-  --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" --room-program "$ROOM_PROGRAM" \
+  --mint-program "$MINT_PROGRAM" --nft-program "$NFT_PROGRAM" \
   --staging "$STAGING_ID" --treasury "$TREASURY_ID" --salt "$SALT" \
   --name "Logos Pioneers" --supply 20 --price 0 --payer pay > "$E2E_DIR/logs/mint-init.log" 2>&1
 

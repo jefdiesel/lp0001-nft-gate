@@ -8,24 +8,21 @@ use lee_core::{
         TransitionView, WholeExecution,
     },
     native_token::{self, NATIVE_TOKEN_PROGRAM_ID},
-    program::{ReceiveInput, Response, SyncMessage, Transition},
+    program::{ReceiveInput, Transition},
     RootCall,
 };
 use mint_core::{
-    check_claim_open,
-    clock_wire::{self, ClockMessage, ClockReply},
     config_pda, definition_pda, master_pda,
     nft_wire::{MetadataStandard, NftMessage, NftMetadata},
-    CloseReason, MintMessage, MintState, DEFAULT_MIN_AFTER_CUTOFF, DEFAULT_MIN_TOTAL,
-    DEFAULT_OPEN_PERIOD_MS, MINT_STATE_VERSION, PIONEERS_ART_URI,
+    MintMessage, MintState, DEFAULT_PIONEERS_COPIES, DEFAULT_PIONEERS_SUPPLY, MINT_STATE_VERSION,
+    PIONEERS_ART_URI,
 };
 use nft_core::{NftCopy, NftDefinition, NftMaster, NftState};
-use room_core::{room_state_pda, RoomMessage};
+use room_core::RoomMessage;
 
 use crate::mint;
 
 const MINT_PROGRAM: AccountId = AccountId::new([0x11; 32]);
-const ROOM_PROGRAM: AccountId = AccountId::new([0x22; 32]);
 const STAGING: AccountId = AccountId::new([0x33; 32]);
 const ATTACKER: AccountId = AccountId::new([0x3A; 32]);
 const TREASURY: AccountId = AccountId::new([0x44; 32]);
@@ -35,52 +32,18 @@ const SALT: [u8; 32] = [0x77; 32];
 struct TestChain {
     accounts: BTreeMap<AccountId, AccountData>,
     admitted: BTreeSet<AccountId>,
-    now_ms: u64,
-    block_id: u64,
 }
 
 impl TestChain {
-    fn new(now_ms: u64) -> Self {
-        let mut accounts: BTreeMap<AccountId, AccountData> = BTreeMap::new();
+    fn new() -> Self {
         let mut admitted = BTreeSet::new();
-
-        let clock = clock_wire::clock_actor();
-        let clock_state = clock_core::ClockAccountData {
-            block_id: 1,
-            timestamp: now_ms,
-        }
-        .to_bytes();
-        accounts
-            .entry(clock.account_id)
-            .or_default()
-            .set_actor_state(clock.program_account_id, clock_state.into());
-        admitted.insert(clock.account_id);
-
         for acct in [STAGING, ATTACKER, TREASURY, BUYER] {
             admitted.insert(acct);
         }
-
         Self {
-            accounts,
+            accounts: BTreeMap::new(),
             admitted,
-            now_ms,
-            block_id: 1,
         }
-    }
-
-    fn set_time(&mut self, now_ms: u64) {
-        self.now_ms = now_ms;
-        self.block_id += 1;
-        let clock = clock_wire::clock_actor();
-        let clock_state = clock_core::ClockAccountData {
-            block_id: self.block_id,
-            timestamp: now_ms,
-        }
-        .to_bytes();
-        self.accounts
-            .entry(clock.account_id)
-            .or_default()
-            .set_actor_state(clock.program_account_id, clock_state.into());
     }
 
     fn fund(&mut self, account: AccountId, amount: u128) {
@@ -103,18 +66,6 @@ impl TestChain {
             .get(&account)
             .map(|d| d.actor_state(program).to_vec())
             .unwrap_or_default()
-    }
-
-    fn set_room_counters(&mut self, total: u64, after_cutoff: u64) {
-        let mut rs = room_program::initial_room_state();
-        rs.total = total;
-        rs.after_cutoff = after_cutoff;
-        let pda = room_state_pda(&ROOM_PROGRAM);
-        self.accounts
-            .entry(pda)
-            .or_default()
-            .set_actor_state(ROOM_PROGRAM, rs.encode().into());
-        self.admitted.insert(pda);
     }
 
     fn run_public_tx<M: borsh::BorshSerialize>(
@@ -158,31 +109,10 @@ impl TestChain {
                     return native_token::handle_message(input)
                         .map_err(|e| EnvErr::Program(e.to_string()));
                 }
-                if p == clock_wire::clock_program_id() {
-                    let msg: clock_core::Message = borsh::from_slice(&input.message)
-                        .map_err(|e| EnvErr::Program(e.to_string()))?;
-                    let data = clock_core::ClockAccountData::from_bytes(&input.pre_state);
-                    let resp = match msg {
-                        clock_core::Message::ReadTimestamp { granularity } => {
-                            let rounded = data.timestamp - data.timestamp % granularity;
-                            let sender = input.from.expect("clock read needs sender");
-                            Response::keep_state().send(
-                                SyncMessage::new(sender, &clock_core::Reply::Timestamp(rounded))
-                                    .with_lent_grant(input),
-                            )
-                        }
-                        other => {
-                            return Err(EnvErr::Program(format!("unsupported clock {other:?}")))
-                        }
-                    };
-                    return Ok(resp.into_transition(input.clone()));
-                }
 
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if p == MINT_PROGRAM {
                         mint::handle_message(input)
-                    } else if p == ROOM_PROGRAM {
-                        room_program::handle_message(input)
                     } else if p == mint::NFT_PROGRAM {
                         nft_program::handle_message(input)
                     } else {
@@ -230,19 +160,6 @@ impl TestChain {
         Ok(())
     }
 
-    fn init_room(&mut self) -> Result<(), String> {
-        let state_pda = room_state_pda(&ROOM_PROGRAM);
-        self.run_public_tx(
-            Actor::new(STAGING, ROOM_PROGRAM),
-            &RoomMessage::Init,
-            vec![
-                (Actor::new(STAGING, ROOM_PROGRAM), Authority::None),
-                (Actor::new(state_pda, ROOM_PROGRAM), Authority::None),
-            ],
-            Vec::new(),
-        )
-    }
-
     fn init_mint_as(
         &mut self,
         staging: AccountId,
@@ -264,8 +181,6 @@ impl TestChain {
             },
             price,
             treasury,
-            room_program: ROOM_PROGRAM,
-            room_state: room_state_pda(&ROOM_PROGRAM),
         };
         self.run_public_tx(
             Actor::new(staging, MINT_PROGRAM),
@@ -306,11 +221,6 @@ impl TestChain {
             },
             vec![
                 (Actor::new(cfg, MINT_PROGRAM), Authority::None),
-                (clock_wire::clock_actor(), Authority::None),
-                (
-                    Actor::new(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM),
-                    Authority::None,
-                ),
                 (Actor::native_balance(buyer), Authority::Signer),
                 (Actor::native_balance(TREASURY), Authority::None),
                 (Actor::new(def, mint::NFT_PROGRAM), Authority::None),
@@ -323,7 +233,9 @@ impl TestChain {
 }
 
 #[test]
-fn wire_codecs_and_chunktech_cid_fit_upstream_nft_and_clock_limits() {
+fn wire_codecs_and_chunktech_cid_fit_upstream_nft_limits() {
+    assert_eq!(DEFAULT_PIONEERS_SUPPLY, 11_112);
+    assert_eq!(DEFAULT_PIONEERS_COPIES, 11_111);
     assert!(
         PIONEERS_ART_URI.len() <= nft_core::MAX_URI_LEN,
         "art URI {} bytes exceeds MAX_URI_LEN {}",
@@ -339,7 +251,7 @@ fn wire_codecs_and_chunktech_cid_fit_upstream_nft_and_clock_limits() {
     assert_eq!(
         borsh::to_vec(&NftMessage::NewDefinition {
             name: "Logos Pioneers".to_owned(),
-            printable_supply: 42,
+            printable_supply: DEFAULT_PIONEERS_SUPPLY,
             metadata: NftMetadata {
                 standard: MetadataStandard::Simple,
                 uri: PIONEERS_ART_URI.to_owned(),
@@ -350,7 +262,7 @@ fn wire_codecs_and_chunktech_cid_fit_upstream_nft_and_clock_limits() {
         .unwrap(),
         borsh::to_vec(&nft_core::Message::NewDefinition {
             name: "Logos Pioneers".to_owned(),
-            printable_supply: 42,
+            printable_supply: DEFAULT_PIONEERS_SUPPLY,
             metadata: nft_core::NftMetadata {
                 standard: nft_core::MetadataStandard::Simple,
                 uri: PIONEERS_ART_URI.to_owned(),
@@ -380,131 +292,11 @@ fn wire_codecs_and_chunktech_cid_fit_upstream_nft_and_clock_limits() {
         borsh::to_vec(&NftMessage::ReadState).unwrap(),
         borsh::to_vec(&nft_core::Message::ReadState).unwrap()
     );
-
-    assert_eq!(clock_wire::clock_actor(), clock_core::clock_actor());
-    assert_eq!(
-        borsh::to_vec(&ClockMessage::ReadTimestamp { granularity: 1_000 }).unwrap(),
-        borsh::to_vec(&clock_core::Message::ReadTimestamp { granularity: 1_000 }).unwrap()
-    );
-    assert_eq!(
-        borsh::to_vec(&ClockReply::Timestamp(1_700_000_000_000)).unwrap(),
-        borsh::to_vec(&clock_core::Reply::Timestamp(1_700_000_000_000)).unwrap()
-    );
-}
-
-#[test]
-fn close_policy_truth_table_all_branches() {
-    let opening = 1_000_000;
-    let cutoff = opening + DEFAULT_OPEN_PERIOD_MS;
-
-    // Before opening -> NotYetOpen.
-    assert_eq!(
-        check_claim_open(
-            opening - 1,
-            opening,
-            cutoff,
-            0,
-            0,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Err(CloseReason::NotYetOpen)
-    );
-    // During first 31 days -> always open, even if counters exceed thresholds.
-    assert_eq!(
-        check_claim_open(
-            opening,
-            opening,
-            cutoff,
-            200,
-            50,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        check_claim_open(
-            cutoff - 1,
-            opening,
-            cutoff,
-            200,
-            50,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Ok(())
-    );
-    // At/after cutoff with total >= 100 and after_cutoff < 20 -> still open.
-    assert_eq!(
-        check_claim_open(
-            cutoff,
-            opening,
-            cutoff,
-            100,
-            19,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Ok(())
-    );
-    // At/after cutoff with total < 100 and after_cutoff >= 20 -> still open.
-    assert_eq!(
-        check_claim_open(
-            cutoff,
-            opening,
-            cutoff,
-            99,
-            20,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Ok(())
-    );
-    // At/after cutoff with both < thresholds -> still open.
-    assert_eq!(
-        check_claim_open(
-            cutoff,
-            opening,
-            cutoff,
-            50,
-            0,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Ok(())
-    );
-    // At/after cutoff with total >= 100 AND after_cutoff >= 20 -> CLOSED.
-    assert_eq!(
-        check_claim_open(
-            cutoff,
-            opening,
-            cutoff,
-            100,
-            20,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Err(CloseReason::ClosedAfterPeriod)
-    );
-    assert_eq!(
-        check_claim_open(
-            cutoff + 10_000,
-            opening,
-            cutoff,
-            150,
-            25,
-            DEFAULT_MIN_TOTAL,
-            DEFAULT_MIN_AFTER_CUTOFF
-        ),
-        Err(CloseReason::ClosedAfterPeriod)
-    );
 }
 
 #[test]
 fn staging_init_stores_config_with_chunktech_cid_and_folds_initialize_holding_on_claim() {
-    let mut chain = TestChain::new(room_program::OPENING_TIME_MS);
-    chain.init_room().unwrap();
+    let mut chain = TestChain::new();
     chain.fund(BUYER, 1_000);
     chain
         .init_mint(5, 300)
@@ -521,8 +313,6 @@ fn staging_init_stores_config_with_chunktech_cid_and_folds_initialize_holding_on
     assert_eq!(mint_state.master, mstr);
     assert_eq!(mint_state.price, 300);
     assert_eq!(mint_state.treasury, TREASURY);
-    assert_eq!(mint_state.room_program, ROOM_PROGRAM);
-    assert_eq!(mint_state.room_state, room_state_pda(&ROOM_PROGRAM));
     assert_eq!(mint_state.name, "Logos Pioneers");
     assert_eq!(mint_state.uri, PIONEERS_ART_URI);
     assert_eq!(mint_state.supply, 5);
@@ -574,13 +364,11 @@ fn staging_init_stores_config_with_chunktech_cid_and_folds_initialize_holding_on
     );
     let mint_state = MintState::decode(&chain.actor_state(cfg, MINT_PROGRAM)).unwrap();
     assert_eq!(mint_state.minted, 1);
-    assert!(mint_state.pending_check.is_none());
 }
 
 #[test]
 fn init_front_run_with_another_signer_cannot_hijack_our_salt() {
-    let mut chain = TestChain::new(room_program::OPENING_TIME_MS);
-    chain.init_room().unwrap();
+    let mut chain = TestChain::new();
 
     // Attacker tries to front-run Init with the SAME SALT using ATTACKER as signer and their
     // own treasury. Because config/definition/master seeds bind `staging`, this lands on
@@ -607,18 +395,19 @@ fn init_front_run_with_another_signer_cannot_hijack_our_salt() {
 
     // Our legitimate STAGING account still initializes its exact expected PDAs with our terms.
     chain
-        .init_mint_as(STAGING, 50, 300, TREASURY)
+        .init_mint_as(STAGING, DEFAULT_PIONEERS_SUPPLY, 0, TREASURY)
         .expect("legitimate staging Init must still succeed after attacker front-run");
 
     let cfg = config_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let state = MintState::decode(&chain.actor_state(cfg, MINT_PROGRAM)).unwrap();
     assert_eq!(state.staging, STAGING);
-    assert_eq!(state.price, 300);
+    assert_eq!(state.price, 0);
+    assert_eq!(state.supply, DEFAULT_PIONEERS_SUPPLY);
     assert_eq!(state.treasury, TREASURY);
 
     // Re-initializing the same (SALT, STAGING) is refused.
     let err = chain
-        .init_mint_as(STAGING, 50, 300, TREASURY)
+        .init_mint_as(STAGING, DEFAULT_PIONEERS_SUPPLY, 0, TREASURY)
         .expect_err("duplicate Init must fail");
     assert!(
         err.contains("mint: config already initialized"),
@@ -627,13 +416,12 @@ fn init_front_run_with_another_signer_cannot_hijack_our_salt() {
 }
 
 #[test]
-fn unauthorized_init_and_wrong_room_state_pda_are_refused() {
-    let mut chain = TestChain::new(room_program::OPENING_TIME_MS);
+fn unauthorized_init_is_refused() {
+    let mut chain = TestChain::new();
     let cfg = config_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let def = definition_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let mstr = master_pda(&MINT_PROGRAM, &SALT, &STAGING);
 
-    // Unsigned Init root -> refused.
     let msg = MintMessage::Init {
         salt: SALT,
         name: "Unauthorized".to_owned(),
@@ -645,8 +433,6 @@ fn unauthorized_init_and_wrong_room_state_pda_are_refused() {
         },
         price: 100,
         treasury: TREASURY,
-        room_program: ROOM_PROGRAM,
-        room_state: room_state_pda(&ROOM_PROGRAM),
     };
     let err = chain
         .run_public_tx(
@@ -666,46 +452,12 @@ fn unauthorized_init_and_wrong_room_state_pda_are_refused() {
         err.contains("Init root must be authorized"),
         "unexpected error: {err}"
     );
-
-    // Wrong room_state PDA -> refused.
-    let bad_room_msg = MintMessage::Init {
-        salt: SALT,
-        name: "Unauthorized".to_owned(),
-        printable_supply: 5,
-        metadata: NftMetadata {
-            standard: MetadataStandard::Simple,
-            uri: PIONEERS_ART_URI.to_owned(),
-            creators: String::new(),
-        },
-        price: 100,
-        treasury: TREASURY,
-        room_program: ROOM_PROGRAM,
-        room_state: AccountId::new([0xEE; 32]),
-    };
-    let err = chain
-        .run_public_tx(
-            Actor::new(STAGING, MINT_PROGRAM),
-            &bad_room_msg,
-            vec![
-                (Actor::new(STAGING, MINT_PROGRAM), Authority::Signer),
-                (Actor::new(STAGING, mint::NFT_PROGRAM), Authority::Signer),
-                (Actor::new(cfg, MINT_PROGRAM), Authority::None),
-                (Actor::new(def, mint::NFT_PROGRAM), Authority::None),
-                (Actor::new(mstr, mint::NFT_PROGRAM), Authority::None),
-            ],
-            vec![STAGING],
-        )
-        .expect_err("wrong room_state PDA must fail");
-    assert!(
-        err.contains("room_state must be room_state_pda"),
-        "unexpected error: {err}"
-    );
 }
 
 #[test]
 fn claim_refuses_already_holding_sold_out_uninit_without_grant_and_insufficient_balance() {
-    let mut chain = TestChain::new(room_program::OPENING_TIME_MS);
-    chain.init_room().unwrap();
+    let mut chain = TestChain::new();
+    let cfg = config_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let def = definition_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let mstr = master_pda(&MINT_PROGRAM, &SALT, &STAGING);
 
@@ -723,6 +475,12 @@ fn claim_refuses_already_holding_sold_out_uninit_without_grant_and_insufficient_
     );
     assert_eq!(chain.balance(BUYER), 1_500);
     assert_eq!(chain.balance(TREASURY), 0);
+    assert_eq!(
+        MintState::decode(&chain.actor_state(cfg, MINT_PROGRAM))
+            .unwrap()
+            .minted,
+        0
+    );
 
     // Case 2: Insufficient balance -> payment fails, holding stays empty, master stays at 2.
     let poor = AccountId::new([0x88; 32]);
@@ -739,33 +497,15 @@ fn claim_refuses_already_holding_sold_out_uninit_without_grant_and_insufficient_
     chain.claim_with_options(BUYER, true).unwrap();
     assert_eq!(chain.balance(BUYER), 1_000);
     assert_eq!(chain.balance(TREASURY), 500);
-
-    // Case 4: Already holding (increase print_balance temporarily to isolate already-holding check).
-    let mut m_state = NftMaster {
-        definition_id: def,
-        print_balance: 3,
-    };
-    chain.accounts.entry(mstr).or_default().set_actor_state(
-        mint::NFT_PROGRAM,
-        NftState::Master(m_state.clone()).encode().into(),
+    assert_eq!(
+        MintState::decode(&chain.actor_state(cfg, MINT_PROGRAM))
+            .unwrap()
+            .minted,
+        1
     );
-    let err = chain
-        .claim_with_options(BUYER, true)
-        .expect_err("claim when already holding must fail");
-    assert!(
-        err.contains("recipient already holds an NFT"),
-        "unexpected error: {err}"
-    );
-    assert_eq!(chain.balance(BUYER), 1_000);
-    assert_eq!(chain.balance(TREASURY), 500);
 
-    // Case 5: Sold out (print_balance == 1) -> fails atomically, buyer2 NOT charged.
-    m_state.print_balance = 1;
-    chain
-        .accounts
-        .entry(mstr)
-        .or_default()
-        .set_actor_state(mint::NFT_PROGRAM, NftState::Master(m_state).encode().into());
+    // Case 4: Sold out (print_balance == 1) -> NFT program refuses atomically, buyer2 NOT charged,
+    // and minted count stays 1!
     let buyer2 = AccountId::new([0x99; 32]);
     chain.fund(buyer2, 1_000);
     let err = chain
@@ -777,70 +517,36 @@ fn claim_refuses_already_holding_sold_out_uninit_without_grant_and_insufficient_
     );
     assert_eq!(chain.balance(buyer2), 1_000);
     assert_eq!(chain.balance(TREASURY), 500);
-}
+    assert_eq!(
+        MintState::decode(&chain.actor_state(cfg, MINT_PROGRAM))
+            .unwrap()
+            .minted,
+        1
+    );
 
-#[test]
-fn claim_enforces_all_close_branches_via_real_room_program_read_state() {
-    let opening = room_program::OPENING_TIME_MS;
-    let cutoff = room_program::CUTOFF_MS;
-
-    // Start BEFORE opening time.
-    let mut chain = TestChain::new(opening - 1);
-    chain.init_room().unwrap();
-    chain.init_mint(10, 100).unwrap();
-
-    // Branch 0: before opening_time_ms -> refused ("mint: not yet open"), buyer NOT charged.
-    let b0 = AccountId::new([0xB0; 32]);
-    chain.fund(b0, 500);
+    // Case 5: Already holding (increase print_balance temporarily to isolate already-holding check).
+    let m_state = NftMaster {
+        definition_id: def,
+        print_balance: 3,
+    };
+    chain
+        .accounts
+        .entry(mstr)
+        .or_default()
+        .set_actor_state(mint::NFT_PROGRAM, NftState::Master(m_state).encode().into());
     let err = chain
-        .claim_with_options(b0, true)
-        .expect_err("claim before opening must fail");
+        .claim_with_options(BUYER, true)
+        .expect_err("claim when already holding must fail");
     assert!(
-        err.contains("mint: not yet open"),
+        err.contains("recipient already holds an NFT"),
         "unexpected error: {err}"
     );
-    assert_eq!(chain.balance(b0), 500);
-
-    // Branch 1: during 31-day open period (now < cutoff), even if room has (100, 20) -> OPEN!
-    chain.set_time(cutoff - 1);
-    chain.set_room_counters(100, 20);
-    chain
-        .claim_with_options(b0, true)
-        .expect("claim during open period must stay open");
-    assert_eq!(chain.balance(b0), 400);
-
-    // Branch 2: at/after cutoff, total >= 100 AND after_cutoff < 20 -> STILL OPEN!
-    chain.set_time(cutoff);
-    chain.set_room_counters(100, 19);
-    let b1 = AccountId::new([0xB1; 32]);
-    chain.fund(b1, 500);
-    chain
-        .claim_with_options(b1, true)
-        .expect("claim with after_cutoff < 20 must stay open");
-    assert_eq!(chain.balance(b1), 400);
-
-    // Branch 3: at/after cutoff, total < 100 AND after_cutoff >= 20 -> STILL OPEN!
-    chain.set_room_counters(99, 20);
-    let b2 = AccountId::new([0xB2; 32]);
-    chain.fund(b2, 500);
-    chain
-        .claim_with_options(b2, true)
-        .expect("claim with total < 100 must stay open");
-    assert_eq!(chain.balance(b2), 400);
-
-    // Branch 4: at/after cutoff, total >= 100 AND after_cutoff >= 20 -> CLOSED!
-    chain.set_room_counters(100, 20);
-    let b3 = AccountId::new([0xB3; 32]);
-    chain.fund(b3, 500);
-    let err = chain
-        .claim_with_options(b3, true)
-        .expect_err("claim once closed must fail");
-    assert!(err.contains("mint: closed"), "unexpected error: {err}");
-    assert_eq!(chain.balance(b3), 500);
+    assert_eq!(chain.balance(BUYER), 1_000);
+    assert_eq!(chain.balance(TREASURY), 500);
 }
 
 #[test]
-fn claim_lends_zero_grants_to_clock_and_room() {
+fn claim_emits_only_payment_holding_and_print_with_minimal_grants() {
     let cfg = config_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let def = definition_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let mstr = master_pda(&MINT_PROGRAM, &SALT, &STAGING);
@@ -852,13 +558,10 @@ fn claim_lends_zero_grants_to_clock_and_room() {
         master: mstr,
         price: 500,
         treasury: TREASURY,
-        room_program: ROOM_PROGRAM,
-        room_state: room_state_pda(&ROOM_PROGRAM),
         name: "Logos Pioneers".to_owned(),
         uri: PIONEERS_ART_URI.to_owned(),
         supply: 100,
         minted: 0,
-        pending_check: None,
     };
 
     let mut grants = BTreeSet::new();
@@ -877,47 +580,34 @@ fn claim_lends_zero_grants_to_clock_and_room() {
         .unwrap(),
     };
     let resp = mint::handle_message(&input);
-    // 6 siblings: clock, room, VerifyOpen, Transfer, InitializeHolding, PrintNft.
-    assert_eq!(resp.sync_messages.len(), 6);
-    assert!(
-        resp.sync_messages[0].grants.is_empty(),
-        "clock gets 0 grants"
-    );
-    assert!(
-        resp.sync_messages[1].grants.is_empty(),
-        "room gets 0 grants"
-    );
-    assert!(
-        resp.sync_messages[2].grants.is_empty(),
-        "VerifyOpen gets 0 grants"
-    );
+    // 3 siblings (no clock, no room, no VerifyOpen): Transfer, InitializeHolding, PrintNft.
+    assert_eq!(resp.sync_messages.len(), 3);
     assert_eq!(
-        resp.sync_messages[3].grants,
+        resp.sync_messages[0].grants,
         BTreeSet::from([Actor::native_balance(BUYER)]),
         "native transfer gets only payer balance grant"
     );
     assert_eq!(
-        resp.sync_messages[4].grants,
+        resp.sync_messages[1].grants,
         BTreeSet::from([Actor::new(BUYER, mint::NFT_PROGRAM)]),
         "InitializeHolding gets only buyer NFT grant"
     );
     assert!(
-        resp.sync_messages[5].grants.is_empty(),
+        resp.sync_messages[2].grants.is_empty(),
         "PrintNft uses master PDA seed, 0 user grants"
     );
 }
 
 #[test]
 fn claim_with_zero_price_skips_native_transfer_and_prints_without_balance_grant() {
-    let mut chain = TestChain::new(room_program::OPENING_TIME_MS);
-    chain.init_room().unwrap();
+    let mut chain = TestChain::new();
     chain.init_mint(5, 0).expect("price-0 init must succeed");
 
     let cfg = config_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let def = definition_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let mstr = master_pda(&MINT_PROGRAM, &SALT, &STAGING);
 
-    // 1. Direct handler check: price == 0 emits 5 siblings (NO native_token::Transfer).
+    // 1. Direct handler check: price == 0 emits 2 siblings (InitializeHolding + PrintNft only).
     let cfg_state = MintState::decode(&chain.actor_state(cfg, MINT_PROGRAM)).unwrap();
     assert_eq!(cfg_state.price, 0);
     let mut grants = BTreeSet::new();
@@ -933,14 +623,14 @@ fn claim_with_zero_price_skips_native_transfer_and_prints_without_balance_grant(
         })
         .unwrap(),
     });
-    assert_eq!(resp.sync_messages.len(), 5);
+    assert_eq!(resp.sync_messages.len(), 2);
     assert!(resp
         .sync_messages
         .iter()
         .all(|m| m.to.program_account_id != NATIVE_TOKEN_PROGRAM_ID));
 
-    // 2. End-to-end execution: buyer has 0 balance, NO native balance grant, and treasury is
-    //    NOT even declared in the transaction — claim still initializes holding & prints in 1 tx!
+    // 2. End-to-end execution: buyer has 0 balance, NO native balance grant, and NO clock/room/treasury
+    //    declared in the transaction — claim still initializes holding & prints in 1 tx!
     assert_eq!(chain.balance(BUYER), 0);
     chain
         .run_public_tx(
@@ -951,18 +641,13 @@ fn claim_with_zero_price_skips_native_transfer_and_prints_without_balance_grant(
             },
             vec![
                 (Actor::new(cfg, MINT_PROGRAM), Authority::None),
-                (clock_wire::clock_actor(), Authority::None),
-                (
-                    Actor::new(room_state_pda(&ROOM_PROGRAM), ROOM_PROGRAM),
-                    Authority::None,
-                ),
                 (Actor::new(def, mint::NFT_PROGRAM), Authority::None),
                 (Actor::new(mstr, mint::NFT_PROGRAM), Authority::None),
                 (Actor::new(BUYER, mint::NFT_PROGRAM), Authority::Signer),
             ],
             vec![BUYER],
         )
-        .expect("price-0 claim must succeed without native transfer");
+        .expect("price-0 claim must succeed without native transfer, clock, or room");
 
     assert_eq!(chain.balance(BUYER), 0);
     assert_eq!(chain.balance(TREASURY), 0);
@@ -973,23 +658,6 @@ fn claim_with_zero_price_skips_native_transfer_and_prints_without_balance_grant(
             owned: true,
         }))
     );
-
-    // 3. Confirm upstream native_token accepts 0-amount Transfer only with sender auth and emits
-    //    a redundant Credit(0) async message — which is why skipping it for price == 0 is cleaner
-    //    and cheaper (no native grant, no treasury declaration, no wasted async message).
-    let zero_transfer_input = ReceiveInput {
-        receiver: Actor::native_balance(BUYER),
-        from: None,
-        grants: BTreeSet::from([Actor::native_balance(BUYER)]),
-        pre_state: ActorState::empty(),
-        message: borsh::to_vec(&native_token::Message::Transfer {
-            to: TREASURY,
-            amount: 0,
-        })
-        .unwrap(),
-    };
-    let zero_tr = native_token::handle_message(&zero_transfer_input).unwrap();
-    assert_eq!(zero_tr.response.async_messages.len(), 1);
 }
 
 #[test]
@@ -1020,7 +688,19 @@ fn committed_pioneers_vectors_match_rust_codecs() {
         MintMessage::try_from_slice(&to_bytes(&v["messages"]["mint_init"]["borsh_bytes"])).unwrap();
     assert!(matches!(init_msg, MintMessage::Init { .. }));
 
-    // Verify RoomMessage::Act (ASCII + 140-byte multi-byte UTF-8).
+    // Verify RoomMessage::Act (empty + ASCII + 140-byte multi-byte UTF-8).
+    let act_empty: RoomMessage =
+        RoomMessage::try_from_slice(&to_bytes(&v["messages"]["room_act_empty"]["borsh_bytes"]))
+            .unwrap();
+    let RoomMessage::Act {
+        message: empty_msg, ..
+    } = act_empty
+    else {
+        panic!("expected Act");
+    };
+    assert!(empty_msg.is_empty());
+    room_core::validate_message(&empty_msg).expect("empty note vector must validate");
+
     let act_ascii: RoomMessage =
         RoomMessage::try_from_slice(&to_bytes(&v["messages"]["room_act_ascii"]["borsh_bytes"]))
             .unwrap();
@@ -1035,28 +715,38 @@ fn committed_pioneers_vectors_match_rust_codecs() {
     assert_eq!(message.len(), 140);
     room_core::validate_message(&message).expect("140-byte UTF-8 vector must validate");
 
-    // Verify MintState, RoomState, EntryRecord, RoomReadReply, RoomGated.
+    // Verify MintState, RoomState, EntryRecord (empty, ASCII, 140B), RoomReadReply, RoomGated.
     let ms = MintState::decode(&to_bytes(&v["states"]["mint_state"]["borsh_bytes"])).unwrap();
     assert_eq!(ms.uri, PIONEERS_ART_URI);
+    assert_eq!(ms.supply, DEFAULT_PIONEERS_SUPPLY);
     assert_eq!(ms.minted, 12);
 
     let rs =
         room_core::RoomState::decode(&to_bytes(&v["states"]["room_state_active"]["borsh_bytes"]))
             .unwrap();
-    assert_eq!((rs.total, rs.after_cutoff), (42, 7));
+    assert_eq!((rs.total, rs.cap, rs.first_line), (42, 1_111, 111));
+
+    let er_empty = room_core::EntryRecord::decode(&to_bytes(
+        &v["states"]["entry_record_empty"]["borsh_bytes"],
+    ))
+    .unwrap();
+    assert_eq!(er_empty.number, 3);
+    assert_eq!(er_empty.block_id, 20_414);
+    assert!(er_empty.message.is_empty());
 
     let er = room_core::EntryRecord::decode(&to_bytes(
         &v["states"]["entry_record_utf8_140"]["borsh_bytes"],
     ))
     .unwrap();
     assert_eq!(er.number, 2);
+    assert_eq!(er.block_id, 20_413);
     assert_eq!(er.message.len(), 140);
 
     let rr = room_core::RoomReadReply::try_from_slice(&to_bytes(
         &v["states"]["room_read_reply"]["borsh_bytes"],
     ))
     .unwrap();
-    assert_eq!((rr.total, rr.after_cutoff), (42, 7));
+    assert_eq!((rr.total, rr.cap, rr.first_line), (42, 1_111, 111));
 
     let ev = room_core::RoomGated::try_from_slice(&to_bytes(
         &v["events"]["room_gated_utf8_140"]["data_bytes"],

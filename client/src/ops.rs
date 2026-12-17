@@ -22,15 +22,14 @@ use lee_core::{
     execution_state::BoundaryStep,
     program::{PdaSeed, ProgramHeader, PROGRAM_LOADER_ACCOUNT_ID},
 };
-use mint_core::{
-    clock_wire::{clock_program_id, CLOCK_PROGRAM_ACCOUNT_ID},
-    config_pda, config_seed, master_seed, MintMessage, MintState,
-};
+use mint_core::{config_pda, config_seed, master_seed, MintMessage, MintState};
 use nft_core::NftState;
 use program_loader_core::LoaderActorState as _;
 use room_core::{
-    actor_marker_pda, actor_marker_seed, entry_pda, entry_seed, room_state_pda, room_state_seed,
-    slot_marker_seed, validate_message, EntryRecord, RoomMessage, RoomState,
+    actor_marker_pda, actor_marker_seed,
+    clock_wire::{clock_program_id, CLOCK_PROGRAM_ACCOUNT_ID},
+    entry_pda, entry_seed, room_state_pda, room_state_seed, slot_marker_seed, validate_message,
+    EntryRecord, RoomMessage, RoomState,
 };
 use sequencer_service_rpc::SequencerClientBuilder;
 use serde::{Deserialize, Serialize};
@@ -62,11 +61,14 @@ pub struct WalletAccounts {
 pub struct AppRoomSummary {
     pub initialized: bool,
     pub total: u64,
-    pub after_cutoff: u64,
-    pub opening_time_ms: u64,
-    pub cutoff_ms: u64,
+    pub cap: u64,
+    pub first_line: u64,
+    pub full: bool,
     pub entered: bool,
     pub entry_number: Option<u64>,
+    pub entry_message: String,
+    pub entry_block_time_ms: u64,
+    pub entry_block_id: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +172,7 @@ pub struct EnterResult {
     pub actor: String,
     pub slot: String,
     pub block_time_ms: u64,
+    pub block_id: u64,
     pub message: String,
     pub fee_paid: String,
 }
@@ -390,6 +393,9 @@ pub async fn read_app_status(
                 .unwrap_or_default();
             let entered = !marker.is_empty();
             let mut entry_number = None;
+            let mut entry_message = String::new();
+            let mut entry_block_time_ms = 0;
+            let mut entry_block_id = 0;
             if entered {
                 for n in 1..=s.total {
                     let eraw = public_actor_state(wallet, entry_pda(&rp, n), rp)
@@ -398,6 +404,9 @@ pub async fn read_app_status(
                     if let Some(entry) = EntryRecord::decode(&eraw) {
                         if entry.actor == pub_id {
                             entry_number = Some(entry.number);
+                            entry_message = entry.message;
+                            entry_block_time_ms = entry.block_time_ms;
+                            entry_block_id = entry.block_id;
                             break;
                         }
                     }
@@ -406,21 +415,27 @@ pub async fn read_app_status(
             Some(AppRoomSummary {
                 initialized: true,
                 total: s.total,
-                after_cutoff: s.after_cutoff,
-                opening_time_ms: s.opening_time_ms,
-                cutoff_ms: s.cutoff_ms,
+                cap: s.cap,
+                first_line: s.first_line,
+                full: s.total >= s.cap,
                 entered,
                 entry_number,
+                entry_message,
+                entry_block_time_ms,
+                entry_block_id,
             })
         } else {
             Some(AppRoomSummary {
                 initialized: false,
                 total: 0,
-                after_cutoff: 0,
-                opening_time_ms: 0,
-                cutoff_ms: 0,
+                cap: room_core::DEFAULT_ROOM_CAP,
+                first_line: room_core::DEFAULT_FIRST_LINE,
+                full: false,
                 entered: false,
                 entry_number: None,
+                entry_message: String::new(),
+                entry_block_time_ms: 0,
+                entry_block_id: 0,
             })
         }
     } else {
@@ -590,18 +605,10 @@ fn clone_async_delivery(d: &AsyncDelivery) -> AsyncDelivery {
     }
 }
 
-/// Extracts a plain-English closed-claims message when dry-run reports `mint: closed`.
+/// Translates known NFT / mint claim refusals into plain-English user copy.
 pub fn parse_closed_claim_reason(text: &str) -> Option<String> {
-    if text.contains("mint: closed") {
-        return Some(
-            "Claims are closed for this Logos Pioneers collection (the claim window and minimum room entries have been reached).".to_owned(),
-        );
-    }
-    if text.contains("mint: not open yet") {
-        return Some("Claims are not open yet for this Logos Pioneers collection.".to_owned());
-    }
-    if text.contains("sold out") {
-        return Some("All Logos Pioneers NFTs in this collection have been claimed.".to_owned());
+    if text.contains("insufficient print balance") || text.contains("sold out") {
+        return Some("All 11,111 Logos Pioneers are claimed.".to_owned());
     }
     if text.contains("recipient already holds an NFT") {
         return Some("You already hold a Logos Pioneers NFT in your private account.".to_owned());
@@ -675,12 +682,6 @@ pub async fn claim_private_nft(
         }
         .select_program_actor_state(params.mint_program)
         .without_authorization(),
-        AccountIdentity::PublicNoSign(CLOCK_PROGRAM_ACCOUNT_ID)
-            .select_program_actor_state(clock_program_id())
-            .without_authorization(),
-        AccountIdentity::PublicNoSign(state.room_state)
-            .select_program_actor_state(state.room_program)
-            .without_authorization(),
         AccountIdentity::PublicNoSign(state.definition)
             .select_program_actor_state(params.nft_program)
             .without_authorization(),
@@ -716,16 +717,7 @@ pub async fn claim_private_nft(
         payer: payer_alias,
         to: hold_alias,
     })?;
-    let prog_catalog = build_catalog(
-        wallet,
-        &[
-            params.mint_program,
-            params.nft_program,
-            state.room_program,
-            clock_program_id(),
-        ],
-    )
-    .await?;
+    let prog_catalog = build_catalog(wallet, &[params.mint_program, params.nft_program]).await?;
 
     wallet.set_dry_run(true);
     let sim = wallet
@@ -1306,6 +1298,9 @@ pub async fn enter_room(
         Err(ExecutionFailureKind::DryRun(report)) => {
             let text = report.to_string();
             if text.contains("action REVERTS:") {
+                if text.contains("room: full") {
+                    bail!("room: full");
+                }
                 if text.contains("room: actor already entered")
                     || text.contains("room: slot already entered")
                 {
@@ -1335,6 +1330,7 @@ pub async fn enter_room(
     .await?;
     let entry = EntryRecord::decode(&entry_raw);
     let block_time_ms = entry.as_ref().map_or(0, |e| e.block_time_ms);
+    let block_id = entry.as_ref().map_or(block, |e| e.block_id);
 
     Ok(EnterResult {
         tx: hash.to_string(),
@@ -1343,6 +1339,7 @@ pub async fn enter_room(
         actor: params.actor.to_string(),
         slot: gate_verify::hex(&params.slot),
         block_time_ms,
+        block_id,
         message: params.message,
         fee_paid: fee_paid.to_string(),
     })
@@ -1452,16 +1449,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn closed_claim_reasons_translate_plainly() {
-        assert!(
-            parse_closed_claim_reason("action REVERTS: mint: closed (now >= cutoff)")
-                .unwrap()
-                .contains("Claims are closed")
+    fn claim_refusal_reasons_translate_plainly() {
+        assert_eq!(
+            parse_closed_claim_reason("action REVERTS: Guest panicked: insufficient print balance")
+                .as_deref(),
+            Some("All 11,111 Logos Pioneers are claimed.")
         );
-        assert!(
-            parse_closed_claim_reason("action REVERTS: mint: not open yet")
-                .unwrap()
-                .contains("not open yet")
+        assert_eq!(
+            parse_closed_claim_reason("sold out").as_deref(),
+            Some("All 11,111 Logos Pioneers are claimed.")
         );
         assert!(parse_closed_claim_reason("recipient already holds an NFT")
             .unwrap()

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Standalone guest workspace for the Logos Pioneers room program (LP-0001 consumer v2).
 # Build with LP0001_GATE, LP0001_GATE_IMAGE_ID, LP0001_NFT_PROGRAM, LP0001_COLLECTION,
-# LP0001_SUBMISSION_ID, LP0001_ZONE_ID, and PIONEERS_OPENING_TIME_MS set (plus optional
-# PIONEERS_OPEN_PERIOD_MS, default 31 days).
+# LP0001_SUBMISSION_ID, and LP0001_ZONE_ID set (plus optional PIONEERS_ROOM_CAP, default 1111,
+# and PIONEERS_FIRST_LINE, default 111).
 [package]
 name = "lp0001-room-guest"
 version = "0.1.0"

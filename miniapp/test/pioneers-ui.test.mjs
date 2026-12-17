@@ -44,7 +44,9 @@ test('UTF-8 byte counter and room message validation (ASCII, accented, CJK, emoj
   assert.equal(Ui.utf8ByteLength('🚀'), 4);
   assert.equal(Ui.utf8ByteLength('é星🚀'), 9);
 
-  assert.equal(Ui.validateRoomMessage('').ok, false);
+  assert.equal(Ui.validateRoomMessage('').ok, true);
+  assert.equal(Ui.validateRoomMessage('').bytes, 0);
+  assert.equal(Ui.validateRoomMessage('').remaining, 140);
   assert.equal(Ui.validateRoomMessage('Hello Pioneers!').ok, true);
   assert.equal(Ui.validateRoomMessage('a'.repeat(140)).ok, true);
   assert.equal(Ui.validateRoomMessage('a'.repeat(140)).remaining, 0);
@@ -87,18 +89,28 @@ test('State -> plain words for balances, faucet, claim, and enter steps', () => 
     'You hold a Logos Pioneers NFT, in your private account.',
   );
   assert.equal(
+    Ui.claimStatusLine({ state: 'failed', error: 'action REVERTS: insufficient print balance' }, false),
+    'All 11,111 Logos Pioneers are claimed.',
+  );
+  assert.equal(
     Ui.enterStatusLine({ state: 'running', status: { state: 'proving', elapsed_seconds: 125 } }, null, false),
     'Proving that you hold a Pioneer, without showing which account (2:05, about 8 minutes)…',
   );
   assert.equal(
     Ui.enterStatusLine(null, { state: 'done', result: { number: 7 } }, false),
-    "You're #7 in the room.",
+    'ACCESS GRANTED — You entered the room. You are Pioneer #7.',
+  );
+  assert.equal(
+    Ui.enterStatusLine(null, { state: 'failed', error: 'room: full' }, false),
+    'The room is full (all 1,111 entries are taken).',
   );
 
   const summary = Ui.proofApprovalSummary('Public/BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH', 'Hello!');
   assert.ok(summary.whatBecomesPublic.some((l) => l.includes('BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH')));
   assert.ok(summary.whatBecomesPublic.some((l) => l.includes('Hello!')));
   assert.ok(summary.whatStaysPrivate.some((l) => /which private account/i.test(l)));
+  const emptyNoteSummary = Ui.proofApprovalSummary('Public/BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH', '');
+  assert.ok(emptyNoteSummary.whatBecomesPublic.some((l) => l.includes('(none)')));
 });
 
 test('networks.mjs exposes empty testnet04 mint/room/collection slots and faucet URL', () => {
@@ -152,10 +164,15 @@ test('loadRoomEntries decodes committed RoomState and EntryRecords via module tr
   assert.equal(res.ok, true);
   assert.equal(res.initialized, true);
   assert.equal(res.total, 2);
+  assert.equal(res.cap, 1111);
+  assert.equal(res.firstLine, 111);
+  assert.equal(res.full, false);
   assert.equal(res.entries.length, 2);
   assert.equal(res.entries[0].number, 1);
+  assert.equal(res.entries[0].blockId, VECTORS.states.entry_record_ascii.decoded.block_id);
   assert.equal(res.entries[0].message, VECTORS.states.entry_record_ascii.decoded.message);
   assert.equal(res.entries[1].number, 2);
+  assert.equal(res.entries[1].blockId, VECTORS.states.entry_record_utf8_140.decoded.block_id);
   assert.equal(res.entries[1].message, VECTORS.states.entry_record_utf8_140.decoded.message);
 });
 
@@ -246,10 +263,10 @@ test('ONE SDK path works against BOTH built-in logos_pioneers_core AND fake Name
   );
   const enterApproved = SDK.reply(builtinBridge.callModule(Ui.CORE_MODULE, 'approve_request', [enterReq.request, '']));
   assert.equal(enterApproved.value.state, 'done');
-  assert.equal(enterApproved.value.result.number, 3);
+  assert.equal(enterApproved.value.result.number, 5);
   assert.equal(enterApproved.value.result.message, 'Hello!');
 
-  // Re-reading room list immediately after entry lands includes #3 with this wallet's public account.
+  // Re-reading room list immediately after entry lands includes #5 with this wallet's public account.
   const statusAfterEnter = JSON.parse(builtinBridge.callModule(Ui.CORE_MODULE, 'status', []));
   const rpcAfterEnter = Ui.makeModuleRpcTransport((m, pJson, cb) =>
     cb(builtinBridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
@@ -258,11 +275,11 @@ test('ONE SDK path works against BOTH built-in logos_pioneers_core AND fake Name
     Ui.loadRoomEntries(rpcAfterEnter, statusAfterEnter.programs.room_program, r),
   );
   assert.equal(roomAfterEnter.ok, true);
-  assert.equal(roomAfterEnter.total, 3);
-  assert.equal(roomAfterEnter.entries.length, 3);
-  assert.equal(roomAfterEnter.entries[2].number, 3);
-  assert.equal(roomAfterEnter.entries[2].account, pubAcctA);
-  assert.equal(roomAfterEnter.entries[2].message, 'Hello!');
+  assert.equal(roomAfterEnter.total, 5);
+  assert.equal(roomAfterEnter.entries.length, 5);
+  assert.equal(roomAfterEnter.entries[4].number, 5);
+  assert.equal(roomAfterEnter.entries[4].account, pubAcctA);
+  assert.equal(roomAfterEnter.entries[4].message, 'Hello!');
 
   // ── Case B: Names Wallet installed -> SDK picks `names`, handles onchain refusal cleanly ──
   const namesBridge = Stub.createStubBridge('names_wallet');
@@ -297,8 +314,8 @@ test('ONE SDK path works against BOTH built-in logos_pioneers_core AND fake Name
   assert.equal(Ui.isOnchainProofUnsupported(namesProofErr.error), true);
 });
 
-test('B9b-1: StubModule serves committed v2-zstd art fixtures in all 7 stub states; Main.qml hides tx hashes in main view', async () => {
-  const modes = ['empty', 'funded', 'claimed', 'entered', 'names_wallet', 'not_deployed', 'prover_missing'];
+test('B9b-1: StubModule serves committed v2-zstd art fixtures in all 9 stub states; Main.qml hides tx hashes in main view', async () => {
+  const modes = ['empty', 'funded', 'claimed', 'entered', 'names_wallet', 'not_deployed', 'prover_missing', 'room_full', 'first_line_done'];
   const defNet = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {});
 
   for (const mode of modes) {
@@ -484,16 +501,19 @@ test('B9b-4: Claim disabled with no funds ("Get test LEZ first (step above).") a
 });
 
 test('B9b-5 & B9b-6: Posted entry view, faucet claimed state, and built-in init key in faucet field', () => {
-  // Posted entry formatting (item 5a).
+  // Posted entry formatting (item 5a + B10 ACCESS GRANTED copy).
   const posted = Ui.formatPostedEntry(
-    { number: 1, message: 'First in the Logos Pioneers room.', date: '2026-12-16 19:30 UTC' },
+    { number: 1, message: 'First in the Logos Pioneers room.', date: '2026-12-16 19:30 UTC', blockId: 20412 },
     1,
     '',
     '',
+    0,
   );
-  assert.equal(posted.headline, "You're #1 in the room.");
+  assert.equal(posted.accessGranted, 'ACCESS GRANTED');
+  assert.equal(posted.headline, 'You entered the room. You are Pioneer #1.');
   assert.equal(posted.message, 'First in the Logos Pioneers room.');
   assert.equal(posted.date, '2026-12-16 19:30 UTC');
+  assert.equal(posted.blockId, 20412);
 
   // Faucet claimed line & per-account tracking (item 5b).
   assert.equal(Ui.faucetClaimedLine('25000000'), 'Claimed 25,000,000 test LEZ from the faucet.');
@@ -568,6 +588,135 @@ test('B9b-5 & B9b-6: Posted entry view, faucet claimed state, and built-in init 
   assert.ok(mainQml.includes('root.postedEntryView.headline'));
   assert.ok(mainQml.includes('visible: !root.faucetClaimedNow'));
   assert.ok(mainQml.includes('Ui.faucetClaimedLine(root.faucetClaimedAmount)'));
+  assert.ok(!mainQml.includes('QtQuick.Effects'), 'QtQuick.Effects is not available on Qt 6.11 Basecamp');
+  assert.ok(mainQml.includes('Ui.FIRST_LINE_DIVIDER'), 'Main.qml must draw the first 111 divider');
+  assert.ok(mainQml.includes('Ui.formatRoomLogLine'), 'Main.qml must format entries as terminal log lines');
+});
+
+test('B10: Room log formatting, non-blocking LNS reverse cache, room_full and first_line_done stub states', async () => {
+  // 1. Exact terminal log format (with note / without note, with LNS / without LNS).
+  const aliceAcct = '4dpBX5AUouGXvRheG2bDmuMNDMiVsLwXh1tenYbVS4BH';
+  const rawAcct = 'GNpvHUysteEUvNMPqLt3LNhyfpdyDmHF7oYtdx6uAy8t';
+  const cache = { [aliceAcct]: 'alice.lez' };
+
+  assert.equal(
+    Ui.formatRoomLogLine({ number: 1, account: aliceAcct, blockId: 20412, message: 'Hello!' }, cache),
+    '#0001  alice.lez  block 20412  "Hello!"',
+  );
+  assert.equal(
+    Ui.formatRoomLogLine({ number: 2, account: aliceAcct, blockId: 20419, message: '' }, cache),
+    '#0002  alice.lez  block 20419',
+  );
+  assert.equal(
+    Ui.formatRoomLogLine({ number: 3, account: rawAcct, blockId: 20425, message: 'No LNS' }, cache),
+    '#0003  GNpvHU…6uAy8t  block 20425  "No LNS"',
+  );
+  assert.equal(
+    Ui.formatRoomLogLine({ number: 112, account: rawAcct, blockId: 21118, message: '' }, cache),
+    '#0112  GNpvHU…6uAy8t  block 21118',
+  );
+
+  // 2. Non-blocking LNS reverse lookup with session caching (dedupes & caches per account).
+  const lookupCalls = [];
+  const nameCache = {};
+  const inFlight = {};
+  const bridgeNames = Stub.createStubBridge('names_wallet');
+  const sdkNames = SDK.create({
+    wallets: Ui.CANDIDATE_WALLETS,
+    call: (mod, method, args, cb) => {
+      bridgeNames.callModuleAsync(mod, method, args, cb);
+      return true;
+    },
+    later: (fn) => fn(),
+  });
+  const probed = await new Promise((r) => sdkNames.listWallets(r));
+  sdkNames.wallets = probed;
+  sdkNames.chooseWallet(Ui.NAMES_MODULE);
+
+  const sampleEntries = [
+    { number: 1, account: aliceAcct, blockId: 20412, message: 'Hi' },
+    { number: 2, account: aliceAcct, blockId: 20413, message: '' },
+    { number: 3, account: rawAcct, blockId: 20414, message: '' },
+  ];
+  const queued1 = Ui.resolveEntryNames(
+    sampleEntries,
+    nameCache,
+    inFlight,
+    (acct, done) => {
+      lookupCalls.push(acct);
+      sdkNames.reverse(acct, (r) => done(r.ok ? (r.display || r.name || '') : ''));
+    },
+    () => {},
+  );
+  assert.equal(queued1, 2, 'deduplicates identical accounts');
+  assert.equal(nameCache[aliceAcct], 'alice.lez');
+  assert.equal(nameCache[rawAcct], '');
+  // Second pass hits session cache: zero extra lookups!
+  const queued2 = Ui.resolveEntryNames(sampleEntries, nameCache, inFlight, () => assert.fail('should be cached'), () => {});
+  assert.equal(queued2, 0);
+  assert.equal(lookupCalls.length, 2);
+
+  // 3. Built-in wallet SDK reverse works through the exact same SDK path.
+  const bridgeCore = Stub.createStubBridge('claimed');
+  const sdkCore = SDK.create({
+    wallets: Ui.CANDIDATE_WALLETS,
+    call: (mod, method, args, cb) => {
+      bridgeCore.callModuleAsync(mod, method, args, cb);
+      return true;
+    },
+    later: (fn) => fn(),
+  });
+  const probedCore = await new Promise((r) => sdkCore.listWallets(r));
+  sdkCore.wallets = probedCore;
+  sdkCore.chooseWallet(Ui.CORE_MODULE);
+  const revCore = await new Promise((r) => sdkCore.reverse(aliceAcct, r));
+  assert.equal(revCore.ok, true);
+  assert.equal(revCore.display, 'alice.lez');
+
+  // 4. `room_full` stub state: total=1111, cap=1111, full=true, refuses entry with "room: full",
+  //    and includes entries with/without notes and with/without LNS names.
+  const fullBridge = Stub.createStubBridge('room_full');
+  const fullSt = JSON.parse(fullBridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(fullSt.room.total, 1111);
+  assert.equal(fullSt.room.cap, 1111);
+  assert.equal(fullSt.room.first_line, 111);
+  assert.equal(fullSt.room.full, true);
+  assert.equal(fullSt.room.entered, false);
+  const fullRpc = Ui.makeModuleRpcTransport((m, pJson, cb) =>
+    cb(fullBridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
+  );
+  const fullRoom = await new Promise((r) => Ui.loadRoomEntries(fullRpc, fullSt.programs.room_program, r));
+  assert.equal(fullRoom.ok, true);
+  assert.equal(fullRoom.total, 1111);
+  assert.equal(fullRoom.full, true);
+  assert.ok(fullRoom.entries.some((e) => e.number === 111), 'includes #111 for divider');
+  assert.ok(fullRoom.entries.some((e) => e.number === 1111), 'includes #1111 cap entry');
+  assert.ok(fullRoom.entries.some((e) => e.message === ''), 'includes empty-note entry');
+  assert.ok(fullRoom.entries.some((e) => e.message !== ''), 'includes non-empty-note entry');
+
+  // Refusal on room_full propose_call -> approve_request returns "room: full".
+  const fullAct = Ui.buildRoomEnterCall({ roomProgram: fullSt.programs.room_program }, '43'.repeat(32), '');
+  const fullReq = SDK.reply(fullBridge.callModule(Ui.CORE_MODULE, 'propose_call', [fullAct.programId, fullAct.accountsJson, fullAct.instructionHex, fullAct.summary]));
+  const fullApproved = SDK.reply(fullBridge.callModule(Ui.CORE_MODULE, 'approve_request', [fullReq.value.request, '']));
+  assert.equal(fullApproved.value.state, 'failed');
+  assert.equal(fullApproved.value.error, 'room: full');
+
+  // 5. `first_line_done` stub state: #1-#111 taken, you are #112!
+  const flBridge = Stub.createStubBridge('first_line_done');
+  const flSt = JSON.parse(flBridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(flSt.room.total, 112);
+  assert.equal(flSt.room.first_line, 111);
+  assert.equal(flSt.room.entered, true);
+  assert.equal(flSt.room.entry_number, 112);
+  const flRpc = Ui.makeModuleRpcTransport((m, pJson, cb) =>
+    cb(flBridge.callModule(Ui.CORE_MODULE, 'read', [m, pJson])),
+  );
+  const flRoom = await new Promise((r) => Ui.loadRoomEntries(flRpc, flSt.programs.room_program, r));
+  assert.equal(flRoom.ok, true);
+  assert.ok(flRoom.entries.some((e) => e.number === 111));
+  const own112 = Ui.findOwnRoomEntry(flRoom.entries, flSt.accounts.public, flSt.room.entry_number);
+  assert.ok(own112);
+  assert.equal(own112.number, 112);
 });
 
 test('Qt 6.11 V4 syntax guard across ALL miniapp/basecamp/qml/*.mjs and Main.qml', () => {
