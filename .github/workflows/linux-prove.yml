@@ -47,7 +47,9 @@ jobs:
           grep -v "^$" ens.json | tail -n 1 > ens.last
           PUB=$(python3 -c "import json;print(json.load(open(\"ens.last\"))[\"public\"])")
           echo "public account $PUB"
-          curl -s -m 30 -X POST https://lez.itsremi.app/faucet/pioneers -H "Content-Type: application/json" -d "{\"account\":\"${PUB#Public/}\"}"; echo
+          IK=$(python3 -c "import json;print(json.load(open(\"ens.last\")).get(\"public_initial_key\",\"\"))")
+          # A brand-new LEZ account is paid through its initial key (what the app sends too).
+          curl -s -m 30 -X POST https://lez.itsremi.app/faucet/pioneers -H "Content-Type: application/json" -d "{\"account\":\"${IK:-${PUB#Public/}}\"}"; echo
           sleep 60; for i in $(seq 1 30); do $H app status --wallet-dir "$LEE_WALLET_HOME_DIR" > st.json 2>/dev/null || true; grep -qE "[1-9][0-9]{6}" st.json && break; sleep 20; done
           head -c 600 st.json; echo
           ( while sleep 5; do echo "$(date -u +%T) r0vm_MB=$(ps -C r0vm -o rss= | awk "{s+=\$1} END{print int(s/1024)}") helper_MB=$(ps -C pioneers -o rss= | awk "{s+=\$1} END{print int(s/1024)}") avail_MB=$(awk "/MemAvailable/{print int(\$2/1024)}" /proc/meminfo)"; done ) > mem.log &
