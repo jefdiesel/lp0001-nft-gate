@@ -59,6 +59,8 @@ Item {
     property var coreView: null
     // After a transaction: {kind, before, startedMs} until its result shows (see watchTx).
     property var txWatch: null
+    // "Refresh balance" was pressed: the button says "Checking…" until a sync that started after the press is in.
+    property double balanceCheckAskedMs: 0
     property string txWatchLine: ""
     property bool proverReady: false
     property bool proverInstallConfigured: false
@@ -317,7 +319,7 @@ Item {
         id: walletPollTimer
         interval: root.usingNamesWallet ? 15000 : 3000
         repeat: true
-        running: root.txWatch !== null || (root.coreSync.running && !root.usingNamesWallet)
+        running: root.txWatch !== null || (!root.usingNamesWallet && (root.coreSync.running || root.balanceCheckAskedMs > 0))
         onTriggered: root.pollWallet()
     }
 
@@ -691,6 +693,11 @@ Item {
                 var view = Ui.coreSyncView(st)
                 coreAnswered = true
                 coreSync = view
+                if (balanceCheckAskedMs > 0 && !usingNamesWallet
+                        && ((Number(st.synced_at_ms) || 0) >= balanceCheckAskedMs
+                            || (view.error !== "" && !view.running)
+                            || Date.now() - balanceCheckAskedMs > Ui.TX_WATCH_LIMIT_MS))
+                    balanceCheckAskedMs = 0
                 coreWalletError = st.wallet_error ? String(st.wallet_error) : ""
                 coreHelperInstalled = !!(st.prover && st.prover.helper_installed === true)
                 walletDir = String(st.wallet_dir || "")
@@ -792,15 +799,22 @@ Item {
                     pendingPrivateBalance = Ui.normalizeDigits(row.pending_native || "0")
                 }
             }
-            if (usingNamesWallet) checkTxWatch()
+            if (usingNamesWallet) { balanceCheckAskedMs = 0; checkTxWatch() }
         }, function() {
-            if (!usingNamesWallet) refreshCoreStatus(null)
+            if (usingNamesWallet) balanceCheckAskedMs = 0
+            else refreshCoreStatus(null)
         })
     }
 
     function refreshBalancesAfterFaucet() {
         if (usingNamesWallet) refreshActiveWalletBalances()
         else refreshCoreStatus(null)
+    }
+
+    function checkBalanceNow() {
+        if (usingNamesWallet && !walletConnected) return
+        balanceCheckAskedMs = Date.now()
+        refreshBalancesAfterFaucet()
     }
 
     // ── After a transaction: keep checking until its result shows, then stop ──
@@ -1996,14 +2010,16 @@ Item {
                             label: "Claim test LEZ"
                             busyLabel: "Asking the faucet…"
                             working: root.faucetState === "asking"
-                            enabledNow: root.faucetUrl !== "" && root.faucetFieldAddress.trim() !== "" && !root.faucetClaimedNow
+                            enabledNow: root.faucetUrl !== "" && root.faucetFieldAddress.trim() !== "" && !root.faucetClaimedNow && root.balancesKnown
                             onPressed: root.requestTestLez()
                         }
 
                         Action {
                             look: root.look
                             label: "Refresh balance"
-                            onPressed: root.refreshBalancesAfterFaucet()
+                            busyLabel: "Checking…"
+                            working: root.balanceCheckAskedMs > 0
+                            onPressed: root.checkBalanceNow()
                         }
                     }
 
@@ -2301,7 +2317,9 @@ Item {
                         Action {
                             look: root.look
                             label: "Refresh balance"
-                            onPressed: root.refreshBalancesAfterFaucet()
+                            busyLabel: "Checking…"
+                            working: root.balanceCheckAskedMs > 0
+                            onPressed: root.checkBalanceNow()
                         }
                     }
 

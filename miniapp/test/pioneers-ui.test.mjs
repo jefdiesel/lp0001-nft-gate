@@ -1471,6 +1471,10 @@ test('0.5.7: sync view, address line, sync line, room line and "has it landed"',
   const fact = (v) => v.facts.find((f) => f.label === 'Test LEZ');
   assert.equal(fact(Ui.pioneerItemView({ publicBalance: '0', privateBalance: '0', balancesKnown: false })).value, '…');
   assert.equal(fact(Ui.pioneerItemView({ publicBalance: '0', privateBalance: '0', balancesKnown: true })).value, '0 LEZ');
+  const unknown = Ui.pioneerItemView({ publicBalance: '0', privateBalance: '0', balancesKnown: false, nextStep: { number: 1, title: 'Get test LEZ' } });
+  assert.equal(unknown.title, 'Checking your wallet…');
+  assert.equal(unknown.next, '');
+  assert.equal(Ui.pioneerItemView({ holds: true, balancesKnown: false }).title, 'Not numbered yet');
 });
 
 test('0.5.7: stub "syncing": the address shows with "Syncing…", room reads still pending', () => {
@@ -1504,4 +1508,8 @@ test('0.5.7: Main.qml wiring for sync, deployed, room and after-transaction poll
   // Copying the address needs only the address (from accounts.json), not a finished sync.
   assert.ok(src.includes('enabledNow: root.activePublicAccount !== ""'));
   assert.ok(src.includes('onPressed: root.copyToClipboard(root.activePublicAccount)'));
+  // "Refresh balance" says "Checking…" until a sync after the press is in; "Claim test LEZ" rests until balances are known.
+  assert.equal(src.split('onPressed: root.checkBalanceNow()').length - 1, 2);
+  assert.equal(src.split('working: root.balanceCheckAskedMs > 0').length - 1, 2);
+  assert.ok(src.includes('!root.faucetClaimedNow && root.balancesKnown'));
 });

@@ -199,6 +199,8 @@ export function pioneerItemView(o) {
         facts.push({ label: "Claimed into", value: "A private account" })
         facts.push({ label: "The room", value: "1,111 entries" })
         if (bal) facts.push(bal)
+        // Built-in wallet before its first sync: it may hold a Pioneer already, so don't say it doesn't.
+        if (o.balancesKnown === false) return { title: "Checking your wallet…", privacy: "", facts: facts, next: "", entered: false }
         return { title: "Not claimed yet", privacy: "", facts: facts,
                  next: o.soldOut === true ? "" : nextStepLine(o.nextStep), entered: false }
     }
