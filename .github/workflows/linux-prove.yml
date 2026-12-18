@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Manual Linux check of the step a Linux user saw fail ("shield transfer failed: ... Circuit proving error"):
+# the released Pioneers helper + RISC Zero r0vm 3.1.0 move test LEZ from a fresh public account into its private
+# account on the LEZ testnet (a RISC Zero proof on the CPU). Records time and peak memory. The wallet is throwaway,
+# made in the run; its password is random and never printed.
+name: Linux prove check
+
+on:
+  workflow_dispatch:
+    inputs:
+      amount:
+        description: "test LEZ to move into the private account"
+        default: "6000000"
+
+permissions:
+  contents: read
+
+jobs:
+  shield-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Machine
+        run: |
+          nproc; free -m; lscpu | grep -E "Model name"; grep -o -w adx /proc/cpuinfo | head -1
+      - name: Helper and r0vm (checked)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          curl -fsSL -o bin/pioneers https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64
+          echo "f3e580745fba92db4fcc16afe38697f3991f714652022c535925c383d55647a5  bin/pioneers" | sha256sum -c
+          curl -fsSL -o r0vm.tgz https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz
+          echo "415ca205d4408f5d768b9e4d623f2aac6b869329a6cf965f0c57a88a6dbb5871  r0vm.tgz" | sha256sum -c
+          tar -xzf r0vm.tgz r0vm && mv r0vm bin/ && chmod 755 bin/*
+          bin/r0vm --version
+      - name: Wallet, faucet, shield
+        env:
+          AMOUNT: ${{ inputs.amount }}
+        run: |
+          set -u
+          cd "$RUNNER_TEMP"
+          export LEE_WALLET_HOME_DIR="$RUNNER_TEMP/wallet" PATH="$RUNNER_TEMP/bin:$PATH" RISC0_SERVER_PATH="$RUNNER_TEMP/bin/r0vm" RISC0_PROVER=ipc
+          export LEE_WALLET_PASSWORD="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n")"
+          echo "::add-mask::$LEE_WALLET_PASSWORD"
+          mkdir -p wallet && chmod 700 wallet
+          H="pioneers --network lez-testnet --sequencer https://testnet.lez.logos.co"
+          $H app ensure-wallet --wallet-dir "$LEE_WALLET_HOME_DIR" > ens.json
+          PUB=$(python3 -c "import json;print(json.load(open(\"ens.json\"))[\"public\"])")
+          echo "public account $PUB"
+          curl -s -m 30 -X POST https://lez.itsremi.app/faucet/pioneers -H "Content-Type: application/json" -d "{\"account\":\"${PUB#Public/}\"}"; echo
+          sleep 60; for i in $(seq 1 30); do $H app status --wallet-dir "$LEE_WALLET_HOME_DIR" > st.json 2>/dev/null || true; grep -qE "[1-9][0-9]{6}" st.json && break; sleep 20; done
+          head -c 600 st.json; echo
+          ( while sleep 5; do echo "$(date -u +%T) r0vm_MB=$(ps -C r0vm -o rss= | awk "{s+=\$1} END{print int(s/1024)}") helper_MB=$(ps -C pioneers -o rss= | awk "{s+=\$1} END{print int(s/1024)}") avail_MB=$(awk "/MemAvailable/{print int(\$2/1024)}" /proc/meminfo)"; done ) > mem.log &
+          M=$!
+          S=$(date +%s)
+          set +e
+          /usr/bin/time -v $H app shield --wallet-dir "$LEE_WALLET_HOME_DIR" --amount "$AMOUNT" > shield.out 2> shield.err
+          RC=$?
+          set -e
+          kill $M || true
+          echo "shield rc=$RC after $(( $(date +%s) - S ))s"
+          tail -5 shield.out
+          tail -40 shield.err
+          echo "peak r0vm MB: $(grep -oE "r0vm_MB=[0-9]+" mem.log | cut -d= -f2 | sort -n | tail -1)"
+          echo "lowest available MB: $(grep -oE "avail_MB=[0-9]+" mem.log | cut -d= -f2 | sort -n | head -1)"
+          sudo dmesg 2>/dev/null | grep -iE "out of memory|killed process" | tail -5 || true
+          exit $RC
+      - name: Memory log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-prove-memory
+          path: ${{ runner.temp }}/mem.log
+          if-no-files-found: ignore
