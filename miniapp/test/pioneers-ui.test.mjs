@@ -1013,7 +1013,7 @@ test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3
   // 6. Stub state `entered_pioneer_name` (#12 -> pioneer0012) and `claim_done` (11 entries -> #12 next).
   const entBridge = Stub.createStubBridge('entered_pioneer_name');
   const entSt = JSON.parse(entBridge.callModule(Ui.CORE_MODULE, 'status', []));
-  assert.equal(entSt.version, '0.3.1');
+  assert.equal(entSt.version, '0.3.2');
   assert.equal(entSt.room.entered, true);
   assert.equal(entSt.room.entry_number, 12);
   assert.equal(entSt.room.total, 12);
@@ -1412,4 +1412,91 @@ test("0.5.6: Your Pioneer item card: number once, name once, labelled facts, one
   assert.ok(qml.includes("model: root.itemView.facts"));
   assert.ok(qml.includes("onPressed: root.showOwnEntry()"));
   assert.ok(qml.includes('root.copyToClipboard(root.shareText, "card-share")'));
+});
+
+// ── 0.5.7: the built-in wallet answers at once while it syncs (the owner, 2026-12-18) ──
+
+test('0.5.7: sync view, address line, sync line, room line and "has it landed"', () => {
+  const older = Ui.coreSyncView({ ok: true });
+  assert.equal(older.known, true);
+  assert.equal(older.fresh, true);
+  assert.equal(older.running, false);
+  const syncing = Ui.coreSyncView({ sync: { running: true, elapsed_seconds: 83.7, known: false, fresh: false } });
+  assert.deepEqual(syncing, { known: false, fresh: false, running: true, seconds: 83, busy: false, error: '' });
+
+  // Unknown keeps what the screen has; an old status only adds a yes; a fresh one decides.
+  assert.equal(Ui.mergeStatusFlag(true, false, syncing), true);
+  assert.equal(Ui.mergeStatusFlag(false, true, syncing), false);
+  const stale = { known: true, fresh: false };
+  assert.equal(Ui.mergeStatusFlag(true, false, stale), true);
+  assert.equal(Ui.mergeStatusFlag(false, true, stale), true);
+  const fresh = { known: true, fresh: true };
+  assert.equal(Ui.mergeStatusFlag(true, false, fresh), false);
+  assert.equal(Ui.mergeStatusFlag(false, true, fresh), true);
+
+  // "Creating wallet…" only when the core answered, has the helper, and no wallet exists.
+  assert.equal(Ui.walletAddressLine({ account: 'BVi17q', answered: false }), 'BVi17q');
+  assert.equal(Ui.walletAddressLine({ account: '', answered: false }), 'Reading your wallet…');
+  assert.equal(Ui.walletAddressLine({ account: '', answered: true, helperInstalled: true }), 'Creating wallet…');
+  assert.match(Ui.walletAddressLine({ account: '', answered: true, helperInstalled: false }), /proving tools/);
+  assert.match(Ui.walletAddressLine({ account: '', answered: true, helperInstalled: true, error: 'boom' }), /boom/);
+  assert.match(Ui.walletAddressLine({ account: '', namesWallet: true, answered: true }), /Connect Names Wallet/);
+
+  assert.equal(Ui.walletSyncLine(syncing), 'Syncing with the testnet… 1:23');
+  assert.equal(Ui.walletSyncLine(fresh), '');
+  assert.equal(Ui.walletSyncLine(stale), 'Updating after your transaction…');
+  assert.match(Ui.walletSyncLine({ known: true, fresh: true, error: 'sequencer down' }), /sequencer down/);
+  assert.match(Ui.walletSyncLine({ known: true, fresh: true, busy: true }), /current transaction/);
+
+  // The room says "Standing by" only on the core's word; before its first read it says so.
+  assert.equal(Ui.roomEmptyLine({ deployed: true, deployedKnown: false, loaded: false }), '> READING THE ROOM…');
+  assert.equal(Ui.roomEmptyLine({ deployed: true, deployedKnown: true, loaded: false }), '> READING THE ROOM…');
+  assert.match(Ui.roomEmptyLine({ deployed: false, deployedKnown: true, loaded: false }), /STANDING BY/);
+  assert.equal(Ui.roomEmptyLine({ deployed: true, deployedKnown: true, loaded: true }), '> NO ENTRIES YET. BE #0001.');
+
+  const before = Ui.walletSnapshot({ publicBalance: '0', privateBalance: '0' });
+  const snap = (o) => Ui.walletSnapshot(o);
+  assert.equal(Ui.txLanded('faucet', before, snap({ publicBalance: '0' })), false);
+  assert.equal(Ui.txLanded('faucet', before, snap({ publicBalance: '25000000', fresh: false })), false);
+  assert.equal(Ui.txLanded('faucet', before, snap({ publicBalance: '25000000' })), true);
+  assert.equal(Ui.txLanded('claim', before, snap({ holdsNft: false })), false);
+  assert.equal(Ui.txLanded('claim', before, snap({ holdsNft: true, fresh: false })), false);
+  assert.equal(Ui.txLanded('claim', before, snap({ holdsNft: true })), true);
+  assert.equal(Ui.txLanded('enter', before, snap({ entered: false })), false);
+  assert.equal(Ui.txLanded('enter', before, snap({ entered: true })), true);
+  assert.equal(Ui.txLanded('shield', before, snap({ privateBalance: '5' })), true);
+  assert.ok(Ui.TX_WATCH_LIMIT_MS >= 5 * 60 * 1000);
+});
+
+test('0.5.7: stub "syncing": the address shows with "Syncing…", room reads still pending', () => {
+  const bridge = Stub.createStubBridge('syncing');
+  let st = null;
+  bridge.callModuleAsync('logos_pioneers_core', 'status', [], (raw) => { st = JSON.parse(raw); });
+  assert.equal(st.network.deployed, true);
+  assert.ok(st.accounts.public.length > 0);
+  const view = Ui.coreSyncView(st);
+  assert.equal(view.running, true);
+  assert.equal(view.known, false);
+  assert.equal(Ui.walletAddressLine({ account: st.accounts.public, answered: true, helperInstalled: true }), st.accounts.public);
+  assert.match(Ui.walletSyncLine(view), /^Syncing with the testnet… \d+:\d\d$/);
+  let answered = false;
+  bridge.callModuleAsync('logos_pioneers_core', 'read', ['getAccountView', '[]'], () => { answered = true; });
+  assert.equal(answered, false);
+});
+
+test('0.5.7: Main.qml wiring for sync, deployed, room and after-transaction polling', () => {
+  const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(!src.includes(': "Creating wallet…"'), 'no bare "Creating wallet…" fallback');
+  assert.ok(src.includes('Ui.walletAddressLine('));
+  assert.ok(src.includes('Ui.walletSyncLine(root.coreSync)'));
+  assert.ok(src.includes('visible: root.deployedKnown && !root.deployed'), 'not-deployed notice needs the core');
+  assert.ok(src.includes('Ui.roomEmptyLine('));
+  assert.ok(!src.includes('faucetPollTimer'));
+  assert.ok(src.includes('id: walletPollTimer'));
+  for (const kind of ['"faucet"', '"claim"', '"enter"']) assert.ok(src.includes('watchTx(' + kind), kind);
+  assert.ok(src.includes('Ui.mergeStatusFlag(holdsNft'));
+  assert.ok(src.includes('Ui.mergeStatusFlag(roomEntered'));
+  // Copying the address needs only the address (from accounts.json), not a finished sync.
+  assert.ok(src.includes('enabledNow: root.activePublicAccount !== ""'));
+  assert.ok(src.includes('onPressed: root.copyToClipboard(root.activePublicAccount)'));
 });

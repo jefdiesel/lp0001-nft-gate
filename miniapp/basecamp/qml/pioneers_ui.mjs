@@ -1301,3 +1301,90 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
         pump()
     })
 }
+
+// ── Built-in wallet sync (core 0.3.2: `status` answers at once from the last known status) ──
+
+/// How old the built-in wallet's numbers are, from core `status().sync`. `known`: a status was
+/// read at least once (otherwise balances and holdings are unknown, not zero); `fresh`: read after
+/// this wallet's last transaction (otherwise "not held" may just be old); `running`: a sync runs.
+export function coreSyncView(st) {
+    var s = (st && st.sync && typeof st.sync === "object") ? st.sync : null
+    if (!s) return { known: true, fresh: true, running: false, seconds: 0, busy: false, error: "" }
+    return {
+        known: s.known === true,
+        fresh: s.fresh === true,
+        running: s.running === true,
+        seconds: Math.max(0, Math.floor(Number(s.elapsed_seconds) || 0)),
+        busy: s.wallet_busy === true,
+        error: s.error ? String(s.error) : ""
+    }
+}
+
+/// A yes/no (holds a Pioneer, entered the room) from a status that may be old: nothing known
+/// keeps what the screen has; a fresh status decides; an older one can only add a yes.
+export function mergeStatusFlag(current, fromStatus, view) {
+    if (!view || !view.known) return current === true
+    if (view.fresh) return fromStatus === true
+    return current === true || fromStatus === true
+}
+
+/// The address line of the "Your wallet" card. "Creating wallet…" only while the wallet is
+/// really being made (the core answered, has the helper, and has no accounts yet).
+export function walletAddressLine(o) {
+    var acct = String((o && o.account) || "")
+    if (acct !== "") return acct
+    if (o && o.namesWallet) return "Connect Names Wallet to see your address."
+    if (!o || !o.answered) return "Reading your wallet…"
+    if (o.error) return "Couldn't make your wallet: " + o.error
+    if (!o.helperInstalled) return "No wallet yet. It is made once the proving tools are installed."
+    return "Creating wallet…"
+}
+
+/// The sync line under the address (empty when the numbers are current).
+export function walletSyncLine(view) {
+    if (!view) return ""
+    if (view.running) return "Syncing with the testnet… " + formatElapsed(view.seconds)
+    if (view.error) return "Couldn't sync with the testnet (" + view.error + "). Trying again shortly."
+    if (view.busy) return "Balances update when the current transaction finishes."
+    if (view.known && !view.fresh) return "Updating after your transaction…"
+    return ""
+}
+
+/// The room log's line when it shows no entries. "Standing by" only when the core says the room
+/// is not deployed; before the first read it says so instead of looking empty.
+export function roomEmptyLine(o) {
+    if (o && o.deployedKnown && !o.deployed) return "> STANDING BY — ROOM LOG APPEARS ONCE DEPLOYED."
+    if (!o || !o.loaded) return "> READING THE ROOM…"
+    return "> NO ENTRIES YET. BE #0001."
+}
+
+/// How long the app keeps checking for a transaction's result before it says so and stops.
+export var TX_WATCH_LIMIT_MS = 10 * 60 * 1000
+export var TX_WATCH_GAVE_UP_LINE = "This hasn't shown up in your wallet after 10 minutes. It may still arrive: reopen the app to check again."
+
+/// What a wallet shows, for `txLanded`: `{publicBalance, privateBalance, pendingPrivate,
+/// holdsNft, entered, fresh}`.
+export function walletSnapshot(o) {
+    var x = o || {}
+    return {
+        publicBalance: normalizeDigits(x.publicBalance),
+        privateBalance: normalizeDigits(x.privateBalance),
+        pendingPrivate: normalizeDigits(x.pendingPrivate),
+        holdsNft: x.holdsNft === true,
+        entered: x.entered === true,
+        fresh: x.fresh !== false
+    }
+}
+
+/// Whether a transaction's result shows in the wallet now (`before` taken when it was sent):
+/// faucet → more public LEZ; claim → holds a Pioneer; enter → in the room; else any balance move.
+/// Only a fresh status counts.
+export function txLanded(kind, before, now) {
+    if (!before || !now || now.fresh === false) return false
+    if (kind === "faucet") return compareDecimalStrings(now.publicBalance, before.publicBalance) > 0
+    if (kind === "claim") return now.holdsNft === true
+    if (kind === "enter") return now.entered === true
+    return now.publicBalance !== before.publicBalance ||
+        now.privateBalance !== before.privateBalance ||
+        now.pendingPrivate !== before.pendingPrivate
+}

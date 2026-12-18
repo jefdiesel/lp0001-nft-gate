@@ -7,7 +7,7 @@
 // Supports plain `qml` preview via `stubMode` ("empty", "funded", "claimed", "entered",
 // "entered_pioneer_name", "names_wallet", "not_deployed", "prover_missing", "room_full",
 // "first_line_done", "claim_running_shield", "claim_running_prove", "claim_done",
-// "room_closed_share").
+// "room_closed_share", "syncing").
 
 import QtQuick
 import QtQuick.Layouts
@@ -26,7 +26,7 @@ Item {
 
     // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "entered_pioneer_name",
     // "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
-    // "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share") to render screen states in plain `qml`.
+    // "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share", "syncing") to render screen states in plain `qml`.
     property string stubMode: ""
     property var activeBridge: null
     property var sdkInst: null
@@ -48,6 +48,18 @@ Item {
     // Built-in core status
     property var coreStatus: null
     property bool deployed: false
+    // `deployed` came from the core (until then it is the app's built-in config; the
+    // "not deployed" notice needs the core's word).
+    property bool deployedKnown: false
+    // Built-in wallet: the core answered status, its sync (Ui.coreSyncView), and what it showed.
+    property bool coreAnswered: false
+    property var coreSync: ({ known: false, fresh: false, running: false, seconds: 0, busy: false, error: "" })
+    property bool coreHelperInstalled: false
+    property string coreWalletError: ""
+    property var coreView: null
+    // After a transaction: {kind, before, startedMs} until its result shows (see watchTx).
+    property var txWatch: null
+    property string txWatchLine: ""
     property bool proverReady: false
     property bool proverInstallConfigured: false
     property string proverMessage: ""
@@ -92,7 +104,6 @@ Item {
     property bool coreFaucetClaimed: false
     property string faucetClaimedAmount: Ui.COST_ESTIMATE.faucetAmount
     property var faucetClaimedMap: ({})
-    property string faucetBalanceBefore: "0"
     property string faucetSettingDraft: ""
     property string faucetSettingLine: ""
     property bool showRecoveryNote: false
@@ -137,6 +148,7 @@ Item {
 
     // ── Room entries list (newest-last by number) & LNS reverse cache ────────
     property bool roomLoading: false
+    property bool roomLoaded: false
     property var roomEntries: []
     property int roomTotal: 0
     property bool roomCountKnown: false
@@ -157,8 +169,10 @@ Item {
     readonly property bool canAffordClaimNow: Ui.canAffordClaim(publicBalance, privateBalance, pendingPrivateBalance)
     readonly property bool canAffordEnterNow: Ui.canAffordEnter(publicBalance, privateBalance, pendingPrivateBalance)
     readonly property bool claimNeedsShieldNow: Ui.claimNeedsShield(privateBalance, pendingPrivateBalance)
+    readonly property bool balancesKnown: usingNamesWallet || coreSync.known
     readonly property string balanceLine: claimBusy
         ? "Claiming your Pioneer…"
+        : !balancesKnown ? ""
         : ((!effectiveRoomOpen && holdsNft && !roomEntered)
         ? "You hold a Logos Pioneer. The room opens soon."
         : Ui.balanceSummaryLine(publicBalance, privateBalance, runCostNeeded, {
@@ -297,12 +311,13 @@ Item {
         onTriggered: { root.copyFeedback = ""; root.copyFeedbackFor = "" }
     }
 
+    // While the built-in wallet syncs, or until a transaction's result shows, ask again.
     Timer {
-        id: faucetPollTimer
-        interval: 15000
+        id: walletPollTimer
+        interval: root.usingNamesWallet ? 15000 : 3000
         repeat: true
-        running: root.faucetState === "waiting"
-        onTriggered: root.refreshBalancesAfterFaucet()
+        running: root.txWatch !== null || (root.coreSync.running && !root.usingNamesWallet)
+        onTriggered: root.pollWallet()
     }
 
     Timer {
@@ -596,6 +611,8 @@ Item {
         faucetUrl = defNet.faucetUrl
         faucetDefaultUrl = defNet.faucetUrl
         faucetSettingDraft = defNet.faucetUrl
+        // The app's built-in program IDs until the core answers (deployedKnown).
+        deployed = defNet.pioneersDeployed === true
 
         // 1. Always ensure the built-in wallet is created on first open and load core status.
         refreshCoreStatus(function() {
@@ -669,10 +686,17 @@ Item {
             var st = parseJson(raw)
             if (st && st.ok === true) {
                 coreStatus = st
+                // Core 0.3.2 answers at once: balances, holding and room are as of its last sync.
+                var view = Ui.coreSyncView(st)
+                coreAnswered = true
+                coreSync = view
+                coreWalletError = st.wallet_error ? String(st.wallet_error) : ""
+                coreHelperInstalled = !!(st.prover && st.prover.helper_installed === true)
                 walletDir = String(st.wallet_dir || "")
                 if (st.network) {
                     networkLabel = String(st.network.label || networkLabel)
                     deployed = st.network.deployed === true
+                    deployedKnown = true
                 }
                 if (st.programs) {
                     if (st.programs.nft_program) nftProgram = String(st.programs.nft_program)
@@ -694,29 +718,41 @@ Item {
                         setFaucetFieldAddress(Ui.defaultFaucetAccount(false, builtinPublicAccount, builtinPublicInitialKey, builtinPublicAccount))
                     }
                 }
-                if (st.balances && !usingNamesWallet) {
+                if (st.balances && !usingNamesWallet && view.known) {
                     publicBalance = Ui.normalizeDigits(st.balances["public"])
                     privateBalance = Ui.normalizeDigits(st.balances["private"])
                     pendingPrivateBalance = Ui.normalizeDigits(st.balances.pending_private_native)
-                    if (st.balances.full_run_needed) runCostNeeded = Ui.normalizeDigits(st.balances.full_run_needed)
                 }
+                if (st.balances && st.balances.full_run_needed) runCostNeeded = Ui.normalizeDigits(st.balances.full_run_needed)
                 if (st.holding && !usingNamesWallet) {
-                    holdsNft = st.holding.holds_nft === true
+                    holdsNft = Ui.mergeStatusFlag(holdsNft, st.holding.holds_nft === true, view)
                 }
-                if (st.room && typeof st.room === "object") {
-                    roomTotal = Number(st.room.total !== undefined ? st.room.total : roomTotal)
-                    if (st.room.initialized === true) roomCountKnown = true
-                    if (st.room.cap) roomCap = Number(st.room.cap)
-                    if (st.room.first_line) roomFirstLine = Number(st.room.first_line)
-                    roomFull = st.room.full === true || (roomCap > 0 && roomTotal >= roomCap)
+                if (st.room && typeof st.room === "object" && view.known) {
+                    // The room list (refreshRoomList) is newer than a stored status once read.
+                    if (!roomLoaded) {
+                        roomTotal = Number(st.room.total !== undefined ? st.room.total : roomTotal)
+                        if (st.room.initialized === true) roomCountKnown = true
+                        if (st.room.cap) roomCap = Number(st.room.cap)
+                        if (st.room.first_line) roomFirstLine = Number(st.room.first_line)
+                        roomFull = st.room.full === true || (roomCap > 0 && roomTotal >= roomCap)
+                    }
                     if (!usingNamesWallet) {
-                        roomEntered = st.room.entered === true
-                        myEntryNumber = Number(st.room.entry_number || 0)
-                        if (st.room.entry_message !== undefined) myEntryMessage = String(st.room.entry_message || "")
+                        roomEntered = Ui.mergeStatusFlag(roomEntered, st.room.entered === true, view)
+                        if (st.room.entry_number) myEntryNumber = Number(st.room.entry_number)
+                        else if (!roomEntered) myEntryNumber = 0
+                        if (st.room.entry_message !== undefined && st.room.entered === true) myEntryMessage = String(st.room.entry_message || "")
                         if (st.room.entry_block_time_ms) myEntryDate = Ui.formatUtcDate(st.room.entry_block_time_ms)
                         if (st.room.entry_block_id) myEntryBlockId = Number(st.room.entry_block_id)
                     }
                 }
+                coreView = Ui.walletSnapshot({
+                    publicBalance: st.balances ? st.balances["public"] : "0",
+                    privateBalance: st.balances ? st.balances["private"] : "0",
+                    pendingPrivate: st.balances ? st.balances.pending_private_native : "0",
+                    holdsNft: !!(st.holding && st.holding.holds_nft === true),
+                    entered: !!(st.room && st.room.entered === true),
+                    fresh: view.known && view.fresh
+                })
                 faucetUrl = String(st.faucet_url || "")
                 faucetDefaultUrl = String(st.faucet_default_url || "")
                 faucetCustom = st.faucet_custom === true
@@ -732,6 +768,7 @@ Item {
                     proverInstallConfigured = st.prover.install_configured === true
                     proverMessage = String(st.prover.message || "")
                 }
+                if (!usingNamesWallet) checkTxWatch()
             }
             if (onDone) onDone()
         })
@@ -746,33 +783,65 @@ Item {
         s.balances(function(list) {
             for (var i = 0; i < list.length; i++) {
                 var row = list[i]
-                if (!row) continue
+                // No number yet (the built-in wallet's first sync): keep what the screen shows.
+                if (!row || row.balance === null || row.balance === undefined) continue
                 if (row.account_kind === "public") publicBalance = Ui.normalizeDigits(row.balance)
                 if (row.account_kind === "private") {
                     privateBalance = Ui.normalizeDigits(row.balance)
                     pendingPrivateBalance = Ui.normalizeDigits(row.pending_native || "0")
                 }
             }
-            if (faucetState === "waiting" && Ui.compareDecimalStrings(publicBalance, faucetBalanceBefore) > 0) {
-                faucetState = "arrived"
-                faucetLine = Ui.faucetStatusLine(faucetUrl, "arrived", null)
-            }
+            if (usingNamesWallet) checkTxWatch()
         }, function() {
             if (!usingNamesWallet) refreshCoreStatus(null)
         })
     }
 
     function refreshBalancesAfterFaucet() {
-        if (usingNamesWallet) {
-            refreshActiveWalletBalances()
-        } else {
-            refreshCoreStatus(function() {
-                if (faucetState === "waiting" && Ui.compareDecimalStrings(publicBalance, faucetBalanceBefore) > 0) {
-                    faucetState = "arrived"
-                    faucetLine = Ui.faucetStatusLine(faucetUrl, "arrived", null)
-                }
-            })
+        if (usingNamesWallet) refreshActiveWalletBalances()
+        else refreshCoreStatus(null)
+    }
+
+    // ── After a transaction: keep checking until its result shows, then stop ──
+
+    function currentWalletSnapshot() {
+        if (!usingNamesWallet && coreView) return coreView
+        return Ui.walletSnapshot({
+            publicBalance: publicBalance,
+            privateBalance: privateBalance,
+            pendingPrivate: pendingPrivateBalance,
+            holdsNft: holdsNft,
+            entered: roomEntered,
+            fresh: true
+        })
+    }
+
+    function watchTx(kind, before) {
+        txWatchLine = ""
+        txWatch = { kind: kind, before: before || currentWalletSnapshot(), startedMs: Date.now() }
+    }
+
+    function checkTxWatch() {
+        if (!txWatch) return
+        if (!Ui.txLanded(txWatch.kind, txWatch.before, currentWalletSnapshot())) return
+        if (txWatch.kind === "faucet" && faucetState === "waiting") {
+            faucetState = "arrived"
+            faucetLine = Ui.faucetStatusLine(faucetUrl, "arrived", null)
         }
+        txWatch = null
+        txWatchLine = ""
+    }
+
+    function pollWallet() {
+        if (txWatch && Date.now() - txWatch.startedMs > Ui.TX_WATCH_LIMIT_MS) {
+            if (txWatch.kind === "faucet" && faucetState === "waiting") faucetLine = Ui.TX_WATCH_GAVE_UP_LINE
+            txWatch = null
+            txWatchLine = Ui.TX_WATCH_GAVE_UP_LINE
+            return
+        }
+        if (txWatch && txWatch.kind === "enter" && !roomLoading) refreshRoomList()
+        if (usingNamesWallet) refreshActiveWalletBalances()
+        else refreshCoreStatus(null)
     }
 
     // ── Collection art via logos_pioneers_core.art_pixels (Canvas from RGBA) ─
@@ -884,6 +953,7 @@ Item {
                 if (res.firstLine) roomFirstLine = res.firstLine
                 roomFull = res.full === true || (roomCap > 0 && roomTotal >= roomCap)
                 roomError = ""
+                roomLoaded = true
                 syncOwnRoomEntry()
                 resolveRoomEntryNames(roomEntries)
             } else {
@@ -973,7 +1043,7 @@ Item {
         }
         faucetState = "asking"
         faucetLine = Ui.faucetStatusLine(faucetUrl, "asking", null)
-        faucetBalanceBefore = publicBalance
+        var before = currentWalletSnapshot()
         var payload = JSON.stringify({ url: faucetUrl, account: target })
         callModule(Ui.CORE_MODULE, "faucet", [payload], function(raw) {
             var res = parseJson(raw)
@@ -982,6 +1052,7 @@ Item {
                 markFaucetClaimed(target, res.amount)
                 faucetState = "waiting"
                 faucetLine = Ui.faucetStatusLine(faucetUrl, "waiting", res)
+                watchTx("faucet", before)
                 refreshBalancesAfterFaucet()
             } else {
                 faucetState = "error"
@@ -1071,6 +1142,7 @@ Item {
                     claimLine = req.state === "done" ? Ui.CLAIM_DONE_LINE : Ui.claimStatusLine(req, usingNamesWallet)
                     claimIsProblem = req.state !== "done"
                     if (req.state === "done") {
+                        watchTx("claim")
                         holdsNft = true
                         inspectStepId = ""
                         refreshCoreStatus(null)
@@ -1266,6 +1338,7 @@ Item {
                 enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
                 enterIsProblem = req.state !== "done"
                 if (req.state === "done") {
+                    watchTx("enter")
                     roomEntered = true
                     inspectStepId = ""
                     if (req.result && req.result.number) myEntryNumber = Number(req.result.number)
@@ -1694,7 +1767,7 @@ Item {
 
             // Not deployed / prover-missing notices
             Rectangle {
-                visible: !root.deployed
+                visible: root.deployedKnown && !root.deployed
                 Layout.fillWidth: true
                 implicitHeight: notDepText.implicitHeight + 24
                 radius: 8
@@ -2930,8 +3003,14 @@ Item {
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
-                            text: root.activePublicAccount !== "" ? root.activePublicAccount : "Creating wallet…"
-                            color: look.ink
+                            text: Ui.walletAddressLine({
+                                account: root.activePublicAccount,
+                                namesWallet: root.usingNamesWallet,
+                                answered: root.coreAnswered,
+                                helperInstalled: root.coreHelperInstalled,
+                                error: root.coreWalletError
+                            })
+                            color: root.activePublicAccount !== "" ? look.ink : look.dim
                             font.family: look.mono
                             font.pixelSize: look.px(13)
                             wrapMode: Text.WrapAnywhere
@@ -2945,16 +3024,30 @@ Item {
                         }
                     }
 
+                    // Built-in wallet: syncing (with elapsed time), or why the numbers may be old.
+                    Text {
+                        textFormat: Text.PlainText
+                        readonly property string line: root.txWatchLine !== "" ? root.txWatchLine
+                            : (root.usingNamesWallet ? "" : Ui.walletSyncLine(root.coreSync))
+                        visible: line !== ""
+                        Layout.fillWidth: true
+                        text: line
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                    }
+
                     FactRow {
                         look: root.look
                         key: "Public balance"
-                        value: Ui.formatLez(root.publicBalance)
+                        value: root.balancesKnown ? Ui.formatLez(root.publicBalance) : "…"
                     }
 
                     FactRow {
                         look: root.look
                         key: "Private balance"
-                        value: Ui.formatLez(root.privateBalance)
+                        value: root.balancesKnown ? Ui.formatLez(root.privateBalance) : "…"
                     }
 
                     Text {
@@ -3052,7 +3145,7 @@ Item {
                                 id: roomCapBadge
                                 anchors.centerIn: parent
                                 textFormat: Text.PlainText
-                                text: (root.roomFull ? "FULL · " : "") + Ui.formatCount(root.roomTotal) + " / " + Ui.formatCount(root.roomCap)
+                                text: (root.roomFull ? "FULL · " : "") + ((root.roomLoaded || root.roomCountKnown) ? Ui.formatCount(root.roomTotal) : "…") + " / " + Ui.formatCount(root.roomCap)
                                 color: root.roomFull ? "#ffb84d" : "#9ef7a8"
                                 font.family: look.mono
                                 font.pixelSize: look.px(12)
@@ -3112,9 +3205,9 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: !root.roomLoading && root.roomError === "" && root.roomEntries.length === 0
+                        visible: root.roomError === "" && root.roomEntries.length === 0
                         Layout.fillWidth: true
-                        text: root.deployed ? "> NO ENTRIES YET. BE #0001." : "> STANDING BY — ROOM LOG APPEARS ONCE DEPLOYED."
+                        text: Ui.roomEmptyLine({ deployed: root.deployed, deployedKnown: root.deployedKnown, loaded: root.roomLoaded })
                         color: "#5da86a"
                         font.family: look.mono
                         font.pixelSize: look.px(14)

@@ -3,7 +3,8 @@
 // without Basecamp or a live chain (e.g. set `stubMode` to: "empty", "funded", "claimed",
 // "entered", "entered_pioneer_name", "names_wallet", "not_deployed", "prover_missing",
 // "room_full", "first_line_done", "claim_running_shield", "claim_running_prove",
-// "claim_done", or "room_closed_share").
+// "claim_done", "room_closed_share", or "syncing": the wallet exists, its first sync with the
+// testnet is still running, and room reads have not answered yet).
 // Pure QML-safe (Qt 6.9.2 / 6.11 V4) JavaScript.
 
 import * as Codec from "./pioneers_codec.mjs"
@@ -839,6 +840,7 @@ export function createStubBridge(mode) {
         mode: m,
         namesInstalled: m === "names_wallet",
         deployed: m !== "not_deployed",
+        syncing: m === "syncing",
         proverReady: m !== "prover_missing",
         faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
         faucetCustom: false,
@@ -939,7 +941,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.3.1",
+                module_version: "0.3.2",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -948,7 +950,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.3.1",
+                version: "0.3.2",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -982,8 +984,18 @@ export function createStubBridge(mode) {
                     pending_private_native: "0",
                     full_run_needed: "25000000"
                 },
-                holding: { holds_nft: state.holdsNft, checked: true },
-                room: {
+                holding: { holds_nft: state.holdsNft, checked: !state.syncing },
+                sync: {
+                    running: state.syncing,
+                    elapsed_seconds: state.syncing ? 83 : 0,
+                    known: !state.syncing,
+                    fresh: !state.syncing,
+                    synced_at_ms: state.syncing ? 0 : 1766000000000,
+                    wallet_busy: false,
+                    error: null
+                },
+                syncing: state.syncing,
+                room: state.syncing ? null : {
                     initialized: state.deployed,
                     total: state.roomTotal,
                     cap: state.roomCap,
@@ -1305,6 +1317,8 @@ export function createStubBridge(mode) {
             return "unknown module: " + moduleName
         },
         callModuleAsync: function(moduleName, method, args, cb) {
+            // "syncing": room reads are still on their way (the screen says "Reading the room…").
+            if (state.syncing && moduleName !== "names" && method === "read") return
             var res = moduleName === "names" ? handleNames(method, args) : handleCore(method, args)
             if (cb) cb(res)
         },

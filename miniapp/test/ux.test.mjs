@@ -704,12 +704,12 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   const meta = JSON.parse(metaRaw);
   assert.equal(meta.name, 'logos_pioneers');
   assert.equal(meta.display_name, 'Logos Pioneers');
-  assert.equal(meta.version, '0.5.6');
+  assert.equal(meta.version, '0.5.7');
   assert.equal(meta.author, 'lns:names');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
   assert.equal(meta.icon, 'src/icons/icon.png');
-  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.3.1' }]);
+  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.3.2' }]);
   assert.deepEqual(meta.optional_dependencies, ['names']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
   assert.ok(flakeNix.includes('mkLogosQmlModule'));
@@ -719,7 +719,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
 
   const coreMeta = JSON.parse(coreMetaRaw);
   assert.equal(coreMeta.name, 'logos_pioneers_core');
-  assert.equal(coreMeta.version, '0.3.1');
+  assert.equal(coreMeta.version, '0.3.2');
   assert.equal(coreMeta.type, 'core');
   assert.equal(coreMeta.category, 'wallet');
   assert.equal(coreMeta.codegen.rust.crate, 'rust-lib');
