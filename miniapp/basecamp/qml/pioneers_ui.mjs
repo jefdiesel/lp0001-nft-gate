@@ -181,6 +181,7 @@ function nextStepLine(step) {
 
 function balanceFact(o) {
     if (o.publicBalance === undefined && o.privateBalance === undefined) return null
+    if (o.balancesKnown === false) return { label: "Test LEZ", value: "…" }
     var total = addDecimalStrings(normalizeDigits(o.publicBalance), normalizeDigits(o.privateBalance))
     return { label: "Test LEZ", value: formatLez(total) }
 }

@@ -222,6 +222,7 @@ Item {
         firstLine: roomFirstLine,
         publicBalance: publicBalance,
         privateBalance: privateBalance,
+        balancesKnown: balancesKnown,
         roomFull: roomFull,
         nextStep: stepsModel.steps.filter(function(st) { return st.id === stepsModel.current })[0] || null
     })

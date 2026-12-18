@@ -1466,6 +1466,11 @@ test('0.5.7: sync view, address line, sync line, room line and "has it landed"',
   assert.equal(Ui.txLanded('enter', before, snap({ entered: true })), true);
   assert.equal(Ui.txLanded('shield', before, snap({ privateBalance: '5' })), true);
   assert.ok(Ui.TX_WATCH_LIMIT_MS >= 5 * 60 * 1000);
+
+  // The item card says "…" for test LEZ until the first sync, not "0 LEZ".
+  const fact = (v) => v.facts.find((f) => f.label === 'Test LEZ');
+  assert.equal(fact(Ui.pioneerItemView({ publicBalance: '0', privateBalance: '0', balancesKnown: false })).value, '…');
+  assert.equal(fact(Ui.pioneerItemView({ publicBalance: '0', privateBalance: '0', balancesKnown: true })).value, '0 LEZ');
 });
 
 test('0.5.7: stub "syncing": the address shows with "Syncing…", room reads still pending', () => {
