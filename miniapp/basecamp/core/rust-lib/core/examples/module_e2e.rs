@@ -28,6 +28,20 @@ fn parse_env(raw: &str) -> Value {
     v["value"].clone()
 }
 
+/// `status` answers at once (core 0.3.2); wait until its background sync has read the wallet
+/// after its last transaction.
+fn status_synced(core: &mut PioneersCore) -> Value {
+    for _ in 0..600 {
+        let v: Value = serde_json::from_str(&core.status()).unwrap();
+        if v["wallet_ready"] == true && v["sync"]["fresh"] == true && v["sync"]["running"] == false
+        {
+            return v;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("status did not sync within 5 minutes");
+}
+
 fn wait_sdk_done(core: &mut PioneersCore, caller: &Caller, req_id: &str, label: &str) -> Value {
     let start = Instant::now();
     loop {
@@ -130,8 +144,8 @@ fn run_pioneer(
     let mut core = PioneersCore::with_config(data_dir, cfg.clone(), Some(helper));
     let owner = Caller::App(OWNER_APP.to_owned());
 
-    // 1. status() creates wallet on first call (zero funds)
-    let st0: Value = serde_json::from_str(&core.status()).unwrap();
+    // 1. status() creates the wallet in the background on first call (zero funds)
+    let st0 = status_synced(&mut core);
     assert_eq!(st0["ok"], true);
     assert_eq!(st0["wallet_ready"], true);
     assert_eq!(st0["balances"]["public"], "0");
@@ -166,9 +180,18 @@ fn run_pioneer(
     assert_eq!(f2["status"], 429);
     println!("[{label}] faucet repeat refused (429): {}", f2["error"]);
 
-    // Verify public balance arrived via SDK account_balances
-    let bals = parse_env(&core.account_balances(&owner));
-    let pub_bal_after_faucet = bals[0]["balance"].as_str().unwrap().to_owned();
+    // Verify public balance arrived via SDK account_balances (answers from the last sync and
+    // starts the next one, so ask until it shows)
+    let mut bals = Value::Null;
+    let mut pub_bal_after_faucet = String::new();
+    for _ in 0..360 {
+        bals = parse_env(&core.account_balances(&owner));
+        pub_bal_after_faucet = bals[0]["balance"].as_str().unwrap_or("0").to_owned();
+        if pub_bal_after_faucet == faucet_amt {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
     assert_eq!(pub_bal_after_faucet, faucet_amt);
     println!(
         "[{label}] SDK account_balances: public={pub_bal_after_faucet} private={}",
@@ -265,7 +288,7 @@ fn run_pioneer(
     );
 
     // Final balances & cost sum
-    let st_end: Value = serde_json::from_str(&core.status()).unwrap();
+    let st_end = status_synced(&mut core);
     let pub_end: u128 = st_end["balances"]["public"]
         .as_str()
         .unwrap()
