@@ -1074,8 +1074,11 @@ test('share on X card: shown once you hold a Pioneer, copy only, own Copied labe
   const start = src.indexOf('// ── Step 4: Share on X');
   assert.ok(start > 0);
   const card = src.slice(start, src.indexOf('// ── Your wallet', start));
-  assert.match(card, /visible: step4Card\.isNow && root\.holdsNft/);
-  assert.match(card, /onPressed: root\.copyToClipboard\(root\.shareText, "share"\)/);
+  assert.match(card, /visible: step4Card\.isOpen/);
+  assert.match(card, /readonly property bool isOpen: \(root\.holdsNft \|\| root\.roomEntered\)/);
+  assert.match(card, /onPressed: root\.copyPost\("share"\)/);
+  assert.match(src, /function copyPost\(which\) \{\s+copyToClipboard\(shareText, which\)/);
+  assert.match(src, /onPressed: root\.copyPost\("card-share"\)/, 'the item card copy completes step 4 too');
   assert.ok(!/openUrlExternally|Qt\.openUrl/.test(card), 'the sandbox opens no links');
   assert.match(src, /label: \(root\.copyFeedback !== "" && root\.copyFeedbackFor === "account"\) \? root\.copyFeedback : "Copy"/);
 });
@@ -1154,8 +1157,8 @@ test('B14: pioneerSteps transitions from empty -> funded -> claimed -> entered (
     roomOpen: false,
     roomEntered: false,
   });
-  assert.equal(s3Closed.current, 'share');
-  assert.deepEqual(s3Closed.steps.map((x) => x.state), ['done', 'done', 'later', 'now']);
+  assert.equal(s3Closed.current, 'done');
+  assert.deepEqual(s3Closed.steps.map((x) => x.state), ['done', 'done', 'later', 'optional']);
   assert.equal(s3Closed.steps[2].line, 'The room opens soon.');
 
   // 6. Entered #1..111 -> Step 4 open, Step 3 done line shows pioneerNNN LNS line.
@@ -1170,8 +1173,8 @@ test('B14: pioneerSteps transitions from empty -> funded -> claimed -> entered (
     entryActor: 'pioneer0012',
     entryMessage: 'Hello!',
   });
-  assert.equal(s4.current, 'share');
-  assert.deepEqual(s4.steps.map((x) => x.state), ['done', 'done', 'done', 'now']);
+  assert.equal(s4.current, 'done');
+  assert.deepEqual(s4.steps.map((x) => x.state), ['done', 'done', 'done', 'optional']);
   assert.equal(s4.steps[2].line, 'You are Pioneer #12. Your LNS name pioneer0012 comes to your wallet shortly.');
 
   // 7. Entered #112+ -> Step 4 open, Step 3 done line shows entry number + actor + note.
@@ -1186,7 +1189,7 @@ test('B14: pioneerSteps transitions from empty -> funded -> claimed -> entered (
     entryActor: 'BVi17q…GCJRbH',
     entryMessage: 'Hello!',
   });
-  assert.equal(s4Past.current, 'share');
+  assert.equal(s4Past.current, 'done');
   assert.equal(s4Past.steps[2].line, 'You are Pioneer #112. Your LNS name pioneer0112 comes to your wallet shortly.');
 });
 
@@ -1411,7 +1414,7 @@ test("0.5.6: Your Pioneer item card: number once, name once, labelled facts, one
   assert.ok(!qml.includes('"PIONEER " + root.itemView'), "no badge under the picture");
   assert.ok(qml.includes("model: root.itemView.facts"));
   assert.ok(qml.includes("onPressed: root.showOwnEntry()"));
-  assert.ok(qml.includes('root.copyToClipboard(root.shareText, "card-share")'));
+  assert.ok(qml.includes('root.copyPost("card-share")'));
 });
 
 // ── 0.5.7: the built-in wallet answers at once while it syncs (the owner, 2026-12-18) ──
@@ -1512,4 +1515,47 @@ test('0.5.7: Main.qml wiring for sync, deployed, room and after-transaction poll
   assert.equal(src.split('onPressed: root.checkBalanceNow()').length - 1, 2);
   assert.equal(src.split('working: root.balanceCheckAskedMs > 0').length - 1, 2);
   assert.ok(src.includes('!root.faucetClaimedNow && root.balancesKnown'));
+});
+
+test('0.5.7: Share on X is optional; copying the post completes it, per account, after a restart too', () => {
+  const entered = {
+    faucetClaimed: true, publicBalance: '2050000', privateBalance: '4900000',
+    holdsNft: true, roomOpen: true, roomEntered: true, entryNumber: 1,
+  };
+  // Before copy: all required steps done, nothing is "now", step 4 is open but optional.
+  const before = Ui.pioneerSteps(entered);
+  assert.equal(before.current, 'done');
+  assert.ok(!before.steps.some((x) => x.state === 'now'), 'no step is "now" once entered');
+  assert.deepEqual(before.steps.map((x) => x.state), ['done', 'done', 'done', 'optional']);
+  assert.equal(before.steps[3].title, 'Share on X (optional)');
+  assert.equal(before.steps[3].line, 'Copy a post for X');
+  // After copy: step 4 done.
+  const after = Ui.pioneerSteps({ ...entered, postCopied: true });
+  assert.equal(after.current, 'done');
+  assert.deepEqual(after.steps.map((x) => x.state), ['done', 'done', 'done', 'done']);
+  assert.equal(after.steps[3].line, 'Post copied');
+  // Still on the required path: step 4 waits ("later"), it is never the step to do now.
+  const holding = Ui.pioneerSteps({ ...entered, roomEntered: false, entryNumber: 0 });
+  assert.equal(holding.current, 'enter');
+  assert.equal(holding.steps[3].state, 'later');
+
+  // The core remembers it per account (stub stands in for the core; the core test covers the file).
+  const bridge = Stub.createStubBridge('entered');
+  const status = (b) => { let st = null; b.callModuleAsync('logos_pioneers_core', 'status', [], (raw) => { st = JSON.parse(raw); }); return st; };
+  const st0 = status(bridge);
+  assert.deepEqual(st0.post_copied, []);
+  let res = null;
+  bridge.callModuleAsync('logos_pioneers_core', 'mark_post_copied', [st0.accounts.public], (raw) => { res = JSON.parse(raw); });
+  assert.equal(res.ok, true);
+  assert.deepEqual(status(bridge).post_copied, [st0.accounts.public]);
+  // After a restart (fresh app, same wallet): the status already lists the account.
+  const restarted = status(Stub.createStubBridge('entered_copied'));
+  assert.ok(restarted.post_copied.includes(restarted.accounts.public));
+
+  // Main.qml: copying marks it (string param), the status list restores it, Copy keeps working when done.
+  const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(src.includes('callModule(Ui.CORE_MODULE, "mark_post_copied", [String(acct)]'));
+  assert.ok(src.includes('postCopied: postCopiedNow'));
+  assert.ok(src.includes('st.post_copied'));
+  assert.ok(src.includes('enabledNow: root.shareText !== ""'), 'Copy post stays enabled after it is done');
 });

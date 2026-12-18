@@ -106,6 +106,10 @@ Item {
     property bool coreFaucetClaimed: false
     property string faucetClaimedAmount: Ui.COST_ESTIMATE.faucetAmount
     property var faucetClaimedMap: ({})
+    // Accounts whose "Share on X" post was copied (optional step 4 done). The core keeps the list
+    // in its settings, so it survives a restart; `status` returns it as `post_copied`.
+    property var postCopiedFor: ({})
+    readonly property bool postCopiedNow: activePublicAccount !== "" && postCopiedFor[activePublicAccount] === true
     property string faucetSettingDraft: ""
     property string faucetSettingLine: ""
     property bool showRecoveryNote: false
@@ -249,7 +253,8 @@ Item {
         entryActor: postedEntryView.displayActor,
         entryMessage: postedEntryView.message,
         claimBusy: claimBusy,
-        enterBusy: enterBusy
+        enterBusy: enterBusy,
+        postCopied: postCopiedNow
     })
     readonly property string currentStepId: stepsModel.current
     onCurrentStepIdChanged: {
@@ -296,6 +301,20 @@ Item {
         id: clipHelper
         visible: false
         readOnly: false
+    }
+
+    // Copying the post (step 4's "Copy post" or the item card's "Copy post for X") completes the
+    // optional step 4 (nothing can check X), for this account, for good.
+    function copyPost(which) {
+        copyToClipboard(shareText, which)
+        var acct = activePublicAccount
+        if (acct === "" || postCopiedNow) return
+        var copied = {}
+        var had = Object.keys(postCopiedFor || {})
+        for (var i = 0; i < had.length; i++) copied[had[i]] = true
+        copied[acct] = true
+        postCopiedFor = copied
+        callModule(Ui.CORE_MODULE, "mark_post_copied", [String(acct)], function(raw) {}, 15000)
     }
 
     function copyToClipboard(text, which) {
@@ -764,6 +783,13 @@ Item {
                 faucetUrl = String(st.faucet_url || "")
                 faucetDefaultUrl = String(st.faucet_default_url || "")
                 faucetCustom = st.faucet_custom === true
+                if (st.post_copied && st.post_copied.length > 0) {
+                    var copied = {}
+                    var had = Object.keys(postCopiedFor || {})
+                    for (var pc = 0; pc < had.length; pc++) copied[had[pc]] = true
+                    for (var pn = 0; pn < st.post_copied.length; pn++) copied[String(st.post_copied[pn])] = true
+                    postCopiedFor = copied
+                }
                 if (st.faucet_claimed === true) {
                     coreFaucetClaimed = true
                     if (st.faucet_claimed_amount && Ui.normalizeDigits(st.faucet_claimed_amount) !== "0") {
@@ -1755,7 +1781,7 @@ Item {
                                     look: root.look
                                     label: (root.copyFeedback !== "" && root.copyFeedbackFor === "card-share") ? "Copied" : "Copy post for X"
                                     enabledNow: root.shareText !== ""
-                                    onPressed: root.copyToClipboard(root.shareText, "card-share")
+                                    onPressed: root.copyPost("card-share")
                                 }
                                 Link {
                                     look: root.look
@@ -2862,19 +2888,21 @@ Item {
             // ── Step 4: Share on X (copy only, the sandbox opens no links) ───
             Rectangle {
                 id: step4Card
-                readonly property bool isNow: root.stepShare.state === "now"
+                // Optional: open (not "now") once nothing required is left; copying the post marks it done.
+                readonly property bool isDone: root.stepShare.state === "done"
+                readonly property bool isOpen: (root.holdsNft || root.roomEntered) && (isDone || root.stepShare.state === "optional")
                 readonly property bool isLater: root.stepShare.state === "later"
                 Layout.fillWidth: true
-                implicitHeight: isNow ? (shareCol.implicitHeight + 32) : (step4CollapsedRow.implicitHeight + 24)
+                implicitHeight: isOpen ? (shareCol.implicitHeight + 32) : (step4CollapsedRow.implicitHeight + 24)
                 radius: 8
                 color: look.card
-                border.width: isNow ? 2 : 1
-                border.color: isNow ? look.brass : look.line
+                border.width: 1
+                border.color: look.line
                 opacity: isLater ? 0.72 : 1.0
 
                 RowLayout {
                     id: step4CollapsedRow
-                    visible: !step4Card.isNow
+                    visible: !step4Card.isOpen
                     anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 16; rightMargin: 16 }
                     spacing: 10
 
@@ -2889,7 +2917,7 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
-                        text: "Step 4 · Share on X · " + root.stepShare.line
+                        text: "Step 4 · " + root.stepShare.title + " · " + root.stepShare.line
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(15)
@@ -2899,7 +2927,7 @@ Item {
 
                 ColumnLayout {
                     id: shareCol
-                    visible: step4Card.isNow && root.holdsNft
+                    visible: step4Card.isOpen
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
                     spacing: 12
 
@@ -2910,7 +2938,7 @@ Item {
                         Text {
                             textFormat: Text.PlainText
                             text: root.stepGlyph(root.stepShare.state)
-                            color: look.brass
+                            color: step4Card.isDone ? look.good : look.dim
                             font.family: look.sans
                             font.pixelSize: look.px(18)
                             font.weight: Font.Bold
@@ -2919,7 +2947,7 @@ Item {
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
-                            text: "Step 4 · Share on X"
+                            text: "Step 4 · " + root.stepShare.title
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(19)
@@ -2928,8 +2956,8 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
-                            text: "now"
-                            color: look.brass
+                            text: step4Card.isDone ? "done" : "optional"
+                            color: step4Card.isDone ? look.good : look.dim
                             font.family: look.sans
                             font.pixelSize: look.px(13)
                             font.weight: Font.Bold
@@ -2976,13 +3004,14 @@ Item {
                             strong: true
                             label: (root.copyFeedback !== "" && root.copyFeedbackFor === "share") ? "Copied" : "Copy post"
                             enabledNow: root.shareText !== ""
-                            onPressed: root.copyToClipboard(root.shareText, "share")
+                            onPressed: root.copyPost("share")
                         }
 
                         Text {
                             textFormat: Text.PlainText
-                            visible: root.copyFeedback !== "" && root.copyFeedbackFor === "share"
-                            text: "Copied. Paste it into a new post on X."
+                            readonly property bool justCopied: root.copyFeedback !== "" && root.copyFeedbackFor === "share"
+                            visible: justCopied || step4Card.isDone
+                            text: justCopied ? "Copied. Paste it into a new post on X." : "Post copied. Copy it again any time."
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(14)

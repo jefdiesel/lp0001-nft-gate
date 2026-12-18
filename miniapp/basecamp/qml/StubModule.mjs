@@ -3,8 +3,9 @@
 // without Basecamp or a live chain (e.g. set `stubMode` to: "empty", "funded", "claimed",
 // "entered", "entered_pioneer_name", "names_wallet", "not_deployed", "prover_missing",
 // "room_full", "first_line_done", "claim_running_shield", "claim_running_prove",
-// "claim_done", "room_closed_share", or "syncing": the wallet exists, its first sync with the
-// testnet is still running, and room reads have not answered yet).
+// "claim_done", "room_closed_share", "syncing" (the wallet exists, its first sync with the
+// testnet is still running, and room reads have not answered yet), or "entered_copied" (entered,
+// and the optional Share on X post was already copied, as after a restart).
 // Pure QML-safe (Qt 6.9.2 / 6.11 V4) JavaScript.
 
 import * as Codec from "./pioneers_codec.mjs"
@@ -630,7 +631,7 @@ function initialRoomEntries(mode) {
             }
         ]
     }
-    if (mode === "entered") {
+    if (mode === "entered" || mode === "entered_copied") {
         return [
             {
                 number: 1,
@@ -834,7 +835,7 @@ export function createStubBridge(mode) {
     var entries = initialRoomEntries(m)
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
     var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full"
-    var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done"
+    var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied"
     var initialTotal = m === "room_full" ? Codec.DEFAULT_ROOM_CAP : (m === "first_line_done" ? 112 : (m === "entered_pioneer_name" ? 12 : (m === "claim_done" ? 11 : entries.length)))
     var state = {
         mode: m,
@@ -849,7 +850,8 @@ export function createStubBridge(mode) {
         privBal: m === "claim_running_prove" ? "16000000" : (isClaimedLike ? "9500000" : (isEnteredLike ? "4900000" : "0")),
         holdsNft: isClaimedLike || isEnteredLike,
         entered: isEnteredLike,
-        entryNumber: m === "entered" ? 1 : (m === "entered_pioneer_name" ? 12 : (m === "first_line_done" ? 112 : null)),
+        postCopied: m === "entered_copied" ? [STUB_PUB] : [],
+        entryNumber: (m === "entered" || m === "entered_copied") ? 1 : (m === "entered_pioneer_name" ? 12 : (m === "first_line_done" ? 112 : null)),
         roomCap: Codec.DEFAULT_ROOM_CAP,
         roomFirstLine: Codec.DEFAULT_FIRST_LINE,
         roomTotal: initialTotal,
@@ -1011,6 +1013,7 @@ export function createStubBridge(mode) {
                 faucet_url: state.faucetUrl,
                 faucet_default_url: "https://lez.itsremi.app/faucet/pioneers",
                 faucet_custom: state.faucetCustom,
+                post_copied: state.postCopied.slice(),
                 faucet_claimed: state.faucetClaimed,
                 faucet_claimed_amount: state.faucetClaimed ? "25000000" : "0",
                 prover: {
@@ -1053,6 +1056,12 @@ export function createStubBridge(mode) {
             state.faucetClaimed = true
             state.pubBal = "25000000"
             return JSON.stringify({ ok: true, account: STUB_PUB_INIT_KEY, amount: "25000000", tx: STUB_TX, message: "Sent 25,000,000 LEZ. It arrives in about a minute." })
+        }
+        if (method === "mark_post_copied") {
+            var pa = String(a[0] || "").trim()
+            if (pa === "") return JSON.stringify({ ok: false, error: "Not an account address." })
+            if (state.postCopied.indexOf(pa) < 0) state.postCopied.push(pa)
+            return JSON.stringify({ ok: true, account: pa, post_copied: true })
         }
         if (method === "set_faucet_url") {
             var u = String(a[0] || "").trim()

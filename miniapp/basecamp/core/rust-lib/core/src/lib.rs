@@ -392,6 +392,7 @@ impl PioneersCore {
             "faucet_url": active_faucet,
             "faucet_default_url": self.cfg.faucet_url,
             "faucet_custom": !self.settings.custom_faucet_url.trim().is_empty(),
+            "post_copied": self.settings.post_copied,
             "prover": prover,
             "active_job": active_job
         })
@@ -558,6 +559,33 @@ impl PioneersCore {
             })
             .to_string(),
         }
+    }
+
+    /// Remembers that the "Share on X" post was copied for `account` (step 4 done; it stays done
+    /// after a restart). `status` lists these accounts as `post_copied`.
+    pub fn mark_post_copied(&mut self, account: &str) -> String {
+        let acct = account.trim();
+        let valid = !acct.is_empty()
+            && acct.len() <= 200
+            && acct
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | ':' | '.'));
+        if !valid {
+            return json!({ "ok": false, "error": "Not an account address." }).to_string();
+        }
+        if !self.settings.post_copied.iter().any(|a| a == acct) {
+            self.settings.post_copied.push(acct.to_owned());
+            let extra = self
+                .settings
+                .post_copied
+                .len()
+                .saturating_sub(config::POST_COPIED_MAX);
+            self.settings.post_copied.drain(..extra);
+            if let Err(e) = self.settings.save(&self.data_dir) {
+                return json!({ "ok": false, "error": e }).to_string();
+            }
+        }
+        json!({ "ok": true, "account": acct, "post_copied": true }).to_string()
     }
 
     pub fn set_faucet_url(&mut self, url: &str) -> String {

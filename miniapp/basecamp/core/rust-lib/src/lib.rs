@@ -60,6 +60,7 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn start(&mut self, op: String, args_json: String) -> String;
     fn job(&mut self, id: String) -> String;
     fn set_faucet_url(&mut self, url: String) -> String;
+    fn mark_post_copied(&mut self, account: String) -> String;
 
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -304,6 +305,10 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
 
     fn set_faucet_url(&mut self, url: String) -> String {
         self.safe_call(|m| m.set_faucet_url(&url))
+    }
+
+    fn mark_post_copied(&mut self, account: String) -> String {
+        self.safe_call(|m| m.mark_post_copied(&account))
     }
 
     fn on_context_ready(&mut self, ctx: &RustModuleContext) {

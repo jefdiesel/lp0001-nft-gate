@@ -37,4 +37,5 @@ module logos_pioneers_core {
   method start(op: tstr, args_json: tstr) -> tstr description "Starts a non-blocking background job (claim, enter, refresh, install) and returns its job ID."
   method job(id: tstr) -> tstr description "Polls a background job by ID and returns {state, step, words, tx, block, result, error}."
   method set_faucet_url(url: tstr) -> tstr description "Sets a custom faucet URL (https, or http to loopback only) or resets to the network default when empty."
+  method mark_post_copied(account: tstr) -> tstr description "Remembers that the Share on X post was copied for this account (optional step 4 done); status lists these accounts as post_copied."
 }

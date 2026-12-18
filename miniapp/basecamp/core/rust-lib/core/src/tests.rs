@@ -1873,3 +1873,40 @@ fn one_helper_at_a_time_per_wallet() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn post_copied_is_remembered_per_account_across_restarts() {
+    let dir = temp_dir("post-copied");
+    let cfg = test_cfg("http://127.0.0.1:9/rpc", "http://127.0.0.1:9/faucet");
+    let acct = "6CJWHQ1SYQm1G3k2WSzvCmGTAKWxdLQ48LwoSXqCuvqf";
+    {
+        let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), None);
+        let st: Value = serde_json::from_str(&core.status()).unwrap();
+        assert_eq!(st["post_copied"], json!([]));
+        let ok: Value = serde_json::from_str(&core.mark_post_copied(acct)).unwrap();
+        assert_eq!(ok["ok"], true);
+        // Twice is fine and keeps one entry.
+        let again: Value = serde_json::from_str(&core.mark_post_copied(acct)).unwrap();
+        assert_eq!(again["ok"], true);
+        for bad in ["", "  ", "a b", "x\"y", "<script>"] {
+            let res: Value = serde_json::from_str(&core.mark_post_copied(bad)).unwrap();
+            assert_eq!(res["ok"], false, "must refuse {bad:?}");
+        }
+    }
+    // A new core on the same data dir (an app restart) still knows.
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), None);
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(st["post_copied"], json!([acct]));
+    // The list stays small: the oldest go first.
+    for i in 0..(crate::config::POST_COPIED_MAX + 5) {
+        let _ = core.mark_post_copied(&format!("acct{i}"));
+    }
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    let list = st["post_copied"].as_array().unwrap();
+    assert_eq!(list.len(), crate::config::POST_COPIED_MAX);
+    assert_eq!(
+        list.last().unwrap(),
+        &json!(format!("acct{}", crate::config::POST_COPIED_MAX + 4))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

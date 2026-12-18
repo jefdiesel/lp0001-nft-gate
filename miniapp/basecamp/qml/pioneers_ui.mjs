@@ -677,8 +677,9 @@ export function claimNeedsShield(privateBal, pendingPrivateBal) {
 
 /**
  * Pure step state machine for the 4-step Logos Pioneers path:
- *   1 Get test LEZ · 2 Claim your Pioneer · 3 Enter the room · 4 Share on X
- * Returns `{ current, steps: [{ id, number, title, state: "done"|"now"|"later", line }] }`.
+ *   1 Get test LEZ · 2 Claim your Pioneer · 3 Enter the room · 4 Share on X (optional)
+ * Returns `{ current, steps: [{ id, number, title, state: "done"|"now"|"later"|"optional", line }] }`;
+ * `current` is "done" when no required step is left (step 4 is never "now").
  */
 export function pioneerSteps(state) {
     var s = state || {}
@@ -699,6 +700,9 @@ export function pioneerSteps(state) {
     var step2Done = holds || entered
     var step3Done = entered
 
+    // Steps 1-3 are the required path. Step 4 (Share on X) is optional: never the step to do
+    // now; copying the post completes it (nothing can check X). "done" = nothing required left.
+    var postCopied = s.postCopied === true
     var current = "faucet"
     if (!step1Done) {
         current = "faucet"
@@ -707,7 +711,7 @@ export function pioneerSteps(state) {
     } else if (roomOpen && !step3Done) {
         current = "enter"
     } else {
-        current = "share"
+        current = "done"
     }
 
     var step1State = step1Done ? "done" : "now"
@@ -762,9 +766,11 @@ export function pioneerSteps(state) {
         step3Line = "after you claim"
     }
 
-    var step4State = current === "share" ? "now" : "later"
+    var step4State = postCopied ? "done" : (current === "done" ? "optional" : "later")
     var step4Line = ""
-    if (step4State === "now") {
+    if (step4State === "done") {
+        step4Line = "Post copied"
+    } else if (step4State === "optional") {
         step4Line = "Copy a post for X"
     } else if (!step2Done) {
         step4Line = "after you claim"
@@ -778,7 +784,7 @@ export function pioneerSteps(state) {
             { id: "faucet", number: 1, title: "Get test LEZ", state: step1State, line: step1Line },
             { id: "claim", number: 2, title: "Claim your Pioneer", state: step2State, line: step2Line },
             { id: "enter", number: 3, title: "Enter the room", state: step3State, line: step3Line },
-            { id: "share", number: 4, title: "Share on X", state: step4State, line: step4Line }
+            { id: "share", number: 4, title: "Share on X (optional)", state: step4State, line: step4Line }
         ]
     }
 }

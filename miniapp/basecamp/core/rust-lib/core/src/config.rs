@@ -301,7 +301,13 @@ impl NetworkConfig {
 pub struct UserSettings {
     #[serde(default)]
     pub custom_faucet_url: String,
+    /// Accounts whose "Share on X" post was copied (step 4 is optional and nothing can check X,
+    /// so copying the post completes it). Newest last, at most `POST_COPIED_MAX`.
+    #[serde(default)]
+    pub post_copied: Vec<String>,
 }
+
+pub const POST_COPIED_MAX: usize = 64;
 
 impl UserSettings {
     pub fn load(data_dir: &Path) -> Self {
