@@ -44,7 +44,8 @@ jobs:
           mkdir -p wallet && chmod 700 wallet
           H="pioneers --network lez-testnet --sequencer https://testnet.lez.logos.co"
           $H app ensure-wallet --wallet-dir "$LEE_WALLET_HOME_DIR" > ens.json
-          PUB=$(python3 -c "import json;print(json.load(open(\"ens.json\"))[\"public\"])")
+          grep -v "^$" ens.json | tail -n 1 > ens.last
+          PUB=$(python3 -c "import json;print(json.load(open(\"ens.last\"))[\"public\"])")
           echo "public account $PUB"
           curl -s -m 30 -X POST https://lez.itsremi.app/faucet/pioneers -H "Content-Type: application/json" -d "{\"account\":\"${PUB#Public/}\"}"; echo
           sleep 60; for i in $(seq 1 30); do $H app status --wallet-dir "$LEE_WALLET_HOME_DIR" > st.json 2>/dev/null || true; grep -qE "[1-9][0-9]{6}" st.json && break; sleep 20; done
