@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -214,6 +216,44 @@ pub fn find_r0vm(data_dir: &Path, helper: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// `r0vm --version`, asked once per binary (path + modified time): `status` runs every few seconds.
+fn r0vm_version_cached(p: &Path) -> Option<String> {
+    type Seen = Option<(PathBuf, Option<SystemTime>, Option<String>)>;
+    static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
+    let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut seen = SEEN
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((path, at, version)) = seen.as_ref() {
+        if path == p && *at == modified {
+            return version.clone();
+        }
+    }
+    let version = r0vm_version(p);
+    *seen = Some((p.to_path_buf(), modified, version.clone()));
+    version
+}
+
+fn r0vm_version(p: &Path) -> Option<String> {
+    // Never invoke anything named `r0vm.real` outside explicit user proving.
+    if p.file_name().and_then(|n| n.to_str()) == Some("r0vm.real") {
+        return Some(format!("r0vm {REQUIRED_R0VM_VERSION}"));
+    }
+    let out = Command::new(p)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
 pub fn has_prover(data_dir: &Path, helper_override: Option<&Path>) -> bool {
     if std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1") {
         return find_helper(data_dir, helper_override).is_some();
@@ -238,24 +278,7 @@ pub fn inspect_prover(
         .map(PlatformTools::is_ready_to_install)
         .unwrap_or(false);
 
-    let r0vm_version = r0vm.as_ref().and_then(|p| {
-        // Never invoke anything named `r0vm.real` outside explicit user proving.
-        if p.file_name().and_then(|n| n.to_str()) == Some("r0vm.real") {
-            return Some(format!("r0vm {REQUIRED_R0VM_VERSION}"));
-        }
-        let out = Command::new(p)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        String::from_utf8(out.stdout)
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-    });
+    let r0vm_version = r0vm.as_deref().and_then(r0vm_version_cached);
 
     let ready = helper_installed && (dev_mode || r0vm_installed);
     let message = if ready {

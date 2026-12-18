@@ -23,8 +23,9 @@ use crate::config::{
     WALLET_SDK_NAME, WALLET_SDK_VERSION,
 };
 use crate::jobs::now_ms;
-use crate::prover::inspect_prover;
+use crate::prover::{find_helper, inspect_prover};
 use crate::rpc;
+use crate::sync;
 use crate::wallet::{self, CliError};
 
 const REQUEST_TTL_MS: u64 = 10 * 60 * 1000;
@@ -63,6 +64,13 @@ pub fn ok_env(value: Value) -> Value {
 pub fn err_env(error: impl Into<String>) -> Value {
     json!({ "success": false, "value": Value::Null, "error": error.into() })
 }
+
+/// Nothing happened; ask again shortly (the SDK retries reads on `busy`).
+pub fn busy_env(error: impl Into<String>) -> Value {
+    json!({ "success": false, "busy": true, "value": Value::Null, "error": error.into() })
+}
+
+const STILL_SYNCING: &str = "The wallet is still syncing with the testnet; ask again shortly.";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProviderData {
@@ -209,7 +217,8 @@ impl SdkProvider {
         cfg: &NetworkConfig,
         helper_override: Option<&Path>,
     ) -> Result<(String, String), String> {
-        let accts = wallet::ensure_wallet(&self.data_dir, cfg, helper_override)?;
+        // Never waits for a helper run that has the wallet (a sync or proof can take minutes).
+        let accts = wallet::accounts_now(&self.data_dir, cfg, helper_override)?;
         Ok((
             format!("Public/{}", accts.public),
             format!("Private/{}", accts.private),
@@ -444,7 +453,15 @@ impl SdkProvider {
         if granted.is_empty() {
             return ok_env(json!([]));
         }
-        let status = wallet::read_wallet_status(&self.data_dir, cfg, helper_override);
+        // The last known status; a background sync brings newer balances (`updating`).
+        sync::start_refresh(&self.data_dir, cfg, helper_override);
+        let cached = sync::load(&self.data_dir);
+        let updating = sync::refresh_state(&self.data_dir).running || !cached.fresh();
+        let status: Result<Value, String> = if cached.known() {
+            Ok(cached.status)
+        } else {
+            Err(STILL_SYNCING.to_owned())
+        };
         let rows: Vec<Value> = granted
             .iter()
             .map(|acct| {
@@ -461,7 +478,7 @@ impl SdkProvider {
                             "account": acct,
                             "account_kind": kind,
                             "balance": bal,
-                            "updating": false,
+                            "updating": updating,
                             "error": Value::Null
                         })
                     }
@@ -469,7 +486,7 @@ impl SdkProvider {
                         "account": acct,
                         "account_kind": kind,
                         "balance": Value::Null,
-                        "updating": false,
+                        "updating": true,
                         "error": e
                     }),
                 }
@@ -912,27 +929,33 @@ impl SdkProvider {
         let has_private = granted.iter().any(|a| a.starts_with("Private/"));
         let mut nfts = Vec::new();
         if has_private {
-            if let Ok(st) = wallet::read_wallet_status(&self.data_dir, cfg, helper_override) {
-                if st["holds_nft"].as_bool() == Some(true) {
-                    let priv_acct = granted
-                        .iter()
-                        .find(|a| a.starts_with("Private/"))
-                        .cloned()
-                        .unwrap_or_default();
-                    nfts.push(json!({
-                        "program": cfg.nft_program,
-                        "account": Self::opaque_handle(&secret, &app, &priv_acct),
-                        "account_kind": "private",
+            // The last known status; "not held" is only an answer once it is fresh.
+            sync::start_refresh(&self.data_dir, cfg, helper_override);
+            let cached = sync::load(&self.data_dir);
+            let holds = cached.known() && cached.status["holds_nft"].as_bool() == Some(true);
+            let can_sync = find_helper(&self.data_dir, helper_override).is_some();
+            if !holds && !cached.fresh() && can_sync {
+                return busy_env(STILL_SYNCING);
+            }
+            if holds {
+                let priv_acct = granted
+                    .iter()
+                    .find(|a| a.starts_with("Private/"))
+                    .cloned()
+                    .unwrap_or_default();
+                nfts.push(json!({
+                    "program": cfg.nft_program,
+                    "account": Self::opaque_handle(&secret, &app, &priv_acct),
+                    "account_kind": "private",
+                    "definition": cfg.collection,
+                    "token": "copy",
+                    "print_balance": 0,
+                    "collection": {
                         "definition": cfg.collection,
-                        "token": "copy",
-                        "print_balance": 0,
-                        "collection": {
-                            "definition": cfg.collection,
-                            "name": "Logos Pioneers",
-                            "uri": cfg.art_cid
-                        }
-                    }));
-                }
+                        "name": "Logos Pioneers",
+                        "uri": cfg.art_cid
+                    }
+                }));
             }
         }
         ok_env(json!({

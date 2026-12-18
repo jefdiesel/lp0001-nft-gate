@@ -8,17 +8,21 @@
 //! - Password is passed to the helper binary via `LEE_WALLET_PASSWORD` env var (never argv).
 //! - NO function here returns keys, the password, or recovery words.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::config::{ensure_private_dir, write_private_atomic, NetworkConfig};
+use crate::jobs::now_ms;
 use crate::lns;
 use crate::prover::{bin_dir, find_helper, find_r0vm};
 use crate::rpc;
+use crate::sync;
 
 pub const DOMAIN_ROOM_USERNAME: &[u8] = b"lp-pioneers/username/v1";
 pub const MAX_USERNAME_BYTES: usize = 32;
@@ -91,9 +95,62 @@ pub fn save_cached_accounts(data_dir: &Path, accounts: &CachedAccounts) -> Resul
     write_private_atomic(&accounts_cache_path(data_dir), &bytes)
 }
 
-/// Runs the `pioneers` helper binary with `args`, passing the wallet password in env (never argv)
-/// and wiring `RISC0_SERVER_PATH` + `RISC0_PROVER=ipc` when outside dev mode.
+/// The wallet's public and private account IDs from `accounts.json` (written when the wallet is
+/// made), without running the helper.
+pub fn known_accounts(data_dir: &Path) -> Option<CachedAccounts> {
+    load_cached_accounts(data_dir).filter(|a| !a.public.is_empty() && !a.private.is_empty())
+}
+
+/// One helper run at a time per wallet: every run opens the wallet storage and may write it, so
+/// two at once could write older state over newer.
+fn wallet_lock(data_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.entry(wallet_dir(data_dir)).or_default().clone()
+}
+
+/// Whether a helper run has this wallet right now.
+pub fn wallet_busy(data_dir: &Path) -> bool {
+    matches!(
+        wallet_lock(data_dir).try_lock(),
+        Err(TryLockError::WouldBlock)
+    )
+}
+
+/// Runs the `pioneers` helper binary with `args` once it has the wallet (see `wallet_lock`): only
+/// call it from a spawned thread or for a wallet no other run can hold.
 pub fn run_helper_json(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    args: &[String],
+) -> Result<Value, CliError> {
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    run_helper_unlocked(data_dir, cfg, helper_override, args)
+}
+
+/// Runs a helper command that sends a transaction, then marks the cached status stale.
+fn run_wallet_tx(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    args: &[String],
+) -> Result<Value, CliError> {
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let res = run_helper_unlocked(data_dir, cfg, helper_override, args);
+    sync::mark_changed(data_dir);
+    res
+}
+
+/// Runs the `pioneers` helper binary with `args`, passing the wallet password in env (never argv)
+/// and wiring `RISC0_SERVER_PATH` + `RISC0_PROVER=ipc` when outside dev mode. The caller holds
+/// the wallet lock.
+fn run_helper_unlocked(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
@@ -189,15 +246,50 @@ pub fn ensure_wallet(
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
 ) -> Result<CachedAccounts, String> {
-    if let Some(cached) = load_cached_accounts(data_dir) {
-        if wallet_dir(data_dir).join("storage.json").exists()
-            && !cached.public.is_empty()
-            && !cached.private.is_empty()
-            && !cached.public_initial_key.is_empty()
-        {
-            return Ok(cached);
-        }
+    if let Some(cached) = complete_cached_accounts(data_dir) {
+        return Ok(cached);
     }
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    make_wallet_unlocked(data_dir, cfg, helper_override)
+}
+
+/// The accounts for a module call that must not wait: `accounts.json`, or else the helper's
+/// `ensure-wallet` (quick: a new wallet starts at the chain tip) if no other run has the wallet.
+pub fn accounts_now(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+) -> Result<CachedAccounts, String> {
+    if let Some(known) = known_accounts(data_dir) {
+        return Ok(known);
+    }
+    let lock = wallet_lock(data_dir);
+    let _held = match lock.try_lock() {
+        Ok(held) => held,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            return Err("Your wallet is still being set up; try again in a moment.".to_owned())
+        }
+    };
+    make_wallet_unlocked(data_dir, cfg, helper_override)
+}
+
+fn complete_cached_accounts(data_dir: &Path) -> Option<CachedAccounts> {
+    let cached = load_cached_accounts(data_dir)?;
+    (wallet_dir(data_dir).join("storage.json").exists()
+        && !cached.public.is_empty()
+        && !cached.private.is_empty()
+        && !cached.public_initial_key.is_empty())
+    .then_some(cached)
+}
+
+/// Makes the wallet (or fills in `accounts.json`) with the helper; the caller holds the lock.
+fn make_wallet_unlocked(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+) -> Result<CachedAccounts, String> {
     let wdir = wallet_dir(data_dir);
     let args = vec![
         "app".to_owned(),
@@ -205,7 +297,7 @@ pub fn ensure_wallet(
         "--wallet-dir".to_owned(),
         wdir.display().to_string(),
     ];
-    let val = run_helper_json(data_dir, cfg, helper_override, &args)
+    let val = run_helper_unlocked(data_dir, cfg, helper_override, &args)
         .map_err(|e| e.message().to_owned())?;
     let public = val["public"].as_str().unwrap_or_default().trim().to_owned();
     let public_initial_key = val["public_initial_key"]
@@ -254,8 +346,12 @@ pub fn read_wallet_status(
         args.push("--room-program".to_owned());
         args.push(cfg.room_program.trim().to_owned());
     }
-    let val = run_helper_json(data_dir, cfg, helper_override, &args)
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let started_ms = now_ms();
+    let val = run_helper_unlocked(data_dir, cfg, helper_override, &args)
         .map_err(|e| e.message().to_owned())?;
+    sync::save_status(data_dir, started_ms, &val);
     if let (Some(p), Some(pr)) = (val["public"].as_str(), val["private"].as_str()) {
         if !p.is_empty() && !pr.is_empty() {
             let init_key = val["public_initial_key"]
@@ -291,7 +387,7 @@ pub fn shield(
         "--amount".to_owned(),
         amount.to_string(),
     ];
-    run_helper_json(data_dir, cfg, helper_override, &args)
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
 }
 
 pub fn claim_private(
@@ -319,7 +415,7 @@ pub fn claim_private(
         args.push("--mint-config".to_owned());
         args.push(cfg.mint_config.trim().to_owned());
     }
-    run_helper_json(data_dir, cfg, helper_override, &args)
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
 }
 
 pub fn prove_onchain(
@@ -353,7 +449,7 @@ pub fn prove_onchain(
         "--ttl-ms".to_owned(),
         ttl_ms.to_string(),
     ];
-    run_helper_json(data_dir, cfg, helper_override, &args)
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
 }
 
 pub fn enter_room(
@@ -384,7 +480,7 @@ pub fn enter_room(
         args.push("--username".to_owned());
         args.push(username.to_owned());
     }
-    run_helper_json(data_dir, cfg, helper_override, &args)
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
 }
 
 pub fn validate_room_message(msg: &str) -> Result<(), String> {

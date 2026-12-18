@@ -17,6 +17,7 @@ pub mod lns;
 pub mod prover;
 pub mod rpc;
 pub mod sdk;
+pub mod sync;
 pub mod wallet;
 
 #[cfg(test)]
@@ -293,60 +294,33 @@ impl PioneersCore {
 
     // ── Non-SDK extras (status, faucet, read, start, job, set_faucet_url) ────
 
+    /// Answers at once from what is known: addresses from `accounts.json`, balances, holding and
+    /// room from the last helper status (`sync`), and the network from this module's config. A
+    /// helper sync runs in the background (`sync.running`) and the next call sees its result.
     pub fn status(&mut self) -> String {
         let prover = inspect_prover(&self.data_dir, &self.cfg, self.helper_override.as_deref());
         let wdir = wallet::wallet_dir(&self.data_dir);
-        let mut accounts_public = String::new();
-        let mut accounts_public_initial_key = String::new();
-        let mut accounts_private = String::new();
-        let mut wallet_ready = false;
-        let mut wallet_error: Option<String> = None;
-        let mut public_balance = "0".to_owned();
-        let mut private_balance = "0".to_owned();
-        let mut pending_private_native = "0".to_owned();
-        let mut holds_nft = false;
-        let mut holding_checked = false;
-        let mut room_json = Value::Null;
-
         if prover.helper_installed {
-            match wallet::ensure_wallet(&self.data_dir, &self.cfg, self.helper_override.as_deref())
-            {
-                Ok(accts) => {
-                    accounts_public = accts.public;
-                    accounts_public_initial_key = accts.public_initial_key;
-                    accounts_private = accts.private;
-                    wallet_ready = true;
-                    if let Ok(st) = wallet::read_wallet_status(
-                        &self.data_dir,
-                        &self.cfg,
-                        self.helper_override.as_deref(),
-                    ) {
-                        if let Some(b) = st["public_balance"].as_str() {
-                            public_balance = b.to_owned();
-                        }
-                        if let Some(b) = st["private_balance"].as_str() {
-                            private_balance = b.to_owned();
-                        }
-                        if let Some(b) = st["pending_private_native"].as_str() {
-                            pending_private_native = b.to_owned();
-                        }
-                        holds_nft = st["holds_nft"].as_bool().unwrap_or(false);
-                        holding_checked = st["holding_checked"].as_bool().unwrap_or(false);
-                        if !st["room"].is_null() {
-                            room_json = st["room"].clone();
-                        }
-                    }
-                }
-                Err(e) => {
-                    wallet_error = Some(e);
-                }
-            }
-        } else if let Some(cached) = wallet::load_cached_accounts(&self.data_dir) {
-            accounts_public = cached.public;
-            accounts_public_initial_key = cached.public_initial_key;
-            accounts_private = cached.private;
-            wallet_ready = !accounts_public.is_empty() && !accounts_private.is_empty();
+            sync::start_refresh(&self.data_dir, &self.cfg, self.helper_override.as_deref());
         }
+        let refresh = sync::refresh_state(&self.data_dir);
+        let cached = sync::load(&self.data_dir);
+        let st = &cached.status;
+        let text = |key: &str| st[key].as_str().unwrap_or("0").to_owned();
+
+        let accounts = wallet::known_accounts(&self.data_dir);
+        let wallet_ready = accounts.is_some();
+        let wallet_error = if wallet_ready || refresh.running {
+            None
+        } else {
+            refresh.error.clone()
+        };
+        let accounts = accounts.unwrap_or(wallet::CachedAccounts {
+            public: String::new(),
+            public_initial_key: String::new(),
+            private: String::new(),
+        });
+        let now = jobs::now_ms();
 
         let active_job = self.jobs.active_job().map(|j| {
             self.jobs
@@ -384,24 +358,37 @@ impl PioneersCore {
                 "art_cid": self.cfg.art_cid
             },
             "accounts": {
-                "public": accounts_public,
-                "public_initial_key": accounts_public_initial_key,
-                "private": accounts_private
+                "public": accounts.public,
+                "public_initial_key": accounts.public_initial_key,
+                "private": accounts.private
             },
             "balances": {
-                "public": public_balance,
-                "private": private_balance,
-                "pending_private_native": pending_private_native,
+                "public": text("public_balance"),
+                "private": text("private_balance"),
+                "pending_private_native": text("pending_private_native"),
                 "claim_reserve": self.cfg.claim_fee_reserve.to_string(),
                 "prove_reserve": self.cfg.prove_fee_reserve.to_string(),
                 "enter_reserve": self.cfg.enter_fee_reserve.to_string(),
                 "full_run_needed": self.cfg.full_run_needed.to_string()
             },
             "holding": {
-                "holds_nft": holds_nft,
-                "checked": holding_checked
+                "holds_nft": st["holds_nft"].as_bool().unwrap_or(false),
+                "checked": cached.known() && st["holding_checked"].as_bool().unwrap_or(false)
             },
-            "room": room_json,
+            "room": st["room"].clone(),
+            // Balances, holding and room above are as of `synced_at_ms` (`known`: ever read;
+            // `fresh`: read after this wallet's last transaction).
+            "sync": {
+                "running": refresh.running,
+                "elapsed_seconds": if refresh.running { now.saturating_sub(refresh.started_ms) / 1000 } else { 0 },
+                "known": cached.known(),
+                "fresh": cached.fresh(),
+                "synced_at_ms": cached.synced_at_ms,
+                "wallet_busy": !refresh.running && wallet::wallet_busy(&self.data_dir),
+                "error": refresh.error
+            },
+            "syncing": refresh.running,
+            "synced_at_ms": cached.synced_at_ms,
             "faucet_url": active_faucet,
             "faucet_default_url": self.cfg.faucet_url,
             "faucet_custom": !self.settings.custom_faucet_url.trim().is_empty(),
@@ -412,10 +399,10 @@ impl PioneersCore {
     }
 
     pub fn faucet(&mut self, url_or_json: &str) -> String {
+        // Never waits for a helper run that has the wallet (a sync or proof can take minutes).
         let default_target =
-            wallet::ensure_wallet(&self.data_dir, &self.cfg, self.helper_override.as_deref())
+            wallet::accounts_now(&self.data_dir, &self.cfg, self.helper_override.as_deref())
                 .ok()
-                .or_else(|| wallet::load_cached_accounts(&self.data_dir))
                 .map(|a| {
                     if !a.public_initial_key.trim().is_empty() {
                         a.public_initial_key

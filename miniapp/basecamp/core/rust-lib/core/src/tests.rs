@@ -152,6 +152,7 @@ fn write_fake_helper(dir: &Path, with_r0vm: bool, mode: &str) -> PathBuf {
     let bin = dir.join("fake-bin");
     let helper = bin.join("pioneers");
     let count_file = dir.join("claim-invocations.txt");
+    let overlap_file = dir.join("helper-overlap.txt");
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -166,6 +167,15 @@ for a in "$@"; do
   prev="$a"
 done
 mkdir -p "${{wdir:-/tmp}}"
+# Two helper runs on one wallet at once would race on its storage: record any overlap.
+if [ -n "$wdir" ]; then
+  if ! mkdir "$wdir/.helper-running" 2>/dev/null; then echo "$sub" >> "{overlap_file}"; fi
+  trap 'rmdir "$wdir/.helper-running" 2>/dev/null || true' EXIT
+fi
+# "slow": the status read syncs for 2 s (a day of blocks), transactions take 0.5 s.
+if [ "$mode" = "slow" ]; then
+  case "$sub" in status) sleep 2 ;; shield|claim|prove|enter) sleep 0.5 ;; esac
+fi
 touch "${{wdir:-/tmp}}/storage.json"
 case "$sub" in
   ensure-wallet)
@@ -216,7 +226,8 @@ case "$sub" in
     ;;
 esac
 "#,
-        count_file = count_file.display()
+        count_file = count_file.display(),
+        overlap_file = overlap_file.display()
     );
     write_exec(&helper, &script);
     if with_r0vm {
@@ -253,6 +264,20 @@ fn wait_for_job(core: &mut PioneersCore, id: &str) -> Value {
     panic!("job {id} did not finish in time");
 }
 
+/// Calls `status` (which answers at once) until its background sync has read the wallet after
+/// its last transaction.
+fn status_synced(core: &mut PioneersCore) -> Value {
+    for _ in 0..400 {
+        let v: Value = serde_json::from_str(&core.status()).unwrap();
+        if v["wallet_ready"] == true && v["sync"]["fresh"] == true && v["sync"]["running"] == false
+        {
+            return v;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("status did not sync in time");
+}
+
 fn wait_for_sdk_request(core: &mut PioneersCore, caller: &Caller, id: &str) -> Value {
     for _ in 0..100 {
         let v: Value = serde_json::from_str(&core.request_status(caller, id)).unwrap();
@@ -287,8 +312,8 @@ fn first_run_wallet_creation_and_status_json_never_leak_secrets() {
         Some(helper),
     );
 
-    let raw = core.status();
-    let st: Value = serde_json::from_str(&raw).unwrap();
+    let st = status_synced(&mut core);
+    let raw = st.to_string();
     assert_eq!(st["ok"], true);
     assert_eq!(st["wallet_ready"], true);
     assert_eq!(st["accounts"]["public"], TEST_PUB);
@@ -535,7 +560,7 @@ fn prover_missing_reports_plainly_and_refuses_proving_without_hanging() {
         Some(helper),
     );
 
-    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    let st = status_synced(&mut core);
     assert_eq!(st["prover"]["ready"], false);
     assert_eq!(st["prover"]["helper_installed"], true);
     assert_eq!(st["prover"]["r0vm_installed"], false);
@@ -557,7 +582,7 @@ fn error_output_redacts_password_if_helper_echoes_it() {
         test_cfg("http://127.0.0.1:9", ""),
         Some(helper),
     );
-    let _ = core.status();
+    let _ = status_synced(&mut core);
     let pass = std::fs::read_to_string(wallet::password_path(&dir))
         .unwrap()
         .trim()
@@ -641,9 +666,11 @@ fn sdk_full_flow_caller_isolation_and_standalone_membership_proof() {
     assert_eq!(granted["value"]["connected"], true);
     assert_eq!(granted["value"]["accounts"].as_array().unwrap().len(), 2);
 
+    let _ = status_synced(&mut core);
     let bals: Value = serde_json::from_str(&core.account_balances(&owner)).unwrap();
     assert_eq!(bals["success"], true);
     assert_eq!(bals["value"][0]["balance"], "40000000");
+    assert_eq!(bals["value"][0]["updating"], false);
 
     // 5. Claim via SDK propose_private_call -> approve_request -> done
     let priv_call = json!({
@@ -670,6 +697,10 @@ fn sdk_full_flow_caller_isolation_and_standalone_membership_proof() {
         serde_json::from_str(&core.request_nft_access(&owner, "Check Logos Pioneers NFT")).unwrap();
     let nft_req_id = nft_req["value"]["request"].as_str().unwrap().to_owned();
     let _ = core.approve_request(&owner, &nft_req_id, "");
+    // The claim made the cached status stale: "not held" is not an answer until it syncs again.
+    let stale: Value = serde_json::from_str(&core.granted_nfts(&owner)).unwrap();
+    assert!(stale["success"] == true || stale["busy"] == true, "{stale}");
+    let _ = status_synced(&mut core);
     let nfts: Value = serde_json::from_str(&core.granted_nfts(&owner)).unwrap();
     assert_eq!(nfts["success"], true);
     assert!(!nfts.to_string().contains(TEST_PRIV));
@@ -1500,7 +1531,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.3.1");
+    assert_eq!(MODULE_VERSION, "0.3.2");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -1727,4 +1758,118 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
     let _ = std::fs::remove_dir_all(&data_ok);
     let _ = std::fs::remove_dir_all(&data_bad_h);
     let _ = std::fs::remove_dir_all(&data_bad_p);
+}
+
+/// The app's view of the wallet must not wait for the helper: Basecamp runs this module's calls
+/// one at a time, and a sync after a day away took about 3 minutes (2026-12-18).
+#[test]
+fn status_answers_at_once_while_a_slow_sync_runs() {
+    use std::time::Instant;
+    let dir = temp_dir("slow-sync");
+    let helper = write_fake_helper(&dir, true, "slow");
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper.clone()));
+    let quick_status = |core: &mut PioneersCore| -> Value {
+        let t = Instant::now();
+        let v: Value = serde_json::from_str(&core.status()).unwrap();
+        assert!(
+            t.elapsed() < Duration::from_millis(1500),
+            "status took {:?}",
+            t.elapsed()
+        );
+        v
+    };
+
+    // First open: no wallet yet. The network answer comes from the config, at once.
+    let st = quick_status(&mut core);
+    assert_eq!(st["network"]["deployed"], true);
+    assert_eq!(st["sync"]["running"], true);
+    assert_eq!(st["sync"]["known"], false);
+    assert_eq!(st["holding"]["checked"], false);
+
+    // The wallet is made quickly; its addresses show while the slow status read still runs.
+    let mut st = st;
+    for _ in 0..200 {
+        if st["wallet_ready"] == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        st = quick_status(&mut core);
+    }
+    assert_eq!(st["wallet_ready"], true);
+    assert_eq!(st["accounts"]["public"], TEST_PUB);
+    assert_eq!(st["accounts"]["private"], TEST_PRIV);
+    assert_eq!(st["sync"]["running"], true);
+    assert_eq!(st["sync"]["known"], false);
+
+    let synced = status_synced(&mut core);
+    assert_eq!(synced["balances"]["public"], "40000000");
+    assert_eq!(synced["holding"]["checked"], true);
+    assert!(synced["sync"]["synced_at_ms"].as_u64().unwrap() > 0);
+
+    // A transaction makes the stored status stale; the next status still answers at once, with
+    // the last known balances, and syncs again in the background.
+    crate::sync::mark_changed(&dir);
+    let st = quick_status(&mut core);
+    assert_eq!(st["sync"]["known"], true);
+    assert_eq!(st["sync"]["fresh"], false);
+    assert_eq!(st["sync"]["running"], true);
+    assert_eq!(st["balances"]["public"], "40000000");
+
+    // After a restart the stored status (status.json) is there before any sync.
+    let mut again = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+    let st = quick_status(&mut again);
+    assert_eq!(st["sync"]["known"], true);
+    assert_eq!(st["balances"]["public"], "40000000");
+    assert_eq!(status_synced(&mut core)["sync"]["fresh"], true);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Background syncs, claim jobs and SDK runs share one wallet: only one helper runs on it at a
+/// time, and a status read before a claim never counts as fresh after it.
+#[test]
+fn one_helper_at_a_time_per_wallet() {
+    use std::time::Instant;
+    let dir = temp_dir("one-helper");
+    let helper = write_fake_helper(&dir, true, "slow");
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper.clone()));
+    let _ = status_synced(&mut core);
+
+    // A claim job (status read, shield, claim) while the app polls status and another thread
+    // reads the wallet status the way SDK runs do.
+    let started: Value = serde_json::from_str(&core.start("claim", "{}")).unwrap();
+    let jid = started["job_id"].as_str().unwrap().to_owned();
+    let (d2, c2, h2) = (dir.clone(), cfg.clone(), helper.clone());
+    let side = std::thread::spawn(move || wallet::read_wallet_status(&d2, &c2, Some(&h2)));
+    let mut done = Value::Null;
+    for _ in 0..600 {
+        let t = Instant::now();
+        let _ = core.status();
+        assert!(
+            t.elapsed() < Duration::from_millis(1500),
+            "status took {:?}",
+            t.elapsed()
+        );
+        let v: Value = serde_json::from_str(&core.job(&jid)).unwrap();
+        if v["state"] != "running" {
+            done = v;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(side.join().unwrap().is_ok());
+
+    // Right after the claim, the stored status (read before it) is not fresh.
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(st["sync"]["fresh"], false);
+    let st = status_synced(&mut core);
+    assert_eq!(st["holding"]["holds_nft"], true);
+
+    let overlap = std::fs::read_to_string(dir.join("helper-overlap.txt")).unwrap_or_default();
+    assert!(overlap.is_empty(), "two helper runs at once: {overlap}");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
