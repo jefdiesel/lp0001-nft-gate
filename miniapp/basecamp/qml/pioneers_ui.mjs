@@ -1319,6 +1319,11 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
 export function coreSyncView(st) {
     var s = (st && st.sync && typeof st.sync === "object") ? st.sync : null
     if (!s) return { known: true, fresh: true, running: false, seconds: 0, busy: false, error: "" }
+    // A new install before the proving tools: no wallet exists yet, so there is nothing to check
+    // (balances are zero). Without this the card says "Checking your wallet…" until the tools are in.
+    var noWalletYet = st.wallet_ready === false && s.running !== true
+        && !!st.prover && st.prover.helper_installed === false
+    if (noWalletYet) return { known: true, fresh: true, running: false, seconds: 0, busy: false, error: "" }
     return {
         known: s.known === true,
         fresh: s.fresh === true,

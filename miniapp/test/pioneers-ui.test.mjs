@@ -1424,6 +1424,13 @@ test('0.5.7: sync view, address line, sync line, room line and "has it landed"',
   assert.equal(older.known, true);
   assert.equal(older.fresh, true);
   assert.equal(older.running, false);
+  // New install, no proving tools, no wallet: nothing to check, so balances count as known zeros.
+  const noTools = Ui.coreSyncView({ wallet_ready: false, prover: { helper_installed: false }, sync: { running: false, known: false, fresh: false } });
+  assert.equal(noTools.known, true);
+  assert.equal(noTools.fresh, true);
+  // With the helper in place, a wallet being made still reads as not known yet.
+  const making = Ui.coreSyncView({ wallet_ready: false, prover: { helper_installed: true }, sync: { running: true, known: false, fresh: false } });
+  assert.equal(making.known, false);
   const syncing = Ui.coreSyncView({ sync: { running: true, elapsed_seconds: 83.7, known: false, fresh: false } });
   assert.deepEqual(syncing, { known: false, fresh: false, running: true, seconds: 83, busy: false, error: '' });
 
