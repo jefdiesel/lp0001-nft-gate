@@ -1595,7 +1595,7 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
 
     let stage = temp_dir("install-stage");
     let helper_src = stage.join("pioneers-bin");
-    std::fs::write(&helper_src, "#!/bin/sh\necho pioneers-ok\n").unwrap();
+    std::fs::write(&helper_src, "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n").unwrap();
 
     // Build a local .tgz with `cargo-risczero` and `r0vm` at archive root, matching RISC Zero v3.1.0.
     let pkg_root = stage.join("pkg");
@@ -2513,4 +2513,198 @@ fn collection_funding_skips_faucet_when_funded_and_handles_409_429() {
         out_429_fail,
         FaucetFundOutcome::Failed { ref error, .. } if error == "Create limit reached."
     ));
+}
+
+#[cfg(unix)]
+fn write_executable_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn helper_version_check_outdated_env_override_and_action_refusal() {
+    use crate::prover::{
+        bin_dir, inspect_prover, inspect_prover_with_env, HELPER_OUTDATED_MESSAGE,
+        MIN_HELPER_VERSION,
+    };
+
+    assert_eq!(MIN_HELPER_VERSION, "0.2.0");
+
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let r0vm_script = "#!/bin/sh\necho 'risc0-r0vm 3.1.0'\n";
+
+    // 1. Fake helper printing `pioneers-cli 0.1.0` -> outdated, status reports helper_outdated,
+    //    and all helper-requiring actions fail at once with the exact message.
+    let dir_old = temp_dir("helper-old-010");
+    write_executable_script(
+        &bin_dir(&dir_old).join("pioneers"),
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 'pioneers-cli 0.1.0'\n  exit 0\nfi\necho '{\"public\":\"BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH\",\"public_initial_key\":\"0011\",\"private\":\"7hKAsv9WkB4Midctxxv5bppmyedBgM89FqGAuu1AZroi\",\"public_balance\":\"2050000\",\"private_balance\":\"4900000\",\"pending_private_native\":\"0\",\"holds_nft\":true,\"holding_checked\":true,\"room\":{\"initialized\":true,\"entered\":true,\"entry_number\":1}}'\n",
+    );
+    write_executable_script(&bin_dir(&dir_old).join("r0vm"), r0vm_script);
+
+    let info_old = inspect_prover(&dir_old, &cfg, None);
+    assert!(info_old.helper_installed);
+    assert!(info_old.helper_outdated);
+    assert!(!info_old.ready);
+    assert_eq!(info_old.helper_version.as_deref(), Some("pioneers-cli 0.1.0"));
+    assert_eq!(info_old.message, HELPER_OUTDATED_MESSAGE);
+
+    let mut core_old = PioneersCore::with_config(dir_old.clone(), cfg.clone(), None);
+    let st_old: Value = serde_json::from_str(&core_old.status()).unwrap();
+    assert_eq!(st_old["helper_outdated"], true);
+    assert_eq!(st_old["prover"]["helper_outdated"], true);
+    assert_eq!(st_old["prover"]["helper_installed"], true);
+    assert_eq!(st_old["prover"]["ready"], false);
+
+    // Status read still works for Your Pioneer tab with the older helper.
+    let read_ok = wallet::read_wallet_status(&dir_old, &cfg, None).unwrap();
+    assert_eq!(read_ok["holds_nft"], true);
+    assert_eq!(read_ok["room"]["entered"], true);
+
+    // Every action that needs the helper fails at once with HELPER_OUTDATED_MESSAGE.
+    for (op, args) in [
+        ("claim", "{}"),
+        ("enter", "{\"message\":\"hi\",\"username\":\"\"}"),
+        (
+            "collection_create",
+            "{\"name\":\"Art\",\"copies\":2,\"pasted_cid\":\"cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw\"}",
+        ),
+        (
+            "collection_claim",
+            "{\"config\":\"BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH\"}",
+        ),
+    ] {
+        let res: Value = serde_json::from_str(&core_old.start(op, args)).unwrap();
+        assert_eq!(res["ok"], false, "op={op} must fail");
+        assert_eq!(res["helper_outdated"], true, "op={op} helper_outdated");
+        assert_eq!(
+            res["error"].as_str(),
+            Some(HELPER_OUTDATED_MESSAGE),
+            "op={op} error"
+        );
+    }
+    let prep: Value = serde_json::from_str(&core_old.prepare_picture("/tmp/nope.png")).unwrap();
+    assert_eq!(prep["ok"], false);
+    assert_eq!(prep["helper_outdated"], true);
+    assert_eq!(prep["error"].as_str(), Some(HELPER_OUTDATED_MESSAGE));
+
+    // 2. Fake helper printing nothing -> outdated.
+    let dir_empty = temp_dir("helper-empty-ver");
+    write_executable_script(&bin_dir(&dir_empty).join("pioneers"), "#!/bin/sh\nexit 0\n");
+    write_executable_script(&bin_dir(&dir_empty).join("r0vm"), r0vm_script);
+
+    let info_empty = inspect_prover(&dir_empty, &cfg, None);
+    assert!(info_empty.helper_installed);
+    assert!(info_empty.helper_outdated);
+    assert!(!info_empty.ready);
+    assert_eq!(info_empty.helper_version, None);
+    assert_eq!(info_empty.message, HELPER_OUTDATED_MESSAGE);
+
+    // 3. Fake helper printing `pioneers-cli 0.2.0` -> NOT outdated, ready!
+    let dir_new = temp_dir("helper-new-020");
+    write_executable_script(
+        &bin_dir(&dir_new).join("pioneers"),
+        "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n",
+    );
+    write_executable_script(&bin_dir(&dir_new).join("r0vm"), r0vm_script);
+
+    let info_new = inspect_prover(&dir_new, &cfg, None);
+    assert!(info_new.helper_installed);
+    assert!(!info_new.helper_outdated);
+    assert!(info_new.ready);
+    assert_eq!(info_new.helper_version.as_deref(), Some("pioneers-cli 0.2.0"));
+
+    // 4. Explicit override and PIONEERS_HELPER_BIN dev/test paths are NEVER outdated,
+    //    even if the script prints 0.1.0 or nothing.
+    let old_path = bin_dir(&dir_old).join("pioneers");
+    let info_override = inspect_prover(&dir_empty, &cfg, Some(&old_path));
+    assert!(info_override.helper_installed);
+    assert!(!info_override.helper_outdated);
+    assert!(info_override.ready);
+
+    let empty_path = bin_dir(&dir_empty).join("pioneers");
+    let info_env =
+        inspect_prover_with_env(&dir_empty, &cfg, None, Some(empty_path.to_str().unwrap()));
+    assert!(info_env.helper_installed);
+    assert!(!info_env.helper_outdated);
+    assert!(info_env.ready);
+
+    let _ = std::fs::remove_dir_all(&dir_old);
+    let _ = std::fs::remove_dir_all(&dir_empty);
+    let _ = std::fs::remove_dir_all(&dir_new);
+}
+
+#[cfg(unix)]
+#[test]
+fn install_replaces_existing_outdated_helper_and_keeps_valid_r0vm() {
+    use crate::config::{current_platform_key, PlatformTools};
+    use crate::prover::{bin_dir, inspect_prover};
+    use sha2::{Digest, Sha256};
+
+    if current_platform_key().is_none() {
+        return;
+    }
+
+    let stage = temp_dir("update-stage");
+    let new_helper_src = stage.join("pioneers-020");
+    std::fs::write(&new_helper_src, "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n").unwrap();
+    let new_helper_sha = hex::encode(Sha256::digest(std::fs::read(&new_helper_src).unwrap()));
+    let new_helper_url = format!("file://{}", new_helper_src.display());
+
+    // Pre-populate an upgraded 0.5.8 data_dir: outdated 0.1.0 helper + valid r0vm 3.1.0.
+    let data = temp_dir("update-data");
+    let helper_dest = bin_dir(&data).join("pioneers");
+    let r0vm_dest = bin_dir(&data).join("r0vm");
+    write_executable_script(&helper_dest, "#!/bin/sh\necho 'pioneers-cli 0.1.0'\n");
+    write_executable_script(
+        &r0vm_dest,
+        "#!/bin/sh\n# keep-existing-r0vm-marker\necho 'risc0-r0vm 3.1.0'\n",
+    );
+
+    let mut cfg = test_cfg("http://127.0.0.1:9", "");
+    // Point prover_url at a non-existent file so any attempted r0vm re-download would fail!
+    let plat = PlatformTools {
+        helper_url: new_helper_url,
+        helper_sha256: new_helper_sha,
+        prover_url: "file:///nonexistent/must-not-redownload-r0vm.tgz".to_owned(),
+        prover_sha256: "a".repeat(64),
+    };
+    cfg.tools.darwin_arm64 = plat.clone();
+    cfg.tools.linux_x86_64 = plat;
+
+    let before = inspect_prover(&data, &cfg, None);
+    assert!(before.helper_outdated);
+    assert!(!before.ready);
+
+    let mut core = PioneersCore::with_config(data.clone(), cfg.clone(), None);
+    let started: Value = serde_json::from_str(&core.start("install", "{}")).unwrap();
+    assert_eq!(started["ok"], true, "start install failed: {started}");
+    let done = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(done["state"], "done", "update install failed: {done}");
+    assert!(
+        done["result"]["log"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Keeping existing"),
+        "expected installer to keep existing r0vm: {done}"
+    );
+
+    // Existing r0vm 3.1.0 was preserved untouched; helper was atomically replaced with 0.2.0.
+    let r0vm_body = std::fs::read_to_string(&r0vm_dest).unwrap();
+    assert!(r0vm_body.contains("# keep-existing-r0vm-marker"));
+
+    let after = inspect_prover(&data, &cfg, None);
+    assert!(after.helper_installed);
+    assert!(!after.helper_outdated);
+    assert!(after.ready);
+    assert_eq!(after.helper_version.as_deref(), Some("pioneers-cli 0.2.0"));
+    assert_eq!(after.r0vm_version.as_deref(), Some("risc0-r0vm 3.1.0"));
+
+    let _ = std::fs::remove_dir_all(&stage);
+    let _ = std::fs::remove_dir_all(&data);
 }

@@ -7,7 +7,7 @@
 // Supports plain `qml` preview via `stubMode` ("empty", "funded", "claimed", "entered",
 // "entered_pioneer_name", "names_wallet", "not_deployed", "prover_missing", "room_full",
 // "first_line_done", "claim_running_shield", "claim_running_prove", "claim_done",
-// "room_closed_share", "syncing").
+// "room_closed_share", "syncing", "tools-outdated").
 
 import QtQuick
 import QtQuick.Layouts
@@ -27,7 +27,7 @@ Item {
 
     // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "entered_pioneer_name",
     // "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
-    // "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share", "syncing") to render screen states in plain `qml`.
+    // "claim_running_shield", "claim_running_prove", "claim_done", "room_closed_share", "syncing", "tools-outdated") to render screen states in plain `qml`.
     property string stubMode: ""
     property var activeBridge: null
     property var sdkInst: null
@@ -64,6 +64,7 @@ Item {
     property double balanceCheckAskedMs: 0
     property string txWatchLine: ""
     property bool proverReady: false
+    property bool helperOutdated: false
     property bool proverInstallConfigured: false
     property string proverMessage: ""
     property string walletDir: ""
@@ -905,8 +906,11 @@ Item {
                 if (faucetSettingDraft === "" || !faucetCustom) faucetSettingDraft = faucetUrl
                 if (st.prover) {
                     proverReady = st.prover.ready === true
+                    helperOutdated = st.helper_outdated === true || st.prover.helper_outdated === true
                     proverInstallConfigured = st.prover.install_configured === true
                     proverMessage = String(st.prover.message || "")
+                } else {
+                    helperOutdated = st.helper_outdated === true
                 }
                 if (!usingNamesWallet) checkTxWatch()
             }
@@ -1510,11 +1514,14 @@ Item {
 
     function startInstallProver() {
         installingProver = true
-        installLine = "Downloading and checking the proving tools…"
+        installLine = helperOutdated
+            ? "Updating and checking the proving tools…"
+            : "Downloading and checking the proving tools…"
         callModule(Ui.CORE_MODULE, "start", ["install", "{}"], function(raw) {
             var res = parseJson(raw)
             if (res && res.ok === true && res.job_id) {
                 installJobId = String(res.job_id)
+                if (stubMode !== "") pollInstallJob()
             } else {
                 installingProver = false
                 installLine = String((res && res.error) || "Prover download is not configured yet.")
@@ -3163,7 +3170,7 @@ Item {
             }
 
             Rectangle {
-                visible: !root.usingNamesWallet && !root.proverReady && root.proverMessage !== ""
+                visible: !root.usingNamesWallet && (root.helperOutdated || (!root.proverReady && root.proverMessage !== ""))
                 Layout.fillWidth: true
                 implicitHeight: proverCol.implicitHeight + 24
                 radius: 8
@@ -3179,7 +3186,9 @@ Item {
                     Text {
                         textFormat: Text.PlainText
                         Layout.fillWidth: true
-                        text: root.proverMessage
+                        text: root.helperOutdated
+                            ? "The proving tools need an update for Collections."
+                            : root.proverMessage
                         color: look.alarm
                         font.family: look.sans
                         font.pixelSize: look.px(15)
@@ -3188,9 +3197,20 @@ Item {
 
                     Action {
                         look: root.look
-                        visible: root.proverInstallConfigured
+                        visible: root.proverInstallConfigured && !root.helperOutdated
                         label: "Install proving tools"
                         busyLabel: "Installing…"
+                        working: root.installingProver
+                        changes: true
+                        busy: root.anyBusy
+                        onPressed: root.startInstallProver()
+                    }
+
+                    Action {
+                        look: root.look
+                        visible: root.proverInstallConfigured && root.helperOutdated
+                        label: "Update proving tools"
+                        busyLabel: "Updating…"
                         working: root.installingProver
                         changes: true
                         busy: root.anyBusy

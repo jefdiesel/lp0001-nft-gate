@@ -196,6 +196,7 @@ impl JobStore {
                     return json!({
                         "ok": false,
                         "prover_missing": true,
+                        "helper_outdated": prover.helper_outdated,
                         "error": prover.message
                     });
                 }
@@ -245,6 +246,7 @@ impl JobStore {
                     return json!({
                         "ok": false,
                         "prover_missing": true,
+                        "helper_outdated": prover.helper_outdated,
                         "error": prover.message
                     });
                 }
@@ -350,10 +352,11 @@ impl JobStore {
                     });
                 }
                 let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
-                if !prover.helper_installed {
+                if !prover.helper_installed || prover.helper_outdated {
                     return json!({
                         "ok": false,
                         "prover_missing": true,
+                        "helper_outdated": prover.helper_outdated,
                         "error": prover.message
                     });
                 }
@@ -467,10 +470,11 @@ impl JobStore {
                     });
                 }
                 let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
-                if !prover.helper_installed {
+                if !prover.helper_installed || prover.helper_outdated {
                     return json!({
                         "ok": false,
                         "prover_missing": true,
+                        "helper_outdated": prover.helper_outdated,
                         "error": prover.message
                     });
                 }

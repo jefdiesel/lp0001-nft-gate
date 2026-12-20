@@ -1426,6 +1426,10 @@ impl SdkProvider {
                 ok_env(view)
             }
             "call" => {
+                let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
+                if prover.helper_outdated {
+                    return err_env(prover.message);
+                }
                 let Some(slot_hex) = payload["room_slot"].as_str().map(str::to_owned) else {
                     return err_env(
                         "This built-in wallet only executes Logos Pioneers room calls.",

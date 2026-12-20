@@ -46,6 +46,7 @@ type Wallet = WalletCore<jsonrpsee::http_client::HttpClient>;
 #[derive(Parser)]
 #[command(
     name = "pioneers-cli",
+    version,
     about = "Logos Pioneers mint and room client on LEZ v0.4.1"
 )]
 struct Cli {
@@ -2153,5 +2154,14 @@ mod tests {
             "alice",
         ]);
         assert!(c7.is_ok());
+    }
+
+    #[test]
+    fn prints_version_flag() {
+        let err = Cli::try_parse_from(["pioneers-cli", "--version"])
+            .err()
+            .expect("--version should exit with DisplayVersion");
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(err.to_string(), "pioneers-cli 0.2.0\n");
     }
 }

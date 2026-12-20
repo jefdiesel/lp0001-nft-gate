@@ -866,7 +866,7 @@ test('B12: Basecamp QML sandbox guard refuses data:/http(s): and unpackaged Imag
 test('B12: StubModule answers art_pixels from committed fixtures and Main.qml paints Canvas from RGBA pixels', () => {
   const modes = [
     'empty', 'funded', 'claimed', 'entered', 'entered_pioneer_name', 'names_wallet', 'not_deployed',
-    'prover_missing', 'room_full', 'first_line_done',
+    'prover_missing', 'tools-outdated', 'room_full', 'first_line_done',
     'claim_running_shield', 'claim_running_prove', 'claim_done', 'room_closed_share',
   ];
   for (const mode of modes) {
@@ -1565,4 +1565,51 @@ test('0.5.7: Share on X is optional; copying the post completes it, per account,
   assert.ok(src.includes('postCopied: postCopiedNow'));
   assert.ok(src.includes('st.post_copied'));
   assert.ok(src.includes('enabledNow: root.shareText !== ""'), 'Copy post stays enabled after it is done');
+});
+
+test('JOB-COL3: tools-outdated stub state, Main.qml Update proving tools card, and update flow', () => {
+  const bridge = Stub.createStubBridge('tools-outdated');
+  const before = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(before.helper_outdated, true);
+  assert.equal(before.prover.helper_outdated, true);
+  assert.equal(before.prover.helper_installed, true);
+  assert.equal(before.prover.ready, false);
+  assert.equal(before.prover.install_configured, true);
+  assert.equal(before.prover.message, 'The proving tools are out of date. Press Update proving tools.');
+  // Your Pioneer status reads still work as before for an upgraded 0.5.8 user.
+  assert.equal(before.holding.holds_nft, true);
+  assert.equal(before.room.entered, true);
+  assert.equal(before.room.entry_number, 1);
+
+  // Helper actions fail immediately with the exact outdated message.
+  for (const op of ['claim', 'enter', 'collection_create', 'collection_claim']) {
+    const res = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'start', [op, '{}']));
+    assert.equal(res.ok, false, `op=${op}`);
+    assert.equal(res.helper_outdated, true, `op=${op}`);
+    assert.equal(res.error, 'The proving tools are out of date. Press Update proving tools.');
+  }
+  const prep = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'prepare_picture', ['/tmp/a.png']));
+  assert.equal(prep.ok, false);
+  assert.equal(prep.helper_outdated, true);
+  assert.equal(prep.error, 'The proving tools are out of date. Press Update proving tools.');
+
+  // Running install updates the helper and clears helper_outdated.
+  const started = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'start', ['install', '{}']));
+  assert.equal(started.ok, true);
+  const job = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'job', [started.job_id]));
+  assert.equal(job.state, 'done');
+  assert.equal(job.words, 'Proving tools updated.');
+
+  const after = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(after.helper_outdated, false);
+  assert.equal(after.prover.helper_outdated, false);
+  assert.equal(after.prover.ready, true);
+
+  // Main.qml renders the Update proving tools card with "Updating…" feedback in place of the tools card.
+  const mainSrc = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(mainSrc.includes('property bool helperOutdated: false'));
+  assert.ok(mainSrc.includes('"The proving tools need an update for Collections."'));
+  assert.ok(mainSrc.includes('label: "Update proving tools"'));
+  assert.ok(mainSrc.includes('busyLabel: "Updating…"'));
+  assert.ok(mainSrc.includes('visible: root.proverInstallConfigured && root.helperOutdated'));
 });

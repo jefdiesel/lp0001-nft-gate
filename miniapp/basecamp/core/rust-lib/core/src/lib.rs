@@ -395,6 +395,7 @@ impl PioneersCore {
             "faucet_default_url": self.cfg.faucet_url,
             "faucet_custom": !self.settings.custom_faucet_url.trim().is_empty(),
             "post_copied": self.settings.post_copied,
+            "helper_outdated": prover.helper_outdated,
             "prover": prover,
             "active_job": active_job
         })
@@ -668,6 +669,14 @@ impl PioneersCore {
     /// Validates a local picture file (magic bytes, <= 1024 px, <= 256 KiB stored after zstd
     /// when helper is available) and returns a <= 128 px RGBA8 preview for QML Canvas.
     pub fn prepare_picture(&mut self, path: &str) -> String {
+        if prover::is_helper_outdated(&self.data_dir, self.helper_override.as_deref()) {
+            return json!({
+                "ok": false,
+                "helper_outdated": true,
+                "error": prover::HELPER_OUTDATED_MESSAGE
+            })
+            .to_string();
+        }
         let mut preview = match art::preview_local_picture(path, art::COLLECTION_MAX_SIDE) {
             Ok(v) => v,
             Err(e) => return json!({ "ok": false, "error": e }).to_string(),

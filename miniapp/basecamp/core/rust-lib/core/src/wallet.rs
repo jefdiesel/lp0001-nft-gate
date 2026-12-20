@@ -20,7 +20,9 @@ use sha2::{Digest as _, Sha256};
 use crate::config::{ensure_private_dir, write_private_atomic, NetworkConfig};
 use crate::jobs::now_ms;
 use crate::lns;
-use crate::prover::{bin_dir, find_helper, find_r0vm};
+use crate::prover::{
+    bin_dir, find_helper, find_r0vm, is_helper_outdated, HELPER_OUTDATED_MESSAGE,
+};
 use crate::rpc;
 use crate::sync;
 
@@ -120,6 +122,16 @@ pub fn wallet_busy(data_dir: &Path) -> bool {
     )
 }
 
+fn ensure_helper_up_to_date(
+    data_dir: &Path,
+    helper_override: Option<&Path>,
+) -> Result<(), CliError> {
+    if is_helper_outdated(data_dir, helper_override) {
+        return Err(CliError::Failed(HELPER_OUTDATED_MESSAGE.to_owned()));
+    }
+    Ok(())
+}
+
 /// Runs the `pioneers` helper binary with `args` once it has the wallet (see `wallet_lock`): only
 /// call it from a spawned thread or for a wallet no other run can hold.
 pub fn run_helper_json(
@@ -128,6 +140,7 @@ pub fn run_helper_json(
     helper_override: Option<&Path>,
     args: &[String],
 ) -> Result<Value, CliError> {
+    ensure_helper_up_to_date(data_dir, helper_override)?;
     let lock = wallet_lock(data_dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     run_helper_unlocked(data_dir, cfg, helper_override, args)
@@ -140,6 +153,7 @@ fn run_wallet_tx(
     helper_override: Option<&Path>,
     args: &[String],
 ) -> Result<Value, CliError> {
+    ensure_helper_up_to_date(data_dir, helper_override)?;
     let lock = wallet_lock(data_dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let res = run_helper_unlocked(data_dir, cfg, helper_override, args);

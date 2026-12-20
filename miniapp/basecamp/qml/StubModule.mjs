@@ -641,7 +641,7 @@ function initialRoomEntries(mode) {
             }
         ]
     }
-    if (mode === "entered" || mode === "entered_copied") {
+    if (mode === "entered" || mode === "entered_copied" || mode === "tools-outdated") {
         return [
             {
                 number: 1,
@@ -843,13 +843,14 @@ function stubReverseReply(account) {
 export function createStubBridge(mode) {
     var m = String(mode || "empty")
     var entries = initialRoomEntries(m)
+    var isToolsOutdated = m === "tools-outdated"
     var isColNotEntered = m === "collections-not-entered"
     var isColEntered = m === "collections-empty" || m === "collections-list-3" || m === "claiming"
         || m === "collections-claimed" || m === "add-form" || m === "add-pending"
         || m === "add-done" || m === "faucet-refused"
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
     var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || isColNotEntered
-    var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied" || isColEntered
+    var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied" || isToolsOutdated || isColEntered
     var initialTotal = m === "room_full" ? Codec.DEFAULT_ROOM_CAP : (m === "first_line_done" ? 112 : (m === "entered_pioneer_name" ? 12 : (m === "claim_done" ? 11 : entries.length)))
     var initialCollections = (m === "collections-empty") ? [] : [
         {
@@ -968,7 +969,8 @@ export function createStubBridge(mode) {
         namesInstalled: m === "names_wallet",
         deployed: m !== "not_deployed",
         syncing: m === "syncing",
-        proverReady: m !== "prover_missing",
+        helperOutdated: isToolsOutdated,
+        proverReady: m !== "prover_missing" && !isToolsOutdated,
         faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
         faucetCustom: false,
         faucetClaimed: m === "funded" || isClaimRunning || isClaimedLike || isEnteredLike,
@@ -977,7 +979,7 @@ export function createStubBridge(mode) {
         holdsNft: isClaimedLike || isEnteredLike,
         entered: isEnteredLike,
         postCopied: m === "entered_copied" ? [STUB_PUB] : [],
-        entryNumber: (m === "entered" || m === "entered_copied" || isColEntered) ? 1 : (m === "entered_pioneer_name" ? 12 : (m === "first_line_done" ? 112 : null)),
+        entryNumber: (m === "entered" || m === "entered_copied" || isToolsOutdated || isColEntered) ? 1 : (m === "entered_pioneer_name" ? 12 : (m === "first_line_done" ? 112 : null)),
         roomCap: Codec.DEFAULT_ROOM_CAP,
         roomFirstLine: Codec.DEFAULT_FIRST_LINE,
         roomTotal: initialTotal,
@@ -1145,15 +1147,20 @@ export function createStubBridge(mode) {
                 post_copied: state.postCopied.slice(),
                 faucet_claimed: state.faucetClaimed,
                 faucet_claimed_amount: state.faucetClaimed ? "25000000" : "0",
+                helper_outdated: state.helperOutdated,
                 prover: {
                     ready: state.proverReady,
                     dev_mode: false,
-                    helper_installed: state.proverReady,
-                    r0vm_installed: state.proverReady,
+                    helper_installed: state.proverReady || state.helperOutdated,
+                    helper_outdated: state.helperOutdated,
+                    helper_version: state.helperOutdated ? "pioneers-cli 0.1.0" : (state.proverReady ? "pioneers-cli 0.2.0" : null),
+                    r0vm_installed: state.proverReady || state.helperOutdated,
                     install_configured: true,
-                    message: state.proverReady
-                        ? "Prover installed and ready."
-                        : "The proving tools aren't installed yet. Install them once before claiming or proving."
+                    message: state.helperOutdated
+                        ? "The proving tools are out of date. Press Update proving tools."
+                        : (state.proverReady
+                            ? "Prover installed and ready."
+                            : "The proving tools aren't installed yet. Install them once before claiming or proving.")
                 },
                 active_job: null
             })
@@ -1378,6 +1385,8 @@ export function createStubBridge(mode) {
             var op = String(a[0] || "")
             if (op === "install") {
                 var jidInstall = nextId("install")
+                var wasOutdated = state.helperOutdated
+                state.helperOutdated = false
                 state.proverReady = true
                 state.jobs[jidInstall] = {
                     ok: true,
@@ -1385,10 +1394,18 @@ export function createStubBridge(mode) {
                     op: "install",
                     state: "done",
                     step: "done",
-                    words: "Proving tools installed.",
+                    words: wasOutdated ? "Proving tools updated." : "Proving tools installed.",
                     error: null
                 }
                 return JSON.stringify({ ok: true, job_id: jidInstall })
+            }
+            if (state.helperOutdated && (op === "claim" || op === "enter" || op === "collection_create" || op === "collection_claim")) {
+                return JSON.stringify({
+                    ok: false,
+                    prover_missing: true,
+                    helper_outdated: true,
+                    error: "The proving tools are out of date. Press Update proving tools."
+                })
             }
             if (op === "collection_claim") {
                 var claimArgs = {}
@@ -1512,6 +1529,13 @@ export function createStubBridge(mode) {
             })
         }
         if (method === "prepare_picture") {
+            if (state.helperOutdated) {
+                return JSON.stringify({
+                    ok: false,
+                    helper_outdated: true,
+                    error: "The proving tools are out of date. Press Update proving tools."
+                })
+            }
             var p = String(a[0] || "/Users/example/Pictures/orbit.png")
             var px = stubArtPixels("128").value
             return JSON.stringify({
