@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "lez_chunk_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+borsh.workspace = true
+lee_core.workspace = true
+risc0-zkvm.workspace = true
+# Host only (pioneers-cli / core): compress / decompress version 2 files. Never in a guest.
+zstd = { version = "0.14", optional = true }
+
+[features]
+zstd = ["dep:zstd"]
+
+[dev-dependencies]
+# Turns on `zstd` for this crate's own tests.
+lez_chunk_core = { path = ".", features = ["zstd"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

@@ -12,6 +12,7 @@ members = [
     "crates/gate_verify",
     "crates/gate_wasm",
     "crates/gate_wallet_rules",
+    "crates/lez_chunk_core",
     "crates/storage_client",
     "programs/room/core",
     "programs/room",

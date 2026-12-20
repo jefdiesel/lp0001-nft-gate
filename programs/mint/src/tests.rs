@@ -755,3 +755,71 @@ fn committed_pioneers_vectors_match_rust_codecs() {
     assert_eq!(ev.number, 2);
     assert_eq!(ev.message.len(), 140);
 }
+
+#[test]
+fn faucet_pda_and_state_vectors_match_rust() {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("../../../vectors/pioneers-vectors.json")).unwrap();
+    let from_hex32 = |s: &str| -> [u8; 32] {
+        assert_eq!(s.len(), 64);
+        let mut out = [0_u8; 32];
+        for i in 0..32 {
+            out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        out
+    };
+    let inp = &v["pdas"]["inputs"];
+    let mint_prog = AccountId::new(from_hex32(inp["mint_program_hex"].as_str().unwrap()));
+    let room_prog = AccountId::new(from_hex32(inp["room_program_hex"].as_str().unwrap()));
+    let salt = from_hex32(inp["salt_hex"].as_str().unwrap());
+    let staging = AccountId::new(from_hex32(inp["staging_hex"].as_str().unwrap()));
+    let actor = AccountId::new(from_hex32(inp["actor_hex"].as_str().unwrap()));
+
+    let mint_v = &v["pdas"]["mint"];
+    assert_eq!(
+        config_pda(&mint_prog, &salt, &staging).to_string(),
+        mint_v["config_pda_b58"].as_str().unwrap()
+    );
+    assert_eq!(
+        definition_pda(&mint_prog, &salt, &staging).to_string(),
+        mint_v["definition_pda_b58"].as_str().unwrap()
+    );
+    assert_eq!(
+        master_pda(&mint_prog, &salt, &staging).to_string(),
+        mint_v["master_pda_b58"].as_str().unwrap()
+    );
+
+    let room_v = &v["pdas"]["room"];
+    assert_eq!(
+        room_core::actor_marker_pda(&room_prog, &actor).to_string(),
+        room_v["actor_marker_pda_b58"].as_str().unwrap()
+    );
+    assert_eq!(
+        room_core::room_state_pda(&room_prog).to_string(),
+        room_v["room_state_pda_b58"].as_str().unwrap()
+    );
+
+    // Pin MintState Borsh roundtrip and ActorMarker fixed 41-byte Borsh layout.
+    let ms_bytes: Vec<u8> = v["states"]["mint_state"]["borsh_bytes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_u64().unwrap() as u8)
+        .collect();
+    let ms = MintState::decode(&ms_bytes).unwrap();
+    assert_eq!(ms.encode(), ms_bytes);
+
+    let marker = room_core::ActorMarker {
+        version: room_core::MARKER_VERSION,
+        slot: [0x51; 32],
+        block_time_ms: 1_797_500_012_345,
+    };
+    let marker_bytes = marker.encode();
+    assert_eq!(marker_bytes.len(), 41);
+    assert_eq!(marker_bytes[0], 1);
+    assert_eq!(&marker_bytes[1..33], &[0x51; 32]);
+    assert_eq!(
+        u64::from_le_bytes(marker_bytes[33..41].try_into().unwrap()),
+        1_797_500_012_345
+    );
+}
