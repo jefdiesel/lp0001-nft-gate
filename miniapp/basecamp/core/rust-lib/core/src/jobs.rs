@@ -483,6 +483,19 @@ impl JobStore {
                     Ok(c) => c,
                     Err(e) => return json!({ "ok": false, "error": e }),
                 };
+                // One copy per collection per wallet, also when the room account pays its own fees.
+                if let Some(held) = CollectionsLocalState::load(&self.data_dir)
+                    .copies
+                    .iter()
+                    .find(|c| c.config == config_id)
+                {
+                    return json!({
+                        "ok": false,
+                        "already_held": true,
+                        "copy_number": held.copy_number,
+                        "error": ALREADY_HELD_MESSAGE
+                    });
+                }
                 let id = new_job_id("col-claim");
                 let now = now_ms();
                 self.insert(JobRecord {
@@ -1501,6 +1514,8 @@ fn run_collection_create_job(
         j.error = None;
     });
 }
+
+pub const ALREADY_HELD_MESSAGE: &str = "You already hold a copy of this collection.";
 
 fn run_collection_claim_job(
     store: &JobStore,

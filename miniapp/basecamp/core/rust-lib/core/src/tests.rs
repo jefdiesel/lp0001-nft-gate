@@ -1531,7 +1531,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.4.0");
+    assert_eq!(MODULE_VERSION, "0.4.1");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -2717,4 +2717,48 @@ fn install_replaces_existing_outdated_helper_and_keeps_valid_r0vm() {
 
     let _ = std::fs::remove_dir_all(&stage);
     let _ = std::fs::remove_dir_all(&data);
+}
+
+#[cfg(unix)]
+#[test]
+fn collection_claim_refuses_a_collection_already_held() {
+    use crate::collections::{CollectionsLocalState, HeldCopyRecord};
+    use crate::jobs::ALREADY_HELD_MESSAGE;
+    use crate::prover::bin_dir;
+
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let dir = temp_dir("col-claim-held");
+    write_executable_script(
+        &bin_dir(&dir).join("pioneers"),
+        "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n",
+    );
+    write_executable_script(
+        &bin_dir(&dir).join("r0vm"),
+        "#!/bin/sh\necho 'risc0-r0vm 3.1.0'\n",
+    );
+    let held = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH";
+    let mut local = CollectionsLocalState::default();
+    local.record_copy(HeldCopyRecord {
+        config: held.to_owned(),
+        definition: "7hKAsv9WkB4Midctxxv5bppmyedBgM89FqGAuu1AZroi".to_owned(),
+        name: "Art".to_owned(),
+        uri: "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw".to_owned(),
+        holding: "7EhLjaUVWQ9nhfRJ4iw6KXAKurYQonFEXhfiXeU2tPcC".to_owned(),
+        copy_number: 3,
+        tx: "ab".repeat(32),
+        block: 1,
+    });
+    local.save(&dir).unwrap();
+
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+    for raw in [held.to_owned(), format!("Public/{held}")] {
+        let args = json!({ "config": raw }).to_string();
+        let res: Value = serde_json::from_str(&core.start("collection_claim", &args)).unwrap();
+        assert_eq!(res["ok"], false, "{raw}");
+        assert_eq!(res["already_held"], true, "{raw}");
+        assert_eq!(res["copy_number"], 3, "{raw}");
+        assert_eq!(res["error"].as_str(), Some(ALREADY_HELD_MESSAGE), "{raw}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

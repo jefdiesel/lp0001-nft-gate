@@ -180,7 +180,7 @@ test('StubModule supports all 9 Collections render states and interactive create
     const bridge = Stub.createStubBridge(mode);
     const st = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
     assert.equal(st.ok, true);
-    assert.equal(st.version, '0.4.0');
+    assert.equal(st.version, '0.4.1');
 
     const list = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_list', []));
     assert.equal(list.ok, true, `collections_list in ${mode}`);
