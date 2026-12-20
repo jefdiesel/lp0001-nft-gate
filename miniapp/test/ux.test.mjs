@@ -619,6 +619,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
   const sdkProofQml = readFileSync(new URL('../basecamp/qml/SdkProofView.qml', import.meta.url), 'utf8');
   const pioneersUiMjs = readFileSync(new URL('../basecamp/qml/pioneers_ui.mjs', import.meta.url), 'utf8');
+  const collectionsUiMjs = readFileSync(new URL('../basecamp/qml/collections_ui.mjs', import.meta.url), 'utf8');
   const logicMjs = readFileSync(new URL('../basecamp/qml/logic.mjs', import.meta.url), 'utf8');
   const verifyMjs = readFileSync(new URL('../basecamp/qml/verify.mjs', import.meta.url), 'utf8');
   const networksMjs = readFileSync(new URL('../basecamp/qml/networks.mjs', import.meta.url), 'utf8');
@@ -634,6 +635,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
     ['qml/Main.qml', mainQml],
     ['qml/SdkProofView.qml', sdkProofQml],
     ['qml/pioneers_ui.mjs', pioneersUiMjs],
+    ['qml/collections_ui.mjs', collectionsUiMjs],
     ['qml/logic.mjs', logicMjs],
     ['qml/verify.mjs', verifyMjs],
     ['qml/networks.mjs', networksMjs],
@@ -649,6 +651,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   for (const [name, src] of [
     ['qml/Main.qml', mainQml],
     ['qml/pioneers_ui.mjs', pioneersUiMjs],
+    ['qml/collections_ui.mjs', collectionsUiMjs],
     ['qml/logic.mjs', logicMjs],
     ['qml/verify.mjs', verifyMjs],
   ]) {
@@ -704,12 +707,12 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   const meta = JSON.parse(metaRaw);
   assert.equal(meta.name, 'logos_pioneers');
   assert.equal(meta.display_name, 'Logos Pioneers');
-  assert.equal(meta.version, '0.5.8');
+  assert.equal(meta.version, '0.6.0');
   assert.equal(meta.author, 'lns:nameswallet');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
   assert.equal(meta.icon, 'src/icons/icon.png');
-  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.3.3' }]);
+  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.4.0' }]);
   assert.deepEqual(meta.optional_dependencies, ['names']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
   assert.ok(flakeNix.includes('mkLogosQmlModule'));
@@ -719,7 +722,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
 
   const coreMeta = JSON.parse(coreMetaRaw);
   assert.equal(coreMeta.name, 'logos_pioneers_core');
-  assert.equal(coreMeta.version, '0.3.3');
+  assert.equal(coreMeta.version, '0.4.0');
   assert.equal(coreMeta.author, 'lns:nameswallet');
   assert.equal(coreMeta.type, 'core');
   assert.equal(coreMeta.category, 'wallet');

@@ -36,6 +36,16 @@ var STUB_SLOT_3 = "f951b2d2143e4b407da8f02b0a67b61bd388bd6553647e74edcdb653a4618
 var STUB_SLOT_4 = "11fab4344b0acd4a57368ff1cced88e0ffc2bdf74abb99a891ad815b7b8a0cab"
 var STUB_TX = "a83aee10e7d635a1f277423573d8e2a1d6e160109b69740ae282b383537094c5"
 var STUB_ART_CID = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw"
+var STUB_COL_CFG_1 = "6zUL7Z7LoFk6cNXqVHY25pVrDzazwx5ugrSUFJU2CdoS"
+var STUB_COL_DEF_1 = "D5S7r7ujRS4CEGHnaQCoxnAwSUVqdnjdvrUzGju8oy9m"
+var STUB_COL_CFG_2 = "8pen1bv4Fbw6rQGmh87iV9hHJmbWWWLJr4qPfZ9iz6yN"
+var STUB_COL_DEF_2 = "Gx5gJVfuep7gRyArixhXcpzG3jmHrDrrHNuqbQNRz6dF"
+var STUB_COL_CFG_3 = "6QbJ6jGm17VoN86f6BuNfBsGvJ8gC6P7ajwxasUJ2gZd"
+var STUB_COL_DEF_3 = "5CURGmKwANGDncaE8RKifZTr7PXamM2WZULEPmtb2C9y"
+var STUB_HOLDING_1 = "FtmNjUkTMD35UFqKpiCgqU1HspNJFGupGgzTUwU6WSpY"
+var STUB_HOLDING_2 = "Etv9jNGLgtjznwn9WjEkic8xEc2eTy8zzQq5WC4MbmYX"
+var STUB_COL_CFG_NEW = "86b3wUJ3FiQmBz7UzxYkS3rn9tKgxnWoxdeCp9YHhaUV"
+var STUB_COL_DEF_NEW = "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4"
 
 var STUB_LNS_NAMES = {}
 STUB_LNS_NAMES[STUB_OTHER_1] = { name: "alice", display: "alice" }
@@ -833,10 +843,126 @@ function stubReverseReply(account) {
 export function createStubBridge(mode) {
     var m = String(mode || "empty")
     var entries = initialRoomEntries(m)
+    var isColNotEntered = m === "collections-not-entered"
+    var isColEntered = m === "collections-empty" || m === "collections-list-3" || m === "claiming"
+        || m === "collections-claimed" || m === "add-form" || m === "add-pending"
+        || m === "add-done" || m === "faucet-refused"
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
-    var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full"
-    var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied"
+    var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || isColNotEntered
+    var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied" || isColEntered
     var initialTotal = m === "room_full" ? Codec.DEFAULT_ROOM_CAP : (m === "first_line_done" ? 112 : (m === "entered_pioneer_name" ? 12 : (m === "claim_done" ? 11 : entries.length)))
+    var initialCollections = (m === "collections-empty") ? [] : [
+        {
+            config: STUB_COL_CFG_1,
+            definition: STUB_COL_DEF_1,
+            master: STUB_COL_DEF_1,
+            creator: STUB_PUB,
+            name: "Pioneer Sketches",
+            uri: STUB_ART_CID,
+            copies: 25,
+            supply: "26",
+            minted: 4,
+            sold_out: false,
+            listed_at: "2026-12-20T10:00:00Z"
+        },
+        {
+            config: STUB_COL_CFG_2,
+            definition: STUB_COL_DEF_2,
+            master: STUB_COL_DEF_2,
+            creator: STUB_OTHER_1,
+            name: "Midnight Relay",
+            uri: STUB_ART_CID,
+            copies: 10,
+            supply: "11",
+            minted: (m === "collections-claimed") ? 2 : 1,
+            sold_out: false,
+            listed_at: "2026-12-20T11:00:00Z"
+        },
+        {
+            config: STUB_COL_CFG_3,
+            definition: STUB_COL_DEF_3,
+            master: STUB_COL_DEF_3,
+            creator: STUB_OTHER_3,
+            name: "First Line Badges",
+            uri: STUB_ART_CID,
+            copies: 3,
+            supply: "4",
+            minted: 3,
+            sold_out: true,
+            listed_at: "2026-12-20T12:00:00Z"
+        }
+    ]
+    if (m === "add-done") {
+        initialCollections = initialCollections.concat([{
+            config: STUB_COL_CFG_NEW,
+            definition: STUB_COL_DEF_NEW,
+            master: STUB_COL_DEF_NEW,
+            creator: STUB_PUB,
+            name: "Orbit Postcards",
+            uri: STUB_ART_CID,
+            copies: 12,
+            supply: "13",
+            minted: 0,
+            sold_out: false,
+            listed_at: "2026-12-20T13:00:00Z"
+        }])
+    }
+    var initialCopies = []
+    if (m === "collections-list-3" || m === "claiming" || m === "faucet-refused" || m === "add-form" || m === "add-pending" || m === "add-done") {
+        initialCopies = [{
+            config: STUB_COL_CFG_1,
+            definition: STUB_COL_DEF_1,
+            name: "Pioneer Sketches",
+            uri: STUB_ART_CID,
+            holding: STUB_HOLDING_1,
+            copy_number: 1,
+            tx: STUB_TX,
+            block: 20440,
+            verified_on_chain: true
+        }]
+    } else if (m === "collections-claimed") {
+        initialCopies = [
+            {
+                config: STUB_COL_CFG_1,
+                definition: STUB_COL_DEF_1,
+                name: "Pioneer Sketches",
+                uri: STUB_ART_CID,
+                holding: STUB_HOLDING_1,
+                copy_number: 1,
+                tx: STUB_TX,
+                block: 20440,
+                verified_on_chain: true
+            },
+            {
+                config: STUB_COL_CFG_2,
+                definition: STUB_COL_DEF_2,
+                name: "Midnight Relay",
+                uri: STUB_ART_CID,
+                holding: STUB_HOLDING_2,
+                copy_number: 2,
+                tx: STUB_TX,
+                block: 20445,
+                verified_on_chain: true
+            }
+        ]
+    }
+    var initialPendingCreate = m === "add-pending" ? {
+        name: "Orbit Postcards",
+        copies: 12,
+        picture_path: "/Users/example/Pictures/orbit.png",
+        pasted_cid: "",
+        step: "upload",
+        faucet_tx: STUB_TX,
+        cid: null,
+        uri: null,
+        piece_txs: {},
+        staging: null,
+        salt: null,
+        config: null,
+        definition: null,
+        master: null,
+        init_tx: null
+    } : null
     var state = {
         mode: m,
         namesInstalled: m === "names_wallet",
@@ -851,11 +977,14 @@ export function createStubBridge(mode) {
         holdsNft: isClaimedLike || isEnteredLike,
         entered: isEnteredLike,
         postCopied: m === "entered_copied" ? [STUB_PUB] : [],
-        entryNumber: (m === "entered" || m === "entered_copied") ? 1 : (m === "entered_pioneer_name" ? 12 : (m === "first_line_done" ? 112 : null)),
+        entryNumber: (m === "entered" || m === "entered_copied" || isColEntered) ? 1 : (m === "entered_pioneer_name" ? 12 : (m === "first_line_done" ? 112 : null)),
         roomCap: Codec.DEFAULT_ROOM_CAP,
         roomFirstLine: Codec.DEFAULT_FIRST_LINE,
         roomTotal: initialTotal,
         roomEntries: entries,
+        collections: initialCollections,
+        heldCopies: initialCopies,
+        pendingCreate: initialPendingCreate,
         entryByPda: {},
         takenUsernames: {},
         usernameByPda: {},
@@ -943,7 +1072,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.3.3",
+                module_version: "0.4.0",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -952,7 +1081,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.3.3",
+                version: "0.4.0",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1261,7 +1390,160 @@ export function createStubBridge(mode) {
                 }
                 return JSON.stringify({ ok: true, job_id: jidInstall })
             }
+            if (op === "collection_claim") {
+                var claimArgs = {}
+                try { claimArgs = JSON.parse(String(a[1] || "{}")) } catch (eCc) { claimArgs = {} }
+                var jidClaim = nextId("col-claim")
+                if (state.mode === "faucet-refused") {
+                    state.jobs[jidClaim] = {
+                        ok: true,
+                        id: jidClaim,
+                        op: "collection_claim",
+                        state: "failed",
+                        step: "failed",
+                        words: "This account already received claim fees for this collection.",
+                        tx: null,
+                        block: null,
+                        result: { status: 409, refused: true },
+                        error: "This account already received claim fees for this collection."
+                    }
+                    return JSON.stringify({ ok: true, job_id: jidClaim })
+                }
+                var targetCol = null
+                for (var ci = 0; ci < state.collections.length; ci++) {
+                    if (state.collections[ci].config === claimArgs.config) targetCol = state.collections[ci]
+                }
+                if (!targetCol) {
+                    return JSON.stringify({ ok: false, error: "This collection is not listed." })
+                }
+                targetCol.minted = Number(targetCol.minted || 0) + 1
+                if (targetCol.minted >= targetCol.copies) targetCol.sold_out = true
+                var newCopy = {
+                    config: targetCol.config,
+                    definition: targetCol.definition,
+                    name: targetCol.name,
+                    uri: targetCol.uri,
+                    holding: STUB_HOLDING_2,
+                    copy_number: targetCol.minted,
+                    tx: STUB_TX,
+                    block: 20455,
+                    verified_on_chain: true
+                }
+                state.heldCopies.push(newCopy)
+                state.jobs[jidClaim] = {
+                    ok: true,
+                    id: jidClaim,
+                    op: "collection_claim",
+                    state: "done",
+                    step: "done",
+                    words: "You hold copy #" + newCopy.copy_number + " of " + targetCol.name + ".",
+                    tx: STUB_TX,
+                    block: 20455,
+                    result: newCopy,
+                    error: null
+                }
+                return JSON.stringify({ ok: true, job_id: jidClaim })
+            }
+            if (op === "collection_create") {
+                var createArgs = {}
+                try { createArgs = JSON.parse(String(a[1] || "{}")) } catch (eCr) { createArgs = {} }
+                var jidCreate = nextId("col-create")
+                var cname = String(createArgs.name || (state.pendingCreate ? state.pendingCreate.name : "New Collection"))
+                var ccopies = Number(createArgs.copies || (state.pendingCreate ? state.pendingCreate.copies : 10))
+                var created = {
+                    config: STUB_COL_CFG_NEW,
+                    definition: STUB_COL_DEF_NEW,
+                    master: STUB_COL_DEF_NEW,
+                    creator: STUB_PUB,
+                    name: cname,
+                    uri: STUB_ART_CID,
+                    copies: ccopies,
+                    supply: String(ccopies + 1),
+                    minted: 0,
+                    sold_out: false,
+                    listed_at: "2026-12-20T13:00:00Z"
+                }
+                state.collections.push(created)
+                state.pendingCreate = null
+                state.jobs[jidCreate] = {
+                    ok: true,
+                    id: jidCreate,
+                    op: "collection_create",
+                    state: "done",
+                    step: "done",
+                    words: cname + " is now listed.",
+                    tx: STUB_TX,
+                    block: 20460,
+                    result: created,
+                    error: null
+                }
+                return JSON.stringify({ ok: true, job_id: jidCreate })
+            }
             return JSON.stringify({ ok: false, error: "Stub start not implemented: " + op })
+        }
+        if (method === "collections_list") {
+            return JSON.stringify({
+                ok: true,
+                collections: state.collections,
+                dropped: 0,
+                create_amount: "15000000",
+                claim_amount: "5000000",
+                creates_per_account: "3"
+            })
+        }
+        if (method === "collections_state") {
+            return JSON.stringify({
+                ok: true,
+                copies: state.heldCopies,
+                pending_create: state.pendingCreate
+            })
+        }
+        if (method === "clear_pending_create") {
+            state.pendingCreate = null
+            return JSON.stringify({ ok: true })
+        }
+        if (method === "cid_pixels") {
+            var pxRes = stubArtPixels("128")
+            return JSON.stringify({
+                ok: pxRes.ok === true,
+                success: pxRes.ok === true,
+                value: pxRes.ok === true ? pxRes.value : null,
+                error: pxRes.ok === true ? null : (pxRes.error || "stub art error")
+            })
+        }
+        if (method === "prepare_picture") {
+            var p = String(a[0] || "/Users/example/Pictures/orbit.png")
+            var px = stubArtPixels("128").value
+            return JSON.stringify({
+                ok: true,
+                path: p,
+                filename: "orbit.png",
+                mime: "image/png",
+                size: 37088,
+                stored_size: 33573,
+                compressed: true,
+                pieces: 1,
+                width: px.width,
+                height: px.height,
+                source_width: 800,
+                source_height: 800,
+                rgba_b64: px.rgba_b64
+            })
+        }
+        if (method === "verify_cid") {
+            var pxv = stubArtPixels("128").value
+            return JSON.stringify({
+                ok: true,
+                cid: STUB_ART_CID.slice(6),
+                uri: STUB_ART_CID,
+                mime: "image/png",
+                stored_size: 33573,
+                width: pxv.width,
+                height: pxv.height,
+                source_width: 800,
+                source_height: 800,
+                rgba_b64: pxv.rgba_b64
+            })
         }
         if (method === "job") {
             var qid = String(a[0] || "")

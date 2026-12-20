@@ -16,6 +16,7 @@ import "NamesWalletSDK.mjs" as SDK
 import "networks.mjs" as Networks
 import "verify.mjs" as Verify
 import "pioneers_ui.mjs" as Ui
+import "collections_ui.mjs" as ColUi
 import "StubModule.mjs" as Stub
 import "kit"
 
@@ -165,8 +166,63 @@ Item {
     property var lnsNames: ({})
     property var lnsInFlight: ({})
 
+    // ── Top tab & Collections tab state ──────────────────────────────────────
+    property string activeTab: ColUi.TAB_PIONEER
+    property bool collectionsLoading: false
+    property bool collectionsLoaded: false
+    property string collectionsError: ""
+    property var collectionsRaw: []
+    property var heldCopies: []
+    property var pendingCreate: null
+    property var cidArtCache: ({})
+    property var cidArtInFlight: ({})
+
+    property bool colClaimBusy: false
+    property string colClaimConfig: ""
+    property string colClaimName: ""
+    property string colClaimJobId: ""
+    property string colClaimLine: ""
+    property string colClaimError: ""
+    property bool colClaimRefused: false
+    property var colClaimLastItem: null
+
+    property bool addFormOpen: false
+    property string addName: ""
+    property string addCopies: "10"
+    property string addPictureMode: "file"
+    property string addPicturePath: ""
+    property var addPictureInfo: null
+    property var addPicturePreview: null
+    property string addPictureError: ""
+    property string addCidInput: ""
+    property bool addCidChecking: false
+    property bool addCidVerified: false
+    property var addCidPreview: null
+    property string addCidError: ""
+    property bool addBusy: false
+    property string addJobId: ""
+    property string addLine: ""
+    property string addError: ""
+    property string addDoneLine: ""
+
+    readonly property var mergedCollections: ColUi.mergeCollectionsList(collectionsRaw, heldCopies, activePublicAccount).items
+    readonly property var addNameCheck: ColUi.validateCollectionName(addName)
+    readonly property var addCopiesCheck: ColUi.validateCopies(addCopies)
+    readonly property var addFormCheck: ColUi.validateAddForm({
+        name: addName,
+        copies: addCopies,
+        pictureMode: addPictureMode,
+        picturePath: addPicturePath,
+        pictureReady: addPictureInfo !== null,
+        pictureError: addPictureError,
+        pastedCid: addCidInput,
+        cidChecking: addCidChecking,
+        cidVerified: addCidVerified,
+        cidError: addCidError
+    })
+
     readonly property var messageCheck: Ui.validateRoomMessage(roomMessage)
-    readonly property bool anyBusy: claimBusy || enterBusy || installingProver
+    readonly property bool anyBusy: claimBusy || enterBusy || installingProver || colClaimBusy || addBusy
     // Entering is off while the room is closed; the next update turns this on. Claiming works as before.
     readonly property bool roomOpen: true
     readonly property bool stubShowsRoomStep: stubMode === "claimed" || stubMode === "claim_done" || stubMode === "room_full"
@@ -356,6 +412,22 @@ Item {
         repeat: true
         running: root.installingProver && root.installJobId !== ""
         onTriggered: root.pollInstallJob()
+    }
+
+    Timer {
+        id: colClaimPollTimer
+        interval: 1500
+        repeat: true
+        running: root.stubMode === "" && root.colClaimBusy && root.colClaimJobId !== ""
+        onTriggered: root.pollCollectionClaimJob()
+    }
+
+    Timer {
+        id: colCreatePollTimer
+        interval: 1500
+        repeat: true
+        running: root.stubMode === "" && root.addBusy && root.addJobId !== ""
+        onTriggered: root.pollCollectionCreateJob()
     }
 
     Timer {
@@ -655,6 +727,40 @@ Item {
             } else if (stubMode === "claim_done") {
                 activeClaimReq = { state: "done", phase: "done" }
                 claimLine = Ui.CLAIM_DONE_LINE
+            } else if (ColUi.isCollectionStubMode(stubMode)) {
+                activeTab = ColUi.TAB_COLLECTIONS
+                refreshCollections(function() {
+                    if (stubMode === "claiming") {
+                        var second = mergedCollections.length > 1 ? mergedCollections[1] : null
+                        colClaimBusy = true
+                        colClaimConfig = second ? second.config : ""
+                        colClaimName = second ? second.name : "Midnight Relay"
+                        colClaimLine = ColUi.claimStatusLine("claiming", colClaimName, 0, "")
+                    } else if (stubMode === "collections-claimed") {
+                        colClaimLine = ColUi.claimStatusLine("done", "Midnight Relay", 2, "")
+                    } else if (stubMode === "add-form") {
+                        addFormOpen = true
+                        addName = "Orbit Postcards"
+                        addCopies = "12"
+                        addPictureMode = "file"
+                        addPicturePath = "/Users/example/Pictures/orbit.png"
+                        loadLocalPicturePreview(addPicturePath)
+                    } else if (stubMode === "add-pending") {
+                        addFormOpen = true
+                        addName = "Orbit Postcards"
+                        addCopies = "12"
+                        addPictureMode = "file"
+                        addPicturePath = "/Users/example/Pictures/orbit.png"
+                        addBusy = true
+                        addLine = ColUi.addStatusLine("upload", "Orbit Postcards", "")
+                    } else if (stubMode === "add-done") {
+                        addDoneLine = ColUi.addStatusLine("done", "Orbit Postcards", "")
+                    } else if (stubMode === "faucet-refused") {
+                        colClaimRefused = true
+                        colClaimError = "This account already received claim fees for this collection."
+                        colClaimLastItem = mergedCollections.length > 1 ? mergedCollections[1] : null
+                    }
+                })
             }
             // 2. Probe candidate wallets through Names Wallet SDK (`names` first, else built-in).
             var s = ensureSdk()
@@ -1430,6 +1536,410 @@ Item {
         })
     }
 
+    // ── Collections tab actions & verified pixel loader ──────────────────────
+
+    function switchTab(nextTab) {
+        activeTab = nextTab === ColUi.TAB_COLLECTIONS ? ColUi.TAB_COLLECTIONS : ColUi.TAB_PIONEER
+        if (activeTab === ColUi.TAB_COLLECTIONS) {
+            refreshCollections(null)
+        }
+    }
+
+    function goToEnterStep() {
+        activeTab = ColUi.TAB_PIONEER
+        inspectStepId = ""
+        Qt.callLater(function() {
+            if (typeof step3Card !== "undefined" && step3Card) {
+                var y = step3Card.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+                flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+            }
+        })
+    }
+
+    function recordCidArt(uri, val) {
+        if (!uri || !val || !val.rgba_b64) return
+        var bytes = ColUi.base64ToBytes(val.rgba_b64)
+        var w = Number(val.width || 0)
+        var h = Number(val.height || 0)
+        if (w <= 0 || h <= 0 || bytes.length !== w * h * 4) return
+        var next = {}
+        var ks = Object.keys(cidArtCache || {})
+        for (var i = 0; i < ks.length; i++) next[ks[i]] = cidArtCache[ks[i]]
+        next[uri] = { width: w, height: h, bytes: bytes }
+        cidArtCache = next
+    }
+
+    function ensureCidThumb(uri) {
+        var u = String(uri || "").trim()
+        if (u === "" || u.indexOf("cid://") !== 0) return
+        if (cidArtCache && cidArtCache[u]) return
+        if (cidArtInFlight && cidArtInFlight[u]) return
+        cidArtInFlight[u] = true
+        callModule(Ui.CORE_MODULE, "cid_pixels", [u, String(ColUi.THUMB_SIDE)], function(raw) {
+            delete cidArtInFlight[u]
+            var res = parseJson(raw)
+            if (res && res.ok === true && res.value) {
+                recordCidArt(u, res.value)
+            }
+        }, 25000)
+    }
+
+    function refreshCollections(onDone) {
+        collectionsLoading = true
+        collectionsError = ""
+        callModule(Ui.CORE_MODULE, "collections_list", [], function(rawList) {
+            var listRes = parseJson(rawList)
+            if (listRes && listRes.ok === true && Array.isArray(listRes.collections)) {
+                collectionsRaw = listRes.collections
+            } else if (listRes && listRes.error) {
+                collectionsError = String(listRes.error)
+            }
+            callModule(Ui.CORE_MODULE, "collections_state", [], function(rawSt) {
+                collectionsLoading = false
+                collectionsLoaded = true
+                var stRes = parseJson(rawSt)
+                if (stRes && stRes.ok === true) {
+                    heldCopies = Array.isArray(stRes.copies) ? stRes.copies : []
+                    pendingCreate = stRes.pending_create || null
+                }
+                var items = mergedCollections
+                for (var i = 0; i < items.length; i++) {
+                    ensureCidThumb(items[i].uri)
+                    var creatorBare = ColUi.stripPrefix(items[i].creator)
+                    if (creatorBare && !lnsNames[creatorBare]) {
+                        (function(acct) {
+                            lookupLnsReverse(acct, function(nm) {
+                                recordLnsName(acct, typeof nm === "string" ? nm.trim() : "")
+                            })
+                        })(creatorBare)
+                    }
+                }
+                for (var j = 0; j < heldCopies.length; j++) {
+                    ensureCidThumb(heldCopies[j].uri)
+                }
+                if (onDone) onDone()
+            }, 20000)
+        }, 25000)
+    }
+
+    function openCollectionPictureDialog() {
+        addPictureError = ""
+        try {
+            var dlg = Qt.createQmlObject(
+                'import QtQuick.Dialogs; FileDialog { title: "Choose a picture (PNG, JPEG, GIF, or WebP)"; nameFilters: ["Images (*.png *.jpg *.jpeg *.gif *.webp)", "All files (*)"] }',
+                root,
+                "pioneersColPicOpen"
+            )
+            dlg.accepted.connect(function() {
+                var picked = ColUi.dialogPath(dlg.selectedFile)
+                dlg.destroy()
+                if (picked !== "") {
+                    addPicturePath = picked
+                    loadLocalPicturePreview(picked)
+                }
+            })
+            dlg.rejected.connect(function() { dlg.destroy() })
+            dlg.open()
+        } catch (eDlg) {
+            addPictureError = "File chooser is unavailable here; paste a file path or switch to Paste cid://."
+        }
+    }
+
+    function loadLocalPicturePreview(pathStr) {
+        var cleanPath = ColUi.dialogPath(pathStr)
+        addPicturePath = cleanPath
+        addPictureError = ""
+        addPictureInfo = null
+        addPicturePreview = null
+        if (cleanPath === "") return
+        callModule(Ui.CORE_MODULE, "prepare_picture", [cleanPath], function(raw) {
+            var res = parseJson(raw)
+            if (!res || res.ok !== true) {
+                addPictureError = String((res && res.error) || "Could not read that picture.")
+                return
+            }
+            addPictureInfo = res
+            var bytes = ColUi.base64ToBytes(res.rgba_b64)
+            var w = Number(res.width || 0)
+            var h = Number(res.height || 0)
+            if (w > 0 && h > 0 && bytes.length === w * h * 4) {
+                addPicturePreview = { width: w, height: h, bytes: bytes }
+            }
+        }, 20000)
+    }
+
+    function verifyPastedCid() {
+        if (typeof addCidField !== "undefined" && addCidField) {
+            addCidInput = String(addCidField.text || "")
+        }
+        var chk = ColUi.validateCidInput(addCidInput)
+        addCidError = ""
+        addCidVerified = false
+        addCidPreview = null
+        if (!chk.ok) {
+            addCidError = chk.error
+            return
+        }
+        addCidChecking = true
+        callModule(Ui.CORE_MODULE, "verify_cid", [chk.uri], function(raw) {
+            addCidChecking = false
+            var res = parseJson(raw)
+            if (!res || res.ok !== true) {
+                addCidError = String((res && res.error) || "Could not verify that cid:// picture on chain.")
+                return
+            }
+            addCidInput = String(res.uri || chk.uri)
+            addCidVerified = true
+            var bytes = ColUi.base64ToBytes(res.rgba_b64)
+            var w = Number(res.width || 0)
+            var h = Number(res.height || 0)
+            if (w > 0 && h > 0 && bytes.length === w * h * 4) {
+                addCidPreview = { width: w, height: h, bytes: bytes }
+            }
+        }, 25000)
+    }
+
+    function startCollectionClaim(item) {
+        if (!item || !item.config || colClaimBusy || addBusy) return
+        colClaimBusy = true
+        colClaimConfig = String(item.config)
+        colClaimName = String(item.name || "")
+        colClaimJobId = ""
+        colClaimError = ""
+        colClaimRefused = false
+        colClaimLastItem = item
+        colClaimLine = ColUi.claimStatusLine("faucet", colClaimName, 0, "")
+        var argsJson = JSON.stringify({ config: colClaimConfig })
+        callModule(Ui.CORE_MODULE, "start", ["collection_claim", argsJson], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && res.job_id) {
+                colClaimJobId = String(res.job_id)
+                if (stubMode !== "") pollCollectionClaimJob()
+            } else {
+                colClaimBusy = false
+                colClaimLine = ""
+                colClaimRefused = true
+                colClaimError = String((res && res.error) || "Could not start the claim.")
+            }
+        }, 20000)
+    }
+
+    function pollCollectionClaimJob() {
+        if (!colClaimJobId) return
+        callModule(Ui.CORE_MODULE, "job", [colClaimJobId], function(raw) {
+            var res = parseJson(raw)
+            if (!res || res.ok !== true) return
+            var st = String(res.state || "")
+            if (st === "running") {
+                colClaimLine = String(res.words || ColUi.claimStatusLine(res.step, colClaimName, 0, ""))
+                return
+            }
+            colClaimBusy = false
+            colClaimJobId = ""
+            if (st === "done") {
+                var num = (res.result && res.result.copy_number) ? Number(res.result.copy_number) : 1
+                colClaimLine = String(res.words || ColUi.claimStatusLine("done", colClaimName, num, ""))
+                colClaimError = ""
+                colClaimRefused = false
+                refreshCollections(null)
+            } else {
+                colClaimLine = ""
+                colClaimRefused = true
+                colClaimError = String(res.error || res.words || "Claim could not be completed.")
+            }
+        }, 15000)
+    }
+
+    function submitAddCollection() {
+        if (addBusy || colClaimBusy) return
+        // Commit text fields before acting.
+        if (typeof addNameField !== "undefined" && addNameField) addName = String(addNameField.text || "")
+        if (typeof addCopiesField !== "undefined" && addCopiesField) addCopies = String(addCopiesField.text || "")
+        if (typeof addCidField !== "undefined" && addCidField) addCidInput = String(addCidField.text || "")
+        var chk = ColUi.validateAddForm({
+            name: addName,
+            copies: addCopies,
+            pictureMode: addPictureMode,
+            picturePath: addPicturePath,
+            pictureReady: addPictureInfo !== null,
+            pictureError: addPictureError,
+            pastedCid: addCidInput,
+            cidChecking: addCidChecking,
+            cidVerified: addCidVerified,
+            cidError: addCidError
+        })
+        if (!chk.ok) {
+            addError = chk.error
+            return
+        }
+        addBusy = true
+        addError = ""
+        addDoneLine = ""
+        addJobId = ""
+        addLine = ColUi.addStatusLine("faucet", chk.nameCheck.clean, "")
+        var payload = {
+            name: chk.nameCheck.clean,
+            copies: chk.copiesCheck.copies,
+            picture_path: addPictureMode === "file" ? addPicturePath : "",
+            pasted_cid: addPictureMode === "cid" ? addCidInput : "",
+            resume: false
+        }
+        callModule(Ui.CORE_MODULE, "start", ["collection_create", JSON.stringify(payload)], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && res.job_id) {
+                addJobId = String(res.job_id)
+                if (stubMode !== "") pollCollectionCreateJob()
+            } else {
+                addBusy = false
+                addLine = ""
+                addError = String((res && res.error) || "Could not start adding the collection.")
+            }
+        }, 20000)
+    }
+
+    function startResumeCreate() {
+        if (addBusy || colClaimBusy || !pendingCreate) return
+        addBusy = true
+        addError = ""
+        addDoneLine = ""
+        addJobId = ""
+        addLine = ColUi.addStatusLine(pendingCreate.step, pendingCreate.name, "")
+        callModule(Ui.CORE_MODULE, "start", ["collection_create", JSON.stringify({ resume: true })], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && res.job_id) {
+                addJobId = String(res.job_id)
+                if (stubMode !== "") pollCollectionCreateJob()
+            } else {
+                addBusy = false
+                addLine = ""
+                addError = String((res && res.error) || "Could not resume adding the collection.")
+            }
+        }, 20000)
+    }
+
+    function discardPendingCreate() {
+        if (addBusy) return
+        callModule(Ui.CORE_MODULE, "clear_pending_create", [], function() {
+            pendingCreate = null
+            addError = ""
+            addLine = ""
+        }, 15000)
+    }
+
+    function pollCollectionCreateJob() {
+        if (!addJobId) return
+        callModule(Ui.CORE_MODULE, "job", [addJobId], function(raw) {
+            var res = parseJson(raw)
+            if (!res || res.ok !== true) return
+            var st = String(res.state || "")
+            if (st === "running") {
+                addLine = String(res.words || ColUi.addStatusLine(res.step, addName, ""))
+                return
+            }
+            addBusy = false
+            addJobId = ""
+            if (st === "done") {
+                addLine = ""
+                addError = ""
+                addDoneLine = String(res.words || ColUi.addStatusLine("done", addName, ""))
+                addFormOpen = false
+                addName = ""
+                addCopies = "10"
+                addPicturePath = ""
+                addPictureInfo = null
+                addPicturePreview = null
+                addCidInput = ""
+                addCidVerified = false
+                addCidPreview = null
+                refreshCollections(null)
+            } else {
+                addLine = ""
+                addError = String(res.error || res.words || "Could not add the collection.")
+                refreshCollections(null)
+            }
+        }, 15000)
+    }
+
+    // Reusable Canvas renderer for verified RGBA8 collection pictures (no data: URLs).
+    component ColThumbCanvas: Rectangle {
+        id: thumbBox
+        property real side: 72
+        property var pixels: null
+        property string fallbackLabel: "Picture"
+        readonly property bool showsImage: pixels !== null && Number(pixels.width) > 0 && Number(pixels.height) > 0 && pixels.bytes && pixels.bytes.length === Number(pixels.width) * Number(pixels.height) * 4
+
+        implicitWidth: side
+        implicitHeight: side
+        width: side
+        height: side
+        radius: 6
+        color: root.look.slate
+        border.width: 1
+        border.color: root.look.line
+        clip: true
+
+        Canvas {
+            id: thumbCnv
+            anchors.fill: parent
+            anchors.margins: 2
+            visible: thumbBox.showsImage
+            onVisibleChanged: if (visible) requestPaint()
+            onWidthChanged: if (visible) requestPaint()
+            onHeightChanged: if (visible) requestPaint()
+            Connections {
+                target: thumbBox
+                function onPixelsChanged() { thumbCnv.requestPaint() }
+            }
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                if (!thumbBox.showsImage) return
+                var w = Number(thumbBox.pixels.width)
+                var h = Number(thumbBox.pixels.height)
+                var bytes = thumbBox.pixels.bytes
+                var scale = Math.min(width / w, height / h)
+                var left = (width - w * scale) / 2
+                var top = (height - h * scale) / 2
+                for (var y = 0; y < h; y++) {
+                    var y0 = Math.round(top + y * scale)
+                    var y1 = Math.round(top + (y + 1) * scale)
+                    var x = 0
+                    while (x < w) {
+                        var at = (y * w + x) * 4
+                        var run = x + 1
+                        while (run < w
+                            && bytes[at] === bytes[(y * w + run) * 4]
+                            && bytes[at + 1] === bytes[(y * w + run) * 4 + 1]
+                            && bytes[at + 2] === bytes[(y * w + run) * 4 + 2]
+                            && bytes[at + 3] === bytes[(y * w + run) * 4 + 3]) {
+                            run++
+                        }
+                        if (bytes[at + 3] > 0) {
+                            ctx.fillStyle = "rgba(" + bytes[at] + "," + bytes[at + 1] + "," + bytes[at + 2] + "," + (bytes[at + 3] / 255) + ")"
+                            var x0 = Math.round(left + x * scale)
+                            var x1 = Math.round(left + run * scale)
+                            ctx.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0))
+                        }
+                        x = run
+                    }
+                }
+            }
+        }
+
+        Text {
+            textFormat: Text.PlainText
+            visible: !thumbBox.showsImage
+            anchors.centerIn: parent
+            width: parent.width - 8
+            text: thumbBox.fallbackLabel
+            color: root.look.dim
+            font.family: root.look.sans
+            font.pixelSize: root.look.px(11)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+        }
+    }
+
     Component.onCompleted: startUp()
 
     // ── Layout (left-aligned shared kit column, never centred) ───────────────
@@ -1453,7 +1963,7 @@ Item {
             width: Math.max(320, Math.min(look.pageWidth, flick.width - look.edge * 2))
             spacing: 22
 
-            // 1. Header + active wallet indicator + collection art
+            // 1. Header + top tab bar (left-aligned, never centred, not tiny)
             PageHeader {
                 look: root.look
                 title: "Logos Pioneers"
@@ -1461,6 +1971,830 @@ Item {
                 network: root.networkLabel
                 networkDetail: Ui.walletBadgeLine(root.activeWalletModule)
             }
+
+            RowLayout {
+                id: topTabBar
+                Layout.fillWidth: true
+                spacing: 10
+
+                Rectangle {
+                    id: tabPioneerBtn
+                    readonly property bool isActive: root.activeTab === ColUi.TAB_PIONEER
+                    implicitWidth: tabPioneerText.implicitWidth + 28
+                    implicitHeight: 40
+                    radius: 6
+                    color: isActive ? look.brass : (tabPioneerArea.containsMouse ? look.raised : look.card)
+                    border.width: isActive ? 0 : 1
+                    border.color: look.line
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: "Your Pioneer"
+                    Keys.onReturnPressed: root.switchTab(ColUi.TAB_PIONEER)
+                    Keys.onSpacePressed: root.switchTab(ColUi.TAB_PIONEER)
+
+                    Text {
+                        id: tabPioneerText
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        text: "Your Pioneer"
+                        color: tabPioneerBtn.isActive ? look.slate : look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(16)
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: tabPioneerArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.switchTab(ColUi.TAB_PIONEER)
+                    }
+                }
+
+                Rectangle {
+                    id: tabCollectionsBtn
+                    readonly property bool isActive: root.activeTab === ColUi.TAB_COLLECTIONS
+                    implicitWidth: tabCollectionsText.implicitWidth + 28
+                    implicitHeight: 40
+                    radius: 6
+                    color: isActive ? look.brass : (tabCollectionsArea.containsMouse ? look.raised : look.card)
+                    border.width: isActive ? 0 : 1
+                    border.color: look.line
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: "Collections"
+                    Keys.onReturnPressed: root.switchTab(ColUi.TAB_COLLECTIONS)
+                    Keys.onSpacePressed: root.switchTab(ColUi.TAB_COLLECTIONS)
+
+                    Text {
+                        id: tabCollectionsText
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        text: "Collections"
+                        color: tabCollectionsBtn.isActive ? look.slate : look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(16)
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: tabCollectionsArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.switchTab(ColUi.TAB_COLLECTIONS)
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+            }
+
+            // ── Collections tab body ─────────────────────────────────────────
+            ColumnLayout {
+                id: collectionsTabCol
+                visible: root.activeTab === ColUi.TAB_COLLECTIONS
+                Layout.fillWidth: true
+                spacing: 18
+
+                // Non-entrant notice (read-only list below)
+                Rectangle {
+                    visible: !root.roomEntered
+                    Layout.fillWidth: true
+                    implicitHeight: notEnteredCol.implicitHeight + 24
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.brass
+
+                    ColumnLayout {
+                        id: notEnteredCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                        spacing: 10
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: ColUi.NOT_ENTERED_LINE
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            strong: true
+                            label: "Enter the room"
+                            onPressed: root.goToEnterStep()
+                        }
+                    }
+                }
+
+                // Faucet refusal banner with Try again
+                Rectangle {
+                    visible: root.colClaimRefused && root.colClaimError !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: faucetRefusedCol.implicitHeight + 24
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.brass
+
+                    ColumnLayout {
+                        id: faucetRefusedCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                        spacing: 10
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.colClaimError
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            wrapMode: Text.Wrap
+                        }
+
+                        RowLayout {
+                            spacing: 10
+                            Action {
+                                look: root.look
+                                visible: root.colClaimLastItem !== null
+                                label: "Try again"
+                                enabledNow: !root.colClaimBusy && !root.addBusy
+                                onPressed: root.startCollectionClaim(root.colClaimLastItem)
+                            }
+                            Link {
+                                look: root.look
+                                text: "Dismiss"
+                                onPressed: { root.colClaimRefused = false; root.colClaimError = "" }
+                            }
+                        }
+                    }
+                }
+
+                // Claim progress or confirmation line
+                Rectangle {
+                    visible: root.colClaimLine !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: claimBannerText.implicitHeight + 20
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: root.colClaimBusy ? look.brass : look.good
+
+                    Text {
+                        id: claimBannerText
+                        textFormat: Text.PlainText
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                        text: root.colClaimLine
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(15)
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                // Your copies (verified on chain)
+                Rectangle {
+                    visible: root.roomEntered && root.heldCopies.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: copiesCardCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: copiesCardCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "Your copies"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.DemiBold
+                        }
+
+                        Repeater {
+                            model: root.heldCopies
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 12
+
+                                ColThumbCanvas {
+                                    side: 56
+                                    pixels: root.cidArtCache[modelData.uri] || null
+                                    fallbackLabel: "#" + String(modelData.copy_number || 1)
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 3
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: ColUi.cleanText(modelData.name, ColUi.MAX_NAME_BYTES) + " · #" + String(modelData.copy_number || 1)
+                                        color: look.ink
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(15)
+                                        font.weight: Font.DemiBold
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    RowLayout {
+                                        spacing: 8
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            text: "Holding " + ColUi.shortAccount(modelData.holding)
+                                            color: look.dim
+                                            font.family: look.mono
+                                            font.pixelSize: look.px(13)
+                                        }
+                                        Link {
+                                            look: root.look
+                                            text: root.copyFeedbackFor === ("holding-" + modelData.holding) ? "Copied." : "Copy"
+                                            onPressed: root.copyToClipboard(String(modelData.holding || ""), "holding-" + modelData.holding)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Add a collection (room entrants only)
+                Rectangle {
+                    visible: root.roomEntered
+                    Layout.fillWidth: true
+                    implicitHeight: addCardCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: addCardCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "Add a collection"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(18)
+                                font.weight: Font.DemiBold
+                                Layout.fillWidth: true
+                            }
+
+                            Action {
+                                look: root.look
+                                visible: !root.addBusy
+                                label: root.addFormOpen ? "Hide form" : "Add a collection"
+                                strong: !root.addFormOpen && root.pendingCreate === null
+                                enabledNow: !root.colClaimBusy
+                                onPressed: root.addFormOpen = !root.addFormOpen
+                            }
+                        }
+
+                        // Resumable create banner
+                        Rectangle {
+                            visible: root.pendingCreate !== null && !root.addBusy
+                            Layout.fillWidth: true
+                            implicitHeight: resumeCol.implicitHeight + 20
+                            radius: 6
+                            color: look.raised
+                            border.width: 1
+                            border.color: look.brass
+
+                            ColumnLayout {
+                                id: resumeCol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                spacing: 8
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: ColUi.resumeCreateSummary(root.pendingCreate)
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                RowLayout {
+                                    spacing: 10
+                                    Action {
+                                        look: root.look
+                                        strong: true
+                                        label: "Resume"
+                                        enabledNow: !root.colClaimBusy && !root.addBusy
+                                        onPressed: root.startResumeCreate()
+                                    }
+                                    Link {
+                                        look: root.look
+                                        text: "Discard"
+                                        onPressed: root.discardPendingCreate()
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.addLine !== ""
+                            Layout.fillWidth: true
+                            text: root.addLine
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.addDoneLine !== ""
+                            Layout.fillWidth: true
+                            text: root.addDoneLine
+                            color: look.good
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        RowLayout {
+                            visible: root.addError !== ""
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: root.addError
+                                color: look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Action {
+                                look: root.look
+                                visible: !root.addBusy
+                                label: "Try again"
+                                onPressed: {
+                                    if (root.pendingCreate !== null) root.startResumeCreate()
+                                    else root.submitAddCollection()
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            visible: root.addFormOpen || root.addBusy
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            // Collection name + live UTF-8 byte counter
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: "Collection name"
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    font.weight: Font.DemiBold
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: String(root.addNameCheck.bytes) + " / " + String(ColUi.MAX_NAME_BYTES) + " bytes"
+                                    color: root.addNameCheck.bytes > ColUi.MAX_NAME_BYTES ? look.brass : look.dim
+                                    font.family: look.mono
+                                    font.pixelSize: look.px(12)
+                                }
+                            }
+
+                            Field {
+                                id: addNameField
+                                look: root.look
+                                Layout.fillWidth: true
+                                hint: "e.g. Orbit Postcards"
+                                text: root.addName
+                                onTextChanged: root.addName = text
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.addName !== "" && !root.addNameCheck.ok
+                                Layout.fillWidth: true
+                                text: root.addNameCheck.error
+                                color: look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                wrapMode: Text.Wrap
+                            }
+
+                            // Picture: pick local file or paste cid://
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "Picture (PNG, JPEG, GIF, or WebP · max 256 KiB stored, 1024 px a side)"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                font.weight: Font.DemiBold
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                            }
+
+                            RowLayout {
+                                spacing: 10
+                                Action {
+                                    look: root.look
+                                    label: "Choose picture file"
+                                    strong: root.addPictureMode === "file"
+                                    enabledNow: !root.addBusy
+                                    onPressed: { root.addPictureMode = "file"; root.openCollectionPictureDialog() }
+                                }
+                                Action {
+                                    look: root.look
+                                    label: "Paste cid://"
+                                    strong: root.addPictureMode === "cid"
+                                    enabledNow: !root.addBusy
+                                    onPressed: root.addPictureMode = "cid"
+                                }
+                            }
+
+                            // File picker summary + preview
+                            RowLayout {
+                                visible: root.addPictureMode === "file" && (root.addPicturePath !== "" || root.addPicturePreview !== null)
+                                Layout.fillWidth: true
+                                spacing: 12
+
+                                ColThumbCanvas {
+                                    side: 84
+                                    pixels: root.addPicturePreview
+                                    fallbackLabel: "Preview"
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: root.addPictureInfo ? String(root.addPictureInfo.filename || root.addPicturePath) : root.addPicturePath
+                                        color: look.ink
+                                        font.family: look.mono
+                                        font.pixelSize: look.px(13)
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: root.addPictureInfo !== null
+                                        Layout.fillWidth: true
+                                        text: root.addPictureInfo
+                                            ? (String(root.addPictureInfo.source_width || "") + "×" + String(root.addPictureInfo.source_height || "") + " px · " + ColUi.formatNumber(root.addPictureInfo.stored_size || root.addPictureInfo.size || 0) + " bytes stored")
+                                            : ""
+                                        color: look.dim
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(13)
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.addPictureMode === "file" && root.addPictureError !== ""
+                                Layout.fillWidth: true
+                                text: root.addPictureError
+                                color: look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                wrapMode: Text.Wrap
+                            }
+
+                            // Paste cid:// input + verify button + preview
+                            ColumnLayout {
+                                visible: root.addPictureMode === "cid"
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Field {
+                                        id: addCidField
+                                        look: root.look
+                                        Layout.fillWidth: true
+                                        code: true
+                                        hint: "cid://z…"
+                                        text: root.addCidInput
+                                        onTextChanged: {
+                                            root.addCidInput = text
+                                            root.addCidVerified = false
+                                            root.addCidPreview = null
+                                            root.addCidError = ""
+                                        }
+                                        onAccepted: root.verifyPastedCid()
+                                    }
+                                    Action {
+                                        look: root.look
+                                        label: "Check picture"
+                                        busyLabel: "Checking…"
+                                        working: root.addCidChecking
+                                        enabledNow: !root.addBusy
+                                        onPressed: root.verifyPastedCid()
+                                    }
+                                }
+
+                                RowLayout {
+                                    visible: root.addCidVerified && root.addCidPreview !== null
+                                    spacing: 12
+                                    ColThumbCanvas {
+                                        side: 84
+                                        pixels: root.addCidPreview
+                                        fallbackLabel: "CID"
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: "Verified on chain and ready to use."
+                                        color: look.good
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(13)
+                                    }
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: root.addCidError !== ""
+                                    Layout.fillWidth: true
+                                    text: root.addCidError
+                                    color: look.brass
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+
+                            // Copies input (1..11,111)
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "Number of copies (1 to 11,111)"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Field {
+                                id: addCopiesField
+                                look: root.look
+                                Layout.preferredWidth: 200
+                                code: true
+                                hint: "10"
+                                text: root.addCopies
+                                onTextChanged: root.addCopies = text
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: root.addCopiesCheck.ok
+                                    ? ("Supply on chain: " + ColUi.formatNumber(root.addCopiesCheck.supply) + " (1 master + " + ColUi.formatNumber(root.addCopiesCheck.copies) + " claimable)")
+                                    : root.addCopiesCheck.error
+                                color: root.addCopiesCheck.ok ? look.dim : look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: ColUi.COST_FAUCET_LINE
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                            }
+
+                            Action {
+                                look: root.look
+                                strong: true
+                                label: "Add collection"
+                                busyLabel: root.addLine !== "" ? root.addLine : "Adding…"
+                                working: root.addBusy
+                                enabledNow: !root.addBusy && !root.colClaimBusy && root.addFormCheck.ok
+                                onPressed: root.submitAddCollection()
+                            }
+                        }
+                    }
+                }
+
+                // Listed collections (visible to everyone; verified on chain)
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: listCardCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: listCardCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 14
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "Collections"
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(18)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: root.collectionsLoaded ? ("(" + String(root.mergedCollections.length) + ")") : ""
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(15)
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Action {
+                                look: root.look
+                                label: "Refresh"
+                                busyLabel: "Checking…"
+                                working: root.collectionsLoading
+                                onPressed: root.refreshCollections(null)
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.collectionsError !== ""
+                            Layout.fillWidth: true
+                            text: root.collectionsError
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: !root.collectionsLoading && root.collectionsError === "" && root.mergedCollections.length === 0
+                            Layout.fillWidth: true
+                            text: ColUi.EMPTY_COLLECTIONS_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Repeater {
+                            model: root.mergedCollections
+                            delegate: Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: colRow.implicitHeight + 20
+                                radius: 6
+                                color: look.slate
+                                border.width: 1
+                                border.color: modelData.isYours ? look.brass : look.line
+
+                                RowLayout {
+                                    id: colRow
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                    spacing: 12
+
+                                    ColThumbCanvas {
+                                        side: 72
+                                        pixels: root.cidArtCache[modelData.uri] || null
+                                        fallbackLabel: "Art"
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            Text {
+                                                textFormat: Text.PlainText
+                                                text: modelData.name
+                                                color: look.ink
+                                                font.family: look.sans
+                                                font.pixelSize: look.px(16)
+                                                font.weight: Font.DemiBold
+                                                Layout.fillWidth: true
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            Rectangle {
+                                                visible: modelData.isYours
+                                                radius: 4
+                                                color: look.raised
+                                                border.width: 1
+                                                border.color: look.brass
+                                                implicitWidth: yoursTagText.implicitWidth + 12
+                                                implicitHeight: yoursTagText.implicitHeight + 6
+
+                                                Text {
+                                                    id: yoursTagText
+                                                    textFormat: Text.PlainText
+                                                    anchors.centerIn: parent
+                                                    text: "Yours"
+                                                    color: look.brass
+                                                    font.family: look.sans
+                                                    font.pixelSize: look.px(12)
+                                                    font.weight: Font.DemiBold
+                                                }
+                                            }
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            Layout.fillWidth: true
+                                            text: "by " + ColUi.formatCreator(modelData.creator, root.lnsNames)
+                                            color: look.dim
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(13)
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            Layout.fillWidth: true
+                                            text: modelData.copiesLine
+                                            color: modelData.soldOut ? look.brass : look.dim
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(13)
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        visible: root.roomEntered && (modelData.heldCopy !== null || !modelData.soldOut)
+                                        Layout.alignment: Qt.AlignVCenter
+                                        spacing: 4
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            visible: modelData.heldCopy !== null
+                                            text: "You hold copy #" + String(modelData.heldCopyNumber || 1)
+                                            color: look.good
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(13)
+                                            font.weight: Font.DemiBold
+                                        }
+
+                                        Action {
+                                            look: root.look
+                                            visible: modelData.heldCopy === null && !modelData.soldOut
+                                            label: "Claim"
+                                            busyLabel: root.colClaimLine !== "" ? root.colClaimLine : "Claiming…"
+                                            working: root.colClaimBusy && root.colClaimConfig === modelData.config
+                                            enabledNow: !root.colClaimBusy && !root.addBusy
+                                            onPressed: root.startCollectionClaim(modelData)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Your Pioneer tab body (unchanged) ────────────────────────────
+            ColumnLayout {
+                id: pioneerTabCol
+                visible: root.activeTab === ColUi.TAB_PIONEER
+                Layout.fillWidth: true
+                spacing: 22
 
             RowLayout {
                 Layout.fillWidth: true
@@ -3326,6 +4660,8 @@ Item {
                     }
                 }
             }
+
+            } // end pioneerTabCol
 
             // 7. Technical details (collapsed)
             TechDetails {
