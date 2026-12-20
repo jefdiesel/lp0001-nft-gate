@@ -219,7 +219,10 @@ fn main() {
     })
     .to_string();
     let cr_start = parse(&core_a.start("collection_create", &create_args));
-    assert_eq!(cr_start["ok"], true, "A collection_create start failed: {cr_start}");
+    assert_eq!(
+        cr_start["ok"], true,
+        "A collection_create start failed: {cr_start}"
+    );
     let cr_id = cr_start["job_id"].as_str().unwrap();
     let (cr_done, cr_words) = wait_for_job(&mut core_a, cr_id, "A:create-col-1", 240);
     assert!(
@@ -238,7 +241,10 @@ fn main() {
     assert_eq!(raw_list["collections"].as_array().unwrap().len(), 1);
 
     let verified_list = parse(&core_b.collections_list());
-    assert_eq!(verified_list["ok"], true, "collections_list failed: {verified_list}");
+    assert_eq!(
+        verified_list["ok"], true,
+        "collections_list failed: {verified_list}"
+    );
     assert_eq!(verified_list["dropped"], 0);
     let cols = verified_list["collections"].as_array().unwrap();
     assert_eq!(cols.len(), 1);
@@ -280,13 +286,22 @@ fn main() {
     println!("\n=== Faucet enforcement checks: B again (409), C not in room (403) ===");
     let b_again = faucet::post_claim(&faucet_url, &acct_b, &col1_cfg);
     assert_eq!(b_again["ok"], false);
-    assert_eq!(b_again["status"], 409, "expected 409 for B second claim, got {b_again}");
-    println!("  B second claim refused with HTTP 409: {}", b_again["error"]);
+    assert_eq!(
+        b_again["status"], 409,
+        "expected 409 for B second claim, got {b_again}"
+    );
+    println!(
+        "  B second claim refused with HTTP 409: {}",
+        b_again["error"]
+    );
 
     // 6. C (not in room) claims -> faucet 403!
     let c_claim = faucet::post_claim(&faucet_url, &acct_c, &col1_cfg);
     assert_eq!(c_claim["ok"], false);
-    assert_eq!(c_claim["status"], 403, "expected 403 for non-entrant C, got {c_claim}");
+    assert_eq!(
+        c_claim["status"], 403,
+        "expected 403 for non-entrant C, got {c_claim}"
+    );
     println!("  C claim refused with HTTP 403: {}", c_claim["error"]);
 
     // 7. D claims copy #2 -> holds copy #2 in a fresh account!
@@ -305,7 +320,10 @@ fn main() {
     let a_sold = faucet::post_claim(&faucet_url, &acct_a, &col1_cfg);
     assert_eq!(a_sold["ok"], false);
     assert_eq!(a_sold["status"], 410, "expected 410 sold out, got {a_sold}");
-    println!("  A sold-out claim refused with HTTP 410: {}", a_sold["error"]);
+    println!(
+        "  A sold-out claim refused with HTTP 410: {}",
+        a_sold["error"]
+    );
 
     // 9. Pasted cid:// creation path once (reusing col1_uri)!
     println!("\n=== A adds Collection #2 via pasted cid:// path ===");
@@ -320,7 +338,10 @@ fn main() {
     })
     .to_string();
     let p_start = parse(&core_a.start("collection_create", &paste_args));
-    assert_eq!(p_start["ok"], true, "pasted cid create start failed: {p_start}");
+    assert_eq!(
+        p_start["ok"], true,
+        "pasted cid create start failed: {p_start}"
+    );
     let p_id = p_start["job_id"].as_str().unwrap();
     let (p_done, _) = wait_for_job(&mut core_a, p_id, "A:create-pasted", 180);
     let col2_cfg = p_done["result"]["config"].as_str().unwrap().to_owned();

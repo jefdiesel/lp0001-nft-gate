@@ -2222,9 +2222,9 @@ pub async fn claim_collection_copy(
     let owns_copy = (!hold_raw.is_empty())
         .then(|| borsh::from_slice::<NftState>(&hold_raw).ok())
         .flatten()
-        .is_some_and(|st| {
-            matches!(st, NftState::Copy(c) if c.definition_id == state.definition && c.owned)
-        });
+        .is_some_and(
+            |st| matches!(st, NftState::Copy(c) if c.definition_id == state.definition && c.owned),
+        );
     if !owns_copy {
         bail!("Claim confirmed in block {block} but holding {holding} does not show the copy.");
     }

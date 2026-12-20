@@ -20,9 +20,7 @@ use sha2::{Digest as _, Sha256};
 use crate::config::{ensure_private_dir, write_private_atomic, NetworkConfig};
 use crate::jobs::now_ms;
 use crate::lns;
-use crate::prover::{
-    bin_dir, find_helper, find_r0vm, is_helper_outdated, HELPER_OUTDATED_MESSAGE,
-};
+use crate::prover::{bin_dir, find_helper, find_r0vm, is_helper_outdated, HELPER_OUTDATED_MESSAGE};
 use crate::rpc;
 use crate::sync;
 

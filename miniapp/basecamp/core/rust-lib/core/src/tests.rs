@@ -2087,7 +2087,7 @@ fn collections_pdas_and_verification_drop_bad_entries_and_cap_200() {
     let mut raw_entries = vec![
         json!({ "config": good_cfg, "listed_at": "2026-12-20T00:00:00Z" }),
         json!({ "config": good_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // dup
-        json!({ "config": out_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // creator not in room
+        json!({ "config": out_cfg, "listed_at": "2026-12-20T00:00:00Z" }),  // creator not in room
         json!({ "config": paid_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // price != 0
         json!({ "config": "not-base58!", "listed_at": "" }),
         json!({ "config": cfg.mint_config, "listed_at": "" }), // Pioneers excluded
@@ -2096,9 +2096,10 @@ fn collections_pdas_and_verification_drop_bad_entries_and_cap_200() {
         raw_entries.push(json!({ "config": "bad" }));
     }
 
-    let (verified, dropped) = collections::verify_listed_entries_with(&cfg, &raw_entries, |a, p| {
-        Ok(store.get(&(a.to_owned(), p.to_owned())).cloned())
-    });
+    let (verified, dropped) =
+        collections::verify_listed_entries_with(&cfg, &raw_entries, |a, p| {
+            Ok(store.get(&(a.to_owned(), p.to_owned())).cloned())
+        });
     assert_eq!(verified.len(), 1);
     assert_eq!(verified[0].name, "Sunset Cats");
     assert_eq!(verified[0].copies, 4);
@@ -2231,7 +2232,10 @@ fn collections_faucet_routes_and_cid_pixels_work() {
     assert_eq!(res["value"]["height"], 128);
 
     let verified: Value = serde_json::from_str(&core.verify_cid(cid)).unwrap();
-    assert_eq!(verified["ok"], true, "unexpected verify_cid error: {verified}");
+    assert_eq!(
+        verified["ok"], true,
+        "unexpected verify_cid error: {verified}"
+    );
     assert_eq!(verified["width"], 128);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2551,7 +2555,10 @@ fn helper_version_check_outdated_env_override_and_action_refusal() {
     assert!(info_old.helper_installed);
     assert!(info_old.helper_outdated);
     assert!(!info_old.ready);
-    assert_eq!(info_old.helper_version.as_deref(), Some("pioneers-cli 0.1.0"));
+    assert_eq!(
+        info_old.helper_version.as_deref(),
+        Some("pioneers-cli 0.1.0")
+    );
     assert_eq!(info_old.message, HELPER_OUTDATED_MESSAGE);
 
     let mut core_old = PioneersCore::with_config(dir_old.clone(), cfg.clone(), None);
@@ -2617,7 +2624,10 @@ fn helper_version_check_outdated_env_override_and_action_refusal() {
     assert!(info_new.helper_installed);
     assert!(!info_new.helper_outdated);
     assert!(info_new.ready);
-    assert_eq!(info_new.helper_version.as_deref(), Some("pioneers-cli 0.2.0"));
+    assert_eq!(
+        info_new.helper_version.as_deref(),
+        Some("pioneers-cli 0.2.0")
+    );
 
     // 4. Explicit override and PIONEERS_HELPER_BIN dev/test paths are NEVER outdated,
     //    even if the script prints 0.1.0 or nothing.
