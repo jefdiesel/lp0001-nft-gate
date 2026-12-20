@@ -6,14 +6,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::config::{
-    current_platform_key, write_private_atomic, NetworkConfig, PlatformTools, ToolDownloads,
+use crate::art;
+use crate::collections::{
+    self, CollectionsLocalState, HeldCopyRecord, PendingCreateState, MAX_COLLECTION_COPIES,
 };
+use crate::config::{
+    current_platform_key, parse_account_b58, write_private_atomic, NetworkConfig, PlatformTools,
+    ToolDownloads,
+};
+use crate::faucet;
 use crate::prover::{bin_dir, inspect_prover, INSTALLER_SCRIPT};
 use crate::rpc;
 use crate::wallet::{self, CliError};
@@ -336,9 +342,176 @@ impl JobStore {
                 });
                 json!({ "ok": true, "job_id": id })
             }
+            "collection_create" => {
+                if !cfg.is_deployed() {
+                    return json!({
+                        "ok": false,
+                        "error": "Logos Pioneers is not deployed on this network yet."
+                    });
+                }
+                let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
+                if !prover.helper_installed {
+                    return json!({
+                        "ok": false,
+                        "prover_missing": true,
+                        "error": prover.message
+                    });
+                }
+                let resume = args["resume"].as_bool().unwrap_or(false);
+                let pending = if resume {
+                    match CollectionsLocalState::load(&self.data_dir).pending_create {
+                        Some(p) => p,
+                        None => {
+                            return json!({
+                                "ok": false,
+                                "error": "No unfinished collection to resume."
+                            })
+                        }
+                    }
+                } else {
+                    let name = args["name"].as_str().unwrap_or_default().to_owned();
+                    if let Err(e) = collections::validate_collection_name(&name) {
+                        return json!({ "ok": false, "error": e });
+                    }
+                    let copies: u64 = args["copies"]
+                        .as_u64()
+                        .or_else(|| args["copies"].as_str().and_then(|s| s.trim().parse().ok()))
+                        .unwrap_or(0);
+                    if copies == 0 || u128::from(copies) > MAX_COLLECTION_COPIES {
+                        return json!({
+                            "ok": false,
+                            "error": format!("Copies must be between 1 and {MAX_COLLECTION_COPIES}.")
+                        });
+                    }
+                    let picture_path = args["picture_path"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    let pasted_cid = args["pasted_cid"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                    if picture_path.is_empty() && pasted_cid.is_empty() {
+                        return json!({
+                            "ok": false,
+                            "error": "Choose a picture file or paste a cid:// address."
+                        });
+                    }
+                    let norm_path = if !picture_path.is_empty() {
+                        match art::decode_local_path(&picture_path) {
+                            Ok(p) => p,
+                            Err(e) => return json!({ "ok": false, "error": e }),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let mut st = CollectionsLocalState::load(&self.data_dir);
+                    let p = PendingCreateState {
+                        name,
+                        copies,
+                        picture_path: norm_path,
+                        pasted_cid,
+                        step: "faucet".to_owned(),
+                        faucet_tx: None,
+                        cid: None,
+                        uri: None,
+                        piece_txs: BTreeMap::new(),
+                        staging: None,
+                        salt: None,
+                        config: None,
+                        definition: None,
+                        master: None,
+                        init_tx: None,
+                    };
+                    st.pending_create = Some(p.clone());
+                    if let Err(e) = st.save(&self.data_dir) {
+                        return json!({ "ok": false, "error": e });
+                    }
+                    p
+                };
+                let id = new_job_id("col-create");
+                let now = now_ms();
+                let initial_words = match pending.step.as_str() {
+                    "upload" => "Storing the picture…",
+                    "init" => "Creating the collection…",
+                    "list" => "Listing it…",
+                    _ => "Asking the faucet…",
+                };
+                self.insert(JobRecord {
+                    id: id.clone(),
+                    op: "collection_create".to_owned(),
+                    state: "running".to_owned(),
+                    step: pending.step.clone(),
+                    words: initial_words.to_owned(),
+                    tx: None,
+                    block: None,
+                    result: Value::Null,
+                    error: None,
+                    started_ms: now,
+                    updated_ms: now,
+                });
+                let store = self.clone();
+                let id_bg = id.clone();
+                std::thread::spawn(move || {
+                    run_collection_create_job(&store, &id_bg, &cfg, helper_override.as_deref());
+                });
+                json!({ "ok": true, "job_id": id })
+            }
+            "collection_claim" => {
+                if !cfg.is_deployed() {
+                    return json!({
+                        "ok": false,
+                        "error": "Logos Pioneers is not deployed on this network yet."
+                    });
+                }
+                let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
+                if !prover.helper_installed {
+                    return json!({
+                        "ok": false,
+                        "prover_missing": true,
+                        "error": prover.message
+                    });
+                }
+                let raw_cfg = args["config"].as_str().unwrap_or_default();
+                let config_id = match parse_account_b58(raw_cfg) {
+                    Ok(c) => c,
+                    Err(e) => return json!({ "ok": false, "error": e }),
+                };
+                let id = new_job_id("col-claim");
+                let now = now_ms();
+                self.insert(JobRecord {
+                    id: id.clone(),
+                    op: "collection_claim".to_owned(),
+                    state: "running".to_owned(),
+                    step: "faucet".to_owned(),
+                    words: "Asking the faucet…".to_owned(),
+                    tx: None,
+                    block: None,
+                    result: json!({ "config": config_id }),
+                    error: None,
+                    started_ms: now,
+                    updated_ms: now,
+                });
+                let store = self.clone();
+                let id_bg = id.clone();
+                std::thread::spawn(move || {
+                    run_collection_claim_job(
+                        &store,
+                        &id_bg,
+                        &cfg,
+                        helper_override.as_deref(),
+                        &config_id,
+                    );
+                });
+                json!({ "ok": true, "job_id": id })
+            }
             other => json!({
                 "ok": false,
-                "error": format!("Unknown job operation '{other}'. Expected claim, enter, refresh, or install.")
+                "error": format!(
+                    "Unknown job operation '{other}'. Expected claim, enter, refresh, install, collection_create, or collection_claim."
+                )
             }),
         }
     }
@@ -870,6 +1043,603 @@ pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn wait_for_tx_or_balance(rpc_url: &str, tx_hash: &str, actor: &str, min_balance: u128) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while std::time::Instant::now() < deadline {
+        if !tx_hash.is_empty() {
+            let found = rpc::check_tx_on_chain(rpc_url, tx_hash)
+                .ok()
+                .flatten()
+                .is_some();
+            if found {
+                return true;
+            }
+        }
+        if min_balance > 0 {
+            let arrived = collections::read_native_balance(rpc_url, actor)
+                .ok()
+                .is_some_and(|b| b >= min_balance);
+            if arrived {
+                return true;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+    }
+    false
+}
+
+fn fail_job(store: &JobStore, id: &str, msg: String, extra: Value) {
+    store.update(id, |j| {
+        j.state = "failed".to_owned();
+        j.step = "failed".to_owned();
+        j.error = Some(msg.clone());
+        j.words = msg;
+        if !extra.is_null() {
+            j.result = extra;
+        }
+    });
+}
+
+pub const DEFAULT_COLLECTION_CREATE_AMOUNT: u128 = 15_000_000;
+pub const DEFAULT_COLLECTION_CLAIM_AMOUNT: u128 = 5_000_000;
+pub const FAUCET_BUSY_RETRY_DELAY: Duration = Duration::from_secs(15);
+pub const FAUCET_BUSY_MAX_WAIT: Duration = Duration::from_secs(4 * 60);
+pub const FAUCET_BUSY_WORDS: &str = "The faucet is busy; asking again…";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FaucetFundOutcome {
+    /// Room account already held at least `required_amount`; skipped faucet call.
+    SkippedAlreadyFunded { balance: u128 },
+    /// Faucet paid `amount` in transaction `tx`.
+    Paid {
+        tx: String,
+        amount: u128,
+        balance_before: u128,
+    },
+    /// Faucet refused with 409/429, but the room account already holds at least `required_amount`.
+    ProceededAfterRefusal { status: u64, balance: u128 },
+    /// Faucet refused or timed out busy and room account does not cover `required_amount`.
+    Failed { error: String, response: Value },
+}
+
+fn faucet_error_text(resp: &Value, default_error: &str) -> String {
+    resp.get("error")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(default_error)
+        .to_owned()
+}
+
+/// Retries a faucet call every `retry_delay` up to `max_wait` whenever the faucet reports busy
+/// (`503`, `"busy": true`, or error text containing `"busy sending"`). Every other status returns
+/// immediately.
+pub fn call_faucet_with_busy_retry<F, O, S>(
+    retry_delay: Duration,
+    max_wait: Duration,
+    mut call_faucet: F,
+    mut on_busy: O,
+    mut sleep_fn: S,
+) -> Value
+where
+    F: FnMut() -> Value,
+    O: FnMut(),
+    S: FnMut(Duration),
+{
+    let mut waited = Duration::ZERO;
+    loop {
+        let resp = call_faucet();
+        if !faucet::is_busy_response(&resp) {
+            return resp;
+        }
+        let next_waited = waited.saturating_add(retry_delay);
+        if next_waited > max_wait {
+            return resp;
+        }
+        on_busy();
+        sleep_fn(retry_delay);
+        waited = next_waited;
+    }
+}
+
+/// Ensures the room account has funds for a collection create or claim:
+/// 1. Reads the current public balance; if `>= required_amount`, skips the faucet.
+/// 2. Calls the faucet, retrying every `retry_delay` up to `max_wait` on busy responses.
+/// 3. On `409` or `429`, re-checks the balance and proceeds if `>= required_amount`.
+/// 4. Otherwise fails with the faucet's own message.
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_collection_funds<B, F, O, S>(
+    required_amount: u128,
+    retry_delay: Duration,
+    max_wait: Duration,
+    default_error: &str,
+    mut read_balance: B,
+    call_faucet: F,
+    on_busy: O,
+    sleep_fn: S,
+) -> FaucetFundOutcome
+where
+    B: FnMut() -> u128,
+    F: FnMut() -> Value,
+    O: FnMut(),
+    S: FnMut(Duration),
+{
+    let bal_before = read_balance();
+    if required_amount > 0 && bal_before >= required_amount {
+        return FaucetFundOutcome::SkippedAlreadyFunded {
+            balance: bal_before,
+        };
+    }
+
+    let resp = call_faucet_with_busy_retry(retry_delay, max_wait, call_faucet, on_busy, sleep_fn);
+    if resp["ok"].as_bool() == Some(true) {
+        let tx = resp["tx"].as_str().unwrap_or_default().to_owned();
+        let amount = resp["amount"]
+            .as_str()
+            .and_then(|s| s.parse::<u128>().ok())
+            .unwrap_or(0);
+        return FaucetFundOutcome::Paid {
+            tx,
+            amount,
+            balance_before: bal_before,
+        };
+    }
+
+    let status = resp["status"].as_u64().unwrap_or(0);
+    if (status == 409 || status == 429) && required_amount > 0 {
+        let bal_now = read_balance();
+        if bal_now >= required_amount {
+            return FaucetFundOutcome::ProceededAfterRefusal {
+                status,
+                balance: bal_now,
+            };
+        }
+    }
+
+    FaucetFundOutcome::Failed {
+        error: faucet_error_text(&resp, default_error),
+        response: resp,
+    }
+}
+
+fn fetch_listing_amounts(faucet_url: &str) -> (u128, u128) {
+    let listing = faucet::get_collections(faucet_url);
+    let create_amt = listing
+        .get("create_amount")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<u128>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_COLLECTION_CREATE_AMOUNT);
+    let claim_amt = listing
+        .get("claim_amount")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse::<u128>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_COLLECTION_CLAIM_AMOUNT);
+    (create_amt, claim_amt)
+}
+
+fn run_collection_create_job(
+    store: &JobStore,
+    id: &str,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+) {
+    let accounts = match wallet::ensure_wallet(&store.data_dir, cfg, helper_override) {
+        Ok(a) => a,
+        Err(e) => {
+            fail_job(store, id, e, Value::Null);
+            return;
+        }
+    };
+    let room_actor = accounts.public;
+    let mut local = CollectionsLocalState::load(&store.data_dir);
+    let Some(mut pending) = local.pending_create.clone() else {
+        fail_job(
+            store,
+            id,
+            "No pending collection creation state found.".to_owned(),
+            Value::Null,
+        );
+        return;
+    };
+
+    // Validate pasted cid:// on chain BEFORE asking the faucet (never waste faucet funds).
+    if !pending.pasted_cid.is_empty() && pending.uri.is_none() {
+        store.update(id, |j| {
+            j.step = "checking_cid".to_owned();
+            j.words = "Checking the picture on chain…".to_owned();
+        });
+        match art::verify_pasted_cid_on_chain(cfg, &pending.pasted_cid) {
+            Ok(v) => {
+                pending.cid = v["cid"].as_str().map(str::to_owned);
+                pending.uri = v["uri"].as_str().map(str::to_owned);
+                local.pending_create = Some(pending.clone());
+                let _ = local.save(&store.data_dir);
+            }
+            Err(e) => {
+                local.pending_create = None;
+                let _ = local.save(&store.data_dir);
+                fail_job(store, id, e, Value::Null);
+                return;
+            }
+        }
+    }
+
+    // Validate local picture file BEFORE asking the faucet (fail fast before spending).
+    if pending.uri.is_none() && !pending.picture_path.is_empty() {
+        if let Err(e) = wallet::prepare_picture_helper(
+            &store.data_dir,
+            cfg,
+            helper_override,
+            &pending.picture_path,
+        ) {
+            local.pending_create = None;
+            let _ = local.save(&store.data_dir);
+            fail_job(store, id, e.message().to_owned(), Value::Null);
+            return;
+        }
+    }
+
+    // Step 1: Faucet payout for creation (skipped if room account already has create_amount).
+    if pending.faucet_tx.is_none() {
+        let (create_amount, _) = fetch_listing_amounts(&cfg.faucet_url);
+        let outcome = ensure_collection_funds(
+            create_amount,
+            FAUCET_BUSY_RETRY_DELAY,
+            FAUCET_BUSY_MAX_WAIT,
+            "The faucet refused this creation request.",
+            || collections::read_native_balance(&cfg.rpc, &room_actor).unwrap_or(0),
+            || {
+                store.update(id, |j| {
+                    j.step = "faucet".to_owned();
+                    j.words = "Asking the faucet…".to_owned();
+                });
+                faucet::post_create(&cfg.faucet_url, &room_actor)
+            },
+            || {
+                store.update(id, |j| {
+                    j.step = "faucet".to_owned();
+                    j.words = FAUCET_BUSY_WORDS.to_owned();
+                });
+            },
+            std::thread::sleep,
+        );
+        match outcome {
+            FaucetFundOutcome::SkippedAlreadyFunded { .. }
+            | FaucetFundOutcome::ProceededAfterRefusal { .. } => {
+                pending.faucet_tx = Some("already_funded".to_owned());
+                pending.step = if pending.uri.is_some() {
+                    "init".to_owned()
+                } else {
+                    "upload".to_owned()
+                };
+                local.pending_create = Some(pending.clone());
+                let _ = local.save(&store.data_dir);
+            }
+            FaucetFundOutcome::Paid {
+                tx: f_tx,
+                amount: f_amt,
+                balance_before: bal_before,
+            } => {
+                pending.faucet_tx = Some(f_tx.clone());
+                pending.step = if pending.uri.is_some() {
+                    "init".to_owned()
+                } else {
+                    "upload".to_owned()
+                };
+                local.pending_create = Some(pending.clone());
+                let _ = local.save(&store.data_dir);
+
+                store.update(id, |j| {
+                    j.step = "waiting".to_owned();
+                    j.words = "Waiting for the test LEZ…".to_owned();
+                    j.tx = Some(f_tx.clone());
+                });
+                let _ = wait_for_tx_or_balance(
+                    &cfg.rpc,
+                    &f_tx,
+                    &room_actor,
+                    bal_before.saturating_add(f_amt),
+                );
+            }
+            FaucetFundOutcome::Failed { error, response } => {
+                local.pending_create = None;
+                let _ = local.save(&store.data_dir);
+                fail_job(store, id, error, response);
+                return;
+            }
+        }
+    }
+
+    // Step 2: Store picture on ChunkTech v2 (skipped if pasted cid:// or already uploaded).
+    if pending.uri.is_none() {
+        store.update(id, |j| {
+            j.step = "upload".to_owned();
+            j.words = "Storing the picture…".to_owned();
+        });
+        let existing_json = if pending.piece_txs.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&pending.piece_txs).ok()
+        };
+        match wallet::chunk_upload(
+            &store.data_dir,
+            cfg,
+            helper_override,
+            &pending.picture_path,
+            existing_json.as_deref(),
+        ) {
+            Ok(up) => {
+                pending.cid = up["cid"].as_str().map(str::to_owned);
+                pending.uri = up["uri"].as_str().map(str::to_owned);
+                if let Some(arr) = up["piece_txs"].as_array() {
+                    for (idx, v) in arr.iter().enumerate() {
+                        if let Some(h) = v.as_str() {
+                            pending.piece_txs.insert(idx as u32, h.to_owned());
+                        }
+                    }
+                }
+                pending.step = "init".to_owned();
+                local.pending_create = Some(pending.clone());
+                let _ = local.save(&store.data_dir);
+            }
+            Err(CliError::NotSeenYet { hash, message }) => {
+                store.update(id, |j| {
+                    j.state = "not_seen_yet".to_owned();
+                    j.step = "upload".to_owned();
+                    j.tx = (!hash.is_empty()).then_some(hash);
+                    j.words = message;
+                });
+                return;
+            }
+            Err(e) => {
+                fail_job(store, id, e.message().to_owned(), Value::Null);
+                return;
+            }
+        }
+    }
+
+    let uri = pending.uri.clone().unwrap_or_default();
+
+    // Step 3: Mint Init for the new collection (skipped if already initialized).
+    if pending.config.is_none() {
+        store.update(id, |j| {
+            j.step = "init".to_owned();
+            j.words = "Creating the collection…".to_owned();
+        });
+        match wallet::collection_init(
+            &store.data_dir,
+            cfg,
+            helper_override,
+            &pending.name,
+            pending.copies,
+            &uri,
+            pending.staging.as_deref(),
+            pending.salt.as_deref(),
+        ) {
+            Ok(init) => {
+                pending.config = init["config"].as_str().map(str::to_owned);
+                pending.definition = init["definition"].as_str().map(str::to_owned);
+                pending.master = init["master"].as_str().map(str::to_owned);
+                pending.staging = init["staging"].as_str().map(str::to_owned);
+                pending.salt = init["salt"].as_str().map(str::to_owned);
+                pending.init_tx = init["tx"].as_str().map(str::to_owned);
+                pending.step = "list".to_owned();
+                local.pending_create = Some(pending.clone());
+                let _ = local.save(&store.data_dir);
+            }
+            Err(CliError::NotSeenYet { hash, message }) => {
+                store.update(id, |j| {
+                    j.state = "not_seen_yet".to_owned();
+                    j.step = "init".to_owned();
+                    j.tx = (!hash.is_empty()).then_some(hash);
+                    j.words = message;
+                });
+                return;
+            }
+            Err(e) => {
+                fail_job(store, id, e.message().to_owned(), Value::Null);
+                return;
+            }
+        }
+    }
+
+    let config_id = pending.config.clone().unwrap_or_default();
+
+    // Step 4: List collection on the faucet (retrying if the faucet is busy sending).
+    store.update(id, |j| {
+        j.step = "list".to_owned();
+        j.words = "Listing it…".to_owned();
+        j.tx = pending.init_tx.clone();
+    });
+    let list_res = call_faucet_with_busy_retry(
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        || faucet::post_list_collection(&cfg.faucet_url, &config_id),
+        || {
+            store.update(id, |j| {
+                j.step = "list".to_owned();
+                j.words = FAUCET_BUSY_WORDS.to_owned();
+            });
+        },
+        std::thread::sleep,
+    );
+    let already_listed = list_res["status"].as_u64() == Some(409);
+    if list_res["ok"].as_bool() != Some(true) && !already_listed {
+        let err = list_res["error"]
+            .as_str()
+            .unwrap_or("Could not list the collection right now. Try resuming shortly.")
+            .to_owned();
+        fail_job(store, id, err, list_res);
+        return;
+    }
+
+    local.pending_create = None;
+    let _ = local.save(&store.data_dir);
+
+    store.update(id, |j| {
+        j.state = "done".to_owned();
+        j.step = "done".to_owned();
+        j.tx = pending.init_tx.clone();
+        j.words = format!("{} is now listed.", pending.name);
+        j.result = json!({
+            "config": config_id,
+            "definition": pending.definition,
+            "master": pending.master,
+            "name": pending.name,
+            "uri": uri,
+            "copies": pending.copies,
+            "tx": pending.init_tx,
+            "listed": true
+        });
+        j.error = None;
+    });
+}
+
+fn run_collection_claim_job(
+    store: &JobStore,
+    id: &str,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    config_id: &str,
+) {
+    let accounts = match wallet::ensure_wallet(&store.data_dir, cfg, helper_override) {
+        Ok(a) => a,
+        Err(e) => {
+            fail_job(store, id, e, Value::Null);
+            return;
+        }
+    };
+    let room_actor = accounts.public;
+
+    // Verify collection on chain first to know its name, URI, and definition.
+    let verified = match collections::verify_collection_with(cfg, config_id, "", |acct, prog| {
+        collections::read_actor_state(&cfg.rpc, acct, prog)
+    }) {
+        Ok(v) => v,
+        Err(e) => {
+            fail_job(store, id, e, Value::Null);
+            return;
+        }
+    };
+    if verified.sold_out {
+        fail_job(
+            store,
+            id,
+            "All copies are taken.".to_owned(),
+            json!({ "status": 410, "config": config_id }),
+        );
+        return;
+    }
+
+    // Step 1 & 2: Ensure claim fees (skip faucet if room account already has claim_amount).
+    let (_, claim_amount) = fetch_listing_amounts(&cfg.faucet_url);
+    let outcome = ensure_collection_funds(
+        claim_amount,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "The faucet refused this claim.",
+        || collections::read_native_balance(&cfg.rpc, &room_actor).unwrap_or(0),
+        || {
+            store.update(id, |j| {
+                j.step = "faucet".to_owned();
+                j.words = "Asking the faucet…".to_owned();
+            });
+            faucet::post_claim(&cfg.faucet_url, &room_actor, config_id)
+        },
+        || {
+            store.update(id, |j| {
+                j.step = "faucet".to_owned();
+                j.words = FAUCET_BUSY_WORDS.to_owned();
+            });
+        },
+        std::thread::sleep,
+    );
+    match outcome {
+        FaucetFundOutcome::SkippedAlreadyFunded { .. }
+        | FaucetFundOutcome::ProceededAfterRefusal { .. } => {}
+        FaucetFundOutcome::Paid {
+            tx: f_tx,
+            amount: f_amt,
+            balance_before: bal_before,
+        } => {
+            store.update(id, |j| {
+                j.step = "waiting".to_owned();
+                j.words = "Waiting for the test LEZ…".to_owned();
+                j.tx = Some(f_tx.clone());
+            });
+            let _ = wait_for_tx_or_balance(
+                &cfg.rpc,
+                &f_tx,
+                &room_actor,
+                bal_before.saturating_add(f_amt),
+            );
+        }
+        FaucetFundOutcome::Failed { error, response } => {
+            fail_job(store, id, error, response);
+            return;
+        }
+    }
+
+    // Step 3: Claim into a fresh unused public account.
+    store.update(id, |j| {
+        j.step = "claiming".to_owned();
+        j.words = "Claiming…".to_owned();
+    });
+    match wallet::collection_claim(&store.data_dir, cfg, helper_override, config_id, None) {
+        Ok(res) => {
+            let holding = res["holding"].as_str().unwrap_or_default().to_owned();
+            let copy_number = res["copy_number"].as_u64().unwrap_or(1);
+            let tx = res["tx"].as_str().unwrap_or_default().to_owned();
+            let block = res["block"].as_u64().unwrap_or(0);
+
+            let mut local = CollectionsLocalState::load(&store.data_dir);
+            local.record_copy(HeldCopyRecord {
+                config: config_id.to_owned(),
+                definition: verified.definition.clone(),
+                name: verified.name.clone(),
+                uri: verified.uri.clone(),
+                holding: holding.clone(),
+                copy_number,
+                tx: tx.clone(),
+                block,
+            });
+            let _ = local.save(&store.data_dir);
+
+            let done_words = format!("You hold copy #{copy_number} of {}.", verified.name);
+            store.update(id, |j| {
+                j.state = "done".to_owned();
+                j.step = "done".to_owned();
+                j.tx = Some(tx.clone());
+                j.block = Some(block);
+                j.words = done_words;
+                j.result = json!({
+                    "config": config_id,
+                    "definition": verified.definition,
+                    "name": verified.name,
+                    "uri": verified.uri,
+                    "holding": holding,
+                    "copy_number": copy_number,
+                    "tx": tx,
+                    "block": block
+                });
+                j.error = None;
+            });
+        }
+        Err(CliError::NotSeenYet { hash, message }) => {
+            store.update(id, |j| {
+                j.state = "not_seen_yet".to_owned();
+                j.step = "claiming".to_owned();
+                j.tx = (!hash.is_empty()).then_some(hash);
+                j.words = message;
+            });
+        }
+        Err(e) => {
+            fail_job(store, id, e.message().to_owned(), Value::Null);
+        }
+    }
 }
 
 pub fn new_job_id(prefix: &str) -> String {

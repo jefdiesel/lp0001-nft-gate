@@ -3,7 +3,7 @@
 # Its own workspace: the wallet tree never slows the logic workspace's tests.
 [package]
 name = "gate-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -28,6 +28,9 @@ gate_verify = { path = "../crates/gate_verify" }
 gate_wallet_rules = { path = "../crates/gate_wallet_rules" }
 room_core = { path = "../programs/room/core" }
 mint_core = { path = "../programs/mint/core" }
+lez_chunk_core = { path = "../crates/lez_chunk_core", features = ["zstd"] }
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["jpeg", "gif", "webp"] }
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }

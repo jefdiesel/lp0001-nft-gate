@@ -10,6 +10,10 @@
     "nft": "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w",
     "gate": "2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je",
     "gate_image_id": "614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d",
-    "consumer": "DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw"
+    "consumer": "DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw",
+    "lez_chunk": [
+      "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb",
+      "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"
+    ]
   }
 }

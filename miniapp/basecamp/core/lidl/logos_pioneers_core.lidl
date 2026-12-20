@@ -38,4 +38,12 @@ module logos_pioneers_core {
   method job(id: tstr) -> tstr description "Polls a background job by ID and returns {state, step, words, tx, block, result, error}."
   method set_faucet_url(url: tstr) -> tstr description "Sets a custom faucet URL (https, or http to loopback only) or resets to the network default when empty."
   method mark_post_copied(account: tstr) -> tstr description "Remembers that the Share on X post was copied for this account (optional step 4 done); status lists these accounts as post_copied."
+
+  // ── Pioneers Collections methods ──
+  method collections_list() -> tstr description "Fetches listed collections from {faucetUrl}/collections, re-verifies every entry on chain via getAccountView (capped at 200), and drops any that fail."
+  method collections_state() -> tstr description "Returns copies held by this wallet (each re-checked on chain via getAccountView) and any resumable pending collection creation."
+  method clear_pending_create() -> tstr description "Clears an unfinished pending collection creation."
+  method cid_pixels(cid: tstr, side: tstr) -> tstr description "Loads, verifies (ChunkTech Merkle + SHA-256 + magic), and decodes any cid:// picture as RGBA8 pixels scaled to at most min(side, 128), cached per CID."
+  method prepare_picture(path: tstr) -> tstr description "Validates a local picture file (PNG/JPEG/GIF/WebP magic, <=1024 px, <=256 KiB stored) and returns a <=128 px RGBA8 preview."
+  method verify_cid(cid: tstr) -> tstr description "Verifies a pasted cid:// on chain against collection picture limits (<=256 KiB stored, <=1024 px, strict raster magic) and returns a <=128 px RGBA8 preview."
 }

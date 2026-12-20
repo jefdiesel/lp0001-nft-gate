@@ -21,6 +21,9 @@ use crate::rpc;
 pub const DEFAULT_SIDE: u32 = 480;
 pub const MAX_SIDE: u32 = 480;
 pub const MAX_SOURCE_SIDE: u32 = 2048;
+pub const COLLECTION_MAX_SIDE: u32 = 128;
+pub const COLLECTION_MAX_SOURCE_SIDE: u32 = 1024;
+pub const COLLECTION_MAX_STORED_BYTES: u64 = 256 * 1024;
 
 pub const MAX_UNPACKED_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_STORED_BYTES: usize = 4 * 1024 * 1024;
@@ -57,6 +60,7 @@ pub struct DecodedArt {
     pub manifest_hash: String,
     pub mime: String,
     pub sha256: String,
+    pub stored_size: u64,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -748,6 +752,7 @@ where
         manifest_hash: manifest_hex,
         mime: detected_mime.to_owned(),
         sha256: hex::encode(computed_sha),
+        stored_size: manifest.total_size,
         width,
         height,
         rgba,
@@ -962,4 +967,217 @@ pub fn load_art_pixels(
         .encoded
         .insert((canonical_cid, max_side), value.clone());
     Ok(value)
+}
+
+/// Parses a `side` argument bounded for collection thumbnails (`1..=128`, default `128`).
+pub fn parse_collection_side_arg(side: &str) -> Result<u32, String> {
+    let trimmed = side.trim();
+    if trimmed.is_empty() {
+        return Ok(COLLECTION_MAX_SIDE);
+    }
+    let parsed: u32 = trimmed.parse().map_err(|_| {
+        format!(
+            "Invalid side parameter '{trimmed}': expected a positive integer (1..={COLLECTION_MAX_SIDE})."
+        )
+    })?;
+    if parsed == 0 {
+        return Err(format!(
+            "Invalid side parameter '0': expected a positive integer (1..={COLLECTION_MAX_SIDE})."
+        ));
+    }
+    Ok(parsed.min(COLLECTION_MAX_SIDE))
+}
+
+/// Loads, verifies (ChunkTech Merkle + SHA-256 + image magic), and decodes any `cid://` image
+/// as RGBA8 pixels scaled to at most `min(side, 128)`, cached per CID for the session.
+pub fn load_cid_pixels(
+    cfg: &NetworkConfig,
+    cache: &mut ArtCache,
+    cid_raw: &str,
+    side_arg: &str,
+) -> Result<Value, String> {
+    let max_side = parse_collection_side_arg(side_arg)?;
+    let rpc_url = cfg.rpc.trim();
+    if rpc_url.is_empty() {
+        return Err("No sequencer RPC URL is configured.".to_owned());
+    }
+    let (_, canonical_cid) = decode_cid(cid_raw)?;
+
+    if let Some(encoded) = cache.encoded.get(&(canonical_cid.clone(), max_side)) {
+        return Ok(encoded.clone());
+    }
+
+    let art = if let Some(hit) = cache.by_cid.get(&canonical_cid) {
+        hit.clone()
+    } else {
+        let fetched = fetch_chunk_art_with(cid_raw, &cfg.chunk_programs, |hash_hex| {
+            let reply = rpc::raw_rpc_call(rpc_url, "getTransaction", json!([hash_hex]))?;
+            Ok(if reply.is_null() { None } else { Some(reply) })
+        })?;
+        if cache.by_cid.len() >= MAX_CACHE_ENTRIES * 4 {
+            cache.clear();
+        }
+        cache.by_cid.insert(canonical_cid.clone(), fetched.clone());
+        fetched
+    };
+
+    let (width, height, scaled_rgba) =
+        scale_nearest_fit(art.width, art.height, &art.rgba, max_side);
+    let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled_rgba);
+    let value = json!({
+        "width": width,
+        "height": height,
+        "source_width": art.width,
+        "source_height": art.height,
+        "stored_size": art.stored_size,
+        "rgba_b64": rgba_b64,
+        "cid": art.cid,
+        "uri": format!("cid://{}", art.cid),
+        "manifest_hash": art.manifest_hash,
+        "mime": art.mime,
+        "sha256": art.sha256
+    });
+    if cache.encoded.len() >= MAX_CACHE_ENTRIES * 8 {
+        cache.encoded.clear();
+    }
+    cache
+        .encoded
+        .insert((canonical_cid, max_side), value.clone());
+    Ok(value)
+}
+
+/// Verifies a pasted `cid://` on chain against the strict collection picture limits:
+/// valid ChunkTech v1/v2 image, strict magic (PNG/JPEG/GIF/WebP), <= 256 KiB stored,
+/// and <= 1024 px per side. Returns preview pixels (<= 128 px) and canonical `cid://...` URI.
+pub fn verify_pasted_cid_on_chain(cfg: &NetworkConfig, cid_raw: &str) -> Result<Value, String> {
+    let rpc_url = cfg.rpc.trim();
+    if rpc_url.is_empty() {
+        return Err("No sequencer RPC URL is configured.".to_owned());
+    }
+    let art = fetch_chunk_art_with(cid_raw, &cfg.chunk_programs, |hash_hex| {
+        let reply = rpc::raw_rpc_call(rpc_url, "getTransaction", json!([hash_hex]))?;
+        Ok(if reply.is_null() { None } else { Some(reply) })
+    })?;
+    if art.stored_size > COLLECTION_MAX_STORED_BYTES {
+        return Err(format!(
+            "That on-chain picture is {} bytes stored, over the 256 KiB limit.",
+            art.stored_size
+        ));
+    }
+    if art.width == 0
+        || art.height == 0
+        || art.width > COLLECTION_MAX_SOURCE_SIDE
+        || art.height > COLLECTION_MAX_SOURCE_SIDE
+    {
+        return Err(format!(
+            "That on-chain picture is {}x{} px; the maximum is {COLLECTION_MAX_SOURCE_SIDE} px a side.",
+            art.width, art.height
+        ));
+    }
+    let (width, height, scaled_rgba) =
+        scale_nearest_fit(art.width, art.height, &art.rgba, COLLECTION_MAX_SIDE);
+    let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled_rgba);
+    Ok(json!({
+        "cid": art.cid,
+        "uri": format!("cid://{}", art.cid),
+        "mime": art.mime,
+        "stored_size": art.stored_size,
+        "width": width,
+        "height": height,
+        "source_width": art.width,
+        "source_height": art.height,
+        "rgba_b64": rgba_b64
+    }))
+}
+
+/// Decodes a local path or `file://` URL from a QML `FileDialog`.
+pub fn decode_local_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Choose a picture file (PNG, JPEG, GIF, or WebP).".to_owned());
+    }
+    let path = if let Some(rest) = trimmed.strip_prefix("file://localhost/") {
+        format!("/{}", percent_decode(rest))
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        percent_decode(rest)
+    } else {
+        trimmed.to_owned()
+    };
+    if !path.starts_with('/') {
+        return Err("Give the picture's full path (starting with /).".to_owned());
+    }
+    if path.contains('\0') {
+        return Err("The picture path contains an invalid character.".to_owned());
+    }
+    Ok(path)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex_str, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Validates a local picture file (magic bytes, <= 1024 px/side) and returns a <= 128 px RGBA8 preview.
+pub fn preview_local_picture(raw_path: &str, max_side: u32) -> Result<Value, String> {
+    let path_str = decode_local_path(raw_path)?;
+    let path = std::path::Path::new(&path_str);
+    let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read picture: {e}"))?;
+    if !meta.is_file() {
+        return Err("Choose an image file, not a folder or special file.".to_owned());
+    }
+    let size = meta.len();
+    if size == 0 {
+        return Err("That picture file is empty.".to_owned());
+    }
+    if size > 2 * 1024 * 1024 {
+        return Err("That picture file is over 2 MiB; choose a smaller picture.".to_owned());
+    }
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "File name must be valid UTF-8.".to_owned())?
+        .to_owned();
+    if filename.len() > CHUNK_MAX_FILENAME || filename.chars().any(char::is_control) {
+        return Err("File name is too long or contains control characters.".to_owned());
+    }
+    let data = std::fs::read(path).map_err(|e| format!("Cannot read picture: {e}"))?;
+    let (mime, src_w, src_h, rgba) = decode_image_rgba(&data)?;
+    if src_w == 0
+        || src_h == 0
+        || src_w > COLLECTION_MAX_SOURCE_SIDE
+        || src_h > COLLECTION_MAX_SOURCE_SIDE
+    {
+        return Err(format!(
+            "Picture dimensions ({src_w}x{src_h}) must be 1 to {COLLECTION_MAX_SOURCE_SIDE} pixels per side."
+        ));
+    }
+    let clamped = max_side.clamp(1, COLLECTION_MAX_SIDE);
+    let (width, height, scaled) = scale_nearest_fit(src_w, src_h, &rgba, clamped);
+    let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled);
+    Ok(json!({
+        "path": path_str,
+        "filename": filename,
+        "mime": mime,
+        "size": size,
+        "width": width,
+        "height": height,
+        "source_width": src_w,
+        "source_height": src_h,
+        "rgba_b64": rgba_b64
+    }))
 }

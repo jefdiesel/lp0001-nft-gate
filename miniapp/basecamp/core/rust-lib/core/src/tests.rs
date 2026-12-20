@@ -1531,7 +1531,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.3.3");
+    assert_eq!(MODULE_VERSION, "0.4.0");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -1909,4 +1909,608 @@ fn post_copied_is_remembered_per_account_across_restarts() {
         &json!(format!("acct{}", crate::config::POST_COPIED_MAX + 4))
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn encode_test_mint_state(
+    salt: [u8; 32],
+    staging_b58: &str,
+    def_b58: &str,
+    master_b58: &str,
+    price: u128,
+    treasury_b58: &str,
+    name: &str,
+    uri: &str,
+    supply: u128,
+    minted: u64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(1u8);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&bs58::decode(staging_b58).into_vec().unwrap());
+    out.extend_from_slice(&bs58::decode(def_b58).into_vec().unwrap());
+    out.extend_from_slice(&bs58::decode(master_b58).into_vec().unwrap());
+    out.extend_from_slice(&price.to_le_bytes());
+    out.extend_from_slice(&bs58::decode(treasury_b58).into_vec().unwrap());
+    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&(uri.len() as u32).to_le_bytes());
+    out.extend_from_slice(uri.as_bytes());
+    out.extend_from_slice(&supply.to_le_bytes());
+    out.extend_from_slice(&minted.to_le_bytes());
+    out
+}
+
+fn encode_test_nft_def(name: &str, supply: u128, uri: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(0u8);
+    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&supply.to_le_bytes());
+    out.push(0u8);
+    out.extend_from_slice(&(uri.len() as u32).to_le_bytes());
+    out.extend_from_slice(uri.as_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out
+}
+
+fn encode_test_nft_copy(def_b58: &str, owned: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(2u8);
+    out.extend_from_slice(&bs58::decode(def_b58).into_vec().unwrap());
+    out.push(u8::from(owned));
+    out
+}
+
+#[test]
+fn collections_pdas_and_verification_drop_bad_entries_and_cap_200() {
+    use crate::collections;
+
+    let mint_prog = bs58::encode([0x11u8; 32]).into_string();
+    let room_prog = bs58::encode([0x22u8; 32]).into_string();
+    let nft_prog = bs58::encode([0xAAu8; 32]).into_string();
+    let staging_bytes = [0x33u8; 32];
+    let staging = bs58::encode(staging_bytes).into_string();
+    let creator_in = bs58::encode([0xA1u8; 32]).into_string();
+    let creator_out = bs58::encode([0xC3u8; 32]).into_string();
+
+    // Pin against committed vectors/pioneers-vectors.json
+    let salt = [0x77u8; 32];
+    assert_eq!(
+        collections::config_pda(&mint_prog, &salt, &staging_bytes).unwrap(),
+        "6zUL7Z7LoFk6cNXqVHY25pVrDzazwx5ugrSUFJU2CdoS"
+    );
+    assert_eq!(
+        collections::definition_pda(&mint_prog, &salt, &staging_bytes).unwrap(),
+        "D5S7r7ujRS4CEGHnaQCoxnAwSUVqdnjdvrUzGju8oy9m"
+    );
+    assert_eq!(
+        collections::master_pda(&mint_prog, &salt, &staging_bytes).unwrap(),
+        "Gx5gJVfuep7gRyArixhXcpzG3jmHrDrrHNuqbQNRz6dF"
+    );
+    assert_eq!(
+        collections::actor_marker_pda(&room_prog, &creator_in).unwrap(),
+        "Etv9jNGLgtjznwn9WjEkic8xEc2eTy8zzQq5WC4MbmYX"
+    );
+
+    let mut cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    cfg.mint_program = mint_prog.clone();
+    cfg.room_program = room_prog.clone();
+    cfg.nft_program = nft_prog.clone();
+    cfg.mint_config = bs58::encode([0xFEu8; 32]).into_string();
+    cfg.collection = bs58::encode([0xFDu8; 32]).into_string();
+
+    let good_cfg = collections::config_pda(&mint_prog, &salt, &staging_bytes).unwrap();
+    let good_def = collections::definition_pda(&mint_prog, &salt, &staging_bytes).unwrap();
+    let good_master = collections::master_pda(&mint_prog, &salt, &staging_bytes).unwrap();
+    let marker_in = collections::actor_marker_pda(&room_prog, &creator_in).unwrap();
+
+    // Bad entry 1: creator not in room
+    let salt2 = [0x78u8; 32];
+    let out_cfg = collections::config_pda(&mint_prog, &salt2, &staging_bytes).unwrap();
+    let out_def = collections::definition_pda(&mint_prog, &salt2, &staging_bytes).unwrap();
+    let out_master = collections::master_pda(&mint_prog, &salt2, &staging_bytes).unwrap();
+
+    // Bad entry 2: price != 0
+    let salt3 = [0x79u8; 32];
+    let paid_cfg = collections::config_pda(&mint_prog, &salt3, &staging_bytes).unwrap();
+    let paid_def = collections::definition_pda(&mint_prog, &salt3, &staging_bytes).unwrap();
+    let paid_master = collections::master_pda(&mint_prog, &salt3, &staging_bytes).unwrap();
+
+    let mut store: std::collections::HashMap<(String, String), Vec<u8>> =
+        std::collections::HashMap::new();
+    let mut marker = vec![1u8];
+    marker.extend_from_slice(&[0x51u8; 32]);
+    marker.extend_from_slice(&1_797_500_012_345u64.to_le_bytes());
+    store.insert((marker_in, room_prog.clone()), marker);
+
+    let uri = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+    store.insert(
+        (good_cfg.clone(), mint_prog.clone()),
+        encode_test_mint_state(
+            salt,
+            &staging,
+            &good_def,
+            &good_master,
+            0,
+            &creator_in,
+            "Sunset Cats",
+            uri,
+            5,
+            1,
+        ),
+    );
+    store.insert(
+        (good_def.clone(), nft_prog.clone()),
+        encode_test_nft_def("Sunset Cats", 5, uri),
+    );
+
+    store.insert(
+        (out_cfg.clone(), mint_prog.clone()),
+        encode_test_mint_state(
+            salt2,
+            &staging,
+            &out_def,
+            &out_master,
+            0,
+            &creator_out,
+            "Outsider",
+            uri,
+            3,
+            0,
+        ),
+    );
+    store.insert(
+        (out_def.clone(), nft_prog.clone()),
+        encode_test_nft_def("Outsider", 3, uri),
+    );
+
+    store.insert(
+        (paid_cfg.clone(), mint_prog.clone()),
+        encode_test_mint_state(
+            salt3,
+            &staging,
+            &paid_def,
+            &paid_master,
+            100,
+            &creator_in,
+            "Paid",
+            uri,
+            3,
+            0,
+        ),
+    );
+    store.insert(
+        (paid_def.clone(), nft_prog.clone()),
+        encode_test_nft_def("Paid", 3, uri),
+    );
+
+    let mut raw_entries = vec![
+        json!({ "config": good_cfg, "listed_at": "2026-12-20T00:00:00Z" }),
+        json!({ "config": good_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // dup
+        json!({ "config": out_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // creator not in room
+        json!({ "config": paid_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // price != 0
+        json!({ "config": "not-base58!", "listed_at": "" }),
+        json!({ "config": cfg.mint_config, "listed_at": "" }), // Pioneers excluded
+    ];
+    for _ in 0..205 {
+        raw_entries.push(json!({ "config": "bad" }));
+    }
+
+    let (verified, dropped) = collections::verify_listed_entries_with(&cfg, &raw_entries, |a, p| {
+        Ok(store.get(&(a.to_owned(), p.to_owned())).cloned())
+    });
+    assert_eq!(verified.len(), 1);
+    assert_eq!(verified[0].name, "Sunset Cats");
+    assert_eq!(verified[0].copies, 4);
+    assert_eq!(verified[0].minted, 1);
+    assert!(!verified[0].sold_out);
+    assert_eq!(dropped, raw_entries.len() - 1);
+
+    // Held copies on-chain verification
+    let holding_ok = bs58::encode([0x44u8; 32]).into_string();
+    let holding_missing = bs58::encode([0x45u8; 32]).into_string();
+    store.insert(
+        (holding_ok.clone(), nft_prog.clone()),
+        encode_test_nft_copy(&good_def, true),
+    );
+    let recs = vec![
+        collections::HeldCopyRecord {
+            config: good_cfg.clone(),
+            definition: good_def.clone(),
+            name: "Sunset Cats".to_owned(),
+            uri: uri.to_owned(),
+            holding: holding_ok.clone(),
+            copy_number: 1,
+            tx: "aa".repeat(32),
+            block: 10,
+        },
+        collections::HeldCopyRecord {
+            config: out_cfg,
+            definition: out_def,
+            name: "Missing".to_owned(),
+            uri: uri.to_owned(),
+            holding: holding_missing,
+            copy_number: 1,
+            tx: "bb".repeat(32),
+            block: 11,
+        },
+    ];
+    let verified_copies = collections::verify_held_copies_with(&nft_prog, &recs, |a, p| {
+        Ok(store.get(&(a.to_owned(), p.to_owned())).cloned())
+    });
+    assert_eq!(verified_copies.len(), 1);
+    assert_eq!(verified_copies[0]["holding"], holding_ok);
+}
+
+#[test]
+fn collections_faucet_routes_and_cid_pixels_work() {
+    let f_srv = spawn_http_server(|path, _body| match path {
+        "/faucet/pioneers/collections" => (
+            200,
+            json!({
+                "collections": [],
+                "create_amount": "8000000",
+                "claim_amount": "2000000",
+                "creates_per_account": "3"
+            })
+            .to_string(),
+        ),
+        "/faucet/pioneers/create" => (
+            200,
+            json!({
+                "account": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
+                "amount": "8000000",
+                "tx": "11".repeat(32)
+            })
+            .to_string(),
+        ),
+        "/faucet/pioneers/claim" => (403, json!({ "error": "Enter the room first." }).to_string()),
+        _ => (404, json!({ "error": "not found" }).to_string()),
+    });
+
+    let base = format!("{}/faucet/pioneers", f_srv.url);
+    let list = crate::faucet::get_collections(&base);
+    assert_eq!(list["ok"], true);
+    assert_eq!(list["create_amount"], "8000000");
+
+    let actor = "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp";
+    let cfg_id = "6zUL7Z7LoFk6cNXqVHY25pVrDzazwx5ugrSUFJU2CdoS";
+    let cr = crate::faucet::post_create(&base, actor);
+    assert_eq!(cr["ok"], true);
+    assert_eq!(cr["amount"], "8000000");
+
+    let cl = crate::faucet::post_claim(&base, actor, cfg_id);
+    assert_eq!(cl["ok"], false);
+    assert_eq!(cl["status"], 403);
+    assert_eq!(cl["error"], "Enter the room first.");
+
+    // cid_pixels clamps side to 128 on real fixture
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("test")
+        .join("fixtures");
+    let manifest_fx: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures_dir.join("v2-zstd-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let piece_fx: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures_dir.join("v2-zstd-piece-0.json")).unwrap(),
+    )
+    .unwrap();
+    let manifest_hash = manifest_fx["hash"].as_str().unwrap().to_owned();
+    let manifest_res = manifest_fx["result"].clone();
+    let piece_hash = piece_fx["hash"].as_str().unwrap().to_owned();
+    let piece_res = piece_fx["result"].clone();
+
+    let rpc_srv = spawn_http_server(move |_path, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let h = req["params"][0].as_str().unwrap_or("");
+        let res = if h == manifest_hash {
+            manifest_res.clone()
+        } else if h == piece_hash {
+            piece_res.clone()
+        } else {
+            Value::Null
+        };
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": res }).to_string(),
+        )
+    });
+
+    let dir = temp_dir("col-cid-pixels");
+    let cfg = test_cfg(&rpc_srv.url, &base);
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+    let cid = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+    let res: Value = serde_json::from_str(&core.cid_pixels(cid, "256")).unwrap();
+    assert_eq!(res["ok"], true, "unexpected error: {res}");
+    assert_eq!(res["value"]["width"], 128);
+    assert_eq!(res["value"]["height"], 128);
+
+    let verified: Value = serde_json::from_str(&core.verify_cid(cid)).unwrap();
+    assert_eq!(verified["ok"], true, "unexpected verify_cid error: {verified}");
+    assert_eq!(verified["width"], 128);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn collections_pending_create_persists_and_clears() {
+    use crate::collections::{CollectionsLocalState, PendingCreateState};
+
+    let dir = temp_dir("col-pending");
+    let mut st = CollectionsLocalState::load(&dir);
+    assert!(st.pending_create.is_none());
+    st.pending_create = Some(PendingCreateState {
+        name: "My Art".to_owned(),
+        copies: 10,
+        picture_path: "/tmp/a.png".to_owned(),
+        pasted_cid: String::new(),
+        step: "init".to_owned(),
+        faucet_tx: Some("11".repeat(32)),
+        cid: Some("zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw".to_owned()),
+        uri: Some("cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw".to_owned()),
+        piece_txs: std::collections::BTreeMap::new(),
+        staging: None,
+        salt: None,
+        config: None,
+        definition: None,
+        master: None,
+        init_tx: None,
+    });
+    st.save(&dir).unwrap();
+
+    let cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+    let read: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(read["ok"], true);
+    assert_eq!(read["pending_create"]["step"], "init");
+    assert_eq!(read["pending_create"]["name"], "My Art");
+
+    let cleared: Value = serde_json::from_str(&core.clear_pending_create()).unwrap();
+    assert_eq!(cleared["ok"], true);
+    let after: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert!(after["pending_create"].is_null());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn faucet_busy_detection_and_retry_branches() {
+    use crate::faucet::is_busy_response;
+    use crate::jobs::{
+        call_faucet_with_busy_retry, ensure_collection_funds, FaucetFundOutcome,
+        FAUCET_BUSY_MAX_WAIT, FAUCET_BUSY_RETRY_DELAY,
+    };
+    use std::time::Duration;
+
+    assert!(is_busy_response(&json!({ "ok": false, "status": 503 })));
+    assert!(is_busy_response(&json!({ "ok": false, "busy": true })));
+    assert!(is_busy_response(&json!({
+        "ok": false,
+        "status": 500,
+        "error": "the faucet is busy sending; try again in a minute"
+    })));
+    assert!(!is_busy_response(&json!({ "ok": true, "status": 200 })));
+    assert!(!is_busy_response(&json!({
+        "ok": false,
+        "status": 403,
+        "error": "Enter the room first."
+    })));
+
+    // 1. Busy once (503 + busy:true), then succeeds on retry after 15s wait.
+    let mut attempts = 0usize;
+    let mut busy_notices = 0usize;
+    let mut sleeps: Vec<Duration> = Vec::new();
+    let res = call_faucet_with_busy_retry(
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                json!({
+                    "ok": false,
+                    "refused": true,
+                    "status": 503,
+                    "busy": true,
+                    "error": "the faucet is busy sending; try again in a minute"
+                })
+            } else {
+                json!({ "ok": true, "tx": "aa".repeat(32), "amount": "5000000" })
+            }
+        },
+        || busy_notices += 1,
+        |d| sleeps.push(d),
+    );
+    assert_eq!(res["ok"], true);
+    assert_eq!(attempts, 2);
+    assert_eq!(busy_notices, 1);
+    assert_eq!(sleeps, vec![Duration::from_secs(15)]);
+
+    // 2. Always busy stops after 4 minutes (16 sleeps of 15s) and returns faucet message.
+    let mut attempts2 = 0usize;
+    let mut sleeps2: Vec<Duration> = Vec::new();
+    let res2 = call_faucet_with_busy_retry(
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        || {
+            attempts2 += 1;
+            json!({
+                "ok": false,
+                "refused": true,
+                "status": 503,
+                "busy": true,
+                "error": "the faucet is busy sending; try again in a minute"
+            })
+        },
+        || {},
+        |d| sleeps2.push(d),
+    );
+    assert_eq!(res2["ok"], false);
+    assert_eq!(
+        res2["error"],
+        "the faucet is busy sending; try again in a minute"
+    );
+    assert_eq!(sleeps2.len(), 16);
+    assert_eq!(attempts2, 17);
+
+    // 3. Non-busy status (403) fails immediately with 0 retries.
+    let mut attempts3 = 0usize;
+    let mut sleeps3: Vec<Duration> = Vec::new();
+    let out3 = ensure_collection_funds(
+        5_000_000,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "fallback",
+        || 1_000_000,
+        || {
+            attempts3 += 1;
+            json!({ "ok": false, "status": 403, "error": "Enter the room first." })
+        },
+        || {},
+        |d| sleeps3.push(d),
+    );
+    assert_eq!(attempts3, 1);
+    assert!(sleeps3.is_empty());
+    assert!(matches!(
+        out3,
+        FaucetFundOutcome::Failed { ref error, .. } if error == "Enter the room first."
+    ));
+}
+
+#[test]
+fn collection_funding_skips_faucet_when_funded_and_handles_409_429() {
+    use crate::jobs::{
+        ensure_collection_funds, FaucetFundOutcome, FAUCET_BUSY_MAX_WAIT, FAUCET_BUSY_RETRY_DELAY,
+    };
+
+    // 1. Balance >= required_amount skips the faucet call completely.
+    let mut calls = 0usize;
+    let skip_claim = ensure_collection_funds(
+        5_000_000,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "fallback",
+        || 5_000_000,
+        || {
+            calls += 1;
+            json!({ "ok": true, "tx": "bb".repeat(32), "amount": "5000000" })
+        },
+        || {},
+        |_| {},
+    );
+    assert_eq!(calls, 0);
+    assert_eq!(
+        skip_claim,
+        FaucetFundOutcome::SkippedAlreadyFunded { balance: 5_000_000 }
+    );
+
+    let skip_create = ensure_collection_funds(
+        15_000_000,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "fallback",
+        || 18_500_000,
+        || {
+            calls += 1;
+            json!({ "ok": true, "tx": "cc".repeat(32), "amount": "15000000" })
+        },
+        || {},
+        |_| {},
+    );
+    assert_eq!(calls, 0);
+    assert_eq!(
+        skip_create,
+        FaucetFundOutcome::SkippedAlreadyFunded {
+            balance: 18_500_000
+        }
+    );
+
+    // 2. 409 (already paid) + balance now >= required_amount -> proceeds!
+    let mut reads_409 = 0usize;
+    let out_409_ok = ensure_collection_funds(
+        5_000_000,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "fallback",
+        || {
+            reads_409 += 1;
+            if reads_409 == 1 {
+                1_000_000
+            } else {
+                6_000_000
+            }
+        },
+        || json!({ "ok": false, "status": 409, "error": "Already paid for this collection." }),
+        || {},
+        |_| {},
+    );
+    assert_eq!(
+        out_409_ok,
+        FaucetFundOutcome::ProceededAfterRefusal {
+            status: 409,
+            balance: 6_000_000
+        }
+    );
+
+    // 3. 409 + balance < required_amount -> fails with faucet's message.
+    let out_409_fail = ensure_collection_funds(
+        5_000_000,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "fallback",
+        || 1_000_000,
+        || json!({ "ok": false, "status": 409, "error": "Already paid for this collection." }),
+        || {},
+        |_| {},
+    );
+    assert!(matches!(
+        out_409_fail,
+        FaucetFundOutcome::Failed { ref error, .. } if error == "Already paid for this collection."
+    ));
+
+    // 4. 429 (limit) + balance now >= required_amount -> proceeds!
+    let mut reads_429 = 0usize;
+    let out_429_ok = ensure_collection_funds(
+        15_000_000,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "fallback",
+        || {
+            reads_429 += 1;
+            if reads_429 == 1 {
+                2_000_000
+            } else {
+                15_000_000
+            }
+        },
+        || json!({ "ok": false, "status": 429, "error": "Create limit reached." }),
+        || {},
+        |_| {},
+    );
+    assert_eq!(
+        out_429_ok,
+        FaucetFundOutcome::ProceededAfterRefusal {
+            status: 429,
+            balance: 15_000_000
+        }
+    );
+
+    // 5. 429 + balance < required_amount -> fails with faucet's message.
+    let out_429_fail = ensure_collection_funds(
+        15_000_000,
+        FAUCET_BUSY_RETRY_DELAY,
+        FAUCET_BUSY_MAX_WAIT,
+        "fallback",
+        || 2_000_000,
+        || json!({ "ok": false, "status": 429, "error": "Create limit reached." }),
+        || {},
+        |_| {},
+    );
+    assert!(matches!(
+        out_429_fail,
+        FaucetFundOutcome::Failed { ref error, .. } if error == "Create limit reached."
+    ));
 }

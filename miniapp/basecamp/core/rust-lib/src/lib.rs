@@ -61,6 +61,12 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn job(&mut self, id: String) -> String;
     fn set_faucet_url(&mut self, url: String) -> String;
     fn mark_post_copied(&mut self, account: String) -> String;
+    fn collections_list(&mut self) -> String;
+    fn collections_state(&mut self) -> String;
+    fn clear_pending_create(&mut self) -> String;
+    fn cid_pixels(&mut self, cid: String, side: String) -> String;
+    fn prepare_picture(&mut self, path: String) -> String;
+    fn verify_cid(&mut self, cid: String) -> String;
 
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -309,6 +315,30 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
 
     fn mark_post_copied(&mut self, account: String) -> String {
         self.safe_call(|m| m.mark_post_copied(&account))
+    }
+
+    fn collections_list(&mut self) -> String {
+        self.safe_call(|m| m.collections_list())
+    }
+
+    fn collections_state(&mut self) -> String {
+        self.safe_call(|m| m.collections_state())
+    }
+
+    fn clear_pending_create(&mut self) -> String {
+        self.safe_call(|m| m.clear_pending_create())
+    }
+
+    fn cid_pixels(&mut self, cid: String, side: String) -> String {
+        self.safe_call(|m| m.cid_pixels(&cid, &side))
+    }
+
+    fn prepare_picture(&mut self, path: String) -> String {
+        self.safe_call(|m| m.prepare_picture(&path))
+    }
+
+    fn verify_cid(&mut self, cid: String) -> String {
+        self.safe_call(|m| m.verify_cid(&cid))
     }
 
     fn on_context_ready(&mut self, ctx: &RustModuleContext) {

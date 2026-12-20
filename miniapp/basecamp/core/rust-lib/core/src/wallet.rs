@@ -483,6 +483,114 @@ pub fn enter_room(
     run_wallet_tx(data_dir, cfg, helper_override, &args)
 }
 
+pub fn prepare_picture_helper(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    file: &str,
+) -> Result<Value, CliError> {
+    let args = vec![
+        "app".to_owned(),
+        "prepare-picture".to_owned(),
+        "--file".to_owned(),
+        file.to_owned(),
+    ];
+    run_helper_json(data_dir, cfg, helper_override, &args)
+}
+
+pub fn chunk_upload(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    file: &str,
+    existing_pieces_json: Option<&str>,
+) -> Result<Value, CliError> {
+    let wdir = wallet_dir(data_dir);
+    let mut args = vec![
+        "app".to_owned(),
+        "chunk-upload".to_owned(),
+        "--wallet-dir".to_owned(),
+        wdir.display().to_string(),
+        "--file".to_owned(),
+        file.to_owned(),
+    ];
+    if let Some(prog) = cfg.chunk_programs.first().filter(|s| !s.trim().is_empty()) {
+        args.push("--chunk-program".to_owned());
+        args.push(prog.trim().to_owned());
+    }
+    if let Some(pieces) = existing_pieces_json.filter(|s| !s.trim().is_empty()) {
+        args.push("--existing-pieces-json".to_owned());
+        args.push(pieces.to_owned());
+    }
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn collection_init(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    name: &str,
+    copies: u64,
+    uri: &str,
+    staging: Option<&str>,
+    salt: Option<&str>,
+) -> Result<Value, CliError> {
+    let wdir = wallet_dir(data_dir);
+    let mut args = vec![
+        "app".to_owned(),
+        "collection-init".to_owned(),
+        "--wallet-dir".to_owned(),
+        wdir.display().to_string(),
+        "--mint-program".to_owned(),
+        cfg.mint_program.trim().to_owned(),
+        "--nft-program".to_owned(),
+        cfg.nft_program.trim().to_owned(),
+        "--name".to_owned(),
+        name.to_owned(),
+        "--copies".to_owned(),
+        copies.to_string(),
+        "--uri".to_owned(),
+        uri.to_owned(),
+    ];
+    if let Some(st) = staging.filter(|s| !s.trim().is_empty()) {
+        args.push("--staging".to_owned());
+        args.push(st.trim().to_owned());
+    }
+    if let Some(s) = salt.filter(|s| !s.trim().is_empty()) {
+        args.push("--salt".to_owned());
+        args.push(s.trim().to_owned());
+    }
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
+}
+
+pub fn collection_claim(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    mint_config: &str,
+    holding: Option<&str>,
+) -> Result<Value, CliError> {
+    let wdir = wallet_dir(data_dir);
+    let mut args = vec![
+        "app".to_owned(),
+        "collection-claim".to_owned(),
+        "--wallet-dir".to_owned(),
+        wdir.display().to_string(),
+        "--mint-program".to_owned(),
+        cfg.mint_program.trim().to_owned(),
+        "--nft-program".to_owned(),
+        cfg.nft_program.trim().to_owned(),
+        "--mint-config".to_owned(),
+        mint_config.trim().to_owned(),
+    ];
+    if let Some(h) = holding.filter(|s| !s.trim().is_empty()) {
+        args.push("--holding".to_owned());
+        args.push(h.trim().to_owned());
+    }
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
+}
+
 pub fn validate_room_message(msg: &str) -> Result<(), String> {
     let len = msg.len();
     if len > 140 {

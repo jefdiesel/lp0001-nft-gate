@@ -22,7 +22,15 @@ use lee_core::{
     execution_state::BoundaryStep,
     program::{PdaSeed, ProgramHeader, PROGRAM_LOADER_ACCOUNT_ID},
 };
-use mint_core::{config_pda, config_seed, master_seed, MintMessage, MintState};
+use lez_chunk_core::{
+    encode_cid, hex_decode_32, hex_encode, ENCODING_NONE, ENCODING_ZSTD, MAX_FILENAME, MAX_PIECE,
+    MAX_PIECE_V1, VERSION_1, VERSION_2,
+};
+use mint_core::{
+    config_pda, config_seed, definition_pda, definition_seed, master_pda, master_seed,
+    nft_wire::{MetadataStandard, NftMetadata},
+    MintMessage, MintState,
+};
 use nft_core::NftState;
 use program_loader_core::LoaderActorState as _;
 use room_core::{
@@ -1470,6 +1478,775 @@ fn random32() -> Result<[u8; 32]> {
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Pioneers Collections ops (fresh account, transfer, ChunkTech v2 upload, collection init/claim)
+// ---------------------------------------------------------------------------------------------
+
+pub const MAX_COLLECTION_COPIES: u128 = 11_111;
+pub const MAX_COLLECTION_NAME_BYTES: usize = 64;
+pub const MAX_COLLECTION_URI_BYTES: usize = 256;
+pub const MAX_COLLECTION_IMAGE_STORED_BYTES: u64 = 256 * 1024;
+pub const MAX_COLLECTION_IMAGE_READ_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_COLLECTION_IMAGE_SIDE: u32 = 1024;
+pub const AUTO_COMPRESS_MIN_GAIN: u64 = 5;
+const FALLBACK_NEW_ACCOUNT_FUNDING: u128 = 3_000_000;
+const FRESH_ACCOUNT_MAX_TRIES: usize = 20;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FreshPublicAccount {
+    pub account: String,
+    pub initial_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveFundsResult {
+    pub tx: String,
+    pub block: u64,
+    pub from: String,
+    pub to: String,
+    pub amount: String,
+    pub fee_paid: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PictureInfo {
+    pub path: String,
+    pub filename: String,
+    pub mime: String,
+    pub original_size: u64,
+    pub stored_size: u64,
+    pub compressed: bool,
+    pub width: u32,
+    pub height: u32,
+    pub pieces: u32,
+    pub piece_size: u32,
+    pub version: u8,
+    pub root: String,
+}
+
+pub struct PackedPicture {
+    pub info: PictureInfo,
+    pub prepared: lez_chunk_core::Prepared,
+    pub version: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChunkUploadParams {
+    pub file: PathBuf,
+    pub chunk_program: AccountId,
+    pub payer: AccountId,
+    pub existing_piece_txs: BTreeMap<u32, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkUploadResult {
+    pub cid: String,
+    pub uri: String,
+    pub manifest_tx: String,
+    pub piece_txs: Vec<String>,
+    pub stored_size: u64,
+    pub original_size: u64,
+    pub compressed: bool,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub piece_fee_paid: String,
+    pub manifest_fee_paid: String,
+    pub fee_paid: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectionInitParams {
+    pub mint_program: AccountId,
+    pub nft_program: AccountId,
+    pub name: String,
+    pub copies: u128,
+    pub uri: String,
+    pub staging: Option<AccountId>,
+    pub salt: Option<[u8; 32]>,
+    pub treasury: Option<AccountId>,
+    pub payer: AccountId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionInitResult {
+    pub tx: String,
+    pub block: u64,
+    pub config: String,
+    pub definition: String,
+    pub master: String,
+    pub staging: String,
+    pub salt: String,
+    pub treasury: String,
+    pub name: String,
+    pub uri: String,
+    pub copies: String,
+    pub supply: String,
+    pub fee_paid: String,
+    pub move_fee_paid: String,
+    pub two_signer: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectionClaimParams {
+    pub mint_program: AccountId,
+    pub nft_program: AccountId,
+    pub mint_config: AccountId,
+    pub holding: Option<AccountId>,
+    pub payer: AccountId,
+    pub force_fallback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionClaimResult {
+    pub tx: String,
+    pub block: u64,
+    pub config: String,
+    pub definition: String,
+    pub holding: String,
+    pub copy_number: u64,
+    pub fee_paid: String,
+    pub move_fee_paid: String,
+    pub two_signer: bool,
+}
+
+/// Strictly identifies PNG, JPEG, GIF, or WebP from magic bytes (rejects SVG, HTML, etc.).
+pub fn image_kind(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Validates image magic bytes, decodes with strict 1024x1024 limits, and returns `(mime, w, h)`.
+pub fn validate_image_bytes(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
+    let mime = image_kind(bytes).ok_or_else(|| {
+        anyhow!("Unsupported picture format. Choose a PNG, JPEG, GIF, or WebP image.")
+    })?;
+    let (w, h) = if mime == "image/png" {
+        let limits = png::Limits {
+            bytes: (MAX_COLLECTION_IMAGE_SIDE * MAX_COLLECTION_IMAGE_SIDE * 8) as usize,
+        };
+        let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits);
+        let tf = png::Transformations::EXPAND | png::Transformations::STRIP_16;
+        decoder.set_transformations(tf);
+        let mut reader = decoder
+            .read_info()
+            .map_err(|_| anyhow!("Could not read PNG header; the file may be damaged."))?;
+        let (w, h) = (reader.info().width, reader.info().height);
+        if w == 0 || h == 0 || w > MAX_COLLECTION_IMAGE_SIDE || h > MAX_COLLECTION_IMAGE_SIDE {
+            bail!("Picture dimensions ({w}x{h}) must be 1 to {MAX_COLLECTION_IMAGE_SIDE} px.");
+        }
+        let buf_size = reader
+            .output_buffer_size()
+            .ok_or_else(|| anyhow!("Picture buffer size overflow."))?;
+        let mut buffer = vec![0u8; buf_size];
+        reader
+            .next_frame(&mut buffer)
+            .map_err(|_| anyhow!("Could not decode PNG image data; the file may be damaged."))?;
+        (w, h)
+    } else {
+        let format = match mime {
+            "image/jpeg" => image::ImageFormat::Jpeg,
+            "image/gif" => image::ImageFormat::Gif,
+            "image/webp" => image::ImageFormat::WebP,
+            _ => bail!("Unsupported picture format."),
+        };
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+        let mut limits = image::Limits::no_limits();
+        limits.max_image_width = Some(MAX_COLLECTION_IMAGE_SIDE);
+        limits.max_image_height = Some(MAX_COLLECTION_IMAGE_SIDE);
+        let max_side = u64::from(MAX_COLLECTION_IMAGE_SIDE);
+        limits.max_alloc = Some(max_side * max_side * 8);
+        reader.limits(limits);
+        let decoded = reader.decode();
+        let img = decoded.map_err(|_| {
+            anyhow!("Could not decode picture (max {MAX_COLLECTION_IMAGE_SIDE} px per side).")
+        })?;
+        let (w, h) = (img.width(), img.height());
+        if w == 0 || h == 0 || w > MAX_COLLECTION_IMAGE_SIDE || h > MAX_COLLECTION_IMAGE_SIDE {
+            bail!("Picture dimensions ({w}x{h}) must be 1 to {MAX_COLLECTION_IMAGE_SIDE} px.");
+        }
+        (w, h)
+    };
+    Ok((mime, w, h))
+}
+
+/// Validates a local image file and packs it for ChunkTech v2 upload (auto zstd if >=5% smaller,
+/// stored size <= 256 KiB, dimensions <= 1024 px/side).
+pub fn validate_and_pack_picture(path: &Path) -> Result<PackedPicture> {
+    let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if !meta.is_file() {
+        bail!("Choose an image file, not a folder or special file.");
+    }
+    let size = meta.len();
+    if size == 0 {
+        bail!("That picture file is empty.");
+    }
+    if size > MAX_COLLECTION_IMAGE_READ_BYTES {
+        bail!("That picture file is too large (over 2 MiB raw).");
+    }
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("File name must be valid UTF-8."))?
+        .to_owned();
+    if filename.len() > MAX_FILENAME || filename.chars().any(char::is_control) {
+        bail!("File name must be at most {MAX_FILENAME} bytes with no control characters.");
+    }
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let (mime, width, height) = validate_image_bytes(&data)?;
+
+    let piece_size = if data.len() <= MAX_PIECE_V1 {
+        MAX_PIECE_V1 as u32
+    } else {
+        MAX_PIECE as u32
+    };
+    let raw_res = lez_chunk_core::prepare(&data, piece_size, ENCODING_NONE);
+    let raw = raw_res.map_err(|e| anyhow!("{e}"))?;
+    let zstd = lez_chunk_core::prepare(&data, piece_size, ENCODING_ZSTD).ok();
+    let raw_limit = u128::from(raw.bundle.total_size) * u128::from(100 - AUTO_COMPRESS_MIN_GAIN);
+    let chosen = match zstd {
+        Some(z) if u128::from(z.bundle.total_size) * 100 <= raw_limit => z,
+        _ => raw,
+    };
+    if chosen.bundle.total_size > MAX_COLLECTION_IMAGE_STORED_BYTES {
+        bail!(
+            "That picture is {} bytes stored, over the 256 KiB ({}) limit.",
+            chosen.bundle.total_size,
+            MAX_COLLECTION_IMAGE_STORED_BYTES
+        );
+    }
+    let version = if chosen.encoding == ENCODING_NONE
+        && (chosen.bundle.piece_size as usize) <= MAX_PIECE_V1
+    {
+        VERSION_1
+    } else {
+        VERSION_2
+    };
+    let info = PictureInfo {
+        path: path.display().to_string(),
+        filename,
+        mime: mime.to_owned(),
+        original_size: chosen.original_size,
+        stored_size: chosen.bundle.total_size,
+        compressed: chosen.encoding == ENCODING_ZSTD,
+        width,
+        height,
+        pieces: chosen.bundle.total,
+        piece_size: chosen.bundle.piece_size,
+        version,
+        root: hex_encode(&chosen.bundle.root),
+    };
+    Ok(PackedPicture {
+        info,
+        prepared: chosen,
+        version,
+    })
+}
+
+pub fn validate_collection_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        bail!("Collection name cannot be empty.");
+    }
+    if name.len() > MAX_COLLECTION_NAME_BYTES {
+        let len = name.len();
+        bail!("Collection name is {len} bytes (max {MAX_COLLECTION_NAME_BYTES} bytes).");
+    }
+    if name.chars().any(char::is_control) {
+        bail!("Collection name cannot contain control characters.");
+    }
+    Ok(())
+}
+
+/// Creates a fresh public account in `wallet` and verifies on chain that it has zero balance,
+/// zero nonce, and empty NFT/mint actor states. Retries up to 20 times if a wallet collides
+/// with an account used in an earlier test.
+pub async fn ensure_fresh_public_account(
+    wallet: &mut GuardedWallet,
+    nft_program: Option<AccountId>,
+    mint_program: Option<AccountId>,
+) -> Result<FreshPublicAccount> {
+    for _ in 0..FRESH_ACCOUNT_MAX_TRIES {
+        let (id, _) = wallet.create_new_account_public(None);
+        let bal = read_balance(wallet, id).await.unwrap_or(0);
+        if bal > 0 {
+            continue;
+        }
+        if let Ok(nonces) = wallet.get_accounts_nonces(&[id]).await {
+            if nonces.first().is_some_and(|n| n.0 != 0) {
+                continue;
+            }
+        }
+        if let Some(nft) = nft_program {
+            let st = public_actor_state(wallet, id, nft).await;
+            if !st.unwrap_or_default().is_empty() {
+                continue;
+            }
+        }
+        if let Some(mint) = mint_program {
+            let st = public_actor_state(wallet, id, mint).await;
+            if !st.unwrap_or_default().is_empty() {
+                continue;
+            }
+        }
+        wallet.store_persistent_data()?;
+        let initial_key = wallet
+            .get_account_initial_key(id)
+            .map(|k| k.to_string())
+            .unwrap_or_default();
+        return Ok(FreshPublicAccount {
+            account: id.to_string(),
+            initial_key,
+        });
+    }
+    bail!("Could not generate an unused public account after {FRESH_ACCOUNT_MAX_TRIES} attempts.");
+}
+
+/// Transfers native LEZ between two public accounts. If `to` belongs to this wallet, passes
+/// `AccountIdentity::Public(to)` so LEZ admits a brand-new destination account automatically.
+pub async fn move_public_funds(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    from: AccountId,
+    to: AccountId,
+    amount: u128,
+) -> Result<MoveFundsResult> {
+    if amount == 0 {
+        bail!("transfer amount must be greater than zero");
+    }
+    let sender = AccountIdentity::Public(from);
+    let recipient = if wallet.get_account_initial_key(to).is_some() {
+        AccountIdentity::Public(to)
+    } else {
+        AccountIdentity::PublicNoSign(to)
+    };
+    let from_before = read_balance(wallet, from).await?;
+    let (hash, _) = NativeTokenTransfer(wallet)
+        .transfer(sender, recipient, amount, CreditDelivery::Automatic)
+        .await
+        .map_err(|e| anyhow!("public transfer failed: {e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+    let from_after = read_balance(wallet, from).await?;
+    let spent = from_before.saturating_sub(from_after);
+    let fee_paid = spent.saturating_sub(amount);
+    Ok(MoveFundsResult {
+        tx: hash.to_string(),
+        block,
+        from: from.to_string(),
+        to: to.to_string(),
+        amount: amount.to_string(),
+        fee_paid: fee_paid.to_string(),
+    })
+}
+
+/// Uploads a validated picture to ChunkTech v2 from `params.payer`. Supports resuming from
+/// `params.existing_piece_txs` (map of piece index -> confirmed 64-hex tx hash).
+pub async fn upload_chunk_picture(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: ChunkUploadParams,
+) -> Result<ChunkUploadResult> {
+    let packed = validate_and_pack_picture(&params.file)?;
+    let payer_id = AccountIdentity::Public(params.payer);
+    let payer_chunk = payer_id.select_program_actor_state(params.chunk_program);
+    let mentions = vec![payer_chunk];
+
+    let mut piece_hashes: Vec<[u8; 32]> = Vec::with_capacity(packed.prepared.bundle.pieces.len());
+    let mut piece_txs_hex: Vec<String> = Vec::with_capacity(packed.prepared.bundle.pieces.len());
+    let mut piece_fee_total: u128 = 0;
+
+    for (i, data) in packed.prepared.bundle.pieces.iter().enumerate() {
+        let index = u32::try_from(i)?;
+        if let Some(existing_hex) = params.existing_piece_txs.get(&index) {
+            let h = hex_decode_32(existing_hex.trim())
+                .map_err(|e| anyhow!("invalid existing piece tx {index}: {e}"))?;
+            piece_hashes.push(h);
+            piece_txs_hex.push(hex_encode(&h));
+            continue;
+        }
+        let inst = lez_chunk_core::Instruction::Piece {
+            root: packed.prepared.bundle.root,
+            index,
+            total: packed.prepared.bundle.total,
+            data: data.clone(),
+        };
+        let bytes = borsh::to_vec(&inst)?;
+        let before = read_balance(wallet, params.payer).await?;
+        let hash = wallet
+            .send_pub_tx_paid_by(mentions.clone(), 0, bytes, Some(params.payer))
+            .await
+            .map_err(|e| anyhow!("ChunkTech piece {index} send failed: {e}"))?;
+        let _block = finish_guarded(wallet, client, hash).await?;
+        let after = read_balance(wallet, params.payer).await?;
+        piece_fee_total = piece_fee_total.saturating_add(before.saturating_sub(after));
+        piece_hashes.push(hash.0);
+        piece_txs_hex.push(hash.to_string());
+    }
+
+    let manifest = packed.prepared.manifest(
+        packed.version,
+        packed.info.filename.clone(),
+        packed.info.mime.clone(),
+        piece_hashes,
+    );
+    let manifest = manifest.map_err(|e| anyhow!("building ChunkTech manifest: {e}"))?;
+    let manifest_bytes = borsh::to_vec(&lez_chunk_core::Instruction::Manifest(manifest))?;
+    let before_manifest = read_balance(wallet, params.payer).await?;
+    let manifest_hash = wallet
+        .send_pub_tx_paid_by(mentions, 0, manifest_bytes, Some(params.payer))
+        .await
+        .map_err(|e| anyhow!("ChunkTech manifest send failed: {e}"))?;
+    let _manifest_block = finish_guarded(wallet, client, manifest_hash).await?;
+    let after_manifest = read_balance(wallet, params.payer).await?;
+    let manifest_fee_paid = before_manifest.saturating_sub(after_manifest);
+    let total_fee = piece_fee_total.saturating_add(manifest_fee_paid);
+
+    let cid = encode_cid(&manifest_hash.0);
+    let uri = format!("cid://{cid}");
+
+    Ok(ChunkUploadResult {
+        cid,
+        uri,
+        manifest_tx: manifest_hash.to_string(),
+        piece_txs: piece_txs_hex,
+        stored_size: packed.info.stored_size,
+        original_size: packed.info.original_size,
+        compressed: packed.info.compressed,
+        mime: packed.info.mime,
+        width: packed.info.width,
+        height: packed.info.height,
+        piece_fee_paid: piece_fee_total.to_string(),
+        manifest_fee_paid: manifest_fee_paid.to_string(),
+        fee_paid: total_fee.to_string(),
+    })
+}
+
+/// Initializes a new free (price 0) collection on the Logos Pioneers mint program.
+/// Uses a fresh unused staging account (or `params.staging`) and random salt (or `params.salt`).
+/// Tries a 2-signer public transaction paid directly by `params.payer` first; if LEZ requires
+/// the staging account to be admitted/funded first, falls back to transferring funds and paying
+/// from `staging`.
+pub async fn init_collection(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: CollectionInitParams,
+) -> Result<CollectionInitResult> {
+    validate_collection_name(&params.name)?;
+    if params.copies == 0 || params.copies > MAX_COLLECTION_COPIES {
+        bail!("Copies must be between 1 and {MAX_COLLECTION_COPIES}.");
+    }
+    let uri = params.uri.trim().to_owned();
+    if uri.is_empty() || uri.len() > MAX_COLLECTION_URI_BYTES {
+        bail!("Collection picture URI must be 1 to {MAX_COLLECTION_URI_BYTES} bytes.");
+    }
+    if uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("Collection picture URI cannot contain spaces or control characters.");
+    }
+
+    let treasury = params.treasury.unwrap_or(params.payer);
+    let staging = match params.staging {
+        Some(id) => id,
+        None => {
+            let fresh = ensure_fresh_public_account(
+                wallet,
+                Some(params.nft_program),
+                Some(params.mint_program),
+            )
+            .await?;
+            fresh.account.parse::<AccountId>()?
+        }
+    };
+    let salt = match params.salt {
+        Some(s) => s,
+        None => random32()?,
+    };
+    let supply = params
+        .copies
+        .checked_add(1)
+        .ok_or_else(|| anyhow!("supply overflow"))?;
+
+    let cfg = config_pda(&params.mint_program, &salt, &staging);
+    let def = definition_pda(&params.mint_program, &salt, &staging);
+    let mstr = master_pda(&params.mint_program, &salt, &staging);
+
+    let msg = MintMessage::Init {
+        salt,
+        name: params.name.clone(),
+        printable_supply: supply,
+        metadata: NftMetadata {
+            standard: MetadataStandard::Simple,
+            uri: uri.clone(),
+            creators: treasury.to_string(),
+        },
+        price: 0,
+        treasury,
+    };
+    let bytes = borsh::to_vec(&msg)?;
+
+    let accounts = vec![
+        AccountIdentity::Public(staging).select_program_actor_state(params.mint_program),
+        AccountIdentity::Public(staging).select_program_actor_state(params.nft_program),
+        AccountIdentity::PublicPda {
+            program: params.mint_program,
+            seed: config_seed(&salt, &staging),
+        }
+        .select_program_actor_state(params.mint_program)
+        .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.mint_program,
+            seed: definition_seed(&salt, &staging),
+        }
+        .select_program_actor_state(params.nft_program)
+        .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.mint_program,
+            seed: master_seed(&salt, &staging),
+        }
+        .select_program_actor_state(params.nft_program)
+        .without_authorization(),
+    ];
+
+    wallet.set_dry_run(true);
+    let sim = wallet
+        .send_pub_tx_paid_by(accounts.clone(), 0, bytes.clone(), Some(params.payer))
+        .await;
+    wallet.set_dry_run(false);
+
+    let mut two_signer = true;
+    let mut move_fee_paid: u128 = 0;
+    let mut effective_payer = params.payer;
+
+    match sim {
+        Err(ExecutionFailureKind::DryRun(report)) => {
+            let text = report.to_string();
+            if text.contains("action REVERTS:") {
+                bail!("Collection creation refused in simulation: {text}");
+            }
+        }
+        Err(_) if staging != params.payer => {
+            // Fall back to funding the fresh staging account first, then paying from staging.
+            let moved = move_public_funds(
+                wallet,
+                client,
+                params.payer,
+                staging,
+                FALLBACK_NEW_ACCOUNT_FUNDING,
+            )
+            .await?;
+            move_fee_paid = moved.fee_paid.parse::<u128>().unwrap_or(0);
+            effective_payer = staging;
+            two_signer = false;
+        }
+        Err(e) => bail!("Collection init dry-run failed: {e}"),
+        Ok(_) => bail!("Collection init dry-run unexpectedly sent a transaction"),
+    }
+
+    let payer_before = read_balance(wallet, effective_payer).await?;
+    let hash = wallet
+        .send_pub_tx_paid_by(accounts, 0, bytes, Some(effective_payer))
+        .await
+        .map_err(|e| anyhow!("Collection init send failed: {e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+    let payer_after = read_balance(wallet, effective_payer).await?;
+    let fee_paid = payer_before.saturating_sub(payer_after);
+
+    let cfg_raw = public_actor_state(wallet, cfg, params.mint_program).await?;
+    if MintState::decode(&cfg_raw).is_none() {
+        bail!("Collection init confirmed in block {block} but config PDA {cfg} is empty.");
+    }
+
+    Ok(CollectionInitResult {
+        tx: hash.to_string(),
+        block,
+        config: cfg.to_string(),
+        definition: def.to_string(),
+        master: mstr.to_string(),
+        staging: staging.to_string(),
+        salt: hex_encode(&salt),
+        treasury: treasury.to_string(),
+        name: params.name,
+        uri,
+        copies: params.copies.to_string(),
+        supply: supply.to_string(),
+        fee_paid: fee_paid.to_string(),
+        move_fee_paid: move_fee_paid.to_string(),
+        two_signer,
+    })
+}
+
+/// Claims 1 copy of a listed collection (`params.mint_config`) into a fresh unused public
+/// holding account (or `params.holding`), folding `InitializeHolding` + `PrintNft` into one
+/// transaction. Tries 2-signer paid by `params.payer` first and falls back to moving funds if
+/// needed. Verifies the resulting `NftState::Copy` on chain.
+pub async fn claim_collection_copy(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: CollectionClaimParams,
+) -> Result<CollectionClaimResult> {
+    let cfg = params.mint_config;
+    let cfg_raw = public_actor_state(wallet, cfg, params.mint_program).await?;
+    let state = MintState::decode(&cfg_raw)
+        .ok_or_else(|| anyhow!("Collection config {cfg} was not found on chain."))?;
+
+    let expected_cfg = config_pda(&params.mint_program, &state.salt, &state.staging);
+    if expected_cfg != cfg {
+        bail!("Account {cfg} is not a valid config PDA of this mint program.");
+    }
+    if state.supply <= 1 || u128::from(state.minted) >= state.supply - 1 {
+        bail!("All copies are taken.");
+    }
+
+    let holding = match params.holding {
+        Some(id) => id,
+        None => {
+            let fresh = ensure_fresh_public_account(
+                wallet,
+                Some(params.nft_program),
+                Some(params.mint_program),
+            )
+            .await?;
+            fresh.account.parse::<AccountId>()?
+        }
+    };
+
+    let mut accounts = vec![
+        AccountIdentity::PublicPda {
+            program: params.mint_program,
+            seed: config_seed(&state.salt, &state.staging),
+        }
+        .select_program_actor_state(params.mint_program)
+        .without_authorization(),
+        AccountIdentity::PublicNoSign(state.definition)
+            .select_program_actor_state(params.nft_program)
+            .without_authorization(),
+        AccountIdentity::PublicPda {
+            program: params.mint_program,
+            seed: master_seed(&state.salt, &state.staging),
+        }
+        .select_program_actor_state(params.nft_program)
+        .without_authorization(),
+        AccountIdentity::Public(holding).select_program_actor_state(params.nft_program),
+    ];
+    if state.price > 0 {
+        accounts.push(AccountIdentity::Public(params.payer).balance());
+        accounts.push(
+            AccountIdentity::PublicNoSign(state.treasury)
+                .balance()
+                .without_authorization(),
+        );
+    }
+    let bytes = borsh::to_vec(&MintMessage::Claim {
+        payer: params.payer,
+        to: holding,
+    })?;
+
+    let mut two_signer = true;
+    let mut move_fee_paid: u128 = 0;
+    let mut effective_payer = params.payer;
+
+    if params.force_fallback && holding != params.payer && state.price == 0 {
+        let moved = move_public_funds(
+            wallet,
+            client,
+            params.payer,
+            holding,
+            FALLBACK_NEW_ACCOUNT_FUNDING,
+        )
+        .await?;
+        move_fee_paid = moved.fee_paid.parse::<u128>().unwrap_or(0);
+        effective_payer = holding;
+        two_signer = false;
+    } else {
+        wallet.set_dry_run(true);
+        let sim = wallet
+            .send_pub_tx_paid_by(accounts.clone(), 0, bytes.clone(), Some(params.payer))
+            .await;
+        wallet.set_dry_run(false);
+
+        match sim {
+            Err(ExecutionFailureKind::DryRun(report)) => {
+                let text = report.to_string();
+                if text.contains("action REVERTS:") {
+                    if text.contains("insufficient print balance") || text.contains("sold out") {
+                        bail!("All copies are taken.");
+                    }
+                    if text.contains("recipient already holds an NFT") {
+                        bail!("That holding account already holds an NFT.");
+                    }
+                    bail!("Claim refused in simulation: {text}");
+                }
+            }
+            Err(_) if holding != params.payer && state.price == 0 => {
+                let moved = move_public_funds(
+                    wallet,
+                    client,
+                    params.payer,
+                    holding,
+                    FALLBACK_NEW_ACCOUNT_FUNDING,
+                )
+                .await?;
+                move_fee_paid = moved.fee_paid.parse::<u128>().unwrap_or(0);
+                effective_payer = holding;
+                two_signer = false;
+            }
+            Err(e) => bail!("Claim dry-run failed: {e}"),
+            Ok(_) => bail!("Claim dry-run unexpectedly sent a transaction"),
+        }
+    }
+
+    let payer_before = read_balance(wallet, effective_payer).await?;
+    let hash = wallet
+        .send_pub_tx_paid_by(accounts, 0, bytes, Some(effective_payer))
+        .await
+        .map_err(|e| anyhow!("Claim send failed: {e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+    let payer_after = read_balance(wallet, effective_payer).await?;
+    let price_paid = if effective_payer == params.payer {
+        state.price
+    } else {
+        0
+    };
+    let fee_paid = payer_before
+        .saturating_sub(payer_after)
+        .saturating_sub(price_paid);
+
+    let hold_raw = public_actor_state(wallet, holding, params.nft_program).await?;
+    let owns_copy = (!hold_raw.is_empty())
+        .then(|| borsh::from_slice::<NftState>(&hold_raw).ok())
+        .flatten()
+        .is_some_and(|st| {
+            matches!(st, NftState::Copy(c) if c.definition_id == state.definition && c.owned)
+        });
+    if !owns_copy {
+        bail!("Claim confirmed in block {block} but holding {holding} does not show the copy.");
+    }
+
+    let cfg_after_raw = public_actor_state(wallet, params.mint_config, params.mint_program).await?;
+    let copy_number = MintState::decode(&cfg_after_raw)
+        .map(|s| s.minted)
+        .unwrap_or_else(|| state.minted.saturating_add(1));
+
+    Ok(CollectionClaimResult {
+        tx: hash.to_string(),
+        block,
+        config: params.mint_config.to_string(),
+        definition: state.definition.to_string(),
+        holding: holding.to_string(),
+        copy_number,
+        fee_paid: fee_paid.to_string(),
+        move_fee_paid: move_fee_paid.to_string(),
+        two_signer,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1517,5 +2294,58 @@ mod tests {
         let (cfg, store) = wallet_paths(Path::new("/tmp/pioneers-home"));
         assert_eq!(cfg, PathBuf::from("/tmp/pioneers-home/wallet_config.json"));
         assert_eq!(store, PathBuf::from("/tmp/pioneers-home/storage.json"));
+    }
+
+    fn make_test_png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, width, height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            let mut data = vec![0u8; (width * height * 4) as usize];
+            for (i, b) in data.iter_mut().enumerate() {
+                *b = ((i * 37) & 0xff) as u8;
+            }
+            writer.write_image_data(&data).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn image_validation_rejects_svg_and_oversized_dimensions() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
+        assert_eq!(image_kind(svg), None);
+        assert_eq!(image_kind(b"<html><body>hi</body></html>"), None);
+        assert!(validate_image_bytes(b"<svg/>").is_err());
+
+        let ok_png = make_test_png(32, 32);
+        let (mime, w, h) = validate_image_bytes(&ok_png).unwrap();
+        assert_eq!((mime, w, h), ("image/png", 32, 32));
+
+        let big_png = make_test_png(1025, 4);
+        assert!(validate_image_bytes(&big_png).is_err());
+    }
+
+    #[test]
+    fn validate_and_pack_picture_enforces_256k_limit_and_packs_v2() {
+        let dir = std::env::temp_dir().join(format!("pioneers-pic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p = dir.join("small.png");
+        std::fs::write(&p, make_test_png(64, 64)).unwrap();
+        let packed = validate_and_pack_picture(&p).unwrap();
+        assert_eq!(packed.info.mime, "image/png");
+        assert_eq!((packed.info.width, packed.info.height), (64, 64));
+        assert!(packed.info.stored_size <= MAX_COLLECTION_IMAGE_STORED_BYTES);
+        assert_eq!(packed.info.pieces, 1);
+
+        assert!(validate_collection_name("My Collection").is_ok());
+        assert!(validate_collection_name("   ").is_err());
+        assert!(validate_collection_name("bad\nname").is_err());
+        assert!(validate_collection_name(&"a".repeat(65)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

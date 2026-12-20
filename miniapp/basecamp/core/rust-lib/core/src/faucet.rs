@@ -162,3 +162,276 @@ pub fn request_faucet(url: &str, recipient: &str) -> Value {
         "message": format!("Sent {amount} LEZ. It arrives in about a minute.")
     })
 }
+
+fn build_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(FAUCET_TIMEOUT)
+        .timeout_write(Duration::from_secs(10))
+        .build()
+}
+
+fn subroute_url(base_url: &str, suffix: &str) -> Result<String, String> {
+    let base = validate_faucet_url(base_url)?;
+    let trimmed = base.trim_end_matches('/');
+    Ok(format!("{trimmed}{suffix}"))
+}
+
+fn handle_faucet_http_error(err: ureq::Error) -> Value {
+    match err {
+        ureq::Error::Status(code, r) => {
+            let body = r.into_string().unwrap_or_default();
+            let parsed_json = serde_json::from_str::<Value>(&body).ok();
+            let parsed_err = parsed_json
+                .as_ref()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned));
+            let busy = code == 503
+                || parsed_json
+                    .as_ref()
+                    .and_then(|v| v.get("busy").and_then(Value::as_bool))
+                    .unwrap_or(false)
+                || parsed_err
+                    .as_deref()
+                    .is_some_and(|e| e.to_ascii_lowercase().contains("busy sending"));
+            let msg = parsed_err.unwrap_or_else(|| {
+                if code == 429 {
+                    "The faucet rate limit was reached. Try again later.".to_owned()
+                } else if code == 503 {
+                    "the faucet is busy sending; try again in a minute".to_owned()
+                } else {
+                    format!("The faucet refused the request (HTTP {code}).")
+                }
+            });
+            json!({
+                "ok": false,
+                "refused": true,
+                "status": code,
+                "busy": busy,
+                "error": msg
+            })
+        }
+        ureq::Error::Transport(e) => json!({
+            "ok": false,
+            "unreachable": true,
+            "error": format!("Could not reach the faucet ({e}). Check your connection and try again.")
+        }),
+    }
+}
+
+/// True when a faucet response indicates the faucet is currently busy sending another payout
+/// (HTTP 503, JSON `"busy": true`, or an error message containing `"busy sending"`).
+pub fn is_busy_response(v: &Value) -> bool {
+    if v.get("ok").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if v.get("status").and_then(Value::as_u64) == Some(503) {
+        return true;
+    }
+    if v.get("busy").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    v.get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|e| e.to_ascii_lowercase().contains("busy sending"))
+}
+
+/// Route 1: `GET {faucetUrl}/collections`.
+pub fn get_collections(base_url: &str) -> Value {
+    let url = match subroute_url(base_url, "/collections") {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "bad_url": true, "error": e }),
+    };
+    let resp = match build_agent().get(&url).call() {
+        Ok(r) => r,
+        Err(e) => return handle_faucet_http_error(e),
+    };
+    let body: Value = match resp.into_json() {
+        Ok(v) => v,
+        Err(_) => {
+            return json!({
+                "ok": false,
+                "error": "The faucet returned an unreadable collections list."
+            })
+        }
+    };
+    let collections = body
+        .get("collections")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let create_amt = body
+        .get("create_amount")
+        .and_then(Value::as_str)
+        .unwrap_or("0");
+    let claim_amt = body
+        .get("claim_amount")
+        .and_then(Value::as_str)
+        .unwrap_or("0");
+    let per_acct = body
+        .get("creates_per_account")
+        .and_then(Value::as_str)
+        .unwrap_or("3");
+    json!({
+        "ok": true,
+        "collections": collections,
+        "create_amount": create_amt,
+        "claim_amount": claim_amt,
+        "creates_per_account": per_acct
+    })
+}
+
+/// Route 2: `POST {faucetUrl}/create {"actor":"<room account>"}`.
+pub fn post_create(base_url: &str, actor: &str) -> Value {
+    let url = match subroute_url(base_url, "/create") {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "bad_url": true, "error": e }),
+    };
+    let actor = match crate::config::parse_account_b58(actor) {
+        Ok(a) => a,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let resp = match build_agent()
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .send_json(json!({ "actor": actor }))
+    {
+        Ok(r) => r,
+        Err(e) => return handle_faucet_http_error(e),
+    };
+    let body: Value = match resp.into_json() {
+        Ok(v) => v,
+        Err(_) => {
+            return json!({
+                "ok": false,
+                "error": "The faucet returned an unreadable answer."
+            })
+        }
+    };
+    let amount = body
+        .get("amount")
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .unwrap_or_default();
+    let tx = body
+        .get("tx")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let acct = body
+        .get("account")
+        .and_then(Value::as_str)
+        .unwrap_or(&actor)
+        .to_owned();
+    if amount.is_empty() || tx.is_empty() {
+        return json!({
+            "ok": false,
+            "error": "The faucet reply did not include an amount or transaction hash."
+        });
+    }
+    json!({
+        "ok": true,
+        "account": acct,
+        "amount": amount,
+        "tx": tx
+    })
+}
+
+/// Route 3: `POST {faucetUrl}/collections {"config":"<mint config id>"}`.
+pub fn post_list_collection(base_url: &str, config_id: &str) -> Value {
+    let url = match subroute_url(base_url, "/collections") {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "bad_url": true, "error": e }),
+    };
+    let config_id = match crate::config::parse_account_b58(config_id) {
+        Ok(c) => c,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let resp = match build_agent()
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .send_json(json!({ "config": config_id }))
+    {
+        Ok(r) => r,
+        Err(e) => return handle_faucet_http_error(e),
+    };
+    let body: Value = match resp.into_json() {
+        Ok(v) => v,
+        Err(_) => {
+            return json!({
+                "ok": false,
+                "error": "The faucet returned an unreadable answer."
+            })
+        }
+    };
+    json!({
+        "ok": true,
+        "config": body.get("config").and_then(Value::as_str).unwrap_or(&config_id),
+        "listed": body.get("listed").and_then(Value::as_bool).unwrap_or(true)
+    })
+}
+
+/// Route 4: `POST {faucetUrl}/claim {"actor":"<room account>","config":"<mint config id>"}`.
+pub fn post_claim(base_url: &str, actor: &str, config_id: &str) -> Value {
+    let url = match subroute_url(base_url, "/claim") {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "bad_url": true, "error": e }),
+    };
+    let actor = match crate::config::parse_account_b58(actor) {
+        Ok(a) => a,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let config_id = match crate::config::parse_account_b58(config_id) {
+        Ok(c) => c,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let resp = match build_agent()
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .send_json(json!({ "actor": actor, "config": config_id }))
+    {
+        Ok(r) => r,
+        Err(e) => return handle_faucet_http_error(e),
+    };
+    let body: Value = match resp.into_json() {
+        Ok(v) => v,
+        Err(_) => {
+            return json!({
+                "ok": false,
+                "error": "The faucet returned an unreadable answer."
+            })
+        }
+    };
+    let amount = body
+        .get("amount")
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .unwrap_or_default();
+    let tx = body
+        .get("tx")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let acct = body
+        .get("account")
+        .and_then(Value::as_str)
+        .unwrap_or(&actor)
+        .to_owned();
+    if amount.is_empty() || tx.is_empty() {
+        return json!({
+            "ok": false,
+            "error": "The faucet reply did not include an amount or transaction hash."
+        });
+    }
+    json!({
+        "ok": true,
+        "account": acct,
+        "amount": amount,
+        "tx": tx
+    })
+}

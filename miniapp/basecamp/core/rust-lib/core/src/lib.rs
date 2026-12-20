@@ -10,6 +10,7 @@
 //!    deny-all QML network sandbox), and background operations.
 
 pub mod art;
+pub mod collections;
 pub mod config;
 pub mod faucet;
 pub mod jobs;
@@ -355,7 +356,8 @@ impl PioneersCore {
                 "room_state": self.cfg.room_state,
                 "collection": self.cfg.collection,
                 "submission_id": self.cfg.submission_id,
-                "art_cid": self.cfg.art_cid
+                "art_cid": self.cfg.art_cid,
+                "chunk_programs": self.cfg.chunk_programs
             },
             "accounts": {
                 "public": accounts.public,
@@ -521,13 +523,10 @@ impl PioneersCore {
     }
 
     pub fn start(&mut self, op: &str, args_json: &str) -> String {
+        let mut cfg = self.cfg.clone();
+        cfg.faucet_url = self.active_faucet_url();
         self.jobs
-            .start_job(
-                op,
-                args_json,
-                self.cfg.clone(),
-                self.helper_override.clone(),
-            )
+            .start_job(op, args_json, cfg, self.helper_override.clone())
             .to_string()
     }
 
@@ -614,6 +613,104 @@ impl PioneersCore {
                     "custom": true
                 })
                 .to_string()
+            }
+            Err(e) => json!({ "ok": false, "error": e }).to_string(),
+        }
+    }
+
+    // ── Pioneers Collections methods ─────────────────────────────────────────
+
+    /// Fetches listed collections from `{faucetUrl}/collections` and re-verifies every entry
+    /// on chain (MintState, PDAs, NftState::Definition, creator room ActorMarker), dropping any
+    /// that fail and capping at 200 entries.
+    pub fn collections_list(&mut self) -> String {
+        let active_faucet = self.active_faucet_url();
+        collections::fetch_and_verify_collections(&self.cfg, &active_faucet).to_string()
+    }
+
+    /// Returns this wallet's held copies (each re-checked on chain via `getAccountView`) and any
+    /// resumable `pending_create` state.
+    pub fn collections_state(&mut self) -> String {
+        collections::load_verified_local_state(&self.data_dir, &self.cfg).to_string()
+    }
+
+    /// Discards an unfinished `pending_create` state so the user can start fresh.
+    pub fn clear_pending_create(&mut self) -> String {
+        let mut st = collections::CollectionsLocalState::load(&self.data_dir);
+        st.pending_create = None;
+        match st.save(&self.data_dir) {
+            Ok(()) => json!({ "ok": true }).to_string(),
+            Err(e) => json!({ "ok": false, "error": e }).to_string(),
+        }
+    }
+
+    /// Loads, verifies, and decodes any `cid://` image as RGBA8 pixels scaled to at most
+    /// `min(side, 128)`, cached per CID for the session.
+    pub fn cid_pixels(&mut self, cid: &str, side: &str) -> String {
+        match art::load_cid_pixels(&self.cfg, &mut self.art_cache, cid, side) {
+            Ok(value) => json!({
+                "ok": true,
+                "success": true,
+                "value": value,
+                "error": null
+            })
+            .to_string(),
+            Err(e) => json!({
+                "ok": false,
+                "success": false,
+                "value": null,
+                "error": e
+            })
+            .to_string(),
+        }
+    }
+
+    /// Validates a local picture file (magic bytes, <= 1024 px, <= 256 KiB stored after zstd
+    /// when helper is available) and returns a <= 128 px RGBA8 preview for QML Canvas.
+    pub fn prepare_picture(&mut self, path: &str) -> String {
+        let mut preview = match art::preview_local_picture(path, art::COLLECTION_MAX_SIDE) {
+            Ok(v) => v,
+            Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+        };
+        let norm_path = preview["path"].as_str().unwrap_or(path).to_owned();
+        let raw_size = preview["size"].as_u64().unwrap_or(0);
+        match wallet::prepare_picture_helper(
+            &self.data_dir,
+            &self.cfg,
+            self.helper_override.as_deref(),
+            &norm_path,
+        ) {
+            Ok(info) => {
+                if let Some(obj) = preview.as_object_mut() {
+                    obj.insert("stored_size".to_owned(), info["stored_size"].clone());
+                    obj.insert("compressed".to_owned(), info["compressed"].clone());
+                    obj.insert("pieces".to_owned(), info["pieces"].clone());
+                    obj.insert("ok".to_owned(), json!(true));
+                }
+                preview.to_string()
+            }
+            Err(_) if raw_size <= art::COLLECTION_MAX_STORED_BYTES => {
+                if let Some(obj) = preview.as_object_mut() {
+                    obj.insert("stored_size".to_owned(), json!(raw_size));
+                    obj.insert("compressed".to_owned(), json!(false));
+                    obj.insert("pieces".to_owned(), json!(1));
+                    obj.insert("ok".to_owned(), json!(true));
+                }
+                preview.to_string()
+            }
+            Err(e) => json!({ "ok": false, "error": e.message() }).to_string(),
+        }
+    }
+
+    /// Verifies a pasted `cid://` on chain against collection picture limits (<= 256 KiB stored,
+    /// <= 1024 px/side, strict raster magic) and returns a <= 128 px RGBA8 preview.
+    pub fn verify_cid(&mut self, cid: &str) -> String {
+        match art::verify_pasted_cid_on_chain(&self.cfg, cid) {
+            Ok(mut v) => {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("ok".to_owned(), json!(true));
+                }
+                v.to_string()
             }
             Err(e) => json!({ "ok": false, "error": e }).to_string(),
         }

@@ -172,6 +172,81 @@ enum AppCommand {
         #[arg(long)]
         hash: String,
     },
+    /// Create a fresh public account verified unused on chain; outputs JSON.
+    NewPublicAccount {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        nft_program: Option<String>,
+        #[arg(long)]
+        mint_program: Option<String>,
+    },
+    /// Move native LEZ between two public accounts; outputs JSON.
+    Transfer {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        /// Source public account (defaults to wallet's `public` room account).
+        #[arg(long)]
+        from: Option<String>,
+        /// Destination public account ID.
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        amount: u128,
+    },
+    /// Validate and pack a local picture file (checks magic, <=1024 px, <=256 KiB stored); outputs JSON.
+    PreparePicture {
+        #[arg(long)]
+        file: std::path::PathBuf,
+    },
+    /// Upload a validated picture to ChunkTech v2 from the room account; outputs JSON.
+    ChunkUpload {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        chunk_program: Option<String>,
+        /// Optional JSON object mapping piece index strings to already-confirmed tx hashes.
+        #[arg(long)]
+        existing_pieces_json: Option<String>,
+    },
+    /// Initialize a new free collection on the Logos Pioneers mint program; outputs JSON.
+    CollectionInit {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        mint_program: String,
+        #[arg(long)]
+        nft_program: String,
+        #[arg(long)]
+        name: String,
+        /// Number of claimable copies (1..=11111; supply = copies + 1).
+        #[arg(long)]
+        copies: u128,
+        #[arg(long)]
+        uri: String,
+        #[arg(long)]
+        staging: Option<String>,
+        #[arg(long)]
+        salt: Option<String>,
+    },
+    /// Claim 1 copy of a listed collection into a fresh unused public account; outputs JSON.
+    CollectionClaim {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        mint_program: String,
+        #[arg(long)]
+        nft_program: String,
+        #[arg(long)]
+        mint_config: String,
+        #[arg(long)]
+        holding: Option<String>,
+        /// Test-only switch: force the move-funds-first fallback claim path instead of 2-signer.
+        #[arg(long, hide = true)]
+        force_fallback: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -385,7 +460,7 @@ async fn real_main() -> Result<()> {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&profile.rpc);
         let url = profile.validate_rpc(rpc_str)?;
-        return handle_app(url.as_str(), cmd).await;
+        return handle_app(url.as_str(), &profile, cmd).await;
     }
 
     // Handle offline PDA computation before opening wallet or RPC if base58 IDs are given directly.
@@ -497,7 +572,7 @@ async fn real_main() -> Result<()> {
     }
 }
 
-async fn handle_app(sequencer: &str, cmd: AppCommand) -> Result<()> {
+async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) -> Result<()> {
     let password = std::env::var(wallet::PASSWORD_ENV_VAR).unwrap_or_default();
     match cmd {
         AppCommand::EnsureWallet { wallet_dir } => {
@@ -677,6 +752,190 @@ async fn handle_app(sequencer: &str, cmd: AppCommand) -> Result<()> {
         }
         AppCommand::CheckTx { hash } => {
             let res = ops::check_tx(sequencer, &hash).await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::NewPublicAccount {
+            wallet_dir,
+            nft_program,
+            mint_program,
+        } => {
+            let _ = ops::ensure_app_wallet(sequencer, &wallet_dir, &password).await?;
+            let (mut wallet, _client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let nft_id = nft_program
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.parse::<AccountId>()
+                        .map_err(|e| anyhow!("nft_program: {e}"))
+                })
+                .transpose()?;
+            let mint_id = mint_program
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.parse::<AccountId>()
+                        .map_err(|e| anyhow!("mint_program: {e}"))
+                })
+                .transpose()?;
+            let res = ops::ensure_fresh_public_account(&mut wallet, nft_id, mint_id).await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::Transfer {
+            wallet_dir,
+            from,
+            to,
+            amount,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let from_id = from
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.parse::<AccountId>().map_err(|e| anyhow!("from: {e}")))
+                .transpose()?
+                .unwrap_or(pub_id);
+            let to_id = to
+                .trim()
+                .strip_prefix("Public/")
+                .unwrap_or(to.trim())
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("to: {e}"))?;
+            let res = ops::move_public_funds(&mut wallet, &client, from_id, to_id, amount).await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::PreparePicture { file } => {
+            let packed = ops::validate_and_pack_picture(&file)?;
+            println!("{}", serde_json::to_string(&packed.info)?);
+            Ok(())
+        }
+        AppCommand::ChunkUpload {
+            wallet_dir,
+            file,
+            chunk_program,
+            existing_pieces_json,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let prog_str = chunk_program
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| profile.programs.lez_chunk.first().map(String::as_str))
+                .ok_or_else(|| anyhow!("chunk_program is required for this network profile"))?;
+            let chunk_id = prog_str
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("chunk_program: {e}"))?;
+            let raw_pieces = existing_pieces_json.as_deref().unwrap_or("").trim();
+            let existing_piece_txs = if raw_pieces.is_empty() {
+                std::collections::BTreeMap::new()
+            } else {
+                serde_json::from_str(raw_pieces).context("parsing --existing-pieces-json")?
+            };
+            let res = ops::upload_chunk_picture(
+                &mut wallet,
+                &client,
+                ops::ChunkUploadParams {
+                    file,
+                    chunk_program: chunk_id,
+                    payer: pub_id,
+                    existing_piece_txs,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::CollectionInit {
+            wallet_dir,
+            mint_program,
+            nft_program,
+            name,
+            copies,
+            uri,
+            staging,
+            salt,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let mint_id = mint_program
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("mint_program: {e}"))?;
+            let nft_id = nft_program
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("nft_program: {e}"))?;
+            let staging_id = staging
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.parse::<AccountId>().map_err(|e| anyhow!("staging: {e}")))
+                .transpose()?;
+            let salt_bytes = salt
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(unhex32)
+                .transpose()?;
+            let res = ops::init_collection(
+                &mut wallet,
+                &client,
+                ops::CollectionInitParams {
+                    mint_program: mint_id,
+                    nft_program: nft_id,
+                    name,
+                    copies,
+                    uri,
+                    staging: staging_id,
+                    salt: salt_bytes,
+                    treasury: Some(pub_id),
+                    payer: pub_id,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::CollectionClaim {
+            wallet_dir,
+            mint_program,
+            nft_program,
+            mint_config,
+            holding,
+            force_fallback,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let mint_id = mint_program
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("mint_program: {e}"))?;
+            let nft_id = nft_program
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("nft_program: {e}"))?;
+            let cfg_id = mint_config
+                .parse::<AccountId>()
+                .map_err(|e| anyhow!("mint_config: {e}"))?;
+            let holding_id = holding
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.parse::<AccountId>().map_err(|e| anyhow!("holding: {e}")))
+                .transpose()?;
+            let res = ops::claim_collection_copy(
+                &mut wallet,
+                &client,
+                ops::CollectionClaimParams {
+                    mint_program: mint_id,
+                    nft_program: nft_id,
+                    mint_config: cfg_id,
+                    holding: holding_id,
+                    payer: pub_id,
+                    force_fallback,
+                },
+            )
+            .await?;
             println!("{}", serde_json::to_string(&res)?);
             Ok(())
         }

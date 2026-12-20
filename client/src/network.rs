@@ -27,6 +27,8 @@ pub struct ProfilePrograms {
     pub gate_image_id: String,
     #[serde(default)]
     pub consumer: String,
+    #[serde(default)]
+    pub lez_chunk: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,6 +125,13 @@ mod tests {
         assert_eq!(
             p.programs.nft,
             "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w"
+        );
+        assert_eq!(
+            p.programs.lez_chunk,
+            vec![
+                "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb".to_owned(),
+                "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE".to_owned(),
+            ]
         );
         assert!(p.validate_rpc(&p.rpc).is_ok());
     }
