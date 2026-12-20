@@ -1,0 +1,8 @@
+{
+  "name": "logos_pioneers",
+  "display_name": "Logos Pioneers",
+  "author": "lns:nameswallet",
+  "modules": ["logos_pioneers", "logos_pioneers_core"],
+  "description": "Logos Pioneers for Logos Basecamp. This file names the publisher (lns:nameswallet) for the LEZ Program Registry's repository check. The app's own metadata is miniapp/basecamp/metadata.json and its wallet module's is miniapp/basecamp/core/metadata.json.",
+  "repository": "https://github.com/jefdiesel/lp0001-nft-gate"
+}
