@@ -8,7 +8,7 @@ the network RPC. It is the LP-0001 reference app (testnet only).
 | | |
 |---|---|
 | Basecamp name | `members_door_ui`, shown as "Logos Pioneers" |
-| Author | `lns:names` |
+| Author | `lns:nameswallet` (the LNS name that vouches for the packages in the Program Registry) |
 | Type | `ui_qml` (`qml/Main.qml`, icon `src/icons/icon.svg`) |
 | Dependency | `names >= 0.25.0` (called via `NamesWallet.qml`, reads `zone.zone_id`) |
 | Capability | `membership-proof` only — no account access |
