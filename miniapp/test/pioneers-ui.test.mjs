@@ -1317,11 +1317,11 @@ test('B15: per-platform tool downloads in networks.mjs and prover_missing instal
 
   assert.equal(
     mac.helperUrl,
-    'https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-darwin-arm64',
+    'https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-2/pioneers-darwin-arm64',
   );
   assert.equal(
     mac.helperSha256,
-    '785aaf827d0d5dbfc24baac00299faa2d6b365e35d50040799ebaedb693e45e7',
+    '84925078e8d1edb56aae37359ed2b4af912a50e5d4cac1a9147fc4cb2db095ea',
   );
   assert.equal(
     mac.proverUrl,
@@ -1334,7 +1334,7 @@ test('B15: per-platform tool downloads in networks.mjs and prover_missing instal
 
   assert.equal(
     linux.helperUrl,
-    'https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64',
+    'https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-2/pioneers-linux-x86_64',
   );
   assert.equal(
     linux.proverUrl,

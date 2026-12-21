@@ -35,18 +35,18 @@ pub const DEFAULT_FAUCET_URL: &str = "https://lez.itsremi.app/faucet/pioneers";
 pub const DEFAULT_LNS_REGISTRY: &str = "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U";
 
 pub const DEFAULT_HELPER_URL_DARWIN_ARM64: &str =
-    "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-darwin-arm64";
+    "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-2/pioneers-darwin-arm64";
 pub const DEFAULT_HELPER_SHA256_DARWIN_ARM64: &str =
-    "785aaf827d0d5dbfc24baac00299faa2d6b365e35d50040799ebaedb693e45e7";
+    "84925078e8d1edb56aae37359ed2b4af912a50e5d4cac1a9147fc4cb2db095ea";
 pub const DEFAULT_PROVER_URL_DARWIN_ARM64: &str =
     "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-aarch64-apple-darwin.tgz";
 pub const DEFAULT_PROVER_SHA256_DARWIN_ARM64: &str =
     "3b50b0393b8e4158e7129add4cfe0cbc536e994b5abc6a3a435e1e6b841c0990";
 
 pub const DEFAULT_HELPER_URL_LINUX_X86_64: &str =
-    "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64";
+    "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-2/pioneers-linux-x86_64";
 pub const DEFAULT_HELPER_SHA256_LINUX_X86_64: &str =
-    "f3e580745fba92db4fcc16afe38697f3991f714652022c535925c383d55647a5";
+    "3488bd9d2d1ecdfe0935f9139da5545577bfa72997d6e99d32c7815d481dc6f1";
 pub const DEFAULT_PROVER_URL_LINUX_X86_64: &str =
     "https://github.com/risc0/risc0/releases/download/v3.1.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz";
 pub const DEFAULT_PROVER_SHA256_LINUX_X86_64: &str =

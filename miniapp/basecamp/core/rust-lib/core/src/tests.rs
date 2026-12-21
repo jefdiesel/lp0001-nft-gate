@@ -1537,11 +1537,11 @@ fn default_tool_downloads_pin_mac_and_linux() {
     let mac = &cfg.tools.darwin_arm64;
     assert_eq!(
         mac.helper_url,
-        "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-darwin-arm64"
+        "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-2/pioneers-darwin-arm64"
     );
     assert_eq!(
         mac.helper_sha256,
-        "785aaf827d0d5dbfc24baac00299faa2d6b365e35d50040799ebaedb693e45e7"
+        "84925078e8d1edb56aae37359ed2b4af912a50e5d4cac1a9147fc4cb2db095ea"
     );
     assert_eq!(
         mac.prover_url,
@@ -1556,7 +1556,7 @@ fn default_tool_downloads_pin_mac_and_linux() {
     let linux = &cfg.tools.linux_x86_64;
     assert_eq!(
         linux.helper_url,
-        "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-1/pioneers-linux-x86_64"
+        "https://github.com/jefdiesel/lp0001-nft-gate/releases/download/pioneers-tools-2/pioneers-linux-x86_64"
     );
     assert_eq!(
         linux.prover_url,
@@ -1570,7 +1570,7 @@ fn default_tool_downloads_pin_mac_and_linux() {
     // Linux helper built by .github/workflows/tools.yml (run 50145860502), gate image id checked there.
     assert_eq!(
         linux.helper_sha256,
-        "f3e580745fba92db4fcc16afe38697f3991f714652022c535925c383d55647a5"
+        "3488bd9d2d1ecdfe0935f9139da5545577bfa72997d6e99d32c7815d481dc6f1"
     );
     assert!(linux.is_ready_to_install());
     assert!(!is_valid_sha256("LINUX_HELPER_SHA256_TODO"));
