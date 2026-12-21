@@ -1046,33 +1046,34 @@ pub fn load_cid_pixels(
     Ok(value)
 }
 
-/// Verifies a pasted `cid://` on chain against the strict collection picture limits:
-/// valid ChunkTech v1/v2 image, strict magic (PNG/JPEG/GIF/WebP), <= 256 KiB stored,
-/// and <= 1024 px per side. Returns preview pixels (<= 128 px) and canonical `cid://...` URI.
+/// Verifies a pasted `cid://` on chain: a valid ChunkTech v1/v2 image with strict magic
+/// (PNG/JPEG/GIF/WebP). A pasted picture is already stored, so the upload limits
+/// ([`COLLECTION_MAX_STORED_BYTES`], [`COLLECTION_MAX_SOURCE_SIDE`]) do not apply; the fetch's own
+/// caps ([`MAX_STORED_BYTES`], [`MAX_SOURCE_SIDE`]) do, as for every viewer. Returns preview
+/// pixels (<= 128 px) and the canonical `cid://...` URI.
 pub fn verify_pasted_cid_on_chain(cfg: &NetworkConfig, cid_raw: &str) -> Result<Value, String> {
     let rpc_url = cfg.rpc.trim();
     if rpc_url.is_empty() {
         return Err("No sequencer RPC URL is configured.".to_owned());
     }
-    let art = fetch_chunk_art_with(cid_raw, &cfg.chunk_programs, |hash_hex| {
+    verify_pasted_cid_with(cid_raw, &cfg.chunk_programs, |hash_hex| {
         let reply = rpc::raw_rpc_call(rpc_url, "getTransaction", json!([hash_hex]))?;
         Ok(if reply.is_null() { None } else { Some(reply) })
-    })?;
-    if art.stored_size > COLLECTION_MAX_STORED_BYTES {
-        return Err(format!(
-            "That on-chain picture is {} bytes stored, over the 256 KiB limit.",
-            art.stored_size
-        ));
-    }
-    if art.width == 0
-        || art.height == 0
-        || art.width > COLLECTION_MAX_SOURCE_SIDE
-        || art.height > COLLECTION_MAX_SOURCE_SIDE
-    {
-        return Err(format!(
-            "That on-chain picture is {}x{} px; the maximum is {COLLECTION_MAX_SOURCE_SIDE} px a side.",
-            art.width, art.height
-        ));
+    })
+}
+
+/// [`verify_pasted_cid_on_chain`] with the transaction fetch passed in (tests).
+pub fn verify_pasted_cid_with<F>(
+    cid_raw: &str,
+    chunk_programs: &[String],
+    fetch_tx: F,
+) -> Result<Value, String>
+where
+    F: FnMut(&str) -> Result<Option<Value>, String>,
+{
+    let art = fetch_chunk_art_with(cid_raw, chunk_programs, fetch_tx)?;
+    if art.width == 0 || art.height == 0 {
+        return Err("That on-chain picture has no pixels.".to_owned());
     }
     let (width, height, scaled_rgba) =
         scale_nearest_fit(art.width, art.height, &art.rgba, COLLECTION_MAX_SIDE);

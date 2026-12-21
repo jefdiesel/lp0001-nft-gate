@@ -1531,7 +1531,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.4.1");
+    assert_eq!(MODULE_VERSION, "0.4.2");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -2761,4 +2761,79 @@ fn collection_claim_refuses_a_collection_already_held() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pasted_cid_skips_the_upload_limits_but_keeps_the_viewer_caps() {
+    use crate::art::{
+        encode_cid, verify_pasted_cid_with, COLLECTION_MAX_SOURCE_SIDE,
+        COLLECTION_MAX_STORED_BYTES, MAX_SOURCE_SIDE,
+    };
+    use crate::config::DEFAULT_CHUNK_PROGRAMS;
+    use sha2::{Digest as _, Sha256};
+
+    let prog = DEFAULT_CHUNK_PROGRAMS[0].to_owned();
+    let allowed = vec![prog.clone()];
+    let stored = |file_bytes: &[u8]| {
+        let root = synthetic_leaf_hash(0, file_bytes);
+        let sha: [u8; 32] = Sha256::digest(file_bytes).into();
+        let piece_msg = build_synthetic_piece_msg(&root, 0, 1, file_bytes);
+        let (piece_hex, piece_b64) = build_synthetic_public_tx(&prog, &piece_msg);
+        let piece_hash: [u8; 32] = hex::decode(&piece_hex).unwrap().try_into().unwrap();
+        let manifest_msg = build_synthetic_v2_manifest_msg(
+            &root,
+            file_bytes.len() as u64,
+            file_bytes.len() as u32,
+            1,
+            &sha,
+            "art.png",
+            "image/png",
+            &[piece_hash],
+            0,
+            file_bytes.len() as u64,
+        );
+        let (manifest_hex, manifest_b64) = build_synthetic_public_tx(&prog, &manifest_msg);
+        let manifest_hash: [u8; 32] = hex::decode(&manifest_hex).unwrap().try_into().unwrap();
+        let mut map = std::collections::HashMap::new();
+        map.insert(manifest_hex, json!([manifest_b64, 1]));
+        map.insert(piece_hex, json!([piece_b64, 1]));
+        (encode_cid(&manifest_hash), map)
+    };
+
+    // Wider than the 1024 px upload limit, within the 2048 px viewer cap.
+    let wide_w = COLLECTION_MAX_SOURCE_SIDE + 176;
+    let wide = encode_tiny_png(wide_w, 2, &[10, 20, 30, 255].repeat((wide_w * 2) as usize));
+    let (cid, map) = stored(&wide);
+    let v = verify_pasted_cid_with(&cid, &allowed, |h| Ok(map.get(h).cloned())).unwrap();
+    assert_eq!(v["source_width"], wide_w);
+    assert_eq!(v["uri"].as_str().unwrap(), format!("cid://{cid}"));
+
+    // Stored size over 256 KiB (noise does not compress), within the 4 MiB viewer cap.
+    let side = 300u32;
+    let mut x: u32 = 0x1234_5678;
+    let noise: Vec<u8> = (0..side * side * 4)
+        .map(|i| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            if i % 4 == 3 {
+                255
+            } else {
+                (x >> 24) as u8
+            }
+        })
+        .collect();
+    let big = encode_tiny_png(side, side, &noise);
+    assert!(
+        big.len() as u64 > COLLECTION_MAX_STORED_BYTES,
+        "{} bytes",
+        big.len()
+    );
+    let (cid, map) = stored(&big);
+    let v = verify_pasted_cid_with(&cid, &allowed, |h| Ok(map.get(h).cloned())).unwrap();
+    assert_eq!(v["stored_size"].as_u64(), Some(big.len() as u64));
+
+    // Past the viewer cap on width: still refused.
+    let too_wide = MAX_SOURCE_SIDE + 1;
+    let png = encode_tiny_png(too_wide, 1, &[0, 0, 0, 255].repeat(too_wide as usize));
+    let (cid, map) = stored(&png);
+    assert!(verify_pasted_cid_with(&cid, &allowed, |h| Ok(map.get(h).cloned())).is_err());
 }

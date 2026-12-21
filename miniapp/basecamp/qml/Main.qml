@@ -2418,7 +2418,7 @@ Item {
                             // Picture: pick local file or paste cid://
                             Text {
                                 textFormat: Text.PlainText
-                                text: "Picture (PNG, JPEG, GIF, or WebP · max 256 KiB stored, 1024 px a side)"
+                                text: root.addPictureMode === "cid" ? "Picture (a cid:// already stored with ChunkTech: PNG, JPEG, GIF, or WebP)" : "Picture (PNG, JPEG, GIF, or WebP · a file to upload: max 256 KiB stored, 1024 px a side)"
                                 color: look.ink
                                 font.family: look.sans
                                 font.pixelSize: look.px(14)
