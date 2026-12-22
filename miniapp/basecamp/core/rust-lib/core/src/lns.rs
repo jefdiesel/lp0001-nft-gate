@@ -557,6 +557,118 @@ pub fn forward_status(
     }
 }
 
+/// Reads an LNS name typed where a picture address goes: `alice`, `@alice` or `lns:alice`
+/// (any case). `None` when the text is not a top-level LNS name (for example a `cid://`).
+pub fn name_from_input(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.starts_with("cid://") {
+        return None;
+    }
+    let explicit = t.starts_with('@') || t.to_ascii_lowercase().starts_with("lns:");
+    let bare = t
+        .strip_prefix('@')
+        .or_else(|| {
+            t.get(..4)
+                .filter(|p| p.eq_ignore_ascii_case("lns:"))
+                .map(|_| &t[4..])
+        })
+        .unwrap_or(t)
+        .trim();
+    // A bare cid (base58, mixed case) is never a valid lowercase label; only lowercase input or an
+    // explicit `@` / `lns:` counts as a name.
+    if !explicit && bare.chars().any(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    let label = bare.to_ascii_lowercase();
+    is_valid_label(&label).then_some(label)
+}
+
+/// Opens a name's sealed profile and returns its text records (Borsh `Profile` from the
+/// logos-names `seal` crate: name, account?, npk?, vpk, texts).
+fn open_profile_texts(
+    key: &[u8; 32],
+    sealed: &[u8],
+    expected_name: &str,
+) -> Option<Vec<(String, String)>> {
+    if sealed.len() < NONCE_LEN + TAG_LEN || sealed.len() > MAX_SEALED_RECORD_LEN {
+        return None;
+    }
+    let (nonce, ciphertext) = sealed.split_at(NONCE_LEN);
+    let plaintext = Aes256Gcm::new_from_slice(key)
+        .ok()?
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad: RECORD_SEAL,
+            },
+        )
+        .ok()?;
+    parse_profile_texts(&plaintext, expected_name)
+}
+
+pub(crate) fn parse_profile_texts(
+    plaintext: &[u8],
+    expected_name: &str,
+) -> Option<Vec<(String, String)>> {
+    let mut r = Reader { bytes: plaintext };
+    if r.string().ok()? != expected_name {
+        return None;
+    }
+    for _ in 0..2 {
+        // account, then npk: Option<[u8; 32]>
+        if r.u8().ok()? != 0 {
+            r.take(32).ok()?;
+        }
+    }
+    let _vpk = r.byte_vec().ok()?;
+    let count = r.u32().ok()?;
+    if count > 64 {
+        return None;
+    }
+    let mut texts = Vec::with_capacity(count);
+    for _ in 0..count {
+        let k = r.string().ok()?;
+        let v = r.string().ok()?;
+        texts.push((k, v));
+    }
+    Some(texts)
+}
+
+/// The text record `key` of the top-level LNS name `label`. `Err` with plain words when the name
+/// doesn't exist or can't be read; `Ok(None)` when it exists but has no such record.
+pub fn forward_text(
+    rpc_url: &str,
+    lns_registry: &str,
+    label: &str,
+    key: &str,
+) -> Result<Option<String>, String> {
+    if !is_valid_label(label) {
+        return Err(format!("{label} is not an LNS name."));
+    }
+    let reg_str = lns_registry.trim();
+    if reg_str.is_empty() || rpc_url.trim().is_empty() {
+        return Err("LNS isn't set up for this network.".to_owned());
+    }
+    let registry = parse_public_account(reg_str)?;
+    let derived = derive(label);
+    let slot = slot_id(label, &derived.id);
+    let rec_addr = record_address(&registry, &slot);
+    let rec_bytes = read_registry_state(rpc_url.trim(), reg_str, &rec_addr)?;
+    if rec_bytes.is_empty() {
+        return Err(format!("There is no LNS name {label}."));
+    }
+    let record = TopLevelRecord::decode(&rec_bytes)
+        .map_err(|e| format!("Could not read the LNS name {label} ({e})."))?;
+    if record.gone(local_now_ms()) {
+        return Err(format!("The LNS name {label} has expired."));
+    }
+    let Some(texts) = open_profile_texts(&derived.key, &record.sealed, label) else {
+        return Ok(None);
+    };
+    Ok(texts.into_iter().find(|(k, _)| k == key).map(|(_, v)| v))
+}
+
 #[cfg(test)]
 pub(crate) fn clear_reverse_cache_for_test() {
     if let Ok(mut c) = reverse_cache().lock() {

@@ -186,6 +186,18 @@ Item {
     property string colClaimError: ""
     property bool colClaimRefused: false
     property var colClaimLastItem: null
+    // When a collection step was sent but the chain hasn't shown it yet (job state not_seen_yet):
+    // the app keeps checking, slower, instead of offering a retry that could pay or send twice.
+    property double colClaimNotSeenSinceMs: 0
+    property double addNotSeenSinceMs: 0
+    readonly property int notSeenGiveUpMs: 15 * 60 * 1000
+    property string addCidFromName: ""
+    // Big view of a collection picture (512 px, loaded when its thumbnail is clicked).
+    property string colBigUri: ""
+    property string colBigKey: ""
+    property var cidBigCache: ({})
+    property var cidBigInFlight: ({})
+    property string cidBigError: ""
 
     property bool addFormOpen: false
     property string addName: ""
@@ -417,7 +429,7 @@ Item {
 
     Timer {
         id: colClaimPollTimer
-        interval: 1500
+        interval: root.colClaimNotSeenSinceMs > 0 ? 6000 : 1500
         repeat: true
         running: root.stubMode === "" && root.colClaimBusy && root.colClaimJobId !== ""
         onTriggered: root.pollCollectionClaimJob()
@@ -425,7 +437,7 @@ Item {
 
     Timer {
         id: colCreatePollTimer
-        interval: 1500
+        interval: root.addNotSeenSinceMs > 0 ? 6000 : 1500
         repeat: true
         running: root.stubMode === "" && root.addBusy && root.addJobId !== ""
         onTriggered: root.pollCollectionCreateJob()
@@ -1576,6 +1588,47 @@ Item {
         cidArtCache = next
     }
 
+    // key = the collection's config (two collections may share one picture).
+    function toggleBigArt(key, uri) {
+        var k = String(key || "").trim()
+        var u = String(uri || "").trim()
+        if (k === "" || u === "" || colBigKey === k) {
+            colBigKey = ""
+            colBigUri = ""
+            return
+        }
+        colBigKey = k
+        colBigUri = u
+        cidBigError = ""
+        ensureCidBig(u)
+    }
+
+    function ensureCidBig(uri) {
+        var u = String(uri || "").trim()
+        if (u === "" || u.indexOf("cid://") !== 0) return
+        if (cidBigCache[u] || cidBigInFlight[u]) return
+        cidBigInFlight[u] = true
+        callModule(Ui.CORE_MODULE, "cid_pixels", [u, String(ColUi.BIG_SIDE)], function(raw) {
+            delete cidBigInFlight[u]
+            var res = parseJson(raw)
+            var val = (res && res.ok === true) ? res.value : null
+            var bytes = val ? ColUi.base64ToBytes(val.rgba_b64) : null
+            var w = val ? Number(val.width || 0) : 0
+            var h = val ? Number(val.height || 0) : 0
+            if (!bytes || w <= 0 || h <= 0 || bytes.length !== w * h * 4) {
+                if (colBigUri === u) cidBigError = String((res && res.error) || "Could not load the picture.")
+                return
+            }
+            // Keep only a few big pictures (each is up to 1 MB of pixels).
+            var next = {}
+            var ks = Object.keys(cidBigCache || {})
+            for (var i = Math.max(0, ks.length - 5); i < ks.length; i++) next[ks[i]] = cidBigCache[ks[i]]
+            next[u] = { width: w, height: h, bytes: bytes,
+                        sourceWidth: Number(val.source_width || w), sourceHeight: Number(val.source_height || h) }
+            cidBigCache = next
+        }, 30000)
+    }
+
     function ensureCidThumb(uri) {
         var u = String(uri || "").trim()
         if (u === "" || u.indexOf("cid://") !== 0) return
@@ -1598,8 +1651,10 @@ Item {
             var listRes = parseJson(rawList)
             if (listRes && listRes.ok === true && Array.isArray(listRes.collections)) {
                 collectionsRaw = listRes.collections
-            } else if (listRes && listRes.error) {
-                collectionsError = String(listRes.error)
+            } else {
+                // Keep the list already shown; say the refresh failed.
+                collectionsError = "Could not load collections right now"
+                    + ((listRes && listRes.error) ? " (" + ColUi.cleanText(String(listRes.error), 160) + ")" : "") + "."
             }
             callModule(Ui.CORE_MODULE, "collections_state", [], function(rawSt) {
                 collectionsLoading = false
@@ -1648,7 +1703,7 @@ Item {
             dlg.rejected.connect(function() { dlg.destroy() })
             dlg.open()
         } catch (eDlg) {
-            addPictureError = "File chooser is unavailable here; paste a file path or switch to Paste cid://."
+            addPictureError = "The file chooser isn't available here. Press Paste cid:// or name, then paste a cid:// address or an LNS name."
         }
     }
 
@@ -1683,20 +1738,23 @@ Item {
         addCidError = ""
         addCidVerified = false
         addCidPreview = null
+        addCidFromName = ""
         if (!chk.ok) {
             addCidError = chk.error
             return
         }
         addCidChecking = true
-        callModule(Ui.CORE_MODULE, "verify_cid", [chk.uri], function(raw) {
+        callModule(Ui.CORE_MODULE, "verify_cid", [chk.name ? chk.name : chk.uri], function(raw) {
             addCidChecking = false
             var res = parseJson(raw)
             if (!res || res.ok !== true) {
-                addCidError = String((res && res.error) || "Could not verify that cid:// picture on chain.")
+                addCidError = String((res && res.error) || "Could not check that picture on chain.")
                 return
             }
+            // Setting the field text resets the check (onTextChanged), so set the result after it.
             addCidInput = String(res.uri || chk.uri)
             addCidVerified = true
+            addCidFromName = res.name ? String(res.name) : ""
             var bytes = ColUi.base64ToBytes(res.rgba_b64)
             var w = Number(res.width || 0)
             var h = Number(res.height || 0)
@@ -1715,6 +1773,7 @@ Item {
         colClaimError = ""
         colClaimRefused = false
         colClaimLastItem = item
+        colClaimNotSeenSinceMs = 0
         colClaimLine = ColUi.claimStatusLine("faucet", colClaimName, 0, "")
         var argsJson = JSON.stringify({ config: colClaimConfig })
         callModule(Ui.CORE_MODULE, "start", ["collection_claim", argsJson], function(raw) {
@@ -1738,13 +1797,31 @@ Item {
             if (!res || res.ok !== true) return
             var st = String(res.state || "")
             if (st === "running") {
+                colClaimNotSeenSinceMs = 0
                 colClaimLine = String(res.words || ColUi.claimStatusLine(res.step, colClaimName, 0, ""))
+                return
+            }
+            if (st === "not_seen_yet") {
+                if (colClaimNotSeenSinceMs === 0) colClaimNotSeenSinceMs = Date.now()
+                if (Date.now() - colClaimNotSeenSinceMs < notSeenGiveUpMs) {
+                    colClaimLine = "Sent. Waiting for the chain to show it…"
+                    return
+                }
+                colClaimBusy = false
+                colClaimJobId = ""
+                colClaimNotSeenSinceMs = 0
+                colClaimLine = ""
+                colClaimRefused = true
+                colClaimError = "The claim was sent but the chain hasn't shown it yet. Try again later: it checks this claim first and never sends a second one."
+                refreshBalancesAfterFaucet()
                 return
             }
             colClaimBusy = false
             colClaimJobId = ""
+            colClaimNotSeenSinceMs = 0
+            refreshBalancesAfterFaucet()
             if (st === "done") {
-                var num = (res.result && res.result.copy_number) ? Number(res.result.copy_number) : 1
+                var num = (res.result && res.result.copy_number) ? Number(res.result.copy_number) : 0
                 colClaimLine = String(res.words || ColUi.claimStatusLine("done", colClaimName, num, ""))
                 colClaimError = ""
                 colClaimRefused = false
@@ -1783,6 +1860,7 @@ Item {
         addError = ""
         addDoneLine = ""
         addJobId = ""
+        addNotSeenSinceMs = 0
         addLine = ColUi.addStatusLine("faucet", chk.nameCheck.clean, "")
         var payload = {
             name: chk.nameCheck.clean,
@@ -1810,6 +1888,7 @@ Item {
         addError = ""
         addDoneLine = ""
         addJobId = ""
+        addNotSeenSinceMs = 0
         addLine = ColUi.addStatusLine(pendingCreate.step, pendingCreate.name, "")
         callModule(Ui.CORE_MODULE, "start", ["collection_create", JSON.stringify({ resume: true })], function(raw) {
             var res = parseJson(raw)
@@ -1840,11 +1919,29 @@ Item {
             if (!res || res.ok !== true) return
             var st = String(res.state || "")
             if (st === "running") {
+                addNotSeenSinceMs = 0
                 addLine = String(res.words || ColUi.addStatusLine(res.step, addName, ""))
+                return
+            }
+            if (st === "not_seen_yet") {
+                if (addNotSeenSinceMs === 0) addNotSeenSinceMs = Date.now()
+                if (Date.now() - addNotSeenSinceMs < notSeenGiveUpMs) {
+                    addLine = "Sent. Waiting for the chain to show it…"
+                    return
+                }
+                addBusy = false
+                addJobId = ""
+                addNotSeenSinceMs = 0
+                addLine = ""
+                addError = "It was sent but the chain hasn't shown it yet. Press Resume later: it checks the chain first and never makes a second collection."
+                refreshBalancesAfterFaucet()
+                refreshCollections(null)
                 return
             }
             addBusy = false
             addJobId = ""
+            addNotSeenSinceMs = 0
+            refreshBalancesAfterFaucet()
             if (st === "done") {
                 addLine = ""
                 addError = ""
@@ -1907,6 +2004,17 @@ Item {
                 var scale = Math.min(width / w, height / h)
                 var left = (width - w * scale) / 2
                 var top = (height - h * scale) / 2
+                // Fast path: copy the pixels into an image once and let the painter scale it
+                // (smooth). The run-by-run fillRect loop below is the fallback.
+                try {
+                    var img = ctx.createImageData(w, h)
+                    var d = img.data
+                    for (var i = 0; i < bytes.length; i++) d[i] = bytes[i]
+                    ctx.drawImage(img, left, top, w * scale, h * scale)
+                    return
+                } catch (eFast) {
+                    ctx.reset()
+                }
                 for (var y = 0; y < h; y++) {
                     var y0 = Math.round(top + y * scale)
                     var y1 = Math.round(top + (y + 1) * scale)
@@ -2198,7 +2306,7 @@ Item {
                                 ColThumbCanvas {
                                     side: 56
                                     pixels: root.cidArtCache[modelData.uri] || null
-                                    fallbackLabel: "#" + String(modelData.copy_number || 1)
+                                    fallbackLabel: Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
                                 }
 
                                 ColumnLayout {
@@ -2208,7 +2316,7 @@ Item {
                                     Text {
                                         textFormat: Text.PlainText
                                         Layout.fillWidth: true
-                                        text: ColUi.cleanText(modelData.name, ColUi.MAX_NAME_BYTES) + " · #" + String(modelData.copy_number || 1)
+                                        text: ColUi.cleanText(modelData.name, ColUi.MAX_NAME_BYTES) + (Number(modelData.copy_number || 0) > 0 ? " · #" + String(modelData.copy_number) : "")
                                         color: look.ink
                                         font.family: look.sans
                                         font.pixelSize: look.px(15)
@@ -2418,7 +2526,7 @@ Item {
                             // Picture: pick local file or paste cid://
                             Text {
                                 textFormat: Text.PlainText
-                                text: root.addPictureMode === "cid" ? "Picture (a cid:// already stored with ChunkTech: PNG, JPEG, GIF, or WebP)" : "Picture (PNG, JPEG, GIF, or WebP · a file to upload: max 256 KiB stored, 1024 px a side)"
+                                text: root.addPictureMode === "cid" ? "Picture (a cid:// already stored with ChunkTech, or an LNS name with a cid record: PNG, JPEG, GIF, or WebP)" : "Picture (PNG, JPEG, GIF, or WebP · a file to upload: max 1 MiB stored, 2048 px a side)"
                                 color: look.ink
                                 font.family: look.sans
                                 font.pixelSize: look.px(14)
@@ -2438,7 +2546,7 @@ Item {
                                 }
                                 Action {
                                     look: root.look
-                                    label: "Paste cid://"
+                                    label: "Paste cid:// or name"
                                     strong: root.addPictureMode === "cid"
                                     enabledNow: !root.addBusy
                                     onPressed: root.addPictureMode = "cid"
@@ -2509,13 +2617,14 @@ Item {
                                         look: root.look
                                         Layout.fillWidth: true
                                         code: true
-                                        hint: "cid://z…"
+                                        hint: "a cid:// or an LNS name"
                                         text: root.addCidInput
                                         onTextChanged: {
                                             root.addCidInput = text
                                             root.addCidVerified = false
                                             root.addCidPreview = null
                                             root.addCidError = ""
+                                            root.addCidFromName = ""
                                         }
                                         onAccepted: root.verifyPastedCid()
                                     }
@@ -2539,7 +2648,11 @@ Item {
                                     }
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: "Verified on chain and ready to use."
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.WrapAnywhere
+                                        text: root.addCidFromName !== ""
+                                            ? root.addCidFromName + " → " + ColUi.cleanText(root.addCidInput, 80) + "\nVerified on chain and ready to use."
+                                            : "Verified on chain and ready to use."
                                         color: look.good
                                         font.family: look.sans
                                         font.pixelSize: look.px(13)
@@ -2683,9 +2796,11 @@ Item {
                         Repeater {
                             model: root.mergedCollections
                             delegate: Rectangle {
+                                id: colCard
                                 required property var modelData
+                                readonly property bool bigOpen: root.colBigKey !== "" && root.colBigKey === String(modelData.config || "")
                                 Layout.fillWidth: true
-                                implicitHeight: colRow.implicitHeight + 20
+                                implicitHeight: colRow.implicitHeight + 20 + (bigOpen ? bigArtCol.implicitHeight + 12 : 0)
                                 radius: 6
                                 color: look.slate
                                 border.width: 1
@@ -2697,9 +2812,15 @@ Item {
                                     spacing: 12
 
                                     ColThumbCanvas {
-                                        side: 72
+                                        side: 96
                                         pixels: root.cidArtCache[modelData.uri] || null
                                         fallbackLabel: "Art"
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            enabled: String(modelData.uri || "").indexOf("cid://") === 0
+                                            onClicked: root.toggleBigArt(modelData.config, modelData.uri)
+                                        }
                                     }
 
                                     ColumnLayout {
@@ -2772,7 +2893,7 @@ Item {
                                         Text {
                                             textFormat: Text.PlainText
                                             visible: modelData.heldCopy !== null
-                                            text: "You hold copy #" + String(modelData.heldCopyNumber || 1)
+                                            text: modelData.heldCopyNumber > 0 ? "You hold copy #" + String(modelData.heldCopyNumber) : "You hold a copy"
                                             color: look.good
                                             font.family: look.sans
                                             font.pixelSize: look.px(13)
@@ -2788,6 +2909,39 @@ Item {
                                             enabledNow: !root.colClaimBusy && !root.addBusy
                                             onPressed: root.startCollectionClaim(modelData)
                                         }
+                                    }
+                                }
+
+                                // Big view: the picture at up to 480 px (512 px pixels), under the row.
+                                ColumnLayout {
+                                    id: bigArtCol
+                                    visible: colCard.bigOpen
+                                    anchors { left: parent.left; right: parent.right; top: colRow.bottom; margins: 10; topMargin: 12 }
+                                    spacing: 6
+
+                                    ColThumbCanvas {
+                                        id: bigArtCanvas
+                                        side: Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, bigArtCol.width))
+                                        pixels: colCard.bigOpen ? (root.cidBigCache[colCard.modelData.uri] || null) : null
+                                        fallbackLabel: root.cidBigError !== "" ? "Could not load" : "Loading…"
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.toggleBigArt("", "")
+                                        }
+                                    }
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        readonly property var big: colCard.bigOpen ? (root.cidBigCache[colCard.modelData.uri] || null) : null
+                                        text: root.cidBigError !== "" && big === null
+                                            ? root.cidBigError
+                                            : (big ? (big.sourceWidth + " × " + big.sourceHeight + " px · click the picture to close") : "Loading the picture from LEZ…")
+                                        color: root.cidBigError !== "" && big === null ? look.brass : look.dim
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(13)
                                     }
                                 }
                             }

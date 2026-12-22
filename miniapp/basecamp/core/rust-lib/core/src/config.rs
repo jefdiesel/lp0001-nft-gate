@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const MODULE_VERSION: &str = "0.4.2";
+pub const MODULE_VERSION: &str = "0.4.3";
 pub const WALLET_SDK_NAME: &str = "names-wallet";
 pub const WALLET_SDK_VERSION: &str = "1.1";
 pub const OWNER_APP: &str = "logos_pioneers";

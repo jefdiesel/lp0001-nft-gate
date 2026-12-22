@@ -21,9 +21,16 @@ use crate::rpc;
 pub const DEFAULT_SIDE: u32 = 480;
 pub const MAX_SIDE: u32 = 480;
 pub const MAX_SOURCE_SIDE: u32 = 2048;
-pub const COLLECTION_MAX_SIDE: u32 = 128;
-pub const COLLECTION_MAX_SOURCE_SIDE: u32 = 1024;
-pub const COLLECTION_MAX_STORED_BYTES: u64 = 256 * 1024;
+/// Largest side the app may ask for when showing a collection picture (the big view).
+pub const COLLECTION_MAX_SIDE: u32 = 512;
+/// Side for list thumbnails and add-form previews (boxes of 56 to 96 px); the big view asks for 512.
+pub const COLLECTION_THUMB_SIDE: u32 = 160;
+pub const COLLECTION_MAX_SOURCE_SIDE: u32 = 2048;
+pub const COLLECTION_MAX_STORED_BYTES: u64 = 1024 * 1024;
+/// The largest picture a faucet without per-byte create pricing pays for (its flat payout).
+pub const COLLECTION_LEGACY_STORED_BYTES: u64 = 256 * 1024;
+/// Decoded collection pictures kept per session, already reduced to [`COLLECTION_MAX_SIDE`].
+const COLLECTION_CACHE_ENTRIES: usize = 48;
 
 pub const MAX_UNPACKED_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_STORED_BYTES: usize = 4 * 1024 * 1024;
@@ -78,6 +85,9 @@ pub struct ArtCache {
     resolved: HashMap<(String, String, String, String), ResolvedCid>,
     by_cid: HashMap<String, DecodedArt>,
     encoded: HashMap<(String, u32), Value>,
+    /// Collection pictures reduced to at most [`COLLECTION_MAX_SIDE`], with the source size.
+    /// Kept apart from `by_cid` so a 2048 px upload never sits in memory at full size.
+    collection: HashMap<String, (DecodedArt, u32, u32)>,
 }
 
 impl ArtCache {
@@ -85,6 +95,7 @@ impl ArtCache {
         self.resolved.clear();
         self.by_cid.clear();
         self.encoded.clear();
+        self.collection.clear();
     }
 }
 
@@ -233,6 +244,56 @@ pub fn scale_nearest_fit(
             let src_x = (u64::from(x) * u64::from(width) / u64::from(out_w)) as usize;
             let at = (src_y * width as usize + src_x) * 4;
             out.extend_from_slice(&rgba[at..at + 4]);
+        }
+    }
+    (out_w, out_h, out)
+}
+
+/// Scales RGBA8 pixels down so the longest side is at most `max_side` with a Catmull-Rom filter,
+/// which averages the source pixels: photos and fine detail stay smooth instead of breaking into
+/// the jagged, aliased look of nearest-neighbour. Alpha is premultiplied while filtering, so
+/// transparent areas don't bleed dark fringes. Pictures that already fit come back unchanged.
+/// For collection pictures; the Pioneer art keeps [`scale_nearest_fit`] (pixel art, crisp edges).
+pub fn scale_smooth_fit(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
+    let target = max_side.max(1);
+    let longest = width.max(height);
+    let expected = (width as usize) * (height as usize) * 4;
+    if longest <= target || rgba.len() != expected {
+        return (width, height, rgba.to_vec());
+    }
+    let scaled = |s: u32| (u64::from(s) * u64::from(target) / u64::from(longest)).max(1) as u32;
+    let (out_w, out_h) = (scaled(width), scaled(height));
+    let has_alpha = rgba.chunks_exact(4).any(|p| p[3] != 255);
+    let mut src = rgba.to_vec();
+    if has_alpha {
+        for p in src.chunks_exact_mut(4) {
+            let a = u16::from(p[3]);
+            for c in &mut p[..3] {
+                *c = ((u16::from(*c) * a + 127) / 255) as u8;
+            }
+        }
+    }
+    let Some(img) = image::RgbaImage::from_raw(width, height, src) else {
+        return scale_nearest_fit(width, height, rgba, max_side);
+    };
+    let mut out =
+        image::imageops::resize(&img, out_w, out_h, image::imageops::FilterType::CatmullRom)
+            .into_raw();
+    if has_alpha {
+        for p in out.chunks_exact_mut(4) {
+            let a = u16::from(p[3]);
+            if a == 0 {
+                p[..3].fill(0);
+            } else if a < 255 {
+                for c in &mut p[..3] {
+                    *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
         }
     }
     (out_w, out_h, out)
@@ -969,11 +1030,11 @@ pub fn load_art_pixels(
     Ok(value)
 }
 
-/// Parses a `side` argument bounded for collection thumbnails (`1..=128`, default `128`).
+/// Parses a `side` argument for collection pictures (`1..=512`, default the thumbnail side).
 pub fn parse_collection_side_arg(side: &str) -> Result<u32, String> {
     let trimmed = side.trim();
     if trimmed.is_empty() {
-        return Ok(COLLECTION_MAX_SIDE);
+        return Ok(COLLECTION_THUMB_SIDE);
     }
     let parsed: u32 = trimmed.parse().map_err(|_| {
         format!(
@@ -989,7 +1050,8 @@ pub fn parse_collection_side_arg(side: &str) -> Result<u32, String> {
 }
 
 /// Loads, verifies (ChunkTech Merkle + SHA-256 + image magic), and decodes any `cid://` image
-/// as RGBA8 pixels scaled to at most `min(side, 128)`, cached per CID for the session.
+/// as RGBA8 pixels smoothly scaled to at most `min(side, 512)`. The decoded picture is kept per
+/// CID for the session, reduced to 512 px; thumbnail-size replies are kept too.
 pub fn load_cid_pixels(
     cfg: &NetworkConfig,
     cache: &mut ArtCache,
@@ -1007,28 +1069,38 @@ pub fn load_cid_pixels(
         return Ok(encoded.clone());
     }
 
-    let art = if let Some(hit) = cache.by_cid.get(&canonical_cid) {
+    let (art, source_width, source_height) = if let Some(hit) = cache.collection.get(&canonical_cid)
+    {
         hit.clone()
     } else {
         let fetched = fetch_chunk_art_with(cid_raw, &cfg.chunk_programs, |hash_hex| {
             let reply = rpc::raw_rpc_call(rpc_url, "getTransaction", json!([hash_hex]))?;
             Ok(if reply.is_null() { None } else { Some(reply) })
         })?;
-        if cache.by_cid.len() >= MAX_CACHE_ENTRIES * 4 {
-            cache.clear();
+        let (src_w, src_h) = (fetched.width, fetched.height);
+        let (w, h, rgba) = scale_smooth_fit(src_w, src_h, &fetched.rgba, COLLECTION_MAX_SIDE);
+        let reduced = DecodedArt {
+            width: w,
+            height: h,
+            rgba,
+            ..fetched
+        };
+        if cache.collection.len() >= COLLECTION_CACHE_ENTRIES {
+            cache.collection.clear();
         }
-        cache.by_cid.insert(canonical_cid.clone(), fetched.clone());
-        fetched
+        cache
+            .collection
+            .insert(canonical_cid.clone(), (reduced.clone(), src_w, src_h));
+        (reduced, src_w, src_h)
     };
 
-    let (width, height, scaled_rgba) =
-        scale_nearest_fit(art.width, art.height, &art.rgba, max_side);
+    let (width, height, scaled_rgba) = scale_smooth_fit(art.width, art.height, &art.rgba, max_side);
     let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled_rgba);
     let value = json!({
         "width": width,
         "height": height,
-        "source_width": art.width,
-        "source_height": art.height,
+        "source_width": source_width,
+        "source_height": source_height,
         "stored_size": art.stored_size,
         "rgba_b64": rgba_b64,
         "cid": art.cid,
@@ -1037,6 +1109,11 @@ pub fn load_cid_pixels(
         "mime": art.mime,
         "sha256": art.sha256
     });
+    // Big-view replies (up to 512 px, ~1.4 MB of base64) are rebuilt from the reduced copy
+    // instead of kept.
+    if max_side > COLLECTION_THUMB_SIDE {
+        return Ok(value);
+    }
     if cache.encoded.len() >= MAX_CACHE_ENTRIES * 8 {
         cache.encoded.clear();
     }
@@ -1050,16 +1127,36 @@ pub fn load_cid_pixels(
 /// (PNG/JPEG/GIF/WebP). A pasted picture is already stored, so the upload limits
 /// ([`COLLECTION_MAX_STORED_BYTES`], [`COLLECTION_MAX_SOURCE_SIDE`]) do not apply; the fetch's own
 /// caps ([`MAX_STORED_BYTES`], [`MAX_SOURCE_SIDE`]) do, as for every viewer. Returns preview
-/// pixels (<= 128 px) and the canonical `cid://...` URI.
+/// pixels (<= [`COLLECTION_THUMB_SIDE`], smoothly scaled) and the canonical `cid://...` URI.
+/// Also takes an LNS name (`alice`, `@alice`, `lns:alice`): its `cid` text record is used, and the
+/// reply says which name it came from (`"name"`).
 pub fn verify_pasted_cid_on_chain(cfg: &NetworkConfig, cid_raw: &str) -> Result<Value, String> {
     let rpc_url = cfg.rpc.trim();
     if rpc_url.is_empty() {
         return Err("No sequencer RPC URL is configured.".to_owned());
     }
-    verify_pasted_cid_with(cid_raw, &cfg.chunk_programs, |hash_hex| {
+    let (cid_text, from_name) = match crate::lns::name_from_input(cid_raw) {
+        Some(label) => {
+            let value = crate::lns::forward_text(rpc_url, &cfg.lns_registry, &label, "cid")?
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("The LNS name {label} has no cid record."))?;
+            (value, Some(label))
+        }
+        None => (cid_raw.trim().to_owned(), None),
+    };
+    let mut out = verify_pasted_cid_with(&cid_text, &cfg.chunk_programs, |hash_hex| {
         let reply = rpc::raw_rpc_call(rpc_url, "getTransaction", json!([hash_hex]))?;
         Ok(if reply.is_null() { None } else { Some(reply) })
     })
+    .map_err(|e| match &from_name {
+        Some(label) => format!("{label}'s cid record: {e}"),
+        None => e,
+    })?;
+    if let (Some(label), Some(obj)) = (from_name, out.as_object_mut()) {
+        obj.insert("name".to_owned(), json!(label));
+    }
+    Ok(out)
 }
 
 /// [`verify_pasted_cid_on_chain`] with the transaction fetch passed in (tests).
@@ -1076,7 +1173,7 @@ where
         return Err("That on-chain picture has no pixels.".to_owned());
     }
     let (width, height, scaled_rgba) =
-        scale_nearest_fit(art.width, art.height, &art.rgba, COLLECTION_MAX_SIDE);
+        scale_smooth_fit(art.width, art.height, &art.rgba, COLLECTION_THUMB_SIDE);
     let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled_rgba);
     Ok(json!({
         "cid": art.cid,
@@ -1133,7 +1230,8 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Validates a local picture file (magic bytes, <= 1024 px/side) and returns a <= 128 px RGBA8 preview.
+/// Validates a local picture file (magic bytes, <= [`COLLECTION_MAX_SOURCE_SIDE`] px a side) and
+/// returns a smoothly scaled RGBA8 preview of at most `max_side` (<= [`COLLECTION_MAX_SIDE`]) px.
 pub fn preview_local_picture(raw_path: &str, max_side: u32) -> Result<Value, String> {
     let path_str = decode_local_path(raw_path)?;
     let path = std::path::Path::new(&path_str);
@@ -1168,7 +1266,7 @@ pub fn preview_local_picture(raw_path: &str, max_side: u32) -> Result<Value, Str
         ));
     }
     let clamped = max_side.clamp(1, COLLECTION_MAX_SIDE);
-    let (width, height, scaled) = scale_nearest_fit(src_w, src_h, &rgba, clamped);
+    let (width, height, scaled) = scale_smooth_fit(src_w, src_h, &rgba, clamped);
     let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled);
     Ok(json!({
         "path": path_str,

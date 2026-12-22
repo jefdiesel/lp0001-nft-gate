@@ -200,9 +200,39 @@ class TestFaucetRules(unittest.TestCase):
         self.assertEqual(res.body["create_amount"], "8000000")
         self.assertEqual(res.body["claim_amount"], "2000000")
         self.assertEqual(res.body["creates_per_account"], "3")
+        self.assertEqual(res.body["create_overhead"], "6000000")
+        self.assertEqual(res.body["create_per_byte"], "21")
+        self.assertEqual(res.body["create_max_stored_bytes"], str(1024 * 1024))
         self.assertEqual(len(res.body["collections"]), 1)
         self.assertEqual(res.body["collections"][0]["config"], self.col_cfg)
         self.assertEqual(res.body["collections"][0]["creator"], self.actor_a)
+
+    def test_create_payout_grows_with_the_stored_picture(self) -> None:
+        cfg = pc.CollectionsFaucetConfig(
+            room_program=self.room_program,
+            mint_program=self.mint_program,
+            create_amount=15_000_000,
+        )
+        # No size (apps before 0.6.3) or a small picture: the flat amount.
+        self.assertEqual(pc.create_payout(cfg, None), (15_000_000, ""))
+        self.assertEqual(pc.create_payout(cfg, "0"), (15_000_000, ""))
+        self.assertEqual(pc.create_payout(cfg, str(256 * 1024)), (15_000_000, ""))
+        # 1 MiB: 6M + 21 per byte.
+        self.assertEqual(pc.create_payout(cfg, str(1024 * 1024)), (6_000_000 + 21 * 1024 * 1024, ""))
+        self.assertEqual(pc.create_payout(cfg, 700_000), (6_000_000 + 21 * 700_000, ""))
+        # Over the max, negative or not a number: refused.
+        for bad in (str(1024 * 1024 + 1), "-5", "lots", "1.5"):
+            amount, err = pc.create_payout(cfg, bad)
+            self.assertIsNone(amount, bad)
+            self.assertTrue(err, bad)
+        # check_create pays the size-based amount and refuses a bad size before anything else.
+        r = pc.check_create(self.actor_a, cfg, self.state, self._view_1arg,
+                            today="2026-12-20", stored_raw=str(1024 * 1024))
+        self.assertTrue(r.ok)
+        self.assertEqual(r.body["amount"], str(6_000_000 + 21 * 1024 * 1024))
+        r_bad = pc.check_create(self.actor_a, cfg, self.state, self._view_1arg,
+                                today="2026-12-20", stored_raw="99999999")
+        self.assertEqual(r_bad.status, 400)
 
     def test_create_checks_and_caps(self) -> None:
         # Bad account

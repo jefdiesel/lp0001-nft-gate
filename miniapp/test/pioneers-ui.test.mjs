@@ -1013,7 +1013,7 @@ test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3
   // 6. Stub state `entered_pioneer_name` (#12 -> pioneer0012) and `claim_done` (11 entries -> #12 next).
   const entBridge = Stub.createStubBridge('entered_pioneer_name');
   const entSt = JSON.parse(entBridge.callModule(Ui.CORE_MODULE, 'status', []));
-  assert.equal(entSt.version, '0.4.2');
+  assert.equal(entSt.version, '0.4.3');
   assert.equal(entSt.room.entered, true);
   assert.equal(entSt.room.entry_number, 12);
   assert.equal(entSt.room.total, 12);

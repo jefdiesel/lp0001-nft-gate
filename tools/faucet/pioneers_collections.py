@@ -45,6 +45,11 @@ DEFAULT_CLAIMS_PER_ACCOUNT_PER_DAY = 20
 DEFAULT_PAYOUTS_PER_DAY = 500
 DEFAULT_CREATE_AMOUNT = 15_000_000
 DEFAULT_CLAIM_AMOUNT = 5_000_000
+# A create pays for storing the picture: storing costs about 20 fee units a byte. The payout is
+# max(create_amount, create_overhead + create_per_byte * stored_bytes), stored_bytes <= the max.
+DEFAULT_CREATE_OVERHEAD = 6_000_000
+DEFAULT_CREATE_PER_BYTE = 21
+DEFAULT_CREATE_MAX_STORED_BYTES = 1024 * 1024
 
 
 # ── Base58 & PDA derivations ────────────────────────────────────────────────
@@ -342,6 +347,9 @@ class CollectionsFaucetConfig:
     pioneers_collection: str = ""
     create_amount: int = DEFAULT_CREATE_AMOUNT
     claim_amount: int = DEFAULT_CLAIM_AMOUNT
+    create_overhead: int = DEFAULT_CREATE_OVERHEAD
+    create_per_byte: int = DEFAULT_CREATE_PER_BYTE
+    create_max_stored_bytes: int = DEFAULT_CREATE_MAX_STORED_BYTES
     creates_per_account: int = DEFAULT_CREATES_PER_ACCOUNT
     claims_per_account_per_day: int = DEFAULT_CLAIMS_PER_ACCOUNT_PER_DAY
     payouts_per_day: int = DEFAULT_PAYOUTS_PER_DAY
@@ -355,6 +363,17 @@ class CollectionsFaucetConfig:
             pioneers_collection=os.environ.get("FAUCET_PIONEERS_COLLECTION", "").strip(),
             create_amount=int(os.environ.get("FAUCET_CREATE_AMOUNT", str(DEFAULT_CREATE_AMOUNT))),
             claim_amount=int(os.environ.get("FAUCET_CLAIM_AMOUNT", str(DEFAULT_CLAIM_AMOUNT))),
+            create_overhead=int(
+                os.environ.get("FAUCET_CREATE_OVERHEAD", str(DEFAULT_CREATE_OVERHEAD))
+            ),
+            create_per_byte=int(
+                os.environ.get("FAUCET_CREATE_PER_BYTE", str(DEFAULT_CREATE_PER_BYTE))
+            ),
+            create_max_stored_bytes=int(
+                os.environ.get(
+                    "FAUCET_CREATE_MAX_STORED_BYTES", str(DEFAULT_CREATE_MAX_STORED_BYTES)
+                )
+            ),
             creates_per_account=int(
                 os.environ.get("FAUCET_CREATES_PER_ACCOUNT", str(DEFAULT_CREATES_PER_ACCOUNT))
             ),
@@ -509,8 +528,30 @@ def build_collections_listing_response(
             "create_amount": str(cfg.create_amount),
             "claim_amount": str(cfg.claim_amount),
             "creates_per_account": str(cfg.creates_per_account),
+            "create_overhead": str(cfg.create_overhead),
+            "create_per_byte": str(cfg.create_per_byte),
+            "create_max_stored_bytes": str(cfg.create_max_stored_bytes),
         },
     )
+
+
+def create_payout(cfg: CollectionsFaucetConfig, stored_raw: Any) -> Tuple[Optional[int], str]:
+    """The create payout for a picture of `stored_raw` bytes (the app sends its stored size; an
+    app before 0.6.3 sends none and gets the flat amount). Returns (amount, "") or (None, error)."""
+    if stored_raw is None or stored_raw == "":
+        return cfg.create_amount, ""
+    try:
+        stored = int(str(stored_raw).strip())
+    except ValueError:
+        return None, "Send stored_bytes as a whole number."
+    if stored < 0:
+        return None, "Send stored_bytes as a whole number."
+    if stored > cfg.create_max_stored_bytes:
+        return None, (
+            f"The faucet pays for pictures up to {cfg.create_max_stored_bytes} bytes stored; "
+            f"this one is {stored}."
+        )
+    return max(cfg.create_amount, cfg.create_overhead + cfg.create_per_byte * stored), ""
 
 
 def check_create(
@@ -520,12 +561,17 @@ def check_create(
     view: Callable[..., Optional[bytes]],
     *,
     today: Optional[str] = None,
+    stored_raw: Any = None,
 ) -> CheckResult:
-    """Route 2 check: `POST {faucetUrl}/create {"actor":"<room account>"}`."""
+    """Route 2 check: `POST {faucetUrl}/create {"actor":"<room account>","stored_bytes":"<n>"}`."""
     try:
         actor = normalize_account_id(str(actor_raw))
     except ValueError:
         return CheckResult(False, 400, {"error": "Send a valid base58 room account."})
+
+    amount, amount_error = create_payout(cfg, stored_raw)
+    if amount is None:
+        return CheckResult(False, 400, {"error": amount_error})
 
     if not cfg.room_program:
         return CheckResult(False, 503, {"error": "Room program is not configured."})
@@ -553,7 +599,7 @@ def check_create(
     return CheckResult(
         True,
         200,
-        {"account": actor, "amount": str(cfg.create_amount)},
+        {"account": actor, "amount": str(amount)},
     )
 
 

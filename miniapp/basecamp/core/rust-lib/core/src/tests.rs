@@ -1531,7 +1531,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.4.2");
+    assert_eq!(MODULE_VERSION, "0.4.3");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -2084,17 +2084,16 @@ fn collections_pdas_and_verification_drop_bad_entries_and_cap_200() {
         encode_test_nft_def("Paid", 3, uri),
     );
 
-    let mut raw_entries = vec![
+    // The faucet appends, so the newest entries are last; the 200 cap keeps the newest.
+    let mut raw_entries: Vec<Value> = (0..205).map(|_| json!({ "config": "bad" })).collect();
+    raw_entries.extend([
         json!({ "config": good_cfg, "listed_at": "2026-12-20T00:00:00Z" }),
         json!({ "config": good_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // dup
         json!({ "config": out_cfg, "listed_at": "2026-12-20T00:00:00Z" }),  // creator not in room
         json!({ "config": paid_cfg, "listed_at": "2026-12-20T00:00:00Z" }), // price != 0
         json!({ "config": "not-base58!", "listed_at": "" }),
         json!({ "config": cfg.mint_config, "listed_at": "" }), // Pioneers excluded
-    ];
-    for _ in 0..205 {
-        raw_entries.push(json!({ "config": "bad" }));
-    }
+    ]);
 
     let (verified, dropped) =
         collections::verify_listed_entries_with(&cfg, &raw_entries, |a, p| {
@@ -2176,7 +2175,7 @@ fn collections_faucet_routes_and_cid_pixels_work() {
 
     let actor = "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp";
     let cfg_id = "6zUL7Z7LoFk6cNXqVHY25pVrDzazwx5ugrSUFJU2CdoS";
-    let cr = crate::faucet::post_create(&base, actor);
+    let cr = crate::faucet::post_create(&base, actor, 300_000);
     assert_eq!(cr["ok"], true);
     assert_eq!(cr["amount"], "8000000");
 
@@ -2185,7 +2184,7 @@ fn collections_faucet_routes_and_cid_pixels_work() {
     assert_eq!(cl["status"], 403);
     assert_eq!(cl["error"], "Enter the room first.");
 
-    // cid_pixels clamps side to 128 on real fixture
+    // cid_pixels: smooth scaling, sides up to 512, thumbnails by default
     let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
@@ -2226,17 +2225,46 @@ fn collections_faucet_routes_and_cid_pixels_work() {
     let cfg = test_cfg(&rpc_srv.url, &base);
     let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
     let cid = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+    let fits = |side: u64, src: u64| side.min(src);
     let res: Value = serde_json::from_str(&core.cid_pixels(cid, "256")).unwrap();
     assert_eq!(res["ok"], true, "unexpected error: {res}");
-    assert_eq!(res["value"]["width"], 128);
-    assert_eq!(res["value"]["height"], 128);
+    let src_w = res["value"]["source_width"].as_u64().unwrap();
+    let src_h = res["value"]["source_height"].as_u64().unwrap();
+    let longest = src_w.max(src_h);
+    assert_eq!(
+        res["value"]["width"]
+            .as_u64()
+            .unwrap()
+            .max(res["value"]["height"].as_u64().unwrap()),
+        fits(256, longest)
+    );
+    // Over 512 clamps to 512; empty = thumbnail side.
+    let big: Value = serde_json::from_str(&core.cid_pixels(cid, "4096")).unwrap();
+    let big_longest = big["value"]["width"]
+        .as_u64()
+        .unwrap()
+        .max(big["value"]["height"].as_u64().unwrap());
+    assert_eq!(big_longest, fits(512, longest));
+    let thumb: Value = serde_json::from_str(&core.cid_pixels(cid, "")).unwrap();
+    let thumb_longest = thumb["value"]["width"]
+        .as_u64()
+        .unwrap()
+        .max(thumb["value"]["height"].as_u64().unwrap());
+    assert_eq!(thumb_longest, fits(160, longest));
+    assert_eq!(thumb["value"]["source_width"].as_u64(), Some(src_w));
 
     let verified: Value = serde_json::from_str(&core.verify_cid(cid)).unwrap();
     assert_eq!(
         verified["ok"], true,
         "unexpected verify_cid error: {verified}"
     );
-    assert_eq!(verified["width"], 128);
+    assert_eq!(
+        verified["width"]
+            .as_u64()
+            .unwrap()
+            .max(verified["height"].as_u64().unwrap()),
+        fits(160, longest)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2263,6 +2291,7 @@ fn collections_pending_create_persists_and_clears() {
         definition: None,
         master: None,
         init_tx: None,
+        funds_target: None,
     });
     st.save(&dir).unwrap();
 
@@ -2766,8 +2795,8 @@ fn collection_claim_refuses_a_collection_already_held() {
 #[test]
 fn pasted_cid_skips_the_upload_limits_but_keeps_the_viewer_caps() {
     use crate::art::{
-        encode_cid, verify_pasted_cid_with, COLLECTION_MAX_SOURCE_SIDE,
-        COLLECTION_MAX_STORED_BYTES, MAX_SOURCE_SIDE,
+        encode_cid, verify_pasted_cid_with, COLLECTION_LEGACY_STORED_BYTES,
+        COLLECTION_MAX_SOURCE_SIDE, MAX_SOURCE_SIDE,
     };
     use crate::config::DEFAULT_CHUNK_PROGRAMS;
     use sha2::{Digest as _, Sha256};
@@ -2800,15 +2829,16 @@ fn pasted_cid_skips_the_upload_limits_but_keeps_the_viewer_caps() {
         (encode_cid(&manifest_hash), map)
     };
 
-    // Wider than the 1024 px upload limit, within the 2048 px viewer cap.
-    let wide_w = COLLECTION_MAX_SOURCE_SIDE + 176;
+    // As wide as the viewer cap allows (2048 px, now also the upload limit).
+    let wide_w = COLLECTION_MAX_SOURCE_SIDE;
     let wide = encode_tiny_png(wide_w, 2, &[10, 20, 30, 255].repeat((wide_w * 2) as usize));
     let (cid, map) = stored(&wide);
     let v = verify_pasted_cid_with(&cid, &allowed, |h| Ok(map.get(h).cloned())).unwrap();
     assert_eq!(v["source_width"], wide_w);
     assert_eq!(v["uri"].as_str().unwrap(), format!("cid://{cid}"));
 
-    // Stored size over 256 KiB (noise does not compress), within the 4 MiB viewer cap.
+    // Stored size over the old 256 KiB upload limit (noise does not compress), within the 4 MiB
+    // viewer cap. (A single-piece fixture can't pass 1 MiB: the piece size caps it.)
     let side = 300u32;
     let mut x: u32 = 0x1234_5678;
     let noise: Vec<u8> = (0..side * side * 4)
@@ -2823,7 +2853,7 @@ fn pasted_cid_skips_the_upload_limits_but_keeps_the_viewer_caps() {
         .collect();
     let big = encode_tiny_png(side, side, &noise);
     assert!(
-        big.len() as u64 > COLLECTION_MAX_STORED_BYTES,
+        big.len() as u64 > COLLECTION_LEGACY_STORED_BYTES,
         "{} bytes",
         big.len()
     );
@@ -2836,4 +2866,451 @@ fn pasted_cid_skips_the_upload_limits_but_keeps_the_viewer_caps() {
     let png = encode_tiny_png(too_wide, 1, &[0, 0, 0, 255].repeat(too_wide as usize));
     let (cid, map) = stored(&png);
     assert!(verify_pasted_cid_with(&cid, &allowed, |h| Ok(map.get(h).cloned())).is_err());
+}
+
+// ── 0.4.3: collection steps never pay or send twice ─────────────────────────
+
+#[test]
+fn faucet_funds_wait_needs_the_balance_not_just_the_tx() {
+    use crate::jobs::wait_for_balance_with;
+    let mut slept = Duration::ZERO;
+    // Arrives on the third read.
+    let mut reads = vec![Some(1), None, Some(10)].into_iter();
+    assert!(wait_for_balance_with(
+        10,
+        Duration::from_secs(9),
+        Duration::from_secs(3),
+        || reads.next().flatten(),
+        |d| slept += d
+    ));
+    assert_eq!(slept, Duration::from_secs(6));
+    // Never arrives: gives up after the limit, without waiting longer.
+    let mut slept = Duration::ZERO;
+    assert!(!wait_for_balance_with(
+        10,
+        Duration::from_secs(9),
+        Duration::from_secs(3),
+        || Some(9),
+        |d| slept += d
+    ));
+    assert_eq!(slept, Duration::from_secs(9));
+}
+
+#[test]
+fn resumed_create_finds_a_collection_that_landed_late() {
+    use crate::collections::{self, PendingCreateState};
+    use crate::jobs::created_on_chain_with;
+
+    let mint_prog = bs58::encode([0x11u8; 32]).into_string();
+    let staging_bytes = [0x33u8; 32];
+    let staging = bs58::encode(staging_bytes).into_string();
+    let salt = [0x77u8; 32];
+    let mut cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    cfg.mint_program = mint_prog.clone();
+    let config = collections::config_pda(&mint_prog, &salt, &staging_bytes).unwrap();
+    let def = collections::definition_pda(&mint_prog, &salt, &staging_bytes).unwrap();
+    let master = collections::master_pda(&mint_prog, &salt, &staging_bytes).unwrap();
+    let creator = bs58::encode([0xA1u8; 32]).into_string();
+
+    let mut pending = PendingCreateState::default();
+    // No staging/salt saved yet: nothing to check.
+    assert!(
+        created_on_chain_with(&cfg, &pending, |_, _| panic!("no read expected"))
+            .unwrap()
+            .is_none()
+    );
+
+    pending.staging = Some(format!("Public/{staging}"));
+    pending.salt = Some(hex::encode(salt));
+    // Not on chain yet.
+    let none = created_on_chain_with(&cfg, &pending, |a, p| {
+        assert_eq!(a, config);
+        assert_eq!(p, mint_prog);
+        Ok(None)
+    })
+    .unwrap();
+    assert!(none.is_none());
+
+    // On chain: the resume skips init and reuses these addresses.
+    let state = encode_test_mint_state(
+        salt, &staging, &def, &master, 0, &creator, "Late", "cid://zz", 4, 0,
+    );
+    let found = created_on_chain_with(&cfg, &pending, |_, _| Ok(Some(state.clone())))
+        .unwrap()
+        .expect("found");
+    assert_eq!(found.config, config);
+    assert_eq!(found.definition, def);
+    assert_eq!(found.master, master);
+
+    // A failed read stops the resume instead of sending a second init.
+    let err = created_on_chain_with(&cfg, &pending, |_, _| Err("timeout".to_owned()));
+    assert!(err.unwrap_err().contains("Press Resume"));
+}
+
+#[test]
+fn pending_create_without_funds_target_still_loads() {
+    use crate::collections::CollectionsLocalState;
+    let dir = temp_dir("col-pending-old");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A 0.4.2 file: no funds_target field.
+    std::fs::write(
+        dir.join("collections_state.json"),
+        r#"{"copies":[],"pending_create":{"name":"Old","copies":2,"picture_path":"","pasted_cid":"","step":"upload","faucet_tx":"aa"}}"#,
+    )
+    .unwrap();
+    let st = CollectionsLocalState::load(&dir);
+    let p = st.pending_create.expect("pending");
+    assert_eq!(p.name, "Old");
+    assert!(p.funds_target.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn late_claim_is_recorded_from_the_saved_holding() {
+    use crate::jobs::{late_claim_record, JobRecord};
+    let mut job = JobRecord {
+        id: "collection_claim-1".to_owned(),
+        op: "collection_claim".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "claiming".to_owned(),
+        words: String::new(),
+        tx: Some("ab".repeat(32)),
+        block: None,
+        result: json!({
+            "config": "Cfg1", "definition": "Def1", "name": "Orbit",
+            "uri": "cid://zz", "holding": "Hold1"
+        }),
+        error: None,
+        started_ms: 0,
+        updated_ms: 0,
+    };
+    let rec = late_claim_record(&job, &"ab".repeat(32), 77).expect("record");
+    assert_eq!(rec.holding, "Hold1");
+    assert_eq!(rec.config, "Cfg1");
+    assert_eq!(rec.copy_number, 0);
+    assert_eq!(rec.block, 77);
+    job.result = json!({ "config": "Cfg1" });
+    assert!(late_claim_record(&job, "t", 1).is_none());
+}
+
+#[test]
+fn second_collection_step_is_refused_while_one_runs() {
+    use crate::jobs::{JobRecord, JobStore, COLLECTION_BUSY_MESSAGE};
+    let dir = temp_dir("col-busy");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = JobStore::load(dir.clone());
+    store.insert(JobRecord {
+        id: "collection_create-1".to_owned(),
+        op: "collection_create".to_owned(),
+        state: "running".to_owned(),
+        step: "upload".to_owned(),
+        words: String::new(),
+        tx: None,
+        block: None,
+        result: Value::Null,
+        error: None,
+        started_ms: 1,
+        updated_ms: 1,
+    });
+    let cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    for op in ["collection_create", "collection_claim"] {
+        let r = store.start_job(op, r#"{"config":"x"}"#, cfg.clone(), None);
+        assert_eq!(r["ok"], false, "{op}");
+        assert_eq!(r["error"], COLLECTION_BUSY_MESSAGE);
+        assert_eq!(r["busy_job"], "collection_create-1");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn not_seen_collection_step_is_reused_not_resent() {
+    use crate::jobs::{JobRecord, JobStore};
+    let dir = temp_dir("col-notseen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = JobStore::load(dir.clone());
+    store.insert(JobRecord {
+        id: "collection_claim-9".to_owned(),
+        op: "collection_claim".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "claiming".to_owned(),
+        words: String::new(),
+        tx: Some("cd".repeat(32)),
+        block: None,
+        result: Value::Null,
+        error: None,
+        started_ms: 1,
+        updated_ms: 1,
+    });
+    // The RPC is unreachable, so the tx stays unseen and the old job comes back.
+    let cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    let r = store.start_job("collection_claim", r#"{"config":"x"}"#, cfg, None);
+    assert_eq!(r["ok"], true);
+    assert_eq!(r["job_id"], "collection_claim-9");
+    assert_eq!(r["reused_not_seen_yet"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn listed_collections_come_newest_first() {
+    use crate::collections;
+    let cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    let a = bs58::encode([0x01u8; 32]).into_string();
+    let b = bs58::encode([0x02u8; 32]).into_string();
+    let entries = vec![json!({ "config": a }), json!({ "config": b })];
+    let mut asked = Vec::new();
+    let _ = collections::verify_listed_entries_with(&cfg, &entries, |acct, _| {
+        asked.push(acct.to_owned());
+        Ok(None)
+    });
+    assert_eq!(asked.first().map(String::as_str), Some(b.as_str()));
+}
+
+#[test]
+fn unchanging_collection_reads_are_cached_but_configs_are_not() {
+    use crate::collections::cached_actor_state;
+    use std::collections::BTreeSet;
+    let fresh: BTreeSet<String> = ["CfgLive".to_owned()].into_iter().collect();
+    let mut calls = 0;
+    for _ in 0..3 {
+        let got = cached_actor_state(&fresh, "DefStatic-test", "P", |_, _| {
+            calls += 1;
+            Ok(Some(vec![1, 2, 3]))
+        })
+        .unwrap();
+        assert_eq!(got, Some(vec![1, 2, 3]));
+    }
+    assert_eq!(calls, 1);
+    let mut cfg_calls = 0;
+    for _ in 0..2 {
+        let _ = cached_actor_state(&fresh, "CfgLive", "P", |_, _| {
+            cfg_calls += 1;
+            Ok(Some(vec![9]))
+        });
+    }
+    assert_eq!(cfg_calls, 2);
+    // A missing account is not cached: it may appear later.
+    let mut miss_calls = 0;
+    for _ in 0..2 {
+        let _ = cached_actor_state(&fresh, "NotYet-test", "P", |_, _| {
+            miss_calls += 1;
+            Ok(None)
+        });
+    }
+    assert_eq!(miss_calls, 2);
+}
+
+#[test]
+fn picture_field_takes_an_lns_name() {
+    assert_eq!(
+        lns::name_from_input("jimoneer").as_deref(),
+        Some("jimoneer")
+    );
+    assert_eq!(
+        lns::name_from_input("@jimoneer").as_deref(),
+        Some("jimoneer")
+    );
+    assert_eq!(
+        lns::name_from_input("lns:jimoneer").as_deref(),
+        Some("jimoneer")
+    );
+    assert_eq!(
+        lns::name_from_input("LNS:JimOneer").as_deref(),
+        Some("jimoneer")
+    );
+    assert_eq!(
+        lns::name_from_input("@Pioneer0010").as_deref(),
+        Some("pioneer0010")
+    );
+    assert!(lns::name_from_input("cid://jimoneer").is_none());
+    assert!(
+        lns::name_from_input("zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5").is_none()
+    );
+    assert!(lns::name_from_input("@bad--name").is_none());
+    assert!(lns::name_from_input("").is_none());
+}
+
+#[test]
+fn profile_text_records_decode_like_the_names_seal_crate() {
+    // Borsh Profile { name, account: Some, npk: None, vpk: [], texts: [cid, url] } + zero padding.
+    fn s(out: &mut Vec<u8>, v: &str) {
+        out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+        out.extend_from_slice(v.as_bytes());
+    }
+    let mut p = Vec::new();
+    s(&mut p, "jimoneer");
+    p.push(1);
+    p.extend_from_slice(&[7u8; 32]);
+    p.push(0);
+    p.extend_from_slice(&0u32.to_le_bytes());
+    p.extend_from_slice(&2u32.to_le_bytes());
+    s(&mut p, "cid");
+    s(
+        &mut p,
+        "zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5",
+    );
+    s(&mut p, "url");
+    s(&mut p, "https://example.com");
+    p.resize(256, 0);
+    let texts = lns::parse_profile_texts(&p, "jimoneer").expect("texts");
+    assert_eq!(texts.len(), 2);
+    assert_eq!(texts[0].0, "cid");
+    assert_eq!(
+        texts[0].1,
+        "zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5"
+    );
+    assert!(lns::parse_profile_texts(&p, "someone-else").is_none());
+}
+
+// ── 0.6.3: collection pictures: smooth scaling, bigger uploads, faucet pays by size ─────────
+
+#[test]
+fn smooth_scaling_averages_instead_of_picking_pixels() {
+    use crate::art::{scale_nearest_fit, scale_smooth_fit};
+    // A 64x64 fine checkerboard (black/white pixels) scaled to 16: nearest-neighbour keeps pure
+    // black or white; the smooth filter averages to mid grey.
+    let n = 64u32;
+    let mut rgba = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+            rgba.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let (w, h, out) = scale_smooth_fit(n, n, &rgba, 16);
+    assert_eq!((w, h), (16, 16));
+    assert_eq!(out.len(), 16 * 16 * 4);
+    let mid = &out[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4];
+    assert!((100..=155).contains(&mid[0]), "smooth pixel {mid:?}");
+    assert_eq!(mid[3], 255);
+    let (_, _, nn) = scale_nearest_fit(n, n, &rgba, 16);
+    assert!(nn.chunks_exact(4).all(|p| p[0] == 0 || p[0] == 255));
+
+    // Keeps aspect ratio; pictures that already fit come back unchanged; no 480 cap.
+    let wide = vec![200u8; 2048 * 1024 * 4];
+    let (ww, wh, _) = scale_smooth_fit(2048, 1024, &wide, 512);
+    assert_eq!((ww, wh), (512, 256));
+    let small = vec![9u8; 10 * 20 * 4];
+    assert_eq!(
+        scale_smooth_fit(10, 20, &small, 512),
+        (10, 20, small.clone())
+    );
+
+    // Transparent pixels don't darken the edge of an opaque red area.
+    let mut half = Vec::new();
+    for _y in 0..8 {
+        for x in 0..8 {
+            if x < 4 {
+                half.extend_from_slice(&[255, 0, 0, 255]);
+            } else {
+                half.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    let (_, _, sm) = scale_smooth_fit(8, 8, &half, 4);
+    for p in sm.chunks_exact(4).filter(|p| p[3] > 32) {
+        assert!(p[0] >= 200 && p[1] < 40, "fringe {p:?}");
+    }
+}
+
+#[test]
+fn collection_picture_limits_are_one_mib_and_2048_px() {
+    use crate::art;
+    assert_eq!(art::COLLECTION_MAX_STORED_BYTES, 1024 * 1024);
+    assert_eq!(art::COLLECTION_MAX_SOURCE_SIDE, 2048);
+    assert_eq!(art::COLLECTION_MAX_SIDE, 512);
+    assert_eq!(art::COLLECTION_THUMB_SIDE, 160);
+    assert_eq!(art::parse_collection_side_arg("").unwrap(), 160);
+    assert_eq!(art::parse_collection_side_arg("9999").unwrap(), 512);
+    assert!(art::parse_collection_side_arg("0").is_err());
+
+    // A 1500 px picture is accepted now and previewed at the asked size.
+    let dir = temp_dir("col-big-preview");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("big.png");
+    let img = image::RgbaImage::from_pixel(1500, 900, image::Rgba([10, 200, 30, 255]));
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, 1500, 900);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().unwrap();
+        wr.write_image_data(img.as_raw()).unwrap();
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let v = art::preview_local_picture(path.to_str().unwrap(), art::COLLECTION_THUMB_SIDE).unwrap();
+    assert_eq!(v["source_width"], 1500);
+    assert_eq!(v["width"], 160);
+    assert_eq!(v["height"], 96);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn create_payout_grows_with_the_picture_and_old_faucets_stay_flat() {
+    use crate::jobs::CreatePricing;
+    // A faucet from 0.6.3 on: flat 15M floor, 6M + 21 per stored byte, up to 1 MiB.
+    let new = CreatePricing::from_listing(&json!({
+        "create_amount": "15000000",
+        "create_overhead": "6000000",
+        "create_per_byte": "21",
+        "create_max_stored_bytes": "1048576"
+    }));
+    assert!(new.per_byte_offered);
+    assert_eq!(new.need(0), 15_000_000);
+    assert_eq!(new.need(256 * 1024), 15_000_000);
+    assert_eq!(new.need(1024 * 1024), 6_000_000 + 21 * 1024 * 1024);
+    assert!(new.faucet_covers(1024 * 1024));
+    assert!(!new.faucet_covers(1024 * 1024 + 1));
+
+    // An older faucet (flat 15M, no per-byte fields): pays only for what 15M covers.
+    let old = CreatePricing::from_listing(&json!({ "create_amount": "15000000" }));
+    assert!(!old.per_byte_offered);
+    assert_eq!(old.need(0), 15_000_000);
+    assert!(old.faucet_covers(256 * 1024));
+    assert!(!old.faucet_covers(600 * 1024));
+    // Listing unreachable: defaults.
+    let none = CreatePricing::from_listing(&json!({ "ok": false }));
+    assert_eq!(none.flat, crate::jobs::DEFAULT_COLLECTION_CREATE_AMOUNT);
+}
+
+#[test]
+fn faucet_listing_passes_per_byte_pricing_and_create_sends_the_size() {
+    let seen = Arc::new(Mutex::new(String::new()));
+    let seen_bg = seen.clone();
+    let f_srv = spawn_http_server(move |path, body| match path {
+        "/faucet/pioneers/collections" => (
+            200,
+            json!({
+                "collections": [],
+                "create_amount": "15000000",
+                "claim_amount": "5000000",
+                "creates_per_account": "3",
+                "create_overhead": "6000000",
+                "create_per_byte": "21",
+                "create_max_stored_bytes": "1048576"
+            })
+            .to_string(),
+        ),
+        "/faucet/pioneers/create" => {
+            *seen_bg.lock().unwrap() = body.to_owned();
+            (
+                200,
+                json!({ "account": "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
+                        "amount": "28020000", "tx": "22".repeat(32) })
+                .to_string(),
+            )
+        }
+        _ => (404, json!({ "error": "not found" }).to_string()),
+    });
+    let base = format!("{}/faucet/pioneers", f_srv.url);
+    let list = crate::faucet::get_collections(&base);
+    assert_eq!(list["create_per_byte"], "21");
+    assert_eq!(list["create_max_stored_bytes"], "1048576");
+    let cr = crate::faucet::post_create(
+        &base,
+        "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
+        1_000_000,
+    );
+    assert_eq!(cr["ok"], true);
+    let sent: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
+    assert_eq!(sent["stored_bytes"], "1000000");
 }

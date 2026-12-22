@@ -645,8 +645,8 @@ impl PioneersCore {
         }
     }
 
-    /// Loads, verifies, and decodes any `cid://` image as RGBA8 pixels scaled to at most
-    /// `min(side, 128)`, cached per CID for the session.
+    /// Loads, verifies, and decodes any `cid://` image as RGBA8 pixels smoothly scaled to at most
+    /// `min(side, 512)` (default 160), cached per CID for the session.
     pub fn cid_pixels(&mut self, cid: &str, side: &str) -> String {
         match art::load_cid_pixels(&self.cfg, &mut self.art_cache, cid, side) {
             Ok(value) => json!({
@@ -666,8 +666,8 @@ impl PioneersCore {
         }
     }
 
-    /// Validates a local picture file (magic bytes, <= 1024 px, <= 256 KiB stored after zstd
-    /// when helper is available) and returns a <= 128 px RGBA8 preview for QML Canvas.
+    /// Validates a local picture file (magic bytes, <= 2048 px, <= 1 MiB stored after zstd
+    /// when helper is available) and returns a <= 160 px RGBA8 preview for QML Canvas.
     pub fn prepare_picture(&mut self, path: &str) -> String {
         if prover::is_helper_outdated(&self.data_dir, self.helper_override.as_deref()) {
             return json!({
@@ -677,7 +677,7 @@ impl PioneersCore {
             })
             .to_string();
         }
-        let mut preview = match art::preview_local_picture(path, art::COLLECTION_MAX_SIDE) {
+        let mut preview = match art::preview_local_picture(path, art::COLLECTION_THUMB_SIDE) {
             Ok(v) => v,
             Err(e) => return json!({ "ok": false, "error": e }).to_string(),
         };
@@ -711,8 +711,8 @@ impl PioneersCore {
         }
     }
 
-    /// Verifies a pasted `cid://` on chain against collection picture limits (<= 256 KiB stored,
-    /// <= 1024 px/side, strict raster magic) and returns a <= 128 px RGBA8 preview.
+    /// Verifies a pasted `cid://` (or an LNS name's `cid` record) on chain: a ChunkTech picture
+    /// within the viewer caps, strict raster magic. Returns a <= 160 px RGBA8 preview.
     pub fn verify_cid(&mut self, cid: &str) -> String {
         match art::verify_pasted_cid_on_chain(&self.cfg, cid) {
             Ok(mut v) => {

@@ -7,9 +7,12 @@ export var MAX_COLLECTIONS = 200
 export var MAX_NAME_BYTES = 64
 export var MAX_COPIES = 11111
 export var MAX_URI_BYTES = 256
-export var MAX_STORED_BYTES = 262144
-export var MAX_SOURCE_SIDE = 1024
-export var THUMB_SIDE = 128
+export var MAX_STORED_BYTES = 1048576
+export var MAX_SOURCE_SIDE = 2048
+// List thumbnails and previews (boxes up to 96 px); the big view asks for BIG_SIDE on demand.
+export var THUMB_SIDE = 160
+export var BIG_SIDE = 512
+export var BIG_VIEW_MAX = 480
 
 export var TAB_PIONEER = "pioneer"
 export var TAB_COLLECTIONS = "collections"
@@ -164,22 +167,44 @@ export function validateCopies(raw) {
     return { ok: true, copies: n, supply: n + 1, error: "" }
 }
 
+// An LNS name typed where a picture address goes: alice, @alice or lns:alice. Mirrors
+// lns::name_from_input in the core: a bare cid (mixed-case base58) is never taken for a name.
+export function lnsNameFromInput(raw) {
+    var t = String(raw || "").trim()
+    if (t === "" || t.indexOf("cid://") === 0) return { isName: false, name: "", error: "" }
+    var explicit = false
+    var bare = t
+    if (bare.charAt(0) === "@") { explicit = true; bare = bare.slice(1) }
+    else if (bare.slice(0, 4).toLowerCase() === "lns:") { explicit = true; bare = bare.slice(4) }
+    bare = bare.trim()
+    if (!explicit && /[A-Z]/.test(bare)) return { isName: false, name: "", error: "" }
+    var label = bare.toLowerCase()
+    var valid = label.length > 0 && label.length <= 32 && /^[a-z0-9-]+$/.test(label)
+        && label.charAt(0) !== "-" && label.charAt(label.length - 1) !== "-" && label.indexOf("--") < 0
+    if (valid) return { isName: true, name: label, error: "" }
+    if (explicit) return { isName: false, name: "", error: "That isn't an LNS name (lowercase letters, digits and single dashes)." }
+    return { isName: false, name: "", error: "" }
+}
+
 export function validateCidInput(raw) {
     var s = String(raw || "").trim()
     if (s === "") {
-        return { ok: false, uri: "", error: "Paste a cid:// picture address." }
+        return { ok: false, uri: "", name: "", error: "Paste a cid:// picture address or an LNS name." }
     }
+    var nm = lnsNameFromInput(s)
+    if (nm.isName) return { ok: true, uri: "", name: nm.name, error: "" }
+    if (nm.error) return { ok: false, uri: "", name: "", error: nm.error }
     if (utf8ByteLength(s) > MAX_URI_BYTES) {
-        return { ok: false, uri: "", error: "Picture address is too long (maximum 256 bytes)." }
+        return { ok: false, uri: "", name: "", error: "Picture address is too long (maximum 256 bytes)." }
     }
     if (hasControlChar(s) || /\s/.test(s)) {
-        return { ok: false, uri: "", error: "Picture address cannot contain spaces or control characters." }
+        return { ok: false, uri: "", name: "", error: "Picture address cannot contain spaces or control characters." }
     }
     var bare = s.indexOf("cid://") === 0 ? s.slice(6) : s
     if (bare.indexOf("z") !== 0 || bare.length < 16 || !/^[1-9A-HJ-NP-Za-km-z]+$/.test(bare)) {
-        return { ok: false, uri: "", error: "Enter a valid LEZ picture address starting with cid://z…." }
+        return { ok: false, uri: "", name: "", error: "Enter a cid://z… picture address or an LNS name." }
     }
-    return { ok: true, uri: "cid://" + bare, error: "" }
+    return { ok: true, uri: "cid://" + bare, name: "", error: "" }
 }
 
 export function dialogPath(raw) {
@@ -208,8 +233,8 @@ export function validateAddForm(opts) {
             pictureError = "Checking the picture on chain…"
         } else if (o.cidError) {
             pictureError = String(o.cidError)
-        } else if (!o.cidVerified) {
-            pictureError = "Check the cid:// picture on chain before adding."
+        } else if (!o.cidVerified || cidCheck.name) {
+            pictureError = "Press Check picture before adding."
         }
     } else {
         if (String(o.picturePath || "").trim() === "") {
@@ -217,7 +242,7 @@ export function validateAddForm(opts) {
         } else if (o.pictureError) {
             pictureError = String(o.pictureError)
         } else if (!o.pictureReady) {
-            pictureError = "Choose a valid picture (at most 256 KiB stored and 1024 px a side)."
+            pictureError = "Choose a valid picture (at most 1 MiB stored and 2048 px a side)."
         }
     }
     var ok = nameCheck.ok && copiesCheck.ok && pictureError === ""
@@ -299,7 +324,8 @@ export function mergeCollectionsList(rawList, heldCopies, ownActor) {
             listedAt: cleanText(item.listed_at || item.listedAt || "", 40),
             isYours: isYours,
             heldCopy: held,
-            heldCopyNumber: held ? Math.max(1, Math.floor(Number(held.copy_number || held.copyNumber || 1))) : 0,
+            // 0 = not known (a claim that landed after the app stopped waiting).
+            heldCopyNumber: held ? Math.max(0, Math.floor(Number(held.copy_number || held.copyNumber || 0))) : 0,
             copiesLine: copiesCountLine(minted, copies)
         })
     }
@@ -312,7 +338,10 @@ export function claimStatusLine(step, name, copyNumber, errText) {
     if (st === "faucet") return "Asking the faucet…"
     if (st === "waiting") return "Waiting for the test LEZ…"
     if (st === "claiming") return "Claiming…"
-    if (st === "done") return "You hold copy #" + Math.max(1, Math.floor(Number(copyNumber) || 1)) + " of " + cleanName + "."
+    if (st === "done") {
+        var n = Math.floor(Number(copyNumber) || 0)
+        return n > 0 ? "You hold copy #" + n + " of " + cleanName + "." : "You hold a copy of " + cleanName + "."
+    }
     if (st === "failed") return cleanText(errText, 220) || "Claim could not be completed."
     return ""
 }
@@ -347,25 +376,41 @@ export function resumeCreateSummary(pending) {
     return "Unfinished collection \"" + name + "\" — continue where you left off."
 }
 
+var B64_LUT = (function() {
+    var lut = new Int16Array(128)
+    for (var k = 0; k < 128; k++) lut[k] = -1
+    var t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    for (var j = 0; j < 64; j++) lut[t.charCodeAt(j)] = j
+    return lut
+})()
+
+function b64Digit(str, i) {
+    if (i >= str.length) return -1
+    var code = str.charCodeAt(i)
+    return code < 128 ? B64_LUT[code] : -1
+}
+
+// Decodes base64 into a Uint8Array (a 512 px picture is ~1.4 MB of text: a lookup table and a
+// typed array keep this to tens of milliseconds). Stops at the first character outside base64.
 export function base64ToBytes(b64) {
-    var str = String(b64 || "").replace(/[^A-Za-z0-9+/=]/g, "")
-    var table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    var out = []
+    var str = String(b64 || "")
+    if (/[^A-Za-z0-9+/=]/.test(str)) str = str.replace(/[^A-Za-z0-9+/=]/g, "")
+    var out = new Uint8Array(Math.floor(str.length / 4) * 3 + 3)
+    var o = 0
     for (var i = 0; i < str.length; i += 4) {
-        var c0 = table.indexOf(str.charAt(i))
-        var c1 = table.indexOf(str.charAt(i + 1))
-        var ch2 = str.charAt(i + 2)
-        var ch3 = str.charAt(i + 3)
-        var c2 = ch2 === "=" || ch2 === "" ? -1 : table.indexOf(ch2)
-        var c3 = ch3 === "=" || ch3 === "" ? -1 : table.indexOf(ch3)
+        var c0 = b64Digit(str, i)
+        var c1 = b64Digit(str, i + 1)
         if (c0 < 0 || c1 < 0) break
-        out.push((c0 << 2) | (c1 >> 4))
+        var c2 = b64Digit(str, i + 2)
+        var c3 = b64Digit(str, i + 3)
+        out[o++] = (c0 << 2) | (c1 >> 4)
         if (c2 >= 0) {
-            out.push(((c1 & 15) << 4) | (c2 >> 2))
+            out[o++] = ((c1 & 15) << 4) | (c2 >> 2)
             if (c3 >= 0) {
-                out.push(((c2 & 3) << 6) | c3)
+                out[o++] = ((c2 & 3) << 6) | c3
             }
         }
+        if (c2 < 0 || c3 < 0) break
     }
-    return out
+    return out.subarray(0, o)
 }

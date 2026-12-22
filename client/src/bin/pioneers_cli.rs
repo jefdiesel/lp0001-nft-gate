@@ -195,7 +195,7 @@ enum AppCommand {
         #[arg(long)]
         amount: u128,
     },
-    /// Validate and pack a local picture file (checks magic, <=1024 px, <=256 KiB stored); outputs JSON.
+    /// Validate and pack a local picture file (checks magic, <=2048 px, <=1 MiB stored); outputs JSON.
     PreparePicture {
         #[arg(long)]
         file: std::path::PathBuf,

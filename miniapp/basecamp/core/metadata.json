@@ -2,7 +2,7 @@
   "name": "logos_pioneers_core",
   "display_name": "Logos Pioneers Wallet",
   "author": "lns:nameswallet",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "core",
   "interface": "cdylib",
   "category": "wallet",

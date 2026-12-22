@@ -410,7 +410,8 @@ where
 }
 
 /// Verifies up to [`MAX_LISTED_COLLECTIONS`] (200) raw faucet entries on chain via `view`,
-/// dropping duplicates and any entry that fails on-chain verification.
+/// newest first (the faucet appends new collections at the end), dropping duplicates and any
+/// entry that fails on-chain verification.
 pub fn verify_listed_entries_with<F>(
     cfg: &NetworkConfig,
     entries: &[Value],
@@ -423,7 +424,7 @@ where
     let mut seen = BTreeSet::new();
     let mut dropped = 0usize;
 
-    for entry in entries.iter().take(MAX_LISTED_COLLECTIONS) {
+    for entry in entries.iter().rev().take(MAX_LISTED_COLLECTIONS) {
         let Some(cfg_str) = entry.get("config").and_then(Value::as_str) else {
             dropped += 1;
             continue;
@@ -454,6 +455,46 @@ where
     (verified, dropped)
 }
 
+type ReadCache = std::sync::Mutex<std::collections::BTreeMap<(String, String), Vec<u8>>>;
+
+fn immutable_reads() -> &'static ReadCache {
+    static CACHE: std::sync::OnceLock<ReadCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
+/// Reads `acct` under `prog`, from the session cache unless `acct` is one of `fresh` (accounts
+/// that change). Only non-empty states are cached, so an account that doesn't exist yet is
+/// checked again next time.
+pub fn cached_actor_state<R>(
+    fresh: &BTreeSet<String>,
+    acct: &str,
+    prog: &str,
+    read: R,
+) -> Result<Option<Vec<u8>>, String>
+where
+    R: FnOnce(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    if fresh.contains(acct) {
+        return read(acct, prog);
+    }
+    let key = (acct.to_owned(), prog.to_owned());
+    if let Some(hit) = immutable_reads()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return Ok(Some(hit.clone()));
+    }
+    let got = read(acct, prog)?;
+    if let Some(bytes) = got.as_ref().filter(|b| !b.is_empty()) {
+        immutable_reads()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, bytes.clone());
+    }
+    Ok(got)
+}
+
 pub fn fetch_and_verify_collections(cfg: &NetworkConfig, faucet_url: &str) -> Value {
     let raw = faucet::get_collections(faucet_url);
     if raw["ok"].as_bool() != Some(true) {
@@ -461,8 +502,18 @@ pub fn fetch_and_verify_collections(cfg: &NetworkConfig, faucet_url: &str) -> Va
     }
     let entries = raw["collections"].as_array().cloned().unwrap_or_default();
     let rpc_url = cfg.rpc.trim().to_owned();
+    // Only a collection's config account changes (its minted count). The NFT definition and the
+    // creator's room marker never change once they exist, so they are read once per session:
+    // the list then costs one read per collection instead of three.
+    let configs: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|e| e.get("config").and_then(Value::as_str))
+        .filter_map(|c| parse_account_b58(c).ok())
+        .collect();
     let (verified, dropped) = verify_listed_entries_with(cfg, &entries, |acct, prog| {
-        read_actor_state(&rpc_url, acct, prog)
+        cached_actor_state(&configs, acct, prog, |a, p| {
+            read_actor_state(&rpc_url, a, p)
+        })
     });
     json!({
         "ok": true,
@@ -488,7 +539,7 @@ pub struct HeldCopyRecord {
     pub block: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PendingCreateState {
     pub name: String,
     pub copies: u64,
@@ -518,6 +569,9 @@ pub struct PendingCreateState {
     pub master: Option<String>,
     #[serde(default)]
     pub init_tx: Option<String>,
+    /// Balance the room account must reach once a faucet payout lands (set while waiting).
+    #[serde(default)]
+    pub funds_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

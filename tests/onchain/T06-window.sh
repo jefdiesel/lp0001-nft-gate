@@ -13,13 +13,17 @@ CHAIN_MS=$(chain_ms)
 NOW=$(( WALL_MS > CHAIN_MS ? WALL_MS : CHAIN_MS ))
 NB=$(grid $NOW)
 note "wall $WALL_MS chain $CHAIN_MS anchor $NOW grid $NB"
-run a-expired $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose a --app-nonce $(nonce32) --test-not-before $((NB - 7200000)) --test-ttl-class 0
-run b-future $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose b --app-nonce $(nonce32) --test-not-before $((NB + 1200000)) --test-ttl-class 0
+# (a) and (b) must never land now, so the client only waits 2 minutes for them (its default is
+# 45). (b) may land once its window opens, about 20 minutes later; by then (e) has spent h6's
+# nullifier, so it is dropped.
+SHORT_WAIT="env GATE_CLI_WAIT_MS=120000"
+run a-expired $SHORT_WAIT $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose a --app-nonce $(nonce32) --test-not-before $((NB - 7200000)) --test-ttl-class 0
+run b-future $SHORT_WAIT $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose b --app-nonce $(nonce32) --test-not-before $((NB + 1200000)) --test-ttl-class 0
 run c-offgrid $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose c --app-nonce $(nonce32) --test-not-before $((NB + 1)) --test-ttl-class 0
 run d-badttl $CLI prove --holder h6 --payer h6 --caller-identity t6 --purpose d --app-nonce $(nonce32) --test-not-before $NB --test-ttl-class 3
 for s in a-expired b-future; do
   [ "$(cat $O/$s.rc)" != 0 ] || { VERDICT=FAIL; note "$s was applied"; }
-  note "$s refused at: $(grep -m1 -E 'FAILED|detail|not included|OutOfValidity|validity' $O/$s.out)"
+  note "$s refused at: $(grep -m1 -E 'NOT_SEEN_YET|FAILED|detail|not included|OutOfValidity|validity' $O/$s.out | cut -c1-200)"
 done
 expect_refused c-offgrid "gate: not_before is off the grid"
 expect_refused d-badttl "gate: bad ttl_class"

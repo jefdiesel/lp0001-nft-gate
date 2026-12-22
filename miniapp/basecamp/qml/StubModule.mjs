@@ -1074,7 +1074,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.4.2",
+                module_version: "0.4.3",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -1083,7 +1083,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.4.2",
+                version: "0.4.3",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1520,11 +1520,19 @@ export function createStubBridge(mode) {
             return JSON.stringify({ ok: true })
         }
         if (method === "cid_pixels") {
-            var pxRes = stubArtPixels("128")
+            var pxRes = stubArtPixels(String(a[1] || "160"))
+            var pxVal = null
+            if (pxRes.ok === true) {
+                pxVal = {}
+                var pk = Object.keys(pxRes.value)
+                for (var pi = 0; pi < pk.length; pi++) pxVal[pk[pi]] = pxRes.value[pk[pi]]
+                pxVal.source_width = 800
+                pxVal.source_height = 800
+            }
             return JSON.stringify({
                 ok: pxRes.ok === true,
                 success: pxRes.ok === true,
-                value: pxRes.ok === true ? pxRes.value : null,
+                value: pxVal,
                 error: pxRes.ok === true ? null : (pxRes.error || "stub art error")
             })
         }

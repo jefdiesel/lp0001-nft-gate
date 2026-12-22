@@ -65,6 +65,38 @@ test('Collections CID input, file dialog path, and Add form validation', () => {
   const okCid = ColUi.validateCidInput('zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw');
   assert.equal(okCid.ok, true);
   assert.equal(okCid.uri, 'cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw');
+  assert.equal(okCid.name, '');
+
+  // Fast base64 decoder: typed array, exact bytes, padding, stops at junk.
+  const raw = Uint8Array.from({ length: 1000 }, (_, i) => (i * 37 + 11) & 255);
+  for (const n of [0, 1, 2, 3, 999, 1000]) {
+    const b64 = Buffer.from(raw.subarray(0, n)).toString('base64');
+    const got = ColUi.base64ToBytes(b64);
+    assert.equal(got.length, n);
+    assert.deepEqual(Array.from(got), Array.from(raw.subarray(0, n)));
+  }
+  assert.deepEqual(Array.from(ColUi.base64ToBytes('AQID\nBA==')), [1, 2, 3, 4]);
+  assert.equal(ColUi.base64ToBytes('').length, 0);
+  assert.equal(ColUi.THUMB_SIDE, 160);
+  assert.equal(ColUi.BIG_SIDE, 512);
+  assert.equal(ColUi.MAX_STORED_BYTES, 1024 * 1024);
+  assert.equal(ColUi.MAX_SOURCE_SIDE, 2048);
+
+  // LNS names: bare lowercase, @name, lns:name. A mixed-case base58 cid is never a name.
+  for (const [input, name] of [['jimoneer', 'jimoneer'], ['@jimoneer', 'jimoneer'], ['lns:jimoneer', 'jimoneer'], ['LNS:JimOneer', 'jimoneer'], ['@Pioneer0010', 'pioneer0010'], ['  alice-b ', 'alice-b']]) {
+    const r = ColUi.validateCidInput(input);
+    assert.equal(r.ok, true, input);
+    assert.equal(r.name, name, input);
+    assert.equal(r.uri, '', input);
+  }
+  assert.equal(ColUi.validateCidInput('zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw').name, '');
+  assert.equal(ColUi.validateCidInput('cid://jimoneer').name, '');
+  assert.equal(ColUi.validateCidInput('@bad--name').ok, false);
+  assert.equal(ColUi.validateCidInput('lns:-x').ok, false);
+  assert.equal(ColUi.validateCidInput('@' + 'a'.repeat(33)).ok, false);
+  // A typed name must be checked (resolved to its cid) before Add.
+  const unresolved = ColUi.validateAddForm({ name: 'Art', copies: '3', pictureMode: 'cid', pastedCid: 'jimoneer', cidVerified: true });
+  assert.equal(unresolved.ok, false);
 
   assert.equal(ColUi.dialogPath('file:///tmp/my%20pic.png'), '/tmp/my pic.png');
   assert.equal(ColUi.dialogPath('file://localhost/tmp/a.png'), '/tmp/a.png');
@@ -135,6 +167,9 @@ test('mergeCollectionsList drops bad/duplicate entries, caps at 200, and annotat
   assert.equal(merged.items[0].soldOut, false);
   assert.equal(merged.items[1].isYours, false);
   assert.equal(merged.items[1].heldCopyNumber, 1);
+  const unknownNumber = ColUi.mergeCollectionsList(raw, [{ ...held[0], copy_number: 0 }], own);
+  assert.equal(unknownNumber.items[1].heldCopyNumber, 0);
+  assert.notEqual(unknownNumber.items[1].heldCopy, null);
   assert.equal(merged.items[2].soldOut, true);
   assert.ok(merged.items[2].copiesLine.includes('All copies are taken.'));
 
@@ -156,6 +191,7 @@ test('Status lines, creator formatting, and resumable create summaries', () => {
   assert.equal(ColUi.claimStatusLine('waiting', 'Orbit', 0, ''), 'Waiting for the test LEZ…');
   assert.equal(ColUi.claimStatusLine('claiming', 'Orbit', 0, ''), 'Claiming…');
   assert.equal(ColUi.claimStatusLine('done', 'Orbit', 3, ''), 'You hold copy #3 of Orbit.');
+  assert.equal(ColUi.claimStatusLine('done', 'Orbit', 0, ''), 'You hold a copy of Orbit.');
   assert.equal(ColUi.claimStatusLine('failed', 'Orbit', 0, 'Enter the room first.'), 'Enter the room first.');
 
   assert.equal(ColUi.addStatusLine('faucet', 'Orbit', ''), 'Asking the faucet…');
@@ -180,7 +216,7 @@ test('StubModule supports all 9 Collections render states and interactive create
     const bridge = Stub.createStubBridge(mode);
     const st = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
     assert.equal(st.ok, true);
-    assert.equal(st.version, '0.4.2');
+    assert.equal(st.version, '0.4.3');
 
     const list = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_list', []));
     assert.equal(list.ok, true, `collections_list in ${mode}`);

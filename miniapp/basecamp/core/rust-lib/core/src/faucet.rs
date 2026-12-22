@@ -271,17 +271,36 @@ pub fn get_collections(base_url: &str) -> Value {
         .get("creates_per_account")
         .and_then(Value::as_str)
         .unwrap_or("3");
-    json!({
+    let mut out = json!({
         "ok": true,
         "collections": collections,
         "create_amount": create_amt,
         "claim_amount": claim_amt,
         "creates_per_account": per_acct
-    })
+    });
+    // Per-byte create pricing (faucets from 0.6.3 on): passed through only when all are offered.
+    let pricing: Vec<(&str, &str)> = [
+        "create_overhead",
+        "create_per_byte",
+        "create_max_stored_bytes",
+    ]
+    .iter()
+    .filter_map(|k| body.get(*k).and_then(Value::as_str).map(|v| (*k, v)))
+    .collect();
+    if pricing.len() == 3 {
+        if let Some(obj) = out.as_object_mut() {
+            for (k, v) in pricing {
+                obj.insert(k.to_owned(), json!(v));
+            }
+        }
+    }
+    out
 }
 
-/// Route 2: `POST {faucetUrl}/create {"actor":"<room account>"}`.
-pub fn post_create(base_url: &str, actor: &str) -> Value {
+/// Route 2: `POST {faucetUrl}/create {"actor":"<room account>","stored_bytes":"<n>"}`.
+/// `stored_bytes` is the picture's stored size (0 for a pasted cid); a faucet with per-byte
+/// pricing pays for it, an older faucet ignores it and pays its flat amount.
+pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64) -> Value {
     let url = match subroute_url(base_url, "/create") {
         Ok(u) => u,
         Err(e) => return json!({ "ok": false, "bad_url": true, "error": e }),
@@ -293,7 +312,7 @@ pub fn post_create(base_url: &str, actor: &str) -> Value {
     let resp = match build_agent()
         .post(&url)
         .set("Content-Type", "application/json")
-        .send_json(json!({ "actor": actor }))
+        .send_json(json!({ "actor": actor, "stored_bytes": stored_bytes.to_string() }))
     {
         Ok(r) => r,
         Err(e) => return handle_faucet_http_error(e),

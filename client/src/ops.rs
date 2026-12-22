@@ -1485,9 +1485,9 @@ fn random32() -> Result<[u8; 32]> {
 pub const MAX_COLLECTION_COPIES: u128 = 11_111;
 pub const MAX_COLLECTION_NAME_BYTES: usize = 64;
 pub const MAX_COLLECTION_URI_BYTES: usize = 256;
-pub const MAX_COLLECTION_IMAGE_STORED_BYTES: u64 = 256 * 1024;
+pub const MAX_COLLECTION_IMAGE_STORED_BYTES: u64 = 1024 * 1024;
 pub const MAX_COLLECTION_IMAGE_READ_BYTES: u64 = 2 * 1024 * 1024;
-pub const MAX_COLLECTION_IMAGE_SIDE: u32 = 1024;
+pub const MAX_COLLECTION_IMAGE_SIDE: u32 = 2048;
 pub const AUTO_COMPRESS_MIN_GAIN: u64 = 5;
 const FALLBACK_NEW_ACCOUNT_FUNDING: u128 = 3_000_000;
 const FRESH_ACCOUNT_MAX_TRIES: usize = 20;
@@ -1625,7 +1625,7 @@ pub fn image_kind(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// Validates image magic bytes, decodes with strict 1024x1024 limits, and returns `(mime, w, h)`.
+/// Validates image magic bytes, decodes with strict 2048x2048 limits, and returns `(mime, w, h)`.
 pub fn validate_image_bytes(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
     let mime = image_kind(bytes).ok_or_else(|| {
         anyhow!("Unsupported picture format. Choose a PNG, JPEG, GIF, or WebP image.")
@@ -1680,7 +1680,7 @@ pub fn validate_image_bytes(bytes: &[u8]) -> Result<(&'static str, u32, u32)> {
 }
 
 /// Validates a local image file and packs it for ChunkTech v2 upload (auto zstd if >=5% smaller,
-/// stored size <= 256 KiB, dimensions <= 1024 px/side).
+/// stored size <= 1 MiB, dimensions <= 2048 px/side).
 pub fn validate_and_pack_picture(path: &Path) -> Result<PackedPicture> {
     let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
     if !meta.is_file() {
@@ -1719,7 +1719,7 @@ pub fn validate_and_pack_picture(path: &Path) -> Result<PackedPicture> {
     };
     if chosen.bundle.total_size > MAX_COLLECTION_IMAGE_STORED_BYTES {
         bail!(
-            "That picture is {} bytes stored, over the 256 KiB ({}) limit.",
+            "That picture is {} bytes stored, over the 1 MiB ({}) limit.",
             chosen.bundle.total_size,
             MAX_COLLECTION_IMAGE_STORED_BYTES
         );
@@ -2312,6 +2312,28 @@ mod tests {
         out
     }
 
+    /// Incompressible pixels (xorshift noise), so stored size ~= width * height * 4.
+    fn make_noise_png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, width, height);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().unwrap();
+            let mut x: u32 = 0x9E37_79B9;
+            let data: Vec<u8> = (0..width * height * 4)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    (x & 0xff) as u8
+                })
+                .collect();
+            writer.write_image_data(&data).unwrap();
+        }
+        out
+    }
+
     #[test]
     fn image_validation_rejects_svg_and_oversized_dimensions() {
         let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
@@ -2323,12 +2345,15 @@ mod tests {
         let (mime, w, h) = validate_image_bytes(&ok_png).unwrap();
         assert_eq!((mime, w, h), ("image/png", 32, 32));
 
-        let big_png = make_test_png(1025, 4);
+        // Up to 2048 px a side is accepted; one more is refused.
+        let wide_png = make_test_png(2048, 4);
+        assert_eq!(validate_image_bytes(&wide_png).unwrap().1, 2048);
+        let big_png = make_test_png(2049, 4);
         assert!(validate_image_bytes(&big_png).is_err());
     }
 
     #[test]
-    fn validate_and_pack_picture_enforces_256k_limit_and_packs_v2() {
+    fn validate_and_pack_picture_enforces_1mib_limit_and_packs_v2() {
         let dir = std::env::temp_dir().join(format!("pioneers-pic-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2340,6 +2365,21 @@ mod tests {
         assert_eq!((packed.info.width, packed.info.height), (64, 64));
         assert!(packed.info.stored_size <= MAX_COLLECTION_IMAGE_STORED_BYTES);
         assert_eq!(packed.info.pieces, 1);
+
+        // Over 256 KiB but under 1 MiB stored (noise PNG, ~400 KB): accepted now.
+        let mid = dir.join("mid.png");
+        std::fs::write(&mid, make_noise_png(330, 330)).unwrap();
+        let packed_mid = validate_and_pack_picture(&mid).unwrap();
+        assert!(packed_mid.info.stored_size > 256 * 1024);
+        assert!(packed_mid.info.stored_size <= MAX_COLLECTION_IMAGE_STORED_BYTES);
+        // Over 1 MiB stored (noise PNG, ~1.4 MB): refused with the size.
+        let huge = dir.join("huge.png");
+        std::fs::write(&huge, make_noise_png(600, 600)).unwrap();
+        let err = match validate_and_pack_picture(&huge) {
+            Ok(_) => panic!("a 1.4 MB stored picture must be refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("over the 1 MiB"), "{err}");
 
         assert!(validate_collection_name("My Collection").is_ok());
         assert!(validate_collection_name("   ").is_err());

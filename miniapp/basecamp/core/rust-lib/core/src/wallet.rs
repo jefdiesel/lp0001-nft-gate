@@ -507,7 +507,11 @@ pub fn prepare_picture_helper(
         "--file".to_owned(),
         file.to_owned(),
     ];
-    run_helper_json(data_dir, cfg, helper_override, &args)
+    // `app prepare-picture` only reads the picture file and never opens the wallet, so it must not
+    // wait for the wallet lock: this runs on the module thread, and a sync, proof or stuck send can
+    // hold that lock for minutes, freezing every module call (and "Could not read that picture.").
+    ensure_helper_up_to_date(data_dir, helper_override)?;
+    run_helper_unlocked(data_dir, cfg, helper_override, &args)
 }
 
 pub fn chunk_upload(
@@ -574,6 +578,35 @@ pub fn collection_init(
         args.push(s.trim().to_owned());
     }
     run_wallet_tx(data_dir, cfg, helper_override, &args)
+}
+
+/// Makes a fresh public account in the built-in wallet, checked unused on chain, and returns its
+/// ID. `for_mint` also checks it is unused by the mint program (a collection's staging account).
+pub fn new_public_account(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    for_mint: bool,
+) -> Result<String, CliError> {
+    let wdir = wallet_dir(data_dir);
+    let mut args = vec![
+        "app".to_owned(),
+        "new-public-account".to_owned(),
+        "--wallet-dir".to_owned(),
+        wdir.display().to_string(),
+        "--nft-program".to_owned(),
+        cfg.nft_program.trim().to_owned(),
+    ];
+    if for_mint {
+        args.push("--mint-program".to_owned());
+        args.push(cfg.mint_program.trim().to_owned());
+    }
+    let val = run_helper_json(data_dir, cfg, helper_override, &args)?;
+    val["account"]
+        .as_str()
+        .map(|a| a.trim().trim_start_matches("Public/").to_owned())
+        .filter(|a| !a.is_empty())
+        .ok_or_else(|| CliError::Failed("The helper did not return a new account.".to_owned()))
 }
 
 pub fn collection_claim(
