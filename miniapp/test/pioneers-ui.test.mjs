@@ -1013,7 +1013,7 @@ test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3
   // 6. Stub state `entered_pioneer_name` (#12 -> pioneer0012) and `claim_done` (11 entries -> #12 next).
   const entBridge = Stub.createStubBridge('entered_pioneer_name');
   const entSt = JSON.parse(entBridge.callModule(Ui.CORE_MODULE, 'status', []));
-  assert.equal(entSt.version, '0.4.3');
+  assert.equal(entSt.version, '0.5.0');
   assert.equal(entSt.room.entered, true);
   assert.equal(entSt.room.entry_number, 12);
   assert.equal(entSt.room.total, 12);
@@ -1366,7 +1366,7 @@ test('B15: per-platform tool downloads in networks.mjs and prover_missing instal
   assert.ok(mainSrc.includes('label: "Install proving tools"'));
   assert.ok(mainSrc.includes('visible: root.proverInstallConfigured'));
   assert.ok(mainSrc.includes('onPressed: root.startInstallProver()'));
-  assert.ok(mainSrc.includes('callModule(Ui.CORE_MODULE, "start", ["install", "{}"],'));
+  assert.ok(mainSrc.includes('callModule(Ui.CORE_MODULE, "start", ["install", JSON.stringify(installArgs(false))],'));
 });
 
 test("0.5.6: Your Pioneer item card: number once, name once, labelled facts, one next step", () => {
@@ -1575,7 +1575,7 @@ test('JOB-COL3: tools-outdated stub state, Main.qml Update proving tools card, a
   assert.equal(before.prover.helper_installed, true);
   assert.equal(before.prover.ready, false);
   assert.equal(before.prover.install_configured, true);
-  assert.equal(before.prover.message, 'The proving tools are out of date. Press Update proving tools.');
+  assert.equal(before.prover.message, 'The Logos Pioneers helper is out of date. Press Update proving tools.');
   // Your Pioneer status reads still work as before for an upgraded 0.5.8 user.
   assert.equal(before.holding.holds_nft, true);
   assert.equal(before.room.entered, true);
@@ -1586,12 +1586,12 @@ test('JOB-COL3: tools-outdated stub state, Main.qml Update proving tools card, a
     const res = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'start', [op, '{}']));
     assert.equal(res.ok, false, `op=${op}`);
     assert.equal(res.helper_outdated, true, `op=${op}`);
-    assert.equal(res.error, 'The proving tools are out of date. Press Update proving tools.');
+    assert.equal(res.error, 'The Logos Pioneers helper is out of date. Press Update proving tools.');
   }
   const prep = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'prepare_picture', ['/tmp/a.png']));
   assert.equal(prep.ok, false);
   assert.equal(prep.helper_outdated, true);
-  assert.equal(prep.error, 'The proving tools are out of date. Press Update proving tools.');
+  assert.equal(prep.error, 'The Logos Pioneers helper is out of date. Press Update proving tools.');
 
   // Running install updates the helper and clears helper_outdated.
   const started = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'start', ['install', '{}']));
@@ -1612,4 +1612,20 @@ test('JOB-COL3: tools-outdated stub state, Main.qml Update proving tools card, a
   assert.ok(mainSrc.includes('label: "Update proving tools"'));
   assert.ok(mainSrc.includes('busyLabel: "Updating…"'));
   assert.ok(mainSrc.includes('visible: root.proverInstallConfigured && root.helperOutdated'));
+});
+
+test('0.7.0: the helper ships inside the package and the install job gets its path and checksum', () => {
+  assert.equal(Ui.BUNDLED_HELPER.file, 'pioneers');
+  // A dev tree (the build never wrote the checksum) sends no bundled helper.
+  assert.equal(Ui.bundledHelperArgs('/x/qml/bundled/pioneers', '@HELPER_SHA256@'), null);
+  assert.equal(Ui.bundledHelperArgs('', 'a'.repeat(64)), null);
+  assert.equal(Ui.bundledHelperArgs('/x/qml/bundled/pioneers', 'abc'), null);
+  assert.deepEqual(Ui.bundledHelperArgs('/x/qml/bundled/pioneers', 'A'.repeat(64)), {
+    path: '/x/qml/bundled/pioneers',
+    sha256: 'a'.repeat(64),
+  });
+  const main = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.match(main, /"install", JSON\.stringify\(installArgs\(false\)\)/);
+  assert.match(main, /if \(st\.prover\) installBundledHelperQuietly\(\)/);
+  assert.match(main, /Qt\.resolvedUrl\("bundled\/" \+ file\)/);
 });

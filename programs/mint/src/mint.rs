@@ -9,6 +9,8 @@
 //! - `Claim`: depth-first sibling order (native LEZ `Transfer` only if `price > 0` -> optional
 //!   folded `InitializeHolding` -> `PrintNft`). No clock read and no room dependency; claims stay
 //!   open until the reference NFT program's supply runs out (`insufficient print balance`).
+//!   v2: the same transaction also records which copy number `to` received, at
+//!   `copy_pda(config, to)` (`RecordCopy`), so a collection can show a different picture per copy.
 
 use borsh::BorshDeserialize as _;
 use lee_core::{
@@ -17,10 +19,10 @@ use lee_core::{
     program::{ReceiveInput, Response, SyncMessage},
 };
 use mint_core::{
-    config_pda, config_seed, definition_pda, definition_seed, deploy_constant_bytes32, master_pda,
-    master_seed,
+    config_pda, config_seed, copy_pda, copy_seed, definition_pda, definition_seed,
+    deploy_constant_bytes32, master_pda, master_seed,
     nft_wire::{NftMessage, NftMetadata},
-    MintInternal, MintMessage, MintState, MINT_STATE_VERSION,
+    CopyRecord, MintInternal, MintMessage, MintState, COPY_RECORD_VERSION, MINT_STATE_VERSION,
 };
 
 /// Pinned Logos reference NFT program account id (64 hex in `LP0001_NFT_PROGRAM`).
@@ -131,7 +133,34 @@ fn internal(input: &ReceiveInput) -> Response {
             price,
             treasury,
         ),
+        MintInternal::RecordCopy { holding, number } => record_copy(input, holding, number),
     }
+}
+
+fn record_copy(input: &ReceiveInput, holding: AccountId, number: u64) -> Response {
+    assert!(input.pre_state.is_empty(), "mint: copy already recorded");
+    let mint_program = input.receiver.program_account_id;
+    let from = input.from.expect("mint: RecordCopy needs a sender");
+    assert_eq!(
+        from.program_account_id, mint_program,
+        "mint: RecordCopy must come from the mint program"
+    );
+    let config = from.account_id;
+    assert_eq!(
+        input.receiver.account_id,
+        copy_pda(&mint_program, &config, &holding),
+        "mint: RecordCopy must target the copy PDA"
+    );
+    assert!(number > 0, "mint: copy numbers start at 1");
+    Response::set_state(
+        CopyRecord {
+            version: COPY_RECORD_VERSION,
+            config,
+            holding,
+            number,
+        }
+        .encode(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -262,11 +291,26 @@ fn claim_root(input: &ReceiveInput, payer: AccountId, to: AccountId) -> Response
         );
     }
 
-    response.send(
-        SyncMessage::new(
-            Actor::new(state.master, NFT_PROGRAM),
-            &NftMessage::PrintNft { to },
+    // 4. Record the copy number for `to` at its copy PDA (v2). A second claim into the same
+    //    holding is refused by PrintNft above, and RecordCopy refuses to overwrite a record.
+    let config = input.receiver.account_id;
+    let mint_program = input.receiver.program_account_id;
+    response
+        .send(
+            SyncMessage::new(
+                Actor::new(state.master, NFT_PROGRAM),
+                &NftMessage::PrintNft { to },
+            )
+            .with_pda_seeds([master_seed(&state.salt, &state.staging)]),
         )
-        .with_pda_seeds([master_seed(&state.salt, &state.staging)]),
-    )
+        .send(
+            SyncMessage::new(
+                Actor::new(copy_pda(&mint_program, &config, &to), mint_program),
+                &MintInternal::RecordCopy {
+                    holding: to,
+                    number: state.minted,
+                },
+            )
+            .with_pda_seeds([copy_seed(&config, &to)]),
+        )
 }

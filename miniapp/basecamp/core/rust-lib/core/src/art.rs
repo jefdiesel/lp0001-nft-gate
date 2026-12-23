@@ -54,6 +54,8 @@ const CHUNK_LEAF_DOMAIN: &[u8] = b"lez-chunk/leaf/v1";
 const CHUNK_NODE_DOMAIN: &[u8] = b"lez-chunk/node/v1";
 
 const ALLOWED_IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// Media type of a per-copy picture list on ChunkTech.
+pub const ART_LIST_MIME: &str = "text/plain";
 
 const NFT_MAX_NAME_LEN: usize = 64;
 const NFT_MAX_URI_LEN: usize = 256;
@@ -88,6 +90,8 @@ pub struct ArtCache {
     /// Collection pictures reduced to at most [`COLLECTION_MAX_SIDE`], with the source size.
     /// Kept apart from `by_cid` so a 2048 px upload never sits in memory at full size.
     collection: HashMap<String, (DecodedArt, u32, u32)>,
+    /// Per-copy picture lists (artlist.rs) by the list's canonical CID.
+    lists: HashMap<String, Vec<String>>,
 }
 
 impl ArtCache {
@@ -96,6 +100,7 @@ impl ArtCache {
         self.by_cid.clear();
         self.encoded.clear();
         self.collection.clear();
+        self.lists.clear();
     }
 }
 
@@ -526,7 +531,8 @@ fn parse_chunk_manifest(bytes: &[u8]) -> Result<ChunkManifest, String> {
     if mime.chars().any(char::is_control) {
         return Err("Manifest MIME type contains control characters.".to_owned());
     }
-    if !ALLOWED_IMAGE_MIMES.contains(&mime) {
+    // `text/plain` is a per-copy picture list (artlist.rs); it is never decoded as a picture.
+    if !ALLOWED_IMAGE_MIMES.contains(&mime) && mime != ART_LIST_MIME {
         return Err(format!(
             "Unsupported art media type '{mime}'; only PNG, JPEG, GIF, and WebP images are allowed."
         ));
@@ -711,13 +717,50 @@ fn decode_rpc_tx_bytes(result: Option<Value>, hash_hex: &str) -> Result<Vec<u8>,
         .map_err(|_| "Invalid base64 transaction data from LEZ RPC.".to_owned())
 }
 
+/// A ChunkTech file fetched and verified (Merkle root, sizes, SHA-256), not yet decoded.
+#[derive(Debug, Clone)]
+pub struct ChunkFile {
+    pub cid: String,
+    pub manifest_hash: String,
+    pub sha256: String,
+    pub stored_size: u64,
+    pub bytes: Vec<u8>,
+}
+
 /// Fetches, verifies, decompresses, magic-checks, and decodes a ChunkTech image from an
 /// injectable `getTransaction` lookup.
 pub fn fetch_chunk_art_with<F>(
     cid: &str,
     allowed_programs: &[String],
-    mut get_tx: F,
+    get_tx: F,
 ) -> Result<DecodedArt, String>
+where
+    F: FnMut(&str) -> Result<Option<Value>, String>,
+{
+    let file = fetch_chunk_file_with(cid, allowed_programs, get_tx)?;
+    if crate::artlist::looks_like_art_list(&file.bytes) {
+        return Err("That cid:// is a list of pictures, not one picture.".to_owned());
+    }
+    let (detected_mime, width, height, rgba) = decode_image_rgba(&file.bytes)?;
+    Ok(DecodedArt {
+        cid: file.cid,
+        manifest_hash: file.manifest_hash,
+        mime: detected_mime.to_owned(),
+        sha256: file.sha256,
+        stored_size: file.stored_size,
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// Fetches and verifies any ChunkTech file (picture or art list) from an injectable
+/// `getTransaction` lookup: Merkle root, piece order and sizes, decompression caps, SHA-256.
+pub fn fetch_chunk_file_with<F>(
+    cid: &str,
+    allowed_programs: &[String],
+    mut get_tx: F,
+) -> Result<ChunkFile, String>
 where
     F: FnMut(&str) -> Result<Option<Value>, String>,
 {
@@ -804,19 +847,14 @@ where
     if computed_sha != manifest.file_sha256 {
         return Err("Art failed SHA-256 verification.".to_owned());
     }
-
-    let (detected_mime, width, height, rgba) = decode_image_rgba(&original)?;
     let _ = manifest.mime;
 
-    Ok(DecodedArt {
+    Ok(ChunkFile {
         cid: canonical_cid,
         manifest_hash: manifest_hex,
-        mime: detected_mime.to_owned(),
         sha256: hex::encode(computed_sha),
         stored_size: manifest.total_size,
-        width,
-        height,
-        rgba,
+        bytes: original,
     })
 }
 
@@ -1049,9 +1087,101 @@ pub fn parse_collection_side_arg(side: &str) -> Result<u32, String> {
     Ok(parsed.min(COLLECTION_MAX_SIDE))
 }
 
+/// Which list picture a reply came from: (list CID, copy number, pictures in the list).
+type ListPick = Option<(String, u64, usize)>;
+
+fn rpc_get_tx(rpc_url: &str) -> impl FnMut(&str) -> Result<Option<Value>, String> + '_ {
+    move |hash_hex| {
+        let reply = rpc::raw_rpc_call(rpc_url, "getTransaction", json!([hash_hex]))?;
+        Ok(if reply.is_null() { None } else { Some(reply) })
+    }
+}
+
+fn reduce_for_collection(fetched: DecodedArt) -> (DecodedArt, u32, u32) {
+    let (src_w, src_h) = (fetched.width, fetched.height);
+    let (w, h, rgba) = scale_smooth_fit(src_w, src_h, &fetched.rgba, COLLECTION_MAX_SIDE);
+    (
+        DecodedArt {
+            width: w,
+            height: h,
+            rgba,
+            ..fetched
+        },
+        src_w,
+        src_h,
+    )
+}
+
+fn remember_collection_picture(
+    cache: &mut ArtCache,
+    canonical: &str,
+    pic: &(DecodedArt, u32, u32),
+) {
+    if cache.collection.len() >= COLLECTION_CACHE_ENTRIES {
+        cache.collection.clear();
+    }
+    cache.collection.insert(canonical.to_owned(), pic.clone());
+}
+
+/// The picture a reference shows, reduced to [`COLLECTION_MAX_SIDE`]: a one-picture CID is that
+/// picture; a per-copy list (artlist.rs) shows entry N of `cid://LIST#N`, or entry 1 (the cover)
+/// without `#N`. A `#N` on a one-picture CID is ignored. `get_tx` reads a transaction.
+pub fn collection_picture_with<F>(
+    chunk_programs: &[String],
+    cache: &mut ArtCache,
+    cid_ref: &str,
+    mut get_tx: F,
+) -> Result<((DecodedArt, u32, u32), ListPick), String>
+where
+    F: FnMut(&str) -> Result<Option<Value>, String>,
+{
+    let (base, copy) = crate::artlist::split_copy_ref(cid_ref);
+    let (_, canonical) = decode_cid(base)?;
+    if let Some(hit) = cache.collection.get(&canonical) {
+        return Ok((hit.clone(), None));
+    }
+    let entries = if let Some(e) = cache.lists.get(&canonical) {
+        e.clone()
+    } else {
+        let file = fetch_chunk_file_with(base, chunk_programs, &mut get_tx)?;
+        if !crate::artlist::looks_like_art_list(&file.bytes) {
+            let (mime, width, height, rgba) = decode_image_rgba(&file.bytes)?;
+            let pic = reduce_for_collection(DecodedArt {
+                cid: file.cid,
+                manifest_hash: file.manifest_hash,
+                mime: mime.to_owned(),
+                sha256: file.sha256,
+                stored_size: file.stored_size,
+                width,
+                height,
+                rgba,
+            });
+            remember_collection_picture(cache, &canonical, &pic);
+            return Ok((pic, None));
+        }
+        let e = crate::artlist::parse_art_list(&file.bytes, None)?;
+        if cache.lists.len() >= MAX_CACHE_ENTRIES {
+            cache.lists.clear();
+        }
+        cache.lists.insert(canonical.clone(), e.clone());
+        e
+    };
+    let entry = crate::artlist::pick_entry(&entries, copy)?.clone();
+    let n = copy.unwrap_or(1);
+    let (_, entry_canonical) = decode_cid(&entry)?;
+    let pick = Some((canonical, n, entries.len()));
+    if let Some(hit) = cache.collection.get(&entry_canonical) {
+        return Ok((hit.clone(), pick));
+    }
+    let pic = reduce_for_collection(fetch_chunk_art_with(&entry, chunk_programs, get_tx)?);
+    remember_collection_picture(cache, &entry_canonical, &pic);
+    Ok((pic, pick))
+}
+
 /// Loads, verifies (ChunkTech Merkle + SHA-256 + image magic), and decodes any `cid://` image
 /// as RGBA8 pixels smoothly scaled to at most `min(side, 512)`. The decoded picture is kept per
-/// CID for the session, reduced to 512 px; thumbnail-size replies are kept too.
+/// CID for the session, reduced to 512 px; thumbnail-size replies are kept too. A per-copy list
+/// shows its entry N for `cid://LIST#N` (its cover, entry 1, without `#N`).
 pub fn load_cid_pixels(
     cfg: &NetworkConfig,
     cache: &mut ArtCache,
@@ -1063,40 +1193,23 @@ pub fn load_cid_pixels(
     if rpc_url.is_empty() {
         return Err("No sequencer RPC URL is configured.".to_owned());
     }
-    let (_, canonical_cid) = decode_cid(cid_raw)?;
+    let (base, copy) = crate::artlist::split_copy_ref(cid_raw);
+    let (_, canonical_cid) = decode_cid(base)?;
+    let ref_key = match copy {
+        Some(n) => format!("{canonical_cid}#{n}"),
+        None => canonical_cid,
+    };
 
-    if let Some(encoded) = cache.encoded.get(&(canonical_cid.clone(), max_side)) {
+    if let Some(encoded) = cache.encoded.get(&(ref_key.clone(), max_side)) {
         return Ok(encoded.clone());
     }
 
-    let (art, source_width, source_height) = if let Some(hit) = cache.collection.get(&canonical_cid)
-    {
-        hit.clone()
-    } else {
-        let fetched = fetch_chunk_art_with(cid_raw, &cfg.chunk_programs, |hash_hex| {
-            let reply = rpc::raw_rpc_call(rpc_url, "getTransaction", json!([hash_hex]))?;
-            Ok(if reply.is_null() { None } else { Some(reply) })
-        })?;
-        let (src_w, src_h) = (fetched.width, fetched.height);
-        let (w, h, rgba) = scale_smooth_fit(src_w, src_h, &fetched.rgba, COLLECTION_MAX_SIDE);
-        let reduced = DecodedArt {
-            width: w,
-            height: h,
-            rgba,
-            ..fetched
-        };
-        if cache.collection.len() >= COLLECTION_CACHE_ENTRIES {
-            cache.collection.clear();
-        }
-        cache
-            .collection
-            .insert(canonical_cid.clone(), (reduced.clone(), src_w, src_h));
-        (reduced, src_w, src_h)
-    };
+    let ((art, source_width, source_height), pick) =
+        collection_picture_with(&cfg.chunk_programs, cache, cid_raw, rpc_get_tx(rpc_url))?;
 
     let (width, height, scaled_rgba) = scale_smooth_fit(art.width, art.height, &art.rgba, max_side);
     let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled_rgba);
-    let value = json!({
+    let mut value = json!({
         "width": width,
         "height": height,
         "source_width": source_width,
@@ -1109,6 +1222,12 @@ pub fn load_cid_pixels(
         "mime": art.mime,
         "sha256": art.sha256
     });
+    if let (Some((list_cid, n, count)), Some(obj)) = (pick, value.as_object_mut()) {
+        obj.insert(
+            "list".to_owned(),
+            json!({ "cid": list_cid, "copy": n, "count": count }),
+        );
+    }
     // Big-view replies (up to 512 px, ~1.4 MB of base64) are rebuilt from the reduced copy
     // instead of kept.
     if max_side > COLLECTION_THUMB_SIDE {
@@ -1117,9 +1236,7 @@ pub fn load_cid_pixels(
     if cache.encoded.len() >= MAX_CACHE_ENTRIES * 8 {
         cache.encoded.clear();
     }
-    cache
-        .encoded
-        .insert((canonical_cid, max_side), value.clone());
+    cache.encoded.insert((ref_key, max_side), value.clone());
     Ok(value)
 }
 

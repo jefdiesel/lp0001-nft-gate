@@ -20,7 +20,11 @@ use crate::config::{
     ToolDownloads,
 };
 use crate::faucet;
-use crate::prover::{bin_dir, inspect_prover, INSTALLER_SCRIPT};
+use crate::prover::{
+    adopt_shared_r0vm, bin_dir, find_helper, helper_supports_per_copy, inspect_prover,
+    install_bundled_helper, prover_home, r0vm_version_ok, shared_prover_dir, shared_r0vm_path,
+    SharedProver, INSTALLER_SCRIPT, NO_BUNDLED_HELPER, PER_COPY_HELPER_MESSAGE,
+};
 use crate::rpc;
 use crate::wallet::{self, CliError};
 
@@ -149,13 +153,30 @@ impl JobStore {
         if let Ok(Some(block_id)) = rpc::check_tx_on_chain(rpc_url, tx) {
             let late_copy = (current.op == "collection_claim")
                 .then(|| late_claim_record(&current, tx, block_id))
-                .flatten();
+                .flatten()
+                .map(|mut copy| {
+                    // Mint v2 wrote the copy's number on chain in the same transaction.
+                    if copy.records_copies && !copy.mint_program.is_empty() {
+                        if let Some(n) = collections::read_copy_number_with(
+                            &copy.mint_program,
+                            &copy.config,
+                            &copy.holding,
+                            |a, p| collections::read_actor_state(rpc_url, a, p),
+                        ) {
+                            copy.copy_number = n;
+                        }
+                    }
+                    copy
+                });
             if let Some(copy) = &late_copy {
-                let mut local = CollectionsLocalState::load(&self.data_dir);
-                local.record_copy(copy.clone());
-                let _ = local.save(&self.data_dir);
+                let _ = CollectionsLocalState::update(&self.data_dir, |st| {
+                    st.record_copy(copy.clone())
+                });
             }
             let words = match (&late_copy, current.op.as_str()) {
+                (Some(copy), _) if copy.copy_number > 0 => {
+                    format!("You hold copy #{} of {}.", copy.copy_number, copy.name)
+                }
                 (Some(copy), _) => format!("You hold a copy of {}.", copy.name),
                 (None, "collection_create") => format!(
                     "Sent in block {block_id}. Press Resume to finish; it checks the chain first."
@@ -346,6 +367,10 @@ impl JobStore {
                 json!({ "ok": true, "job_id": id })
             }
             "install" => {
+                // 0.7.0: the helper comes inside the package (`bundled_helper`: its path and
+                // SHA-256, sent by the app); only the shared prover is downloaded.
+                // `helper_only`: put the bundled helper in place and download nothing (the app
+                // does this quietly each time it opens).
                 let tools = resolve_install_tools(&cfg, &args);
                 let Some(plat_key) = current_platform_key() else {
                     return json!({
@@ -353,17 +378,34 @@ impl JobStore {
                         "error": "Logos Pioneers proving tools run on Apple silicon Macs and Linux x86_64."
                     });
                 };
-                let Some(plat) = tools.for_platform(plat_key) else {
+                let Some(plat) = tools.for_platform(plat_key).cloned() else {
                     return json!({
                         "ok": false,
                         "error": "The proving tool download URLs aren't configured for this platform yet."
                     });
                 };
-                if !plat.is_ready_to_install() {
-                    return json!({
-                        "ok": false,
-                        "error": "The proving tool download URLs or SHA-256 checksums aren't configured for this platform yet."
-                    });
+                let bundled = match parse_bundled_helper(&args) {
+                    Ok(b) => b,
+                    Err(e) => return json!({ "ok": false, "error": e }),
+                };
+                let helper_only = args["helper_only"].as_bool() == Some(true);
+                if helper_only && bundled.is_none() {
+                    return json!({ "ok": false, "error": NO_BUNDLED_HELPER });
+                }
+                let home = prover_home(&cfg);
+                if !helper_only {
+                    if !plat.is_prover_ready_to_install() {
+                        return json!({
+                            "ok": false,
+                            "error": "The prover download URL or SHA-256 checksum isn't configured for this platform yet."
+                        });
+                    }
+                    if home.is_none() {
+                        return json!({
+                            "ok": false,
+                            "error": "Couldn't find your home folder, where the shared prover goes."
+                        });
+                    }
                 }
                 let id = new_job_id("install");
                 let now = now_ms();
@@ -371,8 +413,8 @@ impl JobStore {
                     id: id.clone(),
                     op: "install".to_owned(),
                     state: "running".to_owned(),
-                    step: "downloading".to_owned(),
-                    words: "Downloading and checking the proving tools…".to_owned(),
+                    step: "checking".to_owned(),
+                    words: "Checking the proving tools…".to_owned(),
                     tx: None,
                     block: None,
                     result: Value::Null,
@@ -382,8 +424,15 @@ impl JobStore {
                 });
                 let store = self.clone();
                 let id_bg = id.clone();
+                let plan = InstallPlan {
+                    plat,
+                    bundled,
+                    helper_only,
+                    home,
+                    helper_override,
+                };
                 std::thread::spawn(move || {
-                    run_install_job(&store, &id_bg, &tools);
+                    run_install_job(&store, &id_bg, &plan);
                 });
                 json!({ "ok": true, "job_id": id })
             }
@@ -415,6 +464,17 @@ impl JobStore {
                         }
                     }
                 } else {
+                    // One create at a time: a new one would lose what the unfinished one paid for.
+                    if CollectionsLocalState::load(&self.data_dir)
+                        .pending_create
+                        .is_some()
+                    {
+                        return json!({
+                            "ok": false,
+                            "pending_create": true,
+                            "error": collections::PENDING_CREATE_MESSAGE
+                        });
+                    }
                     let name = args["name"].as_str().unwrap_or_default().to_owned();
                     if let Err(e) = collections::validate_collection_name(&name) {
                         return json!({ "ok": false, "error": e });
@@ -439,13 +499,65 @@ impl JobStore {
                         .unwrap_or_default()
                         .trim()
                         .to_owned();
-                    if picture_path.is_empty() && pasted_cid.is_empty() {
+                    let per_copy_ready = !cfg.mint_program_v2.trim().is_empty()
+                        && helper_supports_per_copy(&self.data_dir, helper_override.as_deref());
+                    // One picture per copy: `pictures` lists the files in copy order.
+                    let mut pictures = Vec::new();
+                    if let Some(arr) = args["pictures"].as_array().filter(|a| !a.is_empty()) {
+                        if cfg.mint_program_v2.trim().is_empty() {
+                            return json!({
+                                "ok": false,
+                                "error": "One picture per copy isn't available on this network yet."
+                            });
+                        }
+                        if !per_copy_ready {
+                            return json!({ "ok": false, "error": PER_COPY_HELPER_MESSAGE });
+                        }
+                        if arr.len() as u64 != copies {
+                            return json!({
+                                "ok": false,
+                                "error": format!(
+                                    "You chose {} pictures for {copies} copies. Choose one picture per copy.",
+                                    arr.len()
+                                )
+                            });
+                        }
+                        if arr.len() > crate::artlist::MAX_ART_LIST_ENTRIES {
+                            return json!({
+                                "ok": false,
+                                "error": format!(
+                                    "One picture per copy works for up to {} copies.",
+                                    crate::artlist::MAX_ART_LIST_ENTRIES
+                                )
+                            });
+                        }
+                        for v in arr {
+                            match v.as_str().map(art::decode_local_path) {
+                                Some(Ok(p)) => pictures.push(p),
+                                Some(Err(e)) => return json!({ "ok": false, "error": e }),
+                                None => {
+                                    return json!({
+                                        "ok": false,
+                                        "error": "Each picture must be a file path."
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    if pictures.is_empty() && picture_path.is_empty() && pasted_cid.is_empty() {
                         return json!({
                             "ok": false,
                             "error": "Choose a picture file or paste a cid:// address."
                         });
                     }
-                    let norm_path = if !picture_path.is_empty() {
+                    // New collections go on mint v2 when it is set and the helper can use it;
+                    // otherwise on the network's mint, exactly as before 0.7.0.
+                    let mint = if per_copy_ready {
+                        cfg.mint_program_v2.trim().to_owned()
+                    } else {
+                        cfg.mint_program.trim().to_owned()
+                    };
+                    let norm_path = if pictures.is_empty() && !picture_path.is_empty() {
                         match art::decode_local_path(&picture_path) {
                             Ok(p) => p,
                             Err(e) => return json!({ "ok": false, "error": e }),
@@ -453,12 +565,12 @@ impl JobStore {
                     } else {
                         String::new()
                     };
-                    let mut st = CollectionsLocalState::load(&self.data_dir);
+                    let per_copy = !pictures.is_empty();
                     let p = PendingCreateState {
                         name,
                         copies,
                         picture_path: norm_path,
-                        pasted_cid,
+                        pasted_cid: if per_copy { String::new() } else { pasted_cid },
                         step: "faucet".to_owned(),
                         faucet_tx: None,
                         cid: None,
@@ -471,16 +583,27 @@ impl JobStore {
                         master: None,
                         init_tx: None,
                         funds_target: None,
+                        mint_program: Some(mint),
+                        pictures,
+                        picture_uris: BTreeMap::new(),
                     };
-                    st.pending_create = Some(p.clone());
-                    if let Err(e) = st.save(&self.data_dir) {
-                        return json!({ "ok": false, "error": e });
+                    match CollectionsLocalState::start_pending_create(&self.data_dir, p.clone()) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return json!({
+                                "ok": false,
+                                "pending_create": true,
+                                "error": collections::PENDING_CREATE_MESSAGE
+                            })
+                        }
+                        Err(e) => return json!({ "ok": false, "error": e }),
                     }
                     p
                 };
                 let id = new_job_id("col-create");
                 let now = now_ms();
                 let initial_words = match pending.step.as_str() {
+                    "upload" if !pending.pictures.is_empty() => "Storing the pictures…",
                     "upload" => "Storing the picture…",
                     "init" => "Creating the collection…",
                     "list" => "Listing it…",
@@ -978,69 +1101,164 @@ fn resolve_install_tools(cfg: &NetworkConfig, args: &Value) -> ToolDownloads {
     }
 }
 
-fn run_install_job(store: &JobStore, id: &str, tools: &ToolDownloads) {
-    let target_bin = bin_dir(&store.data_dir);
-    if let Err(e) = std::fs::create_dir_all(&target_bin) {
-        let msg = format!("Could not create {}: {e}", target_bin.display());
-        store.update(id, |j| {
-            j.state = "failed".to_owned();
-            j.step = "failed".to_owned();
-            j.error = Some(msg.clone());
-            j.words = msg;
-        });
-        return;
+/// What an `install` job does (see `start_job`'s `install`).
+pub struct InstallPlan {
+    pub plat: PlatformTools,
+    /// The helper inside the app package: its path and expected SHA-256.
+    pub bundled: Option<(PathBuf, String)>,
+    pub helper_only: bool,
+    pub home: Option<PathBuf>,
+    pub helper_override: Option<PathBuf>,
+}
+
+/// `bundled_helper: {path, sha256}` from the app, if it sent one.
+fn parse_bundled_helper(args: &Value) -> Result<Option<(PathBuf, String)>, String> {
+    let b = &args["bundled_helper"];
+    if b.is_null() {
+        return Ok(None);
     }
-    let script_path = store.data_dir.join(format!(".install-{id}.sh"));
-    if let Err(e) = write_private_atomic(&script_path, INSTALLER_SCRIPT.as_bytes()) {
+    let path = b["path"].as_str().unwrap_or_default().trim();
+    let sha = b["sha256"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if path.is_empty() {
+        return Err(NO_BUNDLED_HELPER.to_owned());
+    }
+    if !crate::config::is_valid_sha256(&sha) {
+        return Err(
+            "The helper inside this package has no valid checksum. Install the Logos Pioneers package again."
+                .to_owned(),
+        );
+    }
+    Ok(Some((PathBuf::from(path), sha)))
+}
+
+fn run_install_job(store: &JobStore, id: &str, plan: &InstallPlan) {
+    let data_dir = store.data_dir.clone();
+    let mut helper_result = Value::Null;
+    if let Some((path, sha)) = &plan.bundled {
         store.update(id, |j| {
-            j.state = "failed".to_owned();
-            j.step = "failed".to_owned();
-            j.error = Some(e.clone());
-            j.words = e;
+            j.step = "helper".to_owned();
+            j.words = "Putting the Logos Pioneers helper in place…".to_owned();
         });
-        return;
+        match install_bundled_helper(&data_dir, path, sha) {
+            Ok(v) => helper_result = v,
+            Err(e) => {
+                fail_job(store, id, e, Value::Null);
+                return;
+            }
+        }
     }
 
+    let mut prover_result = Value::Null;
+    if !plan.helper_only {
+        let Some(home) = plan.home.as_deref() else {
+            fail_job(
+                store,
+                id,
+                "Couldn't find your home folder, where the shared prover goes.".to_owned(),
+                Value::Null,
+            );
+            return;
+        };
+        store.update(id, |j| {
+            j.step = "prover".to_owned();
+            j.words = "Checking the shared prover…".to_owned();
+        });
+        let helper = find_helper(&data_dir, plan.helper_override.as_deref());
+        let how = match adopt_shared_r0vm(home, &data_dir, helper.as_deref()) {
+            Ok(SharedProver::Kept) => "kept".to_owned(),
+            Ok(SharedProver::Linked(to)) => format!("linked to {}", to.display()),
+            Ok(SharedProver::Copied(from)) => format!("copied from {}", from.display()),
+            Ok(SharedProver::NeedsDownload) => {
+                store.update(id, |j| {
+                    j.step = "downloading".to_owned();
+                    j.words = "Downloading RISC Zero's prover (about 70 MB)…".to_owned();
+                });
+                if let Err(e) = run_prover_download(store, &shared_prover_dir(home), &plan.plat) {
+                    fail_job(store, id, e, Value::Null);
+                    return;
+                }
+                "downloaded".to_owned()
+            }
+            Err(e) => {
+                fail_job(store, id, e, Value::Null);
+                return;
+            }
+        };
+        let shared = shared_r0vm_path(home);
+        if !r0vm_version_ok(&shared) {
+            fail_job(
+                store,
+                id,
+                format!(
+                    "The shared prover at {} didn't answer as r0vm 3.1.0 after installing.",
+                    shared.display()
+                ),
+                Value::Null,
+            );
+            return;
+        }
+        prover_result = json!({ "path": shared.display().to_string(), "how": how });
+    }
+
+    if find_helper(&data_dir, plan.helper_override.as_deref()).is_none() {
+        fail_job(
+            store,
+            id,
+            NO_BUNDLED_HELPER.to_owned(),
+            json!({ "prover": prover_result }),
+        );
+        return;
+    }
+    let updated =
+        helper_result["installed"].as_bool() == Some(true) && helper_result["previous"].is_string();
+    store.update(id, |j| {
+        j.state = "done".to_owned();
+        j.step = "done".to_owned();
+        j.words = if plan.helper_only {
+            "The helper is in place.".to_owned()
+        } else if updated {
+            "Proving tools updated.".to_owned()
+        } else {
+            "Proving tools installed.".to_owned()
+        };
+        j.result = json!({
+            "bin_dir": bin_dir(&data_dir).display().to_string(),
+            "helper": helper_result,
+            "prover": prover_result
+        });
+        j.error = None;
+    });
+}
+
+/// Downloads RISC Zero's `r0vm` archive into the shared folder with the embedded installer (the
+/// helper URLs are left empty: the helper comes inside the package).
+fn run_prover_download(store: &JobStore, dir: &Path, plat: &PlatformTools) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let script_path = store
+        .data_dir
+        .join(format!(".install-{}.sh", new_job_id("prover")));
+    write_private_atomic(&script_path, INSTALLER_SCRIPT.as_bytes())?;
+    let (url_key, sha_key) = match current_platform_key() {
+        Some("darwin-arm64") => (
+            "PIONEERS_PROVER_URL_DARWIN_ARM64",
+            "PIONEERS_PROVER_SHA256_DARWIN_ARM64",
+        ),
+        _ => (
+            "PIONEERS_PROVER_URL_LINUX_X86_64",
+            "PIONEERS_PROVER_SHA256_LINUX_X86_64",
+        ),
+    };
     let mut cmd = Command::new("/bin/sh");
     cmd.arg(&script_path)
         .env_clear()
-        .env(
-            "PATH",
-            format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", target_bin.display()),
-        )
-        .env("PIONEERS_INSTALL_DIR", &target_bin)
-        .env(
-            "PIONEERS_HELPER_URL_DARWIN_ARM64",
-            &tools.darwin_arm64.helper_url,
-        )
-        .env(
-            "PIONEERS_HELPER_SHA256_DARWIN_ARM64",
-            &tools.darwin_arm64.helper_sha256,
-        )
-        .env(
-            "PIONEERS_PROVER_URL_DARWIN_ARM64",
-            &tools.darwin_arm64.prover_url,
-        )
-        .env(
-            "PIONEERS_PROVER_SHA256_DARWIN_ARM64",
-            &tools.darwin_arm64.prover_sha256,
-        )
-        .env(
-            "PIONEERS_HELPER_URL_LINUX_X86_64",
-            &tools.linux_x86_64.helper_url,
-        )
-        .env(
-            "PIONEERS_HELPER_SHA256_LINUX_X86_64",
-            &tools.linux_x86_64.helper_sha256,
-        )
-        .env(
-            "PIONEERS_PROVER_URL_LINUX_X86_64",
-            &tools.linux_x86_64.prover_url,
-        )
-        .env(
-            "PIONEERS_PROVER_SHA256_LINUX_X86_64",
-            &tools.linux_x86_64.prover_sha256,
-        )
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("PIONEERS_INSTALL_DIR", dir)
+        .env(url_key, &plat.prover_url)
+        .env(sha_key, &plat.prover_sha256)
         .stdin(Stdio::null());
     for var in [
         "HOME",
@@ -1058,45 +1276,19 @@ fn run_install_job(store: &JobStore, id: &str, tools: &ToolDownloads) {
             cmd.env(var, v);
         }
     }
-
     let result = cmd.output();
     let _ = std::fs::remove_file(&script_path);
     match result {
-        Ok(out) if out.status.success() => {
-            store.update(id, |j| {
-                j.state = "done".to_owned();
-                j.step = "done".to_owned();
-                j.words = "Proving tools installed.".to_owned();
-                j.result = json!({
-                    "bin_dir": target_bin.display().to_string(),
-                    "log": String::from_utf8_lossy(&out.stdout).trim()
-                });
-                j.error = None;
-            });
-        }
+        Ok(out) if out.status.success() => Ok(()),
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            let msg = if err.is_empty() {
-                "Installer stopped before finishing.".to_owned()
+            Err(if err.is_empty() {
+                "The prover installer stopped before finishing.".to_owned()
             } else {
                 err
-            };
-            store.update(id, |j| {
-                j.state = "failed".to_owned();
-                j.step = "failed".to_owned();
-                j.error = Some(msg.clone());
-                j.words = msg;
-            });
+            })
         }
-        Err(e) => {
-            let msg = format!("Could not run installer: {e}");
-            store.update(id, |j| {
-                j.state = "failed".to_owned();
-                j.step = "failed".to_owned();
-                j.error = Some(msg.clone());
-                j.words = msg;
-            });
-        }
+        Err(e) => Err(format!("Could not run the prover installer: {e}")),
     }
 }
 
@@ -1166,6 +1358,8 @@ pub(crate) fn late_claim_record(job: &JobRecord, tx: &str, block: u64) -> Option
         copy_number: 0,
         tx: tx.to_owned(),
         block,
+        mint_program: r["mint_program"].as_str().unwrap_or_default().to_owned(),
+        records_copies: r["records_copies"].as_bool().unwrap_or(false),
     })
 }
 
@@ -1316,6 +1510,29 @@ pub struct CreatePricing {
     pub max_stored: u64,
     /// The faucet offers per-byte pricing and reads `stored_bytes`.
     pub per_byte_offered: bool,
+    /// Faucets from 0.7.0 on: what each picture of a one-picture-per-copy collection adds (its
+    /// manifest and piece sends), besides its stored bytes. None: per-copy pictures not offered.
+    pub per_picture: Option<u128>,
+    /// How many pictures of a per-copy collection the faucet pays for; the creator pays the rest.
+    pub max_paid_pictures: u64,
+}
+
+/// The faucet pays for up to this many pictures of a per-copy collection (the owner, 2026-12-21:
+/// "faucet covers up to 100 items. more than that the user has to pay").
+pub const DEFAULT_CREATE_MAX_PAID_PICTURES: u64 = 100;
+
+/// What a one-picture-per-copy create costs and who pays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerCopyCost {
+    pub pictures: u64,
+    /// Pictures the faucet pays for: min(pictures, max_paid_pictures).
+    pub paid_pictures: u64,
+    /// Stored bytes the faucet pays for: those pictures plus the picture list.
+    pub faucet_stored: u64,
+    /// The faucet's payout.
+    pub faucet_need: u128,
+    /// What the creator's own account pays: pictures past `paid_pictures`.
+    pub creator_share: u128,
 }
 
 impl CreatePricing {
@@ -1340,6 +1557,10 @@ impl CreatePricing {
                 per_byte,
                 max_stored: u64::try_from(max).unwrap_or(u64::MAX),
                 per_byte_offered: true,
+                per_picture: num("create_per_picture"),
+                max_paid_pictures: num("create_max_paid_pictures")
+                    .and_then(|v| u64::try_from(v).ok())
+                    .unwrap_or(DEFAULT_CREATE_MAX_PAID_PICTURES),
             },
             _ => Self {
                 flat,
@@ -1347,8 +1568,40 @@ impl CreatePricing {
                 per_byte: DEFAULT_CREATE_PER_BYTE,
                 max_stored: art::COLLECTION_LEGACY_STORED_BYTES,
                 per_byte_offered: false,
+                per_picture: None,
+                max_paid_pictures: DEFAULT_CREATE_MAX_PAID_PICTURES,
             },
         }
+    }
+
+    /// Who pays for a per-copy collection whose pictures store `stored` bytes each (copy
+    /// order). None when the faucet doesn't price per-copy pictures.
+    pub fn per_copy_cost(&self, stored: &[u64]) -> Option<PerCopyCost> {
+        let per_picture = self.per_picture?;
+        let pictures = stored.len() as u64;
+        let paid_pictures = pictures.min(self.max_paid_pictures);
+        let paid_idx = usize::try_from(paid_pictures).unwrap_or(usize::MAX);
+        let faucet_stored = stored
+            .iter()
+            .take(paid_idx)
+            .fold(0u64, |a, &b| a.saturating_add(b))
+            .saturating_add(crate::artlist::estimated_list_bytes(stored.len()));
+        let faucet_need = self.flat.max(
+            self.overhead
+                .saturating_add(per_picture.saturating_mul(u128::from(paid_pictures)))
+                .saturating_add(self.per_byte.saturating_mul(u128::from(faucet_stored))),
+        );
+        let creator_share = stored.iter().skip(paid_idx).fold(0u128, |a, &b| {
+            a.saturating_add(per_picture)
+                .saturating_add(self.per_byte.saturating_mul(u128::from(b)))
+        });
+        Some(PerCopyCost {
+            pictures,
+            paid_pictures,
+            faucet_stored,
+            faucet_need,
+            creator_share,
+        })
     }
 
     /// LEZ the room account needs to store a picture of `stored` bytes and create the collection.
@@ -1365,12 +1618,76 @@ impl CreatePricing {
     }
 }
 
+/// `15,000,000 LEZ`, as the app shows balances.
+pub fn lez_words(amount: u128) -> String {
+    let digits = amount.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 4);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.push_str(" LEZ");
+    out
+}
+
+/// Refuses a per-copy create the creator's account can't pay for, before anything is spent.
+/// `balance`: the room account now; the faucet adds `cost.faucet_need` unless the balance
+/// already covers everything.
+pub fn per_copy_shortfall(cost: &PerCopyCost, balance: u128) -> Option<String> {
+    let total = cost.faucet_need.saturating_add(cost.creator_share);
+    if cost.creator_share == 0 || balance >= total || balance >= cost.creator_share {
+        return None;
+    }
+    Some(format!(
+        "The faucet pays for {} pictures. Pictures {} to {} cost about {} from your Pioneers account, which holds {}. Add {} more, then press Add collection again.",
+        cost.paid_pictures,
+        cost.paid_pictures + 1,
+        cost.pictures,
+        lez_words(cost.creator_share),
+        lez_words(balance),
+        lez_words(cost.creator_share - balance)
+    ))
+}
+
 fn kib_words(bytes: u64) -> String {
     if bytes >= 1024 * 1024 && bytes % (1024 * 1024) == 0 {
         format!("{} MiB", bytes / (1024 * 1024))
     } else {
         format!("{} KiB", bytes.div_ceil(1024))
     }
+}
+
+/// Folder holding the unfinished create's upload progress files (one per picture, the list, the
+/// single picture). Removed when the create finishes or is discarded.
+pub fn create_upload_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(collections::CREATE_UPLOAD_DIR)
+}
+
+/// The progress file for one upload of the unfinished create, or None when the helper is older
+/// than 0.3.0 (it has no `--progress-file`).
+fn create_progress_file(data_dir: &Path, helper_ready: bool, name: &str) -> Option<PathBuf> {
+    if !helper_ready {
+        return None;
+    }
+    let dir = create_upload_dir(data_dir);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(name))
+}
+
+/// What the create still needs from the room account once the faucet has paid, if the account
+/// holds less (one plain sentence). The faucet may pay less than this app worked out, for example
+/// an older faucet that pays the flat amount; storing then would stop halfway through.
+pub fn create_funds_short(need: u128, balance: u128) -> Option<String> {
+    (balance < need).then(|| {
+        format!(
+            "The faucet paid less than this collection costs to store. Your Pioneers account holds {} and needs about {}. Add {} more, then press Resume.",
+            lez_words(balance),
+            lez_words(need),
+            lez_words(need - balance)
+        )
+    })
 }
 
 fn fetch_listing_amounts(faucet_url: &str) -> (u128, u128) {
@@ -1404,7 +1721,7 @@ fn run_collection_create_job(
         }
     };
     let room_actor = accounts.public;
-    let mut local = CollectionsLocalState::load(&store.data_dir);
+    let local = CollectionsLocalState::load(&store.data_dir);
     let Some(mut pending) = local.pending_create.clone() else {
         fail_job(
             store,
@@ -1425,21 +1742,72 @@ fn run_collection_create_job(
             Ok(v) => {
                 pending.cid = v["cid"].as_str().map(str::to_owned);
                 pending.uri = v["uri"].as_str().map(str::to_owned);
-                local.pending_create = Some(pending.clone());
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
             }
             Err(e) => {
-                local.pending_create = None;
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
                 fail_job(store, id, e, Value::Null);
                 return;
             }
         }
     }
 
-    // Validate local picture file BEFORE asking the faucet (fail fast before spending).
+    let mut mint = pending
+        .mint_program
+        .clone()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| cfg.mint_program.trim().to_owned());
+    let per_copy = !pending.pictures.is_empty();
+    let helper_ready = helper_supports_per_copy(&store.data_dir, helper_override);
+    if per_copy && !helper_ready {
+        fail_job(store, id, PER_COPY_HELPER_MESSAGE.to_owned(), Value::Null);
+        return;
+    }
+
+    // Validate local picture file(s) BEFORE asking the faucet (fail fast before spending).
     let mut stored_bytes: u64 = 0;
-    if pending.uri.is_none() && !pending.picture_path.is_empty() {
+    let mut picture_stored: Vec<u64> = Vec::new();
+    if per_copy && pending.faucet_tx.is_none() {
+        let n = pending.pictures.len();
+        for (i, path) in pending.pictures.clone().iter().enumerate() {
+            store.update(id, |j| {
+                j.step = "checking".to_owned();
+                j.words = format!("Checking picture {} of {n}…", i + 1);
+            });
+            let label = Path::new(path)
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            let refused = match wallet::prepare_picture_helper(
+                &store.data_dir,
+                cfg,
+                helper_override,
+                path,
+            ) {
+                Ok(info) => {
+                    let st = info["stored_size"].as_u64().unwrap_or(0);
+                    picture_stored.push(st);
+                    (st > crate::artlist::MAX_PER_COPY_PICTURE_STORED_BYTES).then(|| {
+                        format!(
+                            "Picture {} ({label}) is {} stored; with one picture per copy each can be at most {}.",
+                            i + 1,
+                            kib_words(st),
+                            kib_words(crate::artlist::MAX_PER_COPY_PICTURE_STORED_BYTES)
+                        )
+                    })
+                }
+                Err(e) => Some(format!("Picture {} ({label}): {}", i + 1, e.message())),
+            };
+            if let Some(words) = refused {
+                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
+                fail_job(store, id, words, Value::Null);
+                return;
+            }
+        }
+    } else if pending.uri.is_none() && !pending.picture_path.is_empty() {
         match wallet::prepare_picture_helper(
             &store.data_dir,
             cfg,
@@ -1448,8 +1816,7 @@ fn run_collection_create_job(
         ) {
             Ok(info) => stored_bytes = info["stored_size"].as_u64().unwrap_or(0),
             Err(e) => {
-                local.pending_create = None;
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
                 fail_job(store, id, e.message().to_owned(), Value::Null);
                 return;
             }
@@ -1471,19 +1838,52 @@ fn run_collection_create_job(
             return;
         }
         pending.funds_target = None;
-        local.pending_create = Some(pending.clone());
-        let _ = local.save(&store.data_dir);
+        let _ = CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
     }
 
     // Step 1: Faucet payout for creation (skipped if room account already has create_amount).
     if pending.faucet_tx.is_none() {
         let pricing = CreatePricing::from_listing(&faucet::get_collections(&cfg.faucet_url));
-        let need = pricing.need(stored_bytes);
-        if !pricing.faucet_covers(stored_bytes) {
+        // Mint v2 only when the faucet knows it (it prices one picture per copy and lists v2
+        // collections). Nothing is on chain yet, so a one-picture collection can still move to
+        // the network's mint; a per-copy one stops below ("can't pay for one picture per copy").
+        if !per_copy
+            && pricing.per_picture.is_none()
+            && mint != cfg.mint_program.trim()
+            && !cfg.mint_program.trim().is_empty()
+        {
+            mint = cfg.mint_program.trim().to_owned();
+            pending.mint_program = Some(mint.clone());
+            let _ =
+                CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
+        }
+        let mut need = pricing.need(stored_bytes);
+        let mut faucet_stored = stored_bytes;
+        let mut faucet_pictures: u64 = 0;
+        if per_copy {
+            let Some(cost) = pricing.per_copy_cost(&picture_stored) else {
+                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
+                fail_job(
+                    store,
+                    id,
+                    "The faucet can't pay for one picture per copy yet.".to_owned(),
+                    Value::Null,
+                );
+                return;
+            };
+            let balance = collections::read_native_balance(&cfg.rpc, &room_actor).unwrap_or(0);
+            if let Some(words) = per_copy_shortfall(&cost, balance) {
+                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
+                fail_job(store, id, words, Value::Null);
+                return;
+            }
+            need = cost.faucet_need.saturating_add(cost.creator_share);
+            faucet_stored = cost.faucet_stored;
+            faucet_pictures = cost.pictures;
+        } else if !pricing.faucet_covers(stored_bytes) {
             let balance = collections::read_native_balance(&cfg.rpc, &room_actor).unwrap_or(0);
             if balance < need {
-                local.pending_create = None;
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
                 let words = format!(
                     "That picture is {} stored; the faucet pays for pictures up to {}. Choose a smaller picture.",
                     kib_words(stored_bytes),
@@ -1504,7 +1904,7 @@ fn run_collection_create_job(
                     j.step = "faucet".to_owned();
                     j.words = "Asking the faucet…".to_owned();
                 });
-                faucet::post_create(&cfg.faucet_url, &room_actor, stored_bytes)
+                faucet::post_create(&cfg.faucet_url, &room_actor, faucet_stored, faucet_pictures)
             },
             || {
                 store.update(id, |j| {
@@ -1523,8 +1923,10 @@ fn run_collection_create_job(
                 } else {
                     "upload".to_owned()
                 };
-                local.pending_create = Some(pending.clone());
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
             }
             FaucetFundOutcome::Paid {
                 tx: f_tx,
@@ -1539,8 +1941,10 @@ fn run_collection_create_job(
                 } else {
                     "upload".to_owned()
                 };
-                local.pending_create = Some(pending.clone());
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
 
                 // Not `j.tx`: that field means "the final operation's tx" to load/reconcile.
                 store.update(id, |j| {
@@ -1551,14 +1955,165 @@ fn run_collection_create_job(
                     fail_job(store, id, FUNDS_NOT_ARRIVED_CREATE.to_owned(), Value::Null);
                     return;
                 }
+                // Before storing anything: does the account now cover the whole create?
+                let balance = collections::read_native_balance(&cfg.rpc, &room_actor)
+                    .unwrap_or(target)
+                    .max(target);
+                if let Some(words) = create_funds_short(need, balance) {
+                    // Resume waits for this balance first, then carries on.
+                    pending.funds_target = Some(need.to_string());
+                    let _ = CollectionsLocalState::set_pending_create(
+                        &store.data_dir,
+                        Some(pending.clone()),
+                    );
+                    fail_job(store, id, words, Value::Null);
+                    return;
+                }
                 pending.funds_target = None;
-                local.pending_create = Some(pending.clone());
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
             }
             FaucetFundOutcome::Failed { error, response } => {
-                local.pending_create = None;
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
                 fail_job(store, id, error, response);
+                return;
+            }
+        }
+    }
+
+    // Step 2 (one picture per copy): store each picture not stored yet, then the picture list.
+    if per_copy && pending.uri.is_none() {
+        let n = pending.pictures.len();
+        for i in 0..n {
+            let idx = u32::try_from(i).unwrap_or(u32::MAX);
+            if pending.picture_uris.contains_key(&idx) {
+                continue;
+            }
+            store.update(id, |j| {
+                j.step = "upload".to_owned();
+                j.words = format!("Storing picture {} of {n}…", i + 1);
+            });
+            let progress = create_progress_file(
+                &store.data_dir,
+                helper_ready,
+                &format!("picture-{idx:05}.json"),
+            );
+            match wallet::chunk_upload(
+                &store.data_dir,
+                cfg,
+                helper_override,
+                &pending.pictures[i],
+                None,
+                false,
+                progress.as_deref(),
+            ) {
+                Ok(up) => {
+                    let Some(uri) = up["uri"].as_str().filter(|u| !u.is_empty()) else {
+                        fail_job(
+                            store,
+                            id,
+                            format!(
+                                "Picture {} of {n} was stored but its address came back empty.",
+                                i + 1
+                            ),
+                            Value::Null,
+                        );
+                        return;
+                    };
+                    pending.picture_uris.insert(idx, uri.to_owned());
+                    let _ = CollectionsLocalState::set_pending_create(
+                        &store.data_dir,
+                        Some(pending.clone()),
+                    );
+                }
+                Err(CliError::NotSeenYet { hash, message }) => {
+                    store.update(id, |j| {
+                        j.state = "not_seen_yet".to_owned();
+                        j.step = "upload".to_owned();
+                        j.tx = (!hash.is_empty()).then_some(hash);
+                        j.words = message;
+                    });
+                    return;
+                }
+                Err(e) => {
+                    fail_job(
+                        store,
+                        id,
+                        format!("Picture {} of {n}: {}", i + 1, e.message()),
+                        Value::Null,
+                    );
+                    return;
+                }
+            }
+        }
+        store.update(id, |j| {
+            j.step = "upload".to_owned();
+            j.words = "Storing the picture list…".to_owned();
+        });
+        let uris: Vec<String> = (0..n)
+            .filter_map(|i| {
+                pending
+                    .picture_uris
+                    .get(&u32::try_from(i).unwrap_or(u32::MAX))
+                    .cloned()
+            })
+            .collect();
+        let list_path = store.data_dir.join("collection-art-list.txt");
+        let written = crate::artlist::build_art_list(&uris)
+            .and_then(|text| write_private_atomic(&list_path, text.as_bytes()));
+        if let Err(e) = written {
+            fail_job(store, id, e, Value::Null);
+            return;
+        }
+        let existing_json = if pending.piece_txs.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&pending.piece_txs).ok()
+        };
+        let progress = create_progress_file(&store.data_dir, helper_ready, "list.json");
+        match wallet::chunk_upload(
+            &store.data_dir,
+            cfg,
+            helper_override,
+            &list_path.display().to_string(),
+            existing_json.as_deref(),
+            true,
+            progress.as_deref(),
+        ) {
+            Ok(up) => {
+                pending.cid = up["cid"].as_str().map(str::to_owned);
+                pending.uri = up["uri"].as_str().map(str::to_owned);
+                if let Some(arr) = up["piece_txs"].as_array() {
+                    for (idx, v) in arr.iter().enumerate() {
+                        if let Some(h) = v.as_str() {
+                            pending.piece_txs.insert(idx as u32, h.to_owned());
+                        }
+                    }
+                }
+                pending.step = "init".to_owned();
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
+            }
+            Err(CliError::NotSeenYet { hash, message }) => {
+                store.update(id, |j| {
+                    j.state = "not_seen_yet".to_owned();
+                    j.step = "upload".to_owned();
+                    j.tx = (!hash.is_empty()).then_some(hash);
+                    j.words = message;
+                });
+                return;
+            }
+            Err(e) => {
+                fail_job(
+                    store,
+                    id,
+                    format!("The picture list: {}", e.message()),
+                    Value::Null,
+                );
                 return;
             }
         }
@@ -1575,12 +2130,15 @@ fn run_collection_create_job(
         } else {
             serde_json::to_string(&pending.piece_txs).ok()
         };
+        let progress = create_progress_file(&store.data_dir, helper_ready, "picture.json");
         match wallet::chunk_upload(
             &store.data_dir,
             cfg,
             helper_override,
             &pending.picture_path,
             existing_json.as_deref(),
+            false,
+            progress.as_deref(),
         ) {
             Ok(up) => {
                 pending.cid = up["cid"].as_str().map(str::to_owned);
@@ -1593,8 +2151,10 @@ fn run_collection_create_job(
                     }
                 }
                 pending.step = "init".to_owned();
-                local.pending_create = Some(pending.clone());
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
             }
             Err(CliError::NotSeenYet { hash, message }) => {
                 store.update(id, |j| {
@@ -1624,7 +2184,7 @@ fn run_collection_create_job(
             j.words = "Creating the collection…".to_owned();
         });
         if pending.staging.is_none() {
-            match wallet::new_public_account(&store.data_dir, cfg, helper_override, true) {
+            match wallet::new_public_account(&store.data_dir, cfg, helper_override, Some(&mint)) {
                 Ok(acct) => pending.staging = Some(acct),
                 Err(e) => {
                     fail_job(store, id, e.message().to_owned(), Value::Null);
@@ -1645,16 +2205,17 @@ fn run_collection_create_job(
             }
             pending.salt = Some(hex::encode(salt));
         }
-        local.pending_create = Some(pending.clone());
-        let _ = local.save(&store.data_dir);
+        let _ = CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
         match created_on_chain(cfg, &pending) {
             Ok(Some(found)) => {
                 pending.config = Some(found.config);
                 pending.definition = Some(found.definition);
                 pending.master = Some(found.master);
                 pending.step = "list".to_owned();
-                local.pending_create = Some(pending.clone());
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
             }
             Ok(None) => {}
             Err(e) => {
@@ -1668,6 +2229,7 @@ fn run_collection_create_job(
             &store.data_dir,
             cfg,
             helper_override,
+            &mint,
             &pending.name,
             pending.copies,
             &uri,
@@ -1682,14 +2244,18 @@ fn run_collection_create_job(
                 pending.salt = init["salt"].as_str().map(str::to_owned);
                 pending.init_tx = init["tx"].as_str().map(str::to_owned);
                 pending.step = "list".to_owned();
-                local.pending_create = Some(pending.clone());
-                let _ = local.save(&store.data_dir);
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
             }
             Err(CliError::NotSeenYet { hash, message }) => {
                 if !hash.is_empty() {
                     pending.init_tx = Some(hash.clone());
-                    local.pending_create = Some(pending.clone());
-                    let _ = local.save(&store.data_dir);
+                    let _ = CollectionsLocalState::set_pending_create(
+                        &store.data_dir,
+                        Some(pending.clone()),
+                    );
                 }
                 store.update(id, |j| {
                     j.state = "not_seen_yet".to_owned();
@@ -1736,8 +2302,7 @@ fn run_collection_create_job(
         return;
     }
 
-    local.pending_create = None;
-    let _ = local.save(&store.data_dir);
+    let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
 
     store.update(id, |j| {
         j.state = "done".to_owned();
@@ -1752,7 +2317,10 @@ fn run_collection_create_job(
             "uri": uri,
             "copies": pending.copies,
             "tx": pending.init_tx,
-            "listed": true
+            "listed": true,
+            "mint_program": mint,
+            "records_copies": !cfg.mint_program_v2.trim().is_empty() && mint == cfg.mint_program_v2.trim(),
+            "pictures": pending.pictures.len()
         });
         j.error = None;
     });
@@ -1800,7 +2368,12 @@ where
     let salt: [u8; 32] = salt_v
         .try_into()
         .map_err(|_| "salt is not 32 bytes".to_owned())?;
-    let mint = cfg.mint_program.trim();
+    let mint = pending
+        .mint_program
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| cfg.mint_program.trim());
     let config = collections::config_pda(mint, &salt, &staging_b)?;
     let raw = read_state(&config, mint).map_err(|e| {
         format!("Could not check the chain for this collection ({e}). Press Resume to try again.")
@@ -1825,15 +2398,6 @@ fn run_collection_claim_job(
     helper_override: Option<&Path>,
     config_id: &str,
 ) {
-    let accounts = match wallet::ensure_wallet(&store.data_dir, cfg, helper_override) {
-        Ok(a) => a,
-        Err(e) => {
-            fail_job(store, id, e, Value::Null);
-            return;
-        }
-    };
-    let room_actor = accounts.public;
-
     // Verify collection on chain first to know its name, URI, and definition.
     let verified = match collections::verify_collection_with(cfg, config_id, "", |acct, prog| {
         collections::read_actor_state(&cfg.rpc, acct, prog)
@@ -1853,6 +2417,21 @@ fn run_collection_claim_job(
         );
         return;
     }
+    // A mint v2 collection records each copy's number: the claim needs helper 0.3.0. Refused
+    // here, before the wallet or the faucet is touched.
+    if verified.records_copies && !helper_supports_per_copy(&store.data_dir, helper_override) {
+        fail_job(store, id, PER_COPY_HELPER_MESSAGE.to_owned(), Value::Null);
+        return;
+    }
+
+    let accounts = match wallet::ensure_wallet(&store.data_dir, cfg, helper_override) {
+        Ok(a) => a,
+        Err(e) => {
+            fail_job(store, id, e, Value::Null);
+            return;
+        }
+    };
+    let room_actor = accounts.public;
 
     // Step 1 & 2: Ensure claim fees (skip faucet if room account already has claim_amount).
     let (_, claim_amount) = fetch_listing_amounts(&cfg.faucet_url);
@@ -1914,7 +2493,7 @@ fn run_collection_claim_job(
         j.step = "claiming".to_owned();
         j.words = "Claiming…".to_owned();
     });
-    let holding = match wallet::new_public_account(&store.data_dir, cfg, helper_override, false) {
+    let holding = match wallet::new_public_account(&store.data_dir, cfg, helper_override, None) {
         Ok(h) => h,
         Err(e) => {
             fail_job(store, id, e.message().to_owned(), Value::Null);
@@ -1927,24 +2506,39 @@ fn run_collection_claim_job(
             "definition": verified.definition,
             "name": verified.name,
             "uri": verified.uri,
-            "holding": holding
+            "holding": holding,
+            "mint_program": verified.mint_program,
+            "records_copies": verified.records_copies
         });
     });
     match wallet::collection_claim(
         &store.data_dir,
         cfg,
         helper_override,
+        &verified.mint_program,
+        verified.records_copies,
         config_id,
         Some(&holding),
     ) {
         Ok(res) => {
             let holding = res["holding"].as_str().unwrap_or_default().to_owned();
-            let copy_number = res["copy_number"].as_u64().unwrap_or(1);
+            // Mint v2: the number is the copy record's (the helper reads it). If the reply has
+            // none, read the record; never guess, since a wrong number shows the wrong picture.
+            let copy_number = match res["copy_number"].as_u64().filter(|n| *n > 0) {
+                Some(n) => n,
+                None if verified.records_copies => collections::read_copy_number_with(
+                    &verified.mint_program,
+                    config_id,
+                    &holding,
+                    |a, p| collections::read_actor_state(&cfg.rpc, a, p),
+                )
+                .unwrap_or(0),
+                None => 1,
+            };
             let tx = res["tx"].as_str().unwrap_or_default().to_owned();
             let block = res["block"].as_u64().unwrap_or(0);
 
-            let mut local = CollectionsLocalState::load(&store.data_dir);
-            local.record_copy(HeldCopyRecord {
+            let rec = HeldCopyRecord {
                 config: config_id.to_owned(),
                 definition: verified.definition.clone(),
                 name: verified.name.clone(),
@@ -1953,10 +2547,16 @@ fn run_collection_claim_job(
                 copy_number,
                 tx: tx.clone(),
                 block,
-            });
-            let _ = local.save(&store.data_dir);
+                mint_program: verified.mint_program.clone(),
+                records_copies: verified.records_copies,
+            };
+            let _ = CollectionsLocalState::update(&store.data_dir, |st| st.record_copy(rec));
 
-            let done_words = format!("You hold copy #{copy_number} of {}.", verified.name);
+            let done_words = if copy_number > 0 {
+                format!("You hold copy #{copy_number} of {}.", verified.name)
+            } else {
+                format!("You hold a copy of {}.", verified.name)
+            };
             store.update(id, |j| {
                 j.state = "done".to_owned();
                 j.step = "done".to_owned();
@@ -1971,7 +2571,8 @@ fn run_collection_claim_job(
                     "holding": holding,
                     "copy_number": copy_number,
                     "tx": tx,
-                    "block": block
+                    "block": block,
+                    "records_copies": verified.records_copies
                 });
                 j.error = None;
             });

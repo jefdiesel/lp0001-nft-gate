@@ -43,6 +43,23 @@ export var ROOM_FULL_LINE = "The room is full (all 1,111 entries are taken)."
 export var FIRST_LINE_DIVIDER = "— the first 111 —"
 export var ACCESS_GRANTED_TAG = "ACCESS GRANTED"
 
+/// The helper this package ships in qml/bundled/ (0.7.0): the package build writes its SHA-256 here
+/// (tools/bundle-helper.sh). The core checks the file against it before putting it in place.
+export var BUNDLED_HELPER = { file: "pioneers", sha256: "@HELPER_SHA256@" }
+
+/// The install job's args for this package's helper, or null when the package has none (a dev
+/// tree where the build never wrote the checksum, or no file path for it).
+export function bundledHelperArgs(path, sha256) {
+    var p = String(path || "")
+    var sha = String(sha256 || "").toLowerCase()
+    if (p === "" || !/^[0-9a-f]{64}$/.test(sha)) return null
+    return { path: p, sha256: sha }
+}
+
+/// Under the proving tools card (0.7.0).
+export var PROVER_SHARED_NOTE =
+    "RISC Zero's prover is shared with Names Wallet and other Logos apps, so it's downloaded once (about 70 MB). The Logos Pioneers helper comes inside this app."
+
 export var PROVING_NOTE =
     "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
 

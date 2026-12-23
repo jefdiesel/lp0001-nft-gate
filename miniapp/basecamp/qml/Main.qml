@@ -213,26 +213,34 @@ Item {
     property var addCidPreview: null
     property string addCidError: ""
     property bool addBusy: false
+    // Discard of an unfinished collection: the first press arms it, the second discards.
+    property bool discardArmed: false
+    property bool discardBusy: false
+    onPendingCreateChanged: if (pendingCreate === null) discardArmed = false
     property string addJobId: ""
     property string addLine: ""
     property string addError: ""
     property string addDoneLine: ""
+    // One picture per copy (mint v2): offered when collections_list says so (per_copy.available).
+    property var perCopyOffer: null
+    readonly property bool perCopyAvailable: perCopyOffer !== null && perCopyOffer.available === true
+    property var addPictures: []
+    property var addPicturesPreview: null
+    property bool addPicturesChecking: false
+    property string addPicturesProgress: ""
+    property string addPicturesError: ""
+    property int addPicturesRun: 0
+    readonly property var addPicturesStored: {
+        var out = []
+        for (var i = 0; i < addPictures.length; i++) out.push(Number(addPictures[i].stored || 0))
+        return out
+    }
+    readonly property var addPerCopyCostInfo: ColUi.perCopyCostLine(ColUi.perCopyCost(perCopyOffer, addPicturesStored), publicBalance)
 
     readonly property var mergedCollections: ColUi.mergeCollectionsList(collectionsRaw, heldCopies, activePublicAccount).items
     readonly property var addNameCheck: ColUi.validateCollectionName(addName)
     readonly property var addCopiesCheck: ColUi.validateCopies(addCopies)
-    readonly property var addFormCheck: ColUi.validateAddForm({
-        name: addName,
-        copies: addCopies,
-        pictureMode: addPictureMode,
-        picturePath: addPicturePath,
-        pictureReady: addPictureInfo !== null,
-        pictureError: addPictureError,
-        pastedCid: addCidInput,
-        cidChecking: addCidChecking,
-        cidVerified: addCidVerified,
-        cidError: addCidError
-    })
+    readonly property var addFormCheck: ColUi.validateAddForm(addFormOptions())
 
     readonly property var messageCheck: Ui.validateRoomMessage(roomMessage)
     readonly property bool anyBusy: claimBusy || enterBusy || installingProver || colClaimBusy || addBusy
@@ -417,6 +425,14 @@ Item {
         repeat: true
         running: root.activeProofReq !== null && root.enterBusy && root.pendingProofRequest === null
         onTriggered: root.pollMembershipProof()
+    }
+
+    Timer {
+        id: quietTimer
+        property var onFire: null
+        interval: 1000
+        repeat: false
+        onTriggered: if (onFire) onFire()
     }
 
     Timer {
@@ -758,6 +774,21 @@ Item {
                         addPictureMode = "file"
                         addPicturePath = "/Users/example/Pictures/orbit.png"
                         loadLocalPicturePreview(addPicturePath)
+                    } else if (stubMode === "add-form-multi") {
+                        addFormOpen = true
+                        addName = "Pioneer Faces"
+                        addCopies = "104"
+                        addPictureMode = "files"
+                        var facePaths = []
+                        for (var fi = 104; fi >= 1; fi--) facePaths.push("file:///Users/example/Pictures/faces/face-" + fi + ".png")
+                        checkCollectionPictures(ColUi.sortPicturePaths(facePaths))
+                    } else if (stubMode === "collections-claimed-percopy") {
+                        colClaimLine = ColUi.claimStatusLine("done", "Pioneer Faces", 3, "")
+                        var faces = heldCopies.length > 0 ? heldCopies[heldCopies.length - 1] : null
+                        if (faces) toggleBigArt("held-" + faces.holding, ColUi.heldCopyUri(faces.uri, faces.copy_number, faces.records_copies))
+                    } else if (stubMode === "add-resume") {
+                        // The Resume banner after the first press of Discard.
+                        discardArmed = true
                     } else if (stubMode === "add-pending") {
                         addFormOpen = true
                         addName = "Orbit Postcards"
@@ -916,6 +947,7 @@ Item {
                     }
                 }
                 if (faucetSettingDraft === "" || !faucetCustom) faucetSettingDraft = faucetUrl
+                if (st.prover) installBundledHelperQuietly()
                 if (st.prover) {
                     proverReady = st.prover.ready === true
                     helperOutdated = st.helper_outdated === true || st.prover.helper_outdated === true
@@ -1524,12 +1556,55 @@ Item {
         })
     }
 
+    /// A file shipped in this app's qml/bundled folder, resolved beside this page ("" if not a file).
+    function bundledFile(file) {
+        var url = String(Qt.resolvedUrl("bundled/" + file))
+        return url.indexOf("file:///") === 0 ? decodeURIComponent(url.substring(7)) : ""
+    }
+
+    /// The install job's args: this package's helper (0.7.0 ships it inside) when there is one.
+    function installArgs(helperOnly) {
+        var bundled = Ui.bundledHelperArgs(bundledFile(Ui.BUNDLED_HELPER.file), Ui.BUNDLED_HELPER.sha256)
+        var args = {}
+        if (bundled) args.bundled_helper = bundled
+        if (helperOnly) args.helper_only = true
+        return args
+    }
+
+    /// Once per opening: puts the helper that came with this version in place (the core keeps the
+    /// installed one when it is the same file or newer). Downloads nothing, says nothing.
+    property bool helperAutoTried: false
+    function installBundledHelperQuietly() {
+        if (helperAutoTried || stubMode !== "") return
+        var args = installArgs(true)
+        if (!args.bundled_helper) return
+        helperAutoTried = true
+        callModule(Ui.CORE_MODULE, "start", ["install", JSON.stringify(args)], function(raw) {
+            var res = parseJson(raw)
+            if (!res || res.ok !== true || !res.job_id) return
+            var quietId = String(res.job_id)
+            var tries = 0
+            var poll = function() {
+                callModule(Ui.CORE_MODULE, "job", [quietId], function(rawJob) {
+                    var job = parseJson(rawJob)
+                    if (job && job.ok === true && job.state === "running" && ++tries < 60) {
+                        Qt.callLater(function() { quietTimer.restart() })
+                        return
+                    }
+                    refreshCoreStatus(null)
+                })
+            }
+            quietTimer.onFire = poll
+            quietTimer.restart()
+        })
+    }
+
     function startInstallProver() {
         installingProver = true
         installLine = helperOutdated
             ? "Updating and checking the proving tools…"
-            : "Downloading and checking the proving tools…"
-        callModule(Ui.CORE_MODULE, "start", ["install", "{}"], function(raw) {
+            : "Checking the proving tools…"
+        callModule(Ui.CORE_MODULE, "start", ["install", JSON.stringify(installArgs(false))], function(raw) {
             var res = parseJson(raw)
             if (res && res.ok === true && res.job_id) {
                 installJobId = String(res.job_id)
@@ -1584,7 +1659,8 @@ Item {
         var next = {}
         var ks = Object.keys(cidArtCache || {})
         for (var i = 0; i < ks.length; i++) next[ks[i]] = cidArtCache[ks[i]]
-        next[uri] = { width: w, height: h, bytes: bytes }
+        // isList: the picture came from a one-picture-per-copy list (cid_pixels says so).
+        next[uri] = { width: w, height: h, bytes: bytes, isList: !!val.list }
         cidArtCache = next
     }
 
@@ -1651,6 +1727,8 @@ Item {
             var listRes = parseJson(rawList)
             if (listRes && listRes.ok === true && Array.isArray(listRes.collections)) {
                 collectionsRaw = listRes.collections
+                perCopyOffer = listRes.per_copy || null
+                if (!perCopyAvailable && addPictureMode === "files" && !addBusy) addPictureMode = "file"
             } else {
                 // Keep the list already shown; say the refresh failed.
                 collectionsError = "Could not load collections right now"
@@ -1677,11 +1755,117 @@ Item {
                     }
                 }
                 for (var j = 0; j < heldCopies.length; j++) {
-                    ensureCidThumb(heldCopies[j].uri)
+                    ensureCidThumb(ColUi.heldCopyUri(heldCopies[j].uri, heldCopies[j].copy_number, heldCopies[j].records_copies))
                 }
                 if (onDone) onDone()
             }, 20000)
         }, 25000)
+    }
+
+    function addFormOptions() {
+        return {
+            name: addName,
+            copies: addCopies,
+            pictureMode: addPictureMode,
+            picturePath: addPicturePath,
+            pictureReady: addPictureInfo !== null,
+            pictureError: addPictureError,
+            pastedCid: addCidInput,
+            cidChecking: addCidChecking,
+            cidVerified: addCidVerified,
+            cidError: addCidError,
+            pictureCount: addPictures.length,
+            picturesChecking: addPicturesChecking,
+            picturesError: addPicturesError,
+            picturesReady: addPictures.length > 0 && !addPicturesChecking && addPicturesError === "",
+            costShort: addPerCopyCostInfo.short,
+            costLine: addPerCopyCostInfo.line
+        }
+    }
+
+    // One picture per copy: choose several files; copy N gets the Nth by file name.
+    function openCollectionPicturesDialog() {
+        addPicturesError = ""
+        try {
+            var dlg = Qt.createQmlObject(
+                'import QtQuick.Dialogs; FileDialog { title: "Choose one picture per copy (PNG, JPEG, GIF, or WebP)"; fileMode: FileDialog.OpenFiles; nameFilters: ["Images (*.png *.jpg *.jpeg *.gif *.webp)", "All files (*)"] }',
+                root,
+                "pioneersColPicsOpen"
+            )
+            dlg.accepted.connect(function() {
+                var picks = []
+                var sel = dlg.selectedFiles
+                for (var i = 0; i < sel.length; i++) picks.push(String(sel[i]))
+                dlg.destroy()
+                checkCollectionPictures(ColUi.sortPicturePaths(picks))
+            })
+            dlg.rejected.connect(function() { dlg.destroy() })
+            dlg.open()
+        } catch (eDlg) {
+            addPicturesError = "The file chooser isn't available here."
+        }
+    }
+
+    // Checks each chosen picture with the core, one at a time (each at most 256 KiB stored).
+    function checkCollectionPictures(paths) {
+        var list = Array.isArray(paths) ? paths : []
+        addPicturesRun = addPicturesRun + 1
+        var run = addPicturesRun
+        addPictures = []
+        addPicturesPreview = null
+        addPicturesError = ""
+        if (list.length === 0) {
+            addPicturesChecking = false
+            addPicturesProgress = ""
+            return
+        }
+        if (list.length > ColUi.MAX_PER_COPY_PICTURES) {
+            addPicturesChecking = false
+            addPicturesProgress = ""
+            addPicturesError = "You chose " + ColUi.formatNumber(list.length) + " pictures; one picture per copy works for up to "
+                + ColUi.formatNumber(ColUi.MAX_PER_COPY_PICTURES) + " copies."
+            return
+        }
+        addPicturesChecking = true
+        var done = []
+        function step(i) {
+            if (run !== addPicturesRun) return
+            if (i >= list.length) {
+                addPictures = done
+                addPicturesChecking = false
+                addPicturesProgress = ""
+                return
+            }
+            addPicturesProgress = "Checking pictures… " + ColUi.formatNumber(i + 1) + " / " + ColUi.formatNumber(list.length)
+            var name = ColUi.fileNameOf(list[i])
+            callModule(Ui.CORE_MODULE, "prepare_picture", [list[i]], function(raw) {
+                if (run !== addPicturesRun) return
+                var res = parseJson(raw)
+                if (!res || res.ok !== true) {
+                    addPicturesChecking = false
+                    addPicturesProgress = ""
+                    addPicturesError = "Picture " + (i + 1) + " (" + name + "): " + String((res && res.error) || "could not be read.")
+                    return
+                }
+                var stored = Number(res.stored_size || res.size || 0)
+                if (stored > ColUi.MAX_PER_COPY_STORED_BYTES) {
+                    addPicturesChecking = false
+                    addPicturesProgress = ""
+                    addPicturesError = "Picture " + (i + 1) + " (" + name + ") is " + ColUi.formatNumber(stored)
+                        + " bytes stored; with one picture per copy each can be at most 256 KiB."
+                    return
+                }
+                done.push({ path: String(res.path || list[i]), name: name, stored: stored })
+                if (i === 0) {
+                    var bytes = ColUi.base64ToBytes(res.rgba_b64)
+                    var w = Number(res.width || 0)
+                    var h = Number(res.height || 0)
+                    if (w > 0 && h > 0 && bytes.length === w * h * 4) addPicturesPreview = { width: w, height: h, bytes: bytes }
+                }
+                step(i + 1)
+            }, 30000)
+        }
+        step(0)
     }
 
     function openCollectionPictureDialog() {
@@ -1836,22 +2020,16 @@ Item {
 
     function submitAddCollection() {
         if (addBusy || colClaimBusy) return
+        // One collection at a time: an unfinished one must be finished or discarded first.
+        if (pendingCreate !== null) {
+            addError = ColUi.PENDING_CREATE_LINE
+            return
+        }
         // Commit text fields before acting.
         if (typeof addNameField !== "undefined" && addNameField) addName = String(addNameField.text || "")
         if (typeof addCopiesField !== "undefined" && addCopiesField) addCopies = String(addCopiesField.text || "")
         if (typeof addCidField !== "undefined" && addCidField) addCidInput = String(addCidField.text || "")
-        var chk = ColUi.validateAddForm({
-            name: addName,
-            copies: addCopies,
-            pictureMode: addPictureMode,
-            picturePath: addPicturePath,
-            pictureReady: addPictureInfo !== null,
-            pictureError: addPictureError,
-            pastedCid: addCidInput,
-            cidChecking: addCidChecking,
-            cidVerified: addCidVerified,
-            cidError: addCidError
-        })
+        var chk = ColUi.validateAddForm(addFormOptions())
         if (!chk.ok) {
             addError = chk.error
             return
@@ -1869,6 +2047,11 @@ Item {
             pasted_cid: addPictureMode === "cid" ? addCidInput : "",
             resume: false
         }
+        if (addPictureMode === "files") {
+            var paths = []
+            for (var pi = 0; pi < addPictures.length; pi++) paths.push(addPictures[pi].path)
+            payload.pictures = paths
+        }
         callModule(Ui.CORE_MODULE, "start", ["collection_create", JSON.stringify(payload)], function(raw) {
             var res = parseJson(raw)
             if (res && res.ok === true && res.job_id) {
@@ -1878,12 +2061,16 @@ Item {
                 addBusy = false
                 addLine = ""
                 addError = String((res && res.error) || "Could not start adding the collection.")
+                // An unfinished collection the screen didn't know about: load it, so its
+                // Resume and Discard show.
+                if (res && res.pending_create === true) refreshCollections(null)
             }
         }, 20000)
     }
 
     function startResumeCreate() {
         if (addBusy || colClaimBusy || !pendingCreate) return
+        discardArmed = false
         addBusy = true
         addError = ""
         addDoneLine = ""
@@ -1904,11 +2091,24 @@ Item {
     }
 
     function discardPendingCreate() {
-        if (addBusy) return
-        callModule(Ui.CORE_MODULE, "clear_pending_create", [], function() {
-            pendingCreate = null
-            addError = ""
-            addLine = ""
+        if (addBusy || discardBusy) return
+        if (!discardArmed) {
+            discardArmed = true
+            return
+        }
+        discardBusy = true
+        callModule(Ui.CORE_MODULE, "clear_pending_create", [], function(raw) {
+            var res = parseJson(raw)
+            discardBusy = false
+            discardArmed = false
+            if (res && res.ok === true) {
+                pendingCreate = null
+                addError = ""
+                addLine = ""
+                addDoneLine = "Discarded."
+            } else {
+                addError = String((res && res.error) || "Could not discard it. Try again.")
+            }
         }, 15000)
     }
 
@@ -1955,6 +2155,9 @@ Item {
                 addCidInput = ""
                 addCidVerified = false
                 addCidPreview = null
+                addPictures = []
+                addPicturesPreview = null
+                addPicturesError = ""
                 refreshCollections(null)
             } else {
                 addLine = ""
@@ -2298,47 +2501,101 @@ Item {
 
                         Repeater {
                             model: root.heldCopies
-                            delegate: RowLayout {
+                            delegate: ColumnLayout {
+                                id: heldCard
                                 required property var modelData
+                                // A per-copy collection shows this copy's own picture (uri#N).
+                                readonly property string picUri: ColUi.heldCopyUri(modelData.uri, modelData.copy_number, modelData.records_copies)
+                                readonly property string bigKey: "held-" + String(modelData.holding || "")
+                                readonly property bool bigOpen: root.colBigKey !== "" && root.colBigKey === bigKey
                                 Layout.fillWidth: true
-                                spacing: 12
+                                spacing: 8
 
-                                ColThumbCanvas {
-                                    side: 56
-                                    pixels: root.cidArtCache[modelData.uri] || null
-                                    fallbackLabel: Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
-                                }
-
-                                ColumnLayout {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 3
+                                    spacing: 12
 
-                                    Text {
-                                        textFormat: Text.PlainText
-                                        Layout.fillWidth: true
-                                        text: ColUi.cleanText(modelData.name, ColUi.MAX_NAME_BYTES) + (Number(modelData.copy_number || 0) > 0 ? " · #" + String(modelData.copy_number) : "")
-                                        color: look.ink
-                                        font.family: look.sans
-                                        font.pixelSize: look.px(15)
-                                        font.weight: Font.DemiBold
-                                        wrapMode: Text.Wrap
+                                    ColThumbCanvas {
+                                        side: 56
+                                        pixels: root.cidArtCache[heldCard.picUri] || null
+                                        fallbackLabel: Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            enabled: heldCard.picUri.indexOf("cid://") === 0
+                                            onClicked: root.toggleBigArt(heldCard.bigKey, heldCard.picUri)
+                                        }
                                     }
 
-                                    RowLayout {
-                                        spacing: 8
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 3
+
                                         Text {
                                             textFormat: Text.PlainText
-                                            text: "Holding " + ColUi.shortAccount(modelData.holding)
-                                            color: look.dim
-                                            font.family: look.mono
-                                            font.pixelSize: look.px(13)
+                                            Layout.fillWidth: true
+                                            text: ColUi.cleanText(modelData.name, ColUi.MAX_NAME_BYTES) + (Number(modelData.copy_number || 0) > 0 ? " · #" + String(modelData.copy_number) : "")
+                                            color: look.ink
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(15)
+                                            font.weight: Font.DemiBold
+                                            wrapMode: Text.Wrap
                                         }
-                                        Link {
-                                            look: root.look
-                                            text: root.copyFeedbackFor === ("holding-" + modelData.holding) ? "Copied." : "Copy"
-                                            onPressed: root.copyToClipboard(String(modelData.holding || ""), "holding-" + modelData.holding)
+
+                                        RowLayout {
+                                            spacing: 8
+                                            Text {
+                                                textFormat: Text.PlainText
+                                                text: "Holding " + ColUi.shortAccount(modelData.holding)
+                                                color: look.dim
+                                                font.family: look.mono
+                                                font.pixelSize: look.px(13)
+                                            }
+                                            Link {
+                                                look: root.look
+                                                text: root.copyFeedbackFor === ("holding-" + modelData.holding) ? "Copied." : "Copy"
+                                                onPressed: root.copyToClipboard(String(modelData.holding || ""), "holding-" + modelData.holding)
+                                            }
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            visible: Number(modelData.copy_number || 0) > 0 && !!root.cidArtCache[heldCard.picUri] && root.cidArtCache[heldCard.picUri].isList === true
+                                            Layout.fillWidth: true
+                                            text: "This copy's own picture · click it to see it bigger"
+                                            color: look.dim
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(13)
+                                            wrapMode: Text.Wrap
                                         }
                                     }
+                                }
+
+                                // Big view of this copy's picture (up to 480 px).
+                                ColThumbCanvas {
+                                    visible: heldCard.bigOpen
+                                    side: Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, heldCard.width))
+                                    pixels: heldCard.bigOpen ? (root.cidBigCache[heldCard.picUri] || null) : null
+                                    fallbackLabel: root.cidBigError !== "" ? "Could not load" : "Loading…"
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.toggleBigArt("", "")
+                                    }
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: heldCard.bigOpen
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    readonly property var big: heldCard.bigOpen ? (root.cidBigCache[heldCard.picUri] || null) : null
+                                    text: root.cidBigError !== "" && big === null
+                                        ? root.cidBigError
+                                        : (big ? ("Copy #" + String(modelData.copy_number || "") + " · " + big.sourceWidth + " × " + big.sourceHeight + " px · click the picture to close") : "Loading the picture from LEZ…")
+                                    color: root.cidBigError !== "" && big === null ? look.brass : look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
                                 }
                             }
                         }
@@ -2379,7 +2636,8 @@ Item {
                                 visible: !root.addBusy
                                 label: root.addFormOpen ? "Hide form" : "Add a collection"
                                 strong: !root.addFormOpen && root.pendingCreate === null
-                                enabledNow: !root.colClaimBusy
+                                // Off while an unfinished collection waits (Resume or Discard it).
+                                enabledNow: !root.colClaimBusy && (root.addFormOpen || root.pendingCreate === null)
                                 onPressed: root.addFormOpen = !root.addFormOpen
                             }
                         }
@@ -2415,14 +2673,25 @@ Item {
                                         look: root.look
                                         strong: true
                                         label: "Resume"
-                                        enabledNow: !root.colClaimBusy && !root.addBusy
+                                        enabledNow: !root.colClaimBusy && !root.addBusy && !root.discardBusy
                                         onPressed: root.startResumeCreate()
                                     }
                                     Link {
                                         look: root.look
-                                        text: "Discard"
+                                        text: root.discardBusy ? "Discarding…" : (root.discardArmed ? "Press again to discard" : "Discard")
                                         onPressed: root.discardPendingCreate()
                                     }
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: root.discardArmed
+                                    Layout.fillWidth: true
+                                    text: ColUi.DISCARD_WARNING_LINE
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
                                 }
                             }
                         }
@@ -2526,7 +2795,9 @@ Item {
                             // Picture: pick local file or paste cid://
                             Text {
                                 textFormat: Text.PlainText
-                                text: root.addPictureMode === "cid" ? "Picture (a cid:// already stored with ChunkTech, or an LNS name with a cid record: PNG, JPEG, GIF, or WebP)" : "Picture (PNG, JPEG, GIF, or WebP · a file to upload: max 1 MiB stored, 2048 px a side)"
+                                text: root.addPictureMode === "cid" ? "Picture (a cid:// already stored with ChunkTech, or an LNS name with a cid record: PNG, JPEG, GIF, or WebP)"
+                                    : (root.addPictureMode === "files" ? "One picture per copy (PNG, JPEG, GIF, or WebP · one file per copy, at most 256 KiB stored each · copy 1 gets the first file by name, copy 2 the next, and so on)"
+                                    : "Picture (PNG, JPEG, GIF, or WebP · a file to upload: max 1 MiB stored, 2048 px a side)")
                                 color: look.ink
                                 font.family: look.sans
                                 font.pixelSize: look.px(14)
@@ -2535,7 +2806,9 @@ Item {
                                 wrapMode: Text.Wrap
                             }
 
-                            RowLayout {
+                            // Wraps on narrow windows (three choices with one picture per copy).
+                            Flow {
+                                Layout.fillWidth: true
                                 spacing: 10
                                 Action {
                                     look: root.look
@@ -2551,6 +2824,69 @@ Item {
                                     enabledNow: !root.addBusy
                                     onPressed: root.addPictureMode = "cid"
                                 }
+                                Action {
+                                    visible: root.perCopyAvailable
+                                    look: root.look
+                                    label: "Choose one picture per copy"
+                                    busyLabel: "Checking…"
+                                    working: root.addPicturesChecking
+                                    strong: root.addPictureMode === "files"
+                                    enabledNow: !root.addBusy
+                                    onPressed: { root.addPictureMode = "files"; root.openCollectionPicturesDialog() }
+                                }
+                            }
+
+                            // One picture per copy: the cover (copy 1), the count and the check progress.
+                            RowLayout {
+                                visible: root.addPictureMode === "files" && (root.addPictures.length > 0 || root.addPicturesChecking)
+                                Layout.fillWidth: true
+                                spacing: 12
+
+                                ColThumbCanvas {
+                                    side: 84
+                                    pixels: root.addPicturesPreview
+                                    fallbackLabel: "Copy 1"
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: root.addPicturesChecking
+                                            ? root.addPicturesProgress
+                                            : (ColUi.formatNumber(root.addPictures.length) + " pictures, one per copy")
+                                        color: look.ink
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(14)
+                                        font.weight: Font.DemiBold
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        visible: !root.addPicturesChecking && root.addPictures.length > 0
+                                        Layout.fillWidth: true
+                                        text: root.addPictures.length > 0
+                                            ? ("Copy 1: " + root.addPictures[0].name + (root.addPictures.length > 1 ? " … copy " + ColUi.formatNumber(root.addPictures.length) + ": " + root.addPictures[root.addPictures.length - 1].name : "") + " · the first picture is the cover")
+                                            : ""
+                                        color: look.dim
+                                        font.family: look.mono
+                                        font.pixelSize: look.px(13)
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.addPictureMode === "files" && root.addPicturesError !== ""
+                                Layout.fillWidth: true
+                                text: root.addPicturesError
+                                color: look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                wrapMode: Text.Wrap
                             }
 
                             // File picker summary + preview
@@ -2706,10 +3042,23 @@ Item {
                             Text {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
-                                text: ColUi.COST_FAUCET_LINE
-                                color: look.dim
+                                readonly property bool perCopyCost: root.addPictureMode === "files" && root.addPictures.length > 0 && !root.addPicturesChecking
+                                text: perCopyCost ? root.addPerCopyCostInfo.line : ColUi.COST_FAUCET_LINE
+                                color: perCopyCost && root.addPerCopyCostInfo.short ? look.brass : look.dim
                                 font.family: look.sans
                                 font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.addPictureMode === "files" && root.addPictures.length > 0 && !root.addPicturesChecking && !root.addFormCheck.ok && root.addFormCheck.pictureError !== "" && !root.addPerCopyCostInfo.short
+                                Layout.fillWidth: true
+                                text: root.addFormCheck.pictureError
+                                color: look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(13)
+                                wrapMode: Text.Wrap
                             }
 
                             Action {
@@ -2718,7 +3067,7 @@ Item {
                                 label: "Add collection"
                                 busyLabel: root.addLine !== "" ? root.addLine : "Adding…"
                                 working: root.addBusy
-                                enabledNow: !root.addBusy && !root.colClaimBusy && root.addFormCheck.ok
+                                enabledNow: !root.addBusy && !root.colClaimBusy && root.pendingCreate === null && root.addFormCheck.ok
                                 onPressed: root.submitAddCollection()
                             }
                         }
@@ -2877,7 +3226,7 @@ Item {
                                         Text {
                                             textFormat: Text.PlainText
                                             Layout.fillWidth: true
-                                            text: modelData.copiesLine
+                                            text: modelData.copiesLine + ((root.cidArtCache[modelData.uri] && root.cidArtCache[modelData.uri].isList) ? " · one picture per copy" : "")
                                             color: modelData.soldOut ? look.brass : look.dim
                                             font.family: look.sans
                                             font.pixelSize: look.px(13)
@@ -3369,6 +3718,17 @@ Item {
                         changes: true
                         busy: root.anyBusy
                         onPressed: root.startInstallProver()
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.proverInstallConfigured && !root.helperOutdated && root.installLine === ""
+                        Layout.fillWidth: true
+                        text: Ui.PROVER_SHARED_NOTE
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
                     }
 
                     Text {

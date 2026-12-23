@@ -50,6 +50,15 @@ DEFAULT_CLAIM_AMOUNT = 5_000_000
 DEFAULT_CREATE_OVERHEAD = 6_000_000
 DEFAULT_CREATE_PER_BYTE = 21
 DEFAULT_CREATE_MAX_STORED_BYTES = 1024 * 1024
+# One picture per copy (mint v2, app 0.7.0): each picture adds its manifest and piece sends on top
+# of its stored bytes. The faucet pays for up to DEFAULT_CREATE_MAX_PAID_PICTURES pictures (the owner,
+# 2026-12-21: "faucet covers up to 100 items. more than that the user has to pay"); the creator's
+# own account pays for the rest. stored_bytes then covers the paid pictures plus the picture list.
+DEFAULT_CREATE_PER_PICTURE = 1_000_000
+DEFAULT_CREATE_MAX_PAID_PICTURES = 100
+DEFAULT_CREATE_MAX_PICTURE_STORED_BYTES = 256 * 1024
+ART_LIST_ALLOWANCE_BYTES = 128 * 1024
+MAX_PER_COPY_PICTURES = 1_000
 
 
 # ── Base58 & PDA derivations ────────────────────────────────────────────────
@@ -344,12 +353,18 @@ class CollectionsFaucetConfig:
     room_program: str
     mint_program: str
     pioneers_config: str = ""
+    # Mint v2 (copy numbers on chain). Empty: v2 collections are neither listed nor paid for,
+    # and one-picture-per-copy creates are refused, exactly as before 0.7.0.
+    mint_program_v2: str = ""
     pioneers_collection: str = ""
     create_amount: int = DEFAULT_CREATE_AMOUNT
     claim_amount: int = DEFAULT_CLAIM_AMOUNT
     create_overhead: int = DEFAULT_CREATE_OVERHEAD
     create_per_byte: int = DEFAULT_CREATE_PER_BYTE
     create_max_stored_bytes: int = DEFAULT_CREATE_MAX_STORED_BYTES
+    create_per_picture: int = DEFAULT_CREATE_PER_PICTURE
+    create_max_paid_pictures: int = DEFAULT_CREATE_MAX_PAID_PICTURES
+    create_max_picture_stored_bytes: int = DEFAULT_CREATE_MAX_PICTURE_STORED_BYTES
     creates_per_account: int = DEFAULT_CREATES_PER_ACCOUNT
     claims_per_account_per_day: int = DEFAULT_CLAIMS_PER_ACCOUNT_PER_DAY
     payouts_per_day: int = DEFAULT_PAYOUTS_PER_DAY
@@ -360,6 +375,7 @@ class CollectionsFaucetConfig:
             room_program=os.environ.get("FAUCET_ROOM_PROGRAM", "").strip(),
             mint_program=os.environ.get("FAUCET_MINT_PROGRAM", "").strip(),
             pioneers_config=os.environ.get("FAUCET_PIONEERS_CONFIG", "").strip(),
+            mint_program_v2=os.environ.get("FAUCET_MINT_PROGRAM_V2", "").strip(),
             pioneers_collection=os.environ.get("FAUCET_PIONEERS_COLLECTION", "").strip(),
             create_amount=int(os.environ.get("FAUCET_CREATE_AMOUNT", str(DEFAULT_CREATE_AMOUNT))),
             claim_amount=int(os.environ.get("FAUCET_CLAIM_AMOUNT", str(DEFAULT_CLAIM_AMOUNT))),
@@ -372,6 +388,20 @@ class CollectionsFaucetConfig:
             create_max_stored_bytes=int(
                 os.environ.get(
                     "FAUCET_CREATE_MAX_STORED_BYTES", str(DEFAULT_CREATE_MAX_STORED_BYTES)
+                )
+            ),
+            create_per_picture=int(
+                os.environ.get("FAUCET_CREATE_PER_PICTURE", str(DEFAULT_CREATE_PER_PICTURE))
+            ),
+            create_max_paid_pictures=int(
+                os.environ.get(
+                    "FAUCET_CREATE_MAX_PAID_PICTURES", str(DEFAULT_CREATE_MAX_PAID_PICTURES)
+                )
+            ),
+            create_max_picture_stored_bytes=int(
+                os.environ.get(
+                    "FAUCET_CREATE_MAX_PICTURE_STORED_BYTES",
+                    str(DEFAULT_CREATE_MAX_PICTURE_STORED_BYTES),
                 )
             ),
             creates_per_account=int(
@@ -520,24 +550,65 @@ def build_collections_listing_response(
     state: CollectionsFaucetState,
 ) -> CheckResult:
     """Route 1: `GET {faucetUrl}/collections`."""
-    return CheckResult(
-        ok=True,
-        status=200,
-        body={
-            "collections": list(state.collections),
-            "create_amount": str(cfg.create_amount),
-            "claim_amount": str(cfg.claim_amount),
-            "creates_per_account": str(cfg.creates_per_account),
-            "create_overhead": str(cfg.create_overhead),
-            "create_per_byte": str(cfg.create_per_byte),
-            "create_max_stored_bytes": str(cfg.create_max_stored_bytes),
-        },
-    )
+    body: Dict[str, Any] = {
+        "collections": list(state.collections),
+        "create_amount": str(cfg.create_amount),
+        "claim_amount": str(cfg.claim_amount),
+        "creates_per_account": str(cfg.creates_per_account),
+        "create_overhead": str(cfg.create_overhead),
+        "create_per_byte": str(cfg.create_per_byte),
+        "create_max_stored_bytes": str(cfg.create_max_stored_bytes),
+    }
+    # One picture per copy is offered only once mint v2 is configured.
+    if cfg.mint_program_v2:
+        body["create_per_picture"] = str(cfg.create_per_picture)
+        body["create_max_paid_pictures"] = str(cfg.create_max_paid_pictures)
+        body["create_max_picture_stored_bytes"] = str(cfg.create_max_picture_stored_bytes)
+    return CheckResult(ok=True, status=200, body=body)
 
 
-def create_payout(cfg: CollectionsFaucetConfig, stored_raw: Any) -> Tuple[Optional[int], str]:
+def mint_programs(cfg: CollectionsFaucetConfig) -> List[str]:
+    """The mint programs whose collections this faucet lists and pays claims for."""
+    out = [cfg.mint_program] if cfg.mint_program else []
+    if cfg.mint_program_v2 and cfg.mint_program_v2 not in out:
+        out.append(cfg.mint_program_v2)
+    return out
+
+
+def _read_mint_config(
+    cfg: CollectionsFaucetConfig,
+    config_id: str,
+    view: Callable[..., Optional[bytes]],
+) -> Tuple[Optional[str], Optional[bytes]]:
+    """(mint program, MintState bytes) of the mint program holding `config_id`: the first whose
+    state there derives `config_id` as its config PDA, else the first with any state there."""
+    first: Tuple[Optional[str], Optional[bytes]] = (None, None)
+    for program in mint_programs(cfg):
+        raw = _read_view(view, config_id, program)
+        if not raw:
+            continue
+        if first[0] is None:
+            first = (program, raw)
+        try:
+            ms = decode_mint_state(raw)
+        except ValueError:
+            continue
+        if ms is not None and config_pda(program, ms.salt, ms.staging) == config_id:
+            return program, raw
+    return first
+
+
+def create_payout(
+    cfg: CollectionsFaucetConfig, stored_raw: Any, pictures_raw: Any = None
+) -> Tuple[Optional[int], str]:
     """The create payout for a picture of `stored_raw` bytes (the app sends its stored size; an
-    app before 0.6.3 sends none and gets the flat amount). Returns (amount, "") or (None, error)."""
+    app before 0.6.3 sends none and gets the flat amount). Returns (amount, "") or (None, error).
+
+    With `pictures_raw` (app 0.7.0, one picture per copy), `stored_raw` is the stored size of the
+    pictures the faucet pays for (the first `create_max_paid_pictures`) plus the picture list,
+    and the payout adds `create_per_picture` for each of those pictures."""
+    if pictures_raw is not None and pictures_raw != "":
+        return _per_copy_payout(cfg, stored_raw, pictures_raw)
     if stored_raw is None or stored_raw == "":
         return cfg.create_amount, ""
     try:
@@ -554,6 +625,54 @@ def create_payout(cfg: CollectionsFaucetConfig, stored_raw: Any) -> Tuple[Option
     return max(cfg.create_amount, cfg.create_overhead + cfg.create_per_byte * stored), ""
 
 
+def per_copy_payout_cap(cfg: CollectionsFaucetConfig, pictures: int) -> int:
+    """The most one per-copy create can get: for min(pictures, create_max_paid_pictures)
+    pictures, each priced as a full-size picture (create_per_picture plus
+    create_max_picture_stored_bytes stored), plus the overhead and the picture list allowance.
+
+    Trust limit: `pictures` and `stored_bytes` are what the app says. The faucet can't check
+    them before it pays (the pictures are stored after the payout), so a dishonest app can get up
+    to this cap for a collection it never stores: about 660M with the defaults (100 pictures).
+    What bounds it: this cap, creates_per_account (3) and the faucet's daily payout limit."""
+    paid = max(0, min(pictures, cfg.create_max_paid_pictures))
+    return max(
+        cfg.create_amount,
+        cfg.create_overhead
+        + paid * (cfg.create_per_picture + cfg.create_per_byte * cfg.create_max_picture_stored_bytes)
+        + cfg.create_per_byte * ART_LIST_ALLOWANCE_BYTES,
+    )
+
+
+def _per_copy_payout(
+    cfg: CollectionsFaucetConfig, stored_raw: Any, pictures_raw: Any
+) -> Tuple[Optional[int], str]:
+    """Payout for a one-picture-per-copy create; never above per_copy_payout_cap (see there for
+    the trust limit on the counts the app sends)."""
+    if not cfg.mint_program_v2:
+        return None, "This faucet doesn't pay for one picture per copy yet."
+    try:
+        pictures = int(str(pictures_raw).strip())
+        stored = int(str(stored_raw).strip())
+    except ValueError:
+        return None, "Send pictures and stored_bytes as whole numbers."
+    if pictures < 1 or stored < 0:
+        return None, "Send pictures and stored_bytes as whole numbers."
+    if pictures > MAX_PER_COPY_PICTURES:
+        return None, f"One picture per copy works for up to {MAX_PER_COPY_PICTURES} copies."
+    paid = min(pictures, cfg.create_max_paid_pictures)
+    cap = paid * cfg.create_max_picture_stored_bytes + ART_LIST_ALLOWANCE_BYTES
+    if stored > cap:
+        return None, (
+            f"The faucet pays to store up to {cap} bytes for {paid} pictures and their list; "
+            f"this asks for {stored}."
+        )
+    amount = max(
+        cfg.create_amount,
+        cfg.create_overhead + cfg.create_per_picture * paid + cfg.create_per_byte * stored,
+    )
+    return min(amount, per_copy_payout_cap(cfg, pictures)), ""
+
+
 def check_create(
     actor_raw: Any,
     cfg: CollectionsFaucetConfig,
@@ -562,14 +681,16 @@ def check_create(
     *,
     today: Optional[str] = None,
     stored_raw: Any = None,
+    pictures_raw: Any = None,
 ) -> CheckResult:
-    """Route 2 check: `POST {faucetUrl}/create {"actor":"<room account>","stored_bytes":"<n>"}`."""
+    """Route 2 check: `POST {faucetUrl}/create {"actor":"<room account>","stored_bytes":"<n>"}`
+    (app 0.7.0 adds `"pictures":"<n>"` for one picture per copy)."""
     try:
         actor = normalize_account_id(str(actor_raw))
     except ValueError:
         return CheckResult(False, 400, {"error": "Send a valid base58 room account."})
 
-    amount, amount_error = create_payout(cfg, stored_raw)
+    amount, amount_error = create_payout(cfg, stored_raw, pictures_raw)
     if amount is None:
         return CheckResult(False, 400, {"error": amount_error})
 
@@ -628,8 +749,8 @@ def check_list_collection(
     if state.is_listed(config_id):
         return CheckResult(False, 409, {"error": "This collection is already listed."})
 
-    raw = _read_view(view, config_id, cfg.mint_program)
-    if not raw:
+    mint_program, raw = _read_mint_config(cfg, config_id, view)
+    if not raw or not mint_program:
         return CheckResult(
             False,
             400,
@@ -645,9 +766,9 @@ def check_list_collection(
         )
     assert mint_state is not None
 
-    expected_cfg = config_pda(cfg.mint_program, mint_state.salt, mint_state.staging)
-    expected_def = definition_pda(cfg.mint_program, mint_state.salt, mint_state.staging)
-    expected_master = master_pda(cfg.mint_program, mint_state.salt, mint_state.staging)
+    expected_cfg = config_pda(mint_program, mint_state.salt, mint_state.staging)
+    expected_def = definition_pda(mint_program, mint_state.salt, mint_state.staging)
+    expected_master = master_pda(mint_program, mint_state.salt, mint_state.staging)
     if (
         config_id != expected_cfg
         or mint_state.definition != expected_def
@@ -729,7 +850,7 @@ def check_claim(
             {"error": "This account already received claim fees for this collection."},
         )
 
-    raw = _read_view(view, config_id, cfg.mint_program)
+    _, raw = _read_mint_config(cfg, config_id, view)
     if not raw:
         return CheckResult(False, 404, {"error": "This collection was not found on chain."})
     try:

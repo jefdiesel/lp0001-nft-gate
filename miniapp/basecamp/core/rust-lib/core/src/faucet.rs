@@ -293,6 +293,23 @@ pub fn get_collections(base_url: &str) -> Value {
                 obj.insert(k.to_owned(), json!(v));
             }
         }
+        // One picture per copy (faucets from 0.7.0 on, with mint v2): the same, all or nothing.
+        let per_picture: Vec<(&str, &str)> = [
+            "create_per_picture",
+            "create_max_paid_pictures",
+            "create_max_picture_stored_bytes",
+        ]
+        .iter()
+        .filter_map(|k| body.get(*k).and_then(Value::as_str).map(|v| (*k, v)))
+        .filter(|(_, v)| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+        .collect();
+        if per_picture.len() == 3 {
+            if let Some(obj) = out.as_object_mut() {
+                for (k, v) in per_picture {
+                    obj.insert(k.to_owned(), json!(v));
+                }
+            }
+        }
     }
     out
 }
@@ -300,7 +317,10 @@ pub fn get_collections(base_url: &str) -> Value {
 /// Route 2: `POST {faucetUrl}/create {"actor":"<room account>","stored_bytes":"<n>"}`.
 /// `stored_bytes` is the picture's stored size (0 for a pasted cid); a faucet with per-byte
 /// pricing pays for it, an older faucet ignores it and pays its flat amount.
-pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64) -> Value {
+/// Asks the faucet to pay for a collection create. `stored_bytes` is what the faucet pays to
+/// store; `pictures` > 0 is a per-copy collection (the faucet pays for up to its picture cap and
+/// `stored_bytes` covers those pictures plus the list). 0 sends what 0.6.3 sent.
+pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64, pictures: u64) -> Value {
     let url = match subroute_url(base_url, "/create") {
         Ok(u) => u,
         Err(e) => return json!({ "ok": false, "bad_url": true, "error": e }),
@@ -312,8 +332,15 @@ pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64) -> Value {
     let resp = match build_agent()
         .post(&url)
         .set("Content-Type", "application/json")
-        .send_json(json!({ "actor": actor, "stored_bytes": stored_bytes.to_string() }))
-    {
+        .send_json(if pictures > 0 {
+            json!({
+                "actor": actor,
+                "stored_bytes": stored_bytes.to_string(),
+                "pictures": pictures.to_string()
+            })
+        } else {
+            json!({ "actor": actor, "stored_bytes": stored_bytes.to_string() })
+        }) {
         Ok(r) => r,
         Err(e) => return handle_faucet_http_error(e),
     };

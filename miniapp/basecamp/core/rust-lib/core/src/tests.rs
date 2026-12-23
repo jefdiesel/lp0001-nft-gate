@@ -241,6 +241,8 @@ fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
         rpc: rpc_url.to_owned(),
         faucet_url: faucet_url.to_owned(),
         mint_program: TEST_MINT.to_owned(),
+        // Tests start with mint v2 unset (0.6.3 behaviour) and set it where they need it.
+        mint_program_v2: String::new(),
         mint_salt: "01".repeat(32),
         mint_staging: TEST_PUB.to_owned(),
         room_program: TEST_ROOM.to_owned(),
@@ -249,6 +251,11 @@ fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
         nft_program: TEST_NFT.to_owned(),
         gate: TEST_GATE.to_owned(),
         cli_network: "local".to_owned(),
+        // Never the real $HOME: no shared or Names Wallet r0vm leaks into tests.
+        prover_home: std::env::temp_dir()
+            .join(format!("pioneers-core-test-no-home-{}", std::process::id()))
+            .display()
+            .to_string(),
         ..NetworkConfig::default()
     }
 }
@@ -1531,7 +1538,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.4.3");
+    assert_eq!(MODULE_VERSION, "0.5.0");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -1552,6 +1559,7 @@ fn default_tool_downloads_pin_mac_and_linux() {
         "3b50b0393b8e4158e7129add4cfe0cbc536e994b5abc6a3a435e1e6b841c0990"
     );
     assert!(mac.is_ready_to_install());
+    assert!(mac.is_prover_ready_to_install());
 
     let linux = &cfg.tools.linux_x86_64;
     assert_eq!(
@@ -1573,6 +1581,7 @@ fn default_tool_downloads_pin_mac_and_linux() {
         "3488bd9d2d1ecdfe0935f9139da5545577bfa72997d6e99d32c7815d481dc6f1"
     );
     assert!(linux.is_ready_to_install());
+    assert!(linux.is_prover_ready_to_install());
     assert!(!is_valid_sha256("LINUX_HELPER_SHA256_TODO"));
 
     assert!(!is_valid_sha256(""));
@@ -1585,7 +1594,9 @@ fn default_tool_downloads_pin_mac_and_linux() {
 #[test]
 fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
     use crate::config::{current_platform_key, PlatformTools};
-    use crate::prover::{bin_dir, inspect_prover, is_executable, INSTALLER_SCRIPT};
+    use crate::prover::{
+        bin_dir, inspect_prover, is_executable, shared_r0vm_path, INSTALLER_SCRIPT,
+    };
     use sha2::{Digest, Sha256};
     use std::process::Command;
 
@@ -1593,9 +1604,12 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
         return;
     };
 
+    // The helper as the package ships it: qml/bundled/pioneers.
     let stage = temp_dir("install-stage");
-    let helper_src = stage.join("pioneers-bin");
-    std::fs::write(&helper_src, "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n").unwrap();
+    let bundled_dir = stage.join("bundled");
+    std::fs::create_dir_all(&bundled_dir).unwrap();
+    let helper_src = bundled_dir.join("pioneers");
+    std::fs::write(&helper_src, "#!/bin/sh\necho 'pioneers-cli 0.3.0'\n").unwrap();
 
     // Build a local .tgz with `cargo-risczero` and `r0vm` at archive root, matching RISC Zero v3.1.0.
     let pkg_root = stage.join("pkg");
@@ -1632,67 +1646,83 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
     let tgz_sha = sha_of(&tgz_src);
     let helper_url = format!("file://{}", helper_src.display());
     let prover_url = format!("file://{}", tgz_src.display());
+    let bundled_args = |sha: &str| {
+        json!({ "bundled_helper": { "path": helper_src.display().to_string(), "sha256": sha } })
+            .to_string()
+    };
 
-    // 1. Success via PioneersCore::start("install", ...)
+    // 1. Success via PioneersCore::start("install", ...): the bundled helper goes to
+    //    <data_dir>/bin, r0vm is downloaded into the shared folder (none on this "computer").
     let data_ok = temp_dir("install-ok");
+    let home_ok = temp_dir("install-ok-home");
     let mut cfg_ok = test_cfg("http://127.0.0.1:9", "");
+    cfg_ok.prover_home = home_ok.display().to_string();
     let good_plat = PlatformTools {
-        helper_url: helper_url.clone(),
-        helper_sha256: helper_sha.clone(),
+        helper_url: String::new(),
+        helper_sha256: String::new(),
         prover_url: prover_url.clone(),
         prover_sha256: tgz_sha.clone(),
     };
     cfg_ok.tools.darwin_arm64 = good_plat.clone();
     cfg_ok.tools.linux_x86_64 = good_plat;
     let mut core_ok = PioneersCore::with_config(data_ok.clone(), cfg_ok.clone(), None);
-    let started: Value = serde_json::from_str(&core_ok.start("install", "{}")).unwrap();
+    let started: Value =
+        serde_json::from_str(&core_ok.start("install", &bundled_args(&helper_sha))).unwrap();
     assert_eq!(started["ok"], true, "start install failed: {started}");
     let done = wait_for_job(&mut core_ok, started["job_id"].as_str().unwrap());
     assert_eq!(done["state"], "done", "install job failed: {done}");
+    assert_eq!(done["result"]["prover"]["how"], "downloaded", "{done}");
 
     let installed_helper = bin_dir(&data_ok).join("pioneers");
-    let installed_r0vm = bin_dir(&data_ok).join("r0vm");
+    let shared = shared_r0vm_path(&home_ok);
     assert!(is_executable(&installed_helper));
-    assert!(is_executable(&installed_r0vm));
+    assert_eq!(sha_of(&installed_helper), helper_sha);
+    assert!(is_executable(&shared));
+    assert!(
+        !bin_dir(&data_ok).join("r0vm").exists(),
+        "r0vm goes to the shared folder only"
+    );
     let pinfo = inspect_prover(&data_ok, &cfg_ok, None);
     assert!(pinfo.ready);
     assert!(pinfo.install_configured);
     assert_eq!(pinfo.r0vm_version.as_deref(), Some("risc0-r0vm 3.1.0"));
+    assert_eq!(pinfo.r0vm_path.as_deref(), Some(shared.to_str().unwrap()));
+    let leftovers: Vec<_> = std::fs::read_dir(shared.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "r0vm")
+        .collect();
+    assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
 
-    // 2. Checksum mismatch on helper fails closed (exit 5) and leaves no binary behind.
+    // 2. A bundled helper that doesn't match its checksum fails closed: nothing installed.
     let data_bad_h = temp_dir("install-bad-helper");
-    let mut core_bad_h = PioneersCore::with_config(data_bad_h.clone(), cfg_ok.clone(), None);
-    let bad_sha = "0".repeat(64);
-    let args_bad_h = json!({
-        "tools": {
-            plat_key: {
-                "helper_url": helper_url,
-                "helper_sha256": bad_sha,
-                "prover_url": prover_url,
-                "prover_sha256": tgz_sha
-            }
-        }
-    })
-    .to_string();
-    let s_bh: Value = serde_json::from_str(&core_bad_h.start("install", &args_bad_h)).unwrap();
+    let home_bad_h = temp_dir("install-bad-helper-home");
+    let mut cfg_bad_h = cfg_ok.clone();
+    cfg_bad_h.prover_home = home_bad_h.display().to_string();
+    let mut core_bad_h = PioneersCore::with_config(data_bad_h.clone(), cfg_bad_h, None);
+    let s_bh: Value =
+        serde_json::from_str(&core_bad_h.start("install", &bundled_args(&"0".repeat(64)))).unwrap();
     assert_eq!(s_bh["ok"], true);
     let d_bh = wait_for_job(&mut core_bad_h, s_bh["job_id"].as_str().unwrap());
     assert_eq!(d_bh["state"], "failed");
-    assert!(d_bh["error"]
-        .as_str()
-        .unwrap_or("")
-        .contains("Checksum mismatch for pioneers helper"));
+    assert_eq!(
+        d_bh["error"].as_str(),
+        Some(crate::prover::BUNDLED_HELPER_MISMATCH)
+    );
     assert!(!bin_dir(&data_bad_h).join("pioneers").exists());
-    assert!(!bin_dir(&data_bad_h).join("r0vm").exists());
+    assert!(!shared_r0vm_path(&home_bad_h).exists());
 
     // 3. Checksum mismatch on prover .tgz fails closed (exit 7) and does not install r0vm.
     let data_bad_p = temp_dir("install-bad-prover");
-    let mut core_bad_p = PioneersCore::with_config(data_bad_p.clone(), cfg_ok.clone(), None);
+    let home_bad_p = temp_dir("install-bad-prover-home");
+    let mut cfg_bad_p = cfg_ok.clone();
+    cfg_bad_p.prover_home = home_bad_p.display().to_string();
+    let mut core_bad_p = PioneersCore::with_config(data_bad_p.clone(), cfg_bad_p, None);
     let args_bad_p = json!({
+        "bundled_helper": { "path": helper_src.display().to_string(), "sha256": helper_sha },
         "tools": {
             plat_key: {
-                "helper_url": helper_url,
-                "helper_sha256": helper_sha,
                 "prover_url": prover_url,
                 "prover_sha256": "f".repeat(64)
             }
@@ -1707,22 +1737,32 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
         .as_str()
         .unwrap_or("")
         .contains("Checksum mismatch for r0vm archive"));
+    assert!(!shared_r0vm_path(&home_bad_p).exists());
     assert!(!bin_dir(&data_bad_p).join("r0vm").exists());
 
-    // 4. Empty or placeholder SHA-256 is refused upfront by core AND directly by INSTALLER_SCRIPT.
+    // 4. Empty or placeholder SHA-256 is refused upfront by core (prover and bundled helper) AND
+    //    directly by INSTALLER_SCRIPT.
     let args_empty = json!({
-        "tools": {
-            plat_key: {
-                "helper_url": helper_url,
-                "helper_sha256": "",
-                "prover_url": prover_url,
-                "prover_sha256": tgz_sha
-            }
-        }
+        "tools": { plat_key: { "prover_url": prover_url, "prover_sha256": "" } }
     })
     .to_string();
     let s_empty: Value = serde_json::from_str(&core_bad_h.start("install", &args_empty)).unwrap();
     assert_eq!(s_empty["ok"], false);
+    for bad in ["", "@HELPER_SHA256@", "ABCD"] {
+        let s_bad: Value =
+            serde_json::from_str(&core_bad_h.start("install", &bundled_args(bad))).unwrap();
+        assert_eq!(
+            s_bad["ok"], false,
+            "bundled sha {bad:?} must be refused upfront"
+        );
+    }
+    let s_only: Value =
+        serde_json::from_str(&core_bad_h.start("install", "{\"helper_only\":true}")).unwrap();
+    assert_eq!(s_only["ok"], false);
+    assert_eq!(
+        s_only["error"].as_str(),
+        Some(crate::prover::NO_BUNDLED_HELPER)
+    );
 
     let script_path = stage.join("install.sh");
     std::fs::write(&script_path, INSTALLER_SCRIPT).unwrap();
@@ -1754,10 +1794,64 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 
-    let _ = std::fs::remove_dir_all(&stage);
-    let _ = std::fs::remove_dir_all(&data_ok);
-    let _ = std::fs::remove_dir_all(&data_bad_h);
-    let _ = std::fs::remove_dir_all(&data_bad_p);
+    // 5. The script never replaces a link at the r0vm path (the Mini's guard), even when the link
+    //    gives the wrong version, and two installers writing one folder at once both finish with
+    //    one good r0vm and no temporary files.
+    let link_dir = temp_dir("install-direct-link");
+    let wrong = stage.join("wrong-r0vm");
+    write_executable_script(&wrong, "#!/bin/sh\necho 'risc0-r0vm 3.0.5'\n");
+    std::os::unix::fs::symlink(&wrong, link_dir.join("r0vm")).unwrap();
+    let run_script = |dir: &Path| {
+        Command::new("/bin/sh")
+            .arg(&script_path)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("PIONEERS_INSTALL_DIR", dir)
+            .env("PIONEERS_PROVER_URL_DARWIN_ARM64", &prover_url)
+            .env("PIONEERS_PROVER_SHA256_DARWIN_ARM64", &tgz_sha)
+            .env("PIONEERS_PROVER_URL_LINUX_X86_64", &prover_url)
+            .env("PIONEERS_PROVER_SHA256_LINUX_X86_64", &tgz_sha)
+            .output()
+            .unwrap()
+    };
+    let out_link = run_script(&link_dir);
+    assert!(!out_link.status.success());
+    assert!(String::from_utf8_lossy(&out_link.stderr).contains("is a link"));
+    assert_eq!(std::fs::read_link(link_dir.join("r0vm")).unwrap(), wrong);
+
+    let race_dir = temp_dir("install-direct-race");
+    let (a, b) = std::thread::scope(|sc| {
+        let ha = sc.spawn(|| run_script(&race_dir));
+        let hb = sc.spawn(|| run_script(&race_dir));
+        (ha.join().unwrap(), hb.join().unwrap())
+    });
+    assert!(a.status.success(), "{}", String::from_utf8_lossy(&a.stderr));
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    assert!(crate::prover::r0vm_version_ok(&race_dir.join("r0vm")));
+    let names: Vec<_> = std::fs::read_dir(&race_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["r0vm".to_owned()],
+        "only r0vm is left: {names:?}"
+    );
+
+    for d in [
+        &stage,
+        &data_ok,
+        &home_ok,
+        &data_bad_h,
+        &home_bad_h,
+        &data_bad_p,
+        &home_bad_p,
+        &link_dir,
+        &race_dir,
+    ] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// The app's view of the wallet must not wait for the helper: Basecamp runs this module's calls
@@ -2123,6 +2217,7 @@ fn collections_pdas_and_verification_drop_bad_entries_and_cap_200() {
             copy_number: 1,
             tx: "aa".repeat(32),
             block: 10,
+            ..Default::default()
         },
         collections::HeldCopyRecord {
             config: out_cfg,
@@ -2133,6 +2228,7 @@ fn collections_pdas_and_verification_drop_bad_entries_and_cap_200() {
             copy_number: 1,
             tx: "bb".repeat(32),
             block: 11,
+            ..Default::default()
         },
     ];
     let verified_copies = collections::verify_held_copies_with(&nft_prog, &recs, |a, p| {
@@ -2175,7 +2271,7 @@ fn collections_faucet_routes_and_cid_pixels_work() {
 
     let actor = "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp";
     let cfg_id = "6zUL7Z7LoFk6cNXqVHY25pVrDzazwx5ugrSUFJU2CdoS";
-    let cr = crate::faucet::post_create(&base, actor, 300_000);
+    let cr = crate::faucet::post_create(&base, actor, 300_000, 0);
     assert_eq!(cr["ok"], true);
     assert_eq!(cr["amount"], "8000000");
 
@@ -2292,6 +2388,7 @@ fn collections_pending_create_persists_and_clears() {
         master: None,
         init_tx: None,
         funds_target: None,
+        ..Default::default()
     });
     st.save(&dir).unwrap();
 
@@ -2308,6 +2405,103 @@ fn collections_pending_create_persists_and_clears() {
     assert!(after["pending_create"].is_null());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_unfinished_create_at_a_time_and_discard_clears_its_uploads() {
+    use crate::collections::{
+        merge_copy_numbers, CollectionsLocalState, HeldCopyRecord, PendingCreateState,
+        CREATE_UPLOAD_DIR,
+    };
+
+    let dir = temp_dir("col-one-create");
+    let first = PendingCreateState {
+        name: "First".to_owned(),
+        copies: 3,
+        step: "upload".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(
+        CollectionsLocalState::start_pending_create(&dir, first),
+        Ok(true)
+    );
+    // A second create is refused and the first is untouched.
+    let second = PendingCreateState {
+        name: "Second".to_owned(),
+        copies: 5,
+        step: "faucet".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(
+        CollectionsLocalState::start_pending_create(&dir, second),
+        Ok(false)
+    );
+    let st = CollectionsLocalState::load(&dir);
+    assert_eq!(
+        st.pending_create.as_ref().map(|p| p.name.as_str()),
+        Some("First")
+    );
+
+    // A held copy recorded meanwhile survives the create's own saves (one writer, under a lock).
+    CollectionsLocalState::update(&dir, |st| {
+        st.record_copy(HeldCopyRecord {
+            config: "cfgA".to_owned(),
+            holding: "holdA".to_owned(),
+            records_copies: true,
+            ..Default::default()
+        })
+    })
+    .unwrap();
+    let mut p = st.pending_create.clone().unwrap();
+    p.picture_uris.insert(0, "cid://zA".to_owned());
+    CollectionsLocalState::set_pending_create(&dir, Some(p)).unwrap();
+    let st = CollectionsLocalState::load(&dir);
+    assert_eq!(st.copies.len(), 1);
+    assert_eq!(st.pending_create.unwrap().picture_uris.len(), 1);
+
+    // The list's copy-number fill writes back only the numbers it found.
+    let mut on_disk = CollectionsLocalState::load(&dir).copies;
+    let found = vec![HeldCopyRecord {
+        config: "cfgA".to_owned(),
+        holding: "holdA".to_owned(),
+        copy_number: 7,
+        ..Default::default()
+    }];
+    merge_copy_numbers(&mut on_disk, &found);
+    assert_eq!(on_disk[0].copy_number, 7);
+    let other = vec![HeldCopyRecord {
+        config: "cfgB".to_owned(),
+        holding: "holdA".to_owned(),
+        copy_number: 9,
+        ..Default::default()
+    }];
+    let mut again = CollectionsLocalState::load(&dir).copies;
+    merge_copy_numbers(&mut again, &other);
+    assert_eq!(again[0].copy_number, 0);
+
+    // Discard clears the create and its upload progress files, and keeps the held copy.
+    let uploads = dir.join(CREATE_UPLOAD_DIR);
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join("picture-00000.json"), b"{}").unwrap();
+    CollectionsLocalState::set_pending_create(&dir, None).unwrap();
+    assert!(!uploads.exists());
+    let st = CollectionsLocalState::load(&dir);
+    assert!(st.pending_create.is_none());
+    assert_eq!(st.copies.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn create_stops_before_storing_when_the_payout_falls_short() {
+    use crate::jobs::create_funds_short;
+    assert_eq!(create_funds_short(20_000_000, 20_000_000), None);
+    assert_eq!(create_funds_short(20_000_000, 25_000_000), None);
+    let words = create_funds_short(40_000_000, 15_000_000).unwrap();
+    assert!(words.contains("15,000,000 LEZ"), "{words}");
+    assert!(words.contains("40,000,000 LEZ"), "{words}");
+    assert!(words.contains("Add 25,000,000 LEZ more"), "{words}");
+    assert!(words.contains("press Resume"), "{words}");
 }
 
 #[test]
@@ -2680,9 +2874,9 @@ fn helper_version_check_outdated_env_override_and_action_refusal() {
 
 #[cfg(unix)]
 #[test]
-fn install_replaces_existing_outdated_helper_and_keeps_valid_r0vm() {
+fn install_replaces_existing_outdated_helper_and_adopts_valid_r0vm() {
     use crate::config::{current_platform_key, PlatformTools};
-    use crate::prover::{bin_dir, inspect_prover};
+    use crate::prover::{bin_dir, inspect_prover, shared_r0vm_path};
     use sha2::{Digest, Sha256};
 
     if current_platform_key().is_none() {
@@ -2690,13 +2884,13 @@ fn install_replaces_existing_outdated_helper_and_keeps_valid_r0vm() {
     }
 
     let stage = temp_dir("update-stage");
-    let new_helper_src = stage.join("pioneers-020");
-    std::fs::write(&new_helper_src, "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n").unwrap();
+    let new_helper_src = stage.join("pioneers");
+    std::fs::write(&new_helper_src, "#!/bin/sh\necho 'pioneers-cli 0.3.0'\n").unwrap();
     let new_helper_sha = hex::encode(Sha256::digest(std::fs::read(&new_helper_src).unwrap()));
-    let new_helper_url = format!("file://{}", new_helper_src.display());
 
-    // Pre-populate an upgraded 0.5.8 data_dir: outdated 0.1.0 helper + valid r0vm 3.1.0.
+    // An upgraded 0.6.x data_dir: outdated 0.1.0 helper + valid r0vm 3.1.0 beside it.
     let data = temp_dir("update-data");
+    let home = temp_dir("update-home");
     let helper_dest = bin_dir(&data).join("pioneers");
     let r0vm_dest = bin_dir(&data).join("r0vm");
     write_executable_script(&helper_dest, "#!/bin/sh\necho 'pioneers-cli 0.1.0'\n");
@@ -2706,10 +2900,11 @@ fn install_replaces_existing_outdated_helper_and_keeps_valid_r0vm() {
     );
 
     let mut cfg = test_cfg("http://127.0.0.1:9", "");
+    cfg.prover_home = home.display().to_string();
     // Point prover_url at a non-existent file so any attempted r0vm re-download would fail!
     let plat = PlatformTools {
-        helper_url: new_helper_url,
-        helper_sha256: new_helper_sha,
+        helper_url: String::new(),
+        helper_sha256: String::new(),
         prover_url: "file:///nonexistent/must-not-redownload-r0vm.tgz".to_owned(),
         prover_sha256: "a".repeat(64),
     };
@@ -2721,31 +2916,305 @@ fn install_replaces_existing_outdated_helper_and_keeps_valid_r0vm() {
     assert!(!before.ready);
 
     let mut core = PioneersCore::with_config(data.clone(), cfg.clone(), None);
-    let started: Value = serde_json::from_str(&core.start("install", "{}")).unwrap();
+    let args = json!({
+        "bundled_helper": { "path": new_helper_src.display().to_string(), "sha256": new_helper_sha }
+    })
+    .to_string();
+    let started: Value = serde_json::from_str(&core.start("install", &args)).unwrap();
     assert_eq!(started["ok"], true, "start install failed: {started}");
     let done = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
     assert_eq!(done["state"], "done", "update install failed: {done}");
+    assert_eq!(done["words"], "Proving tools updated.");
     assert!(
-        done["result"]["log"]
+        done["result"]["prover"]["how"]
             .as_str()
             .unwrap_or("")
-            .contains("Keeping existing"),
-        "expected installer to keep existing r0vm: {done}"
+            .starts_with("copied from"),
+        "expected the existing r0vm to be copied into the shared folder: {done}"
     );
 
-    // Existing r0vm 3.1.0 was preserved untouched; helper was atomically replaced with 0.2.0.
+    // The old r0vm stays untouched; the shared folder got the same file; the helper was replaced
+    // in one step, the old one kept as a backup.
     let r0vm_body = std::fs::read_to_string(&r0vm_dest).unwrap();
     assert!(r0vm_body.contains("# keep-existing-r0vm-marker"));
+    let shared = shared_r0vm_path(&home);
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), r0vm_body);
+    assert!(bin_dir(&data).join("pioneers.0.1.0-bak").is_file());
 
     let after = inspect_prover(&data, &cfg, None);
     assert!(after.helper_installed);
     assert!(!after.helper_outdated);
     assert!(after.ready);
-    assert_eq!(after.helper_version.as_deref(), Some("pioneers-cli 0.2.0"));
+    assert_eq!(after.helper_version.as_deref(), Some("pioneers-cli 0.3.0"));
     assert_eq!(after.r0vm_version.as_deref(), Some("risc0-r0vm 3.1.0"));
+    assert_eq!(after.r0vm_path.as_deref(), Some(shared.to_str().unwrap()));
 
     let _ = std::fs::remove_dir_all(&stage);
     let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The shared prover (0.7.0): lookup order shared → Names Wallet → beside the helper / data bin;
+/// a wrong-version or silent r0vm counts as missing; RISC0_SERVER_PATH still wins.
+#[cfg(unix)]
+#[test]
+fn shared_prover_lookup_order_names_reuse_and_wrong_version() {
+    use crate::prover::{bin_dir, find_r0vm_with, names_r0vm_path, shared_r0vm_path};
+
+    let home = temp_dir("lookup-home");
+    let data = temp_dir("lookup-data");
+    let good = "#!/bin/sh\necho 'risc0-r0vm 3.1.0'\n";
+    let own = bin_dir(&data).join("r0vm");
+    let names = names_r0vm_path(&home);
+    let shared = shared_r0vm_path(&home);
+    let find = || find_r0vm_with(None, Some(&home), &data, None);
+
+    assert_eq!(find(), None);
+    write_executable_script(&own, good);
+    assert_eq!(
+        find(),
+        Some(own.clone()),
+        "an old install beside the helper still works"
+    );
+    write_executable_script(&names, good);
+    assert_eq!(find(), Some(names.clone()), "Names Wallet's r0vm is reused");
+    write_executable_script(&shared, good);
+    assert_eq!(
+        find(),
+        Some(shared.clone()),
+        "the shared folder comes first"
+    );
+
+    // Wrong versions and silent binaries count as missing.
+    write_executable_script(&shared, "#!/bin/sh\necho 'risc0-r0vm 3.0.5' # older\n");
+    assert_eq!(find(), Some(names.clone()));
+    write_executable_script(&names, "#!/bin/sh\necho 'risc0-r0vm 3.1.01'\n");
+    assert_eq!(find(), Some(own.clone()));
+    write_executable_script(&own, "#!/bin/sh\nexit 0\n");
+    assert_eq!(find(), None);
+    write_executable_script(&own, "#!/bin/sh\necho 'risc0-r0vm 3.1.0'; exit 1\n");
+    assert_eq!(find(), None, "a failing --version is missing");
+
+    // No home folder: only the app's own places.
+    write_executable_script(&own, good);
+    assert_eq!(find_r0vm_with(None, None, &data, None), Some(own.clone()));
+
+    // RISC0_SERVER_PATH (dev/tests) is used as given.
+    let dev = data.join("dev-r0vm");
+    write_executable_script(&dev, "#!/bin/sh\necho anything\n");
+    assert_eq!(
+        find_r0vm_with(Some(dev.as_os_str()), Some(&home), &data, None),
+        Some(dev.clone())
+    );
+
+    // A status from the core reports the shared path once it's good again.
+    write_executable_script(&shared, good);
+    let mut cfg = test_cfg("http://127.0.0.1:9", "");
+    cfg.prover_home = home.display().to_string();
+    write_executable_script(
+        &bin_dir(&data).join("pioneers"),
+        "#!/bin/sh\necho 'pioneers-cli 0.3.0'\n",
+    );
+    let info = crate::prover::inspect_prover(&data, &cfg, None);
+    assert!(info.ready);
+    assert_eq!(info.r0vm_path.as_deref(), Some(shared.to_str().unwrap()));
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// "Install proving tools" fills the shared folder from what's there: links win (the Mini's guard
+/// wrapper), never towards `r0vm.real`; a link already at the shared path is never replaced.
+#[cfg(unix)]
+#[test]
+fn shared_prover_adopts_the_guard_link_and_never_replaces_links() {
+    use crate::prover::{
+        adopt_shared_r0vm, bin_dir, names_r0vm_path, shared_r0vm_path, SharedProver,
+    };
+    use std::os::unix::fs::symlink;
+
+    let good = "#!/bin/sh\necho 'risc0-r0vm 3.1.0'\n";
+
+    // The Mini: the app's r0vm links to the guard wrapper; Names Wallet has a plain file.
+    let home = temp_dir("adopt-home");
+    let data = temp_dir("adopt-data");
+    let guard_dir = home.join(".risc0/extensions/v3.1.0-cargo-risczero-aarch64-apple-darwin");
+    let guard = guard_dir.join("r0vm");
+    write_executable_script(&guard, good);
+    write_executable_script(&guard_dir.join("r0vm.real"), good);
+    std::fs::create_dir_all(bin_dir(&data)).unwrap();
+    symlink(&guard, bin_dir(&data).join("r0vm")).unwrap();
+    write_executable_script(&names_r0vm_path(&home), good);
+
+    assert_eq!(
+        adopt_shared_r0vm(&home, &data, None),
+        Ok(SharedProver::Linked(guard.clone()))
+    );
+    let shared = shared_r0vm_path(&home);
+    assert!(std::fs::symlink_metadata(&shared)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read_link(&shared).unwrap(), guard);
+    assert_eq!(
+        std::fs::read_link(bin_dir(&data).join("r0vm")).unwrap(),
+        guard
+    );
+    assert_eq!(
+        adopt_shared_r0vm(&home, &data, None),
+        Ok(SharedProver::Kept)
+    );
+
+    // Links to r0vm.real (directly or through another link) are never used.
+    let home2 = temp_dir("adopt-real-home");
+    let data2 = temp_dir("adopt-real-data");
+    let real = home2.join("ext/r0vm.real");
+    write_executable_script(&real, good);
+    std::fs::create_dir_all(bin_dir(&data2)).unwrap();
+    symlink(&real, bin_dir(&data2).join("r0vm")).unwrap();
+    assert_eq!(
+        adopt_shared_r0vm(&home2, &data2, None),
+        Ok(SharedProver::NeedsDownload)
+    );
+    let hop = home2.join("hop");
+    symlink(&real, &hop).unwrap();
+    std::fs::remove_file(bin_dir(&data2).join("r0vm")).unwrap();
+    symlink(&hop, bin_dir(&data2).join("r0vm")).unwrap();
+    assert_eq!(
+        adopt_shared_r0vm(&home2, &data2, None),
+        Ok(SharedProver::NeedsDownload)
+    );
+    assert!(std::fs::symlink_metadata(shared_r0vm_path(&home2)).is_err());
+
+    // A link already at the shared path that gives the wrong version is left alone.
+    let home3 = temp_dir("adopt-badlink-home");
+    let data3 = temp_dir("adopt-badlink-data");
+    let wrong = home3.join("wrong-r0vm");
+    write_executable_script(&wrong, "#!/bin/sh\necho 'risc0-r0vm 3.0.5'\n");
+    let shared3 = shared_r0vm_path(&home3);
+    std::fs::create_dir_all(shared3.parent().unwrap()).unwrap();
+    symlink(&wrong, &shared3).unwrap();
+    write_executable_script(&bin_dir(&data3).join("r0vm"), good);
+    let err = adopt_shared_r0vm(&home3, &data3, None).unwrap_err();
+    assert!(err.contains("is a link"), "{err}");
+    assert_eq!(std::fs::read_link(&shared3).unwrap(), wrong);
+
+    for d in [&home, &data, &home2, &data2, &home3, &data3] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// The helper inside the package: checksum first, at least 0.3.0, a new file renamed over the old
+/// one (kept as a backup), the same file or a newer one kept, a link never replaced.
+#[cfg(unix)]
+#[test]
+fn bundled_helper_install_checks_and_keeps() {
+    use crate::prover::{
+        bin_dir, install_bundled_helper, shared_r0vm_path, BUNDLED_HELPER_MISMATCH,
+        NO_BUNDLED_HELPER,
+    };
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let sha_of = |p: &Path| hex::encode(Sha256::digest(std::fs::read(p).unwrap()));
+    let stage = temp_dir("bundled-stage");
+    let src = stage.join("pioneers");
+    std::fs::write(&src, "#!/bin/sh\necho 'pioneers-cli 0.3.0'\n").unwrap();
+    let sha = sha_of(&src);
+
+    // Wrong checksum, wrong file name: nothing installed.
+    let data = temp_dir("bundled-data");
+    assert_eq!(
+        install_bundled_helper(&data, &src, &"0".repeat(64)),
+        Err(BUNDLED_HELPER_MISMATCH.to_owned())
+    );
+    let other = stage.join("pioneers-cli");
+    std::fs::copy(&src, &other).unwrap();
+    assert_eq!(
+        install_bundled_helper(&data, &other, &sha),
+        Err(NO_BUNDLED_HELPER.to_owned())
+    );
+    let dest = bin_dir(&data).join("pioneers");
+    assert!(!dest.exists());
+
+    // Fresh: installed, same bytes, mode 755 (the package may not keep the exec bit).
+    let v = install_bundled_helper(&data, &src, &sha).unwrap();
+    assert_eq!(v["installed"], true, "{v}");
+    assert_eq!(sha_of(&dest), sha);
+    assert_eq!(
+        std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    // Same file again: kept.
+    let again = install_bundled_helper(&data, &src, &sha).unwrap();
+    assert_eq!(again["installed"], false);
+    assert_eq!(again["why"], "same");
+
+    // An older helper is replaced and kept as a backup.
+    write_executable_script(&dest, "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n");
+    let up = install_bundled_helper(&data, &src, &sha.to_ascii_uppercase()).unwrap();
+    assert_eq!(up["installed"], true, "{up}");
+    assert_eq!(up["previous"], "pioneers-cli 0.2.0");
+    assert_eq!(sha_of(&dest), sha);
+    assert!(bin_dir(&data).join("pioneers.0.2.0-bak").is_file());
+
+    // A newer installed helper is kept.
+    write_executable_script(&dest, "#!/bin/sh\necho 'pioneers-cli 0.9.0'\n");
+    let newer = install_bundled_helper(&data, &src, &sha).unwrap();
+    assert_eq!(newer["installed"], false);
+    assert_eq!(newer["why"], "newer");
+
+    // A bundled helper too old for this version is refused.
+    let old_stage = temp_dir("bundled-old");
+    let old_src = old_stage.join("pioneers");
+    std::fs::write(&old_src, "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n").unwrap();
+    let data_old = temp_dir("bundled-old-data");
+    let err = install_bundled_helper(&data_old, &old_src, &sha_of(&old_src)).unwrap_err();
+    assert!(err.contains("0.3.0 or newer"), "{err}");
+    assert!(!bin_dir(&data_old).join("pioneers").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(bin_dir(&data_old))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .collect();
+    assert!(leftovers.is_empty(), "no temporary file is left behind");
+
+    // A link (a dev setup) is never replaced.
+    let data_link = temp_dir("bundled-link-data");
+    let dev = stage.join("dev-helper");
+    write_executable_script(&dev, "#!/bin/sh\necho 'pioneers-cli 0.1.0'\n");
+    std::fs::create_dir_all(bin_dir(&data_link)).unwrap();
+    std::os::unix::fs::symlink(&dev, bin_dir(&data_link).join("pioneers")).unwrap();
+    let kept = install_bundled_helper(&data_link, &src, &sha).unwrap();
+    assert_eq!(kept["why"], "link");
+    assert_eq!(
+        std::fs::read_link(bin_dir(&data_link).join("pioneers")).unwrap(),
+        dev
+    );
+
+    // Through the core, helper_only puts the helper in place and downloads nothing.
+    let data_core = temp_dir("bundled-core-data");
+    let home_core = temp_dir("bundled-core-home");
+    let mut cfg = test_cfg("http://127.0.0.1:9", "");
+    cfg.prover_home = home_core.display().to_string();
+    let mut core = PioneersCore::with_config(data_core.clone(), cfg, None);
+    let args = json!({
+        "helper_only": true,
+        "bundled_helper": { "path": src.display().to_string(), "sha256": sha }
+    })
+    .to_string();
+    let started: Value = serde_json::from_str(&core.start("install", &args)).unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let done = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["words"], "The helper is in place.");
+    assert_eq!(sha_of(&bin_dir(&data_core).join("pioneers")), sha);
+    assert!(std::fs::symlink_metadata(shared_r0vm_path(&home_core)).is_err());
+
+    for d in [
+        &stage, &data, &old_stage, &data_old, &data_link, &data_core, &home_core,
+    ] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 #[cfg(unix)]
@@ -2776,6 +3245,7 @@ fn collection_claim_refuses_a_collection_already_held() {
         copy_number: 3,
         tx: "ab".repeat(32),
         block: 1,
+        ..Default::default()
     });
     local.save(&dir).unwrap();
 
@@ -3309,8 +3779,715 @@ fn faucet_listing_passes_per_byte_pricing_and_create_sends_the_size() {
         &base,
         "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
         1_000_000,
+        0,
     );
     assert_eq!(cr["ok"], true);
     let sent: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
     assert_eq!(sent["stored_bytes"], "1000000");
+}
+
+// ── 0.7.0: one picture per copy ───────────────────────────────────────────────
+
+const LIST_CID_A: &str = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw";
+const LIST_CID_B: &str = "cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5";
+
+#[test]
+fn art_list_parses_and_refuses_bad_lists() {
+    use crate::artlist::*;
+
+    let good = format!("{ART_LIST_MAGIC}\n{LIST_CID_A}\n{LIST_CID_B}\n");
+    assert!(looks_like_art_list(good.as_bytes()));
+    let parsed = parse_art_list(good.as_bytes(), Some(2)).unwrap();
+    assert_eq!(parsed, vec![LIST_CID_A.to_owned(), LIST_CID_B.to_owned()]);
+    // No final line end is fine too.
+    let no_nl = format!("{ART_LIST_MAGIC}\n{LIST_CID_A}\n{LIST_CID_B}");
+    assert_eq!(parse_art_list(no_nl.as_bytes(), Some(2)).unwrap(), parsed);
+    // CRLF line ends.
+    let crlf = format!("{ART_LIST_MAGIC}\r\n{LIST_CID_A}\r\n{LIST_CID_B}\r\n");
+    assert!(looks_like_art_list(crlf.as_bytes()));
+    assert_eq!(parse_art_list(crlf.as_bytes(), Some(2)).unwrap(), parsed);
+    // Unknown count is accepted.
+    assert_eq!(parse_art_list(good.as_bytes(), None).unwrap().len(), 2);
+
+    // Bad magic.
+    let bad_magic = format!("pioneers-art-list/v2\n{LIST_CID_A}\n");
+    assert!(!looks_like_art_list(bad_magic.as_bytes()));
+    assert!(parse_art_list(bad_magic.as_bytes(), None)
+        .unwrap_err()
+        .contains("not a picture list"));
+    assert!(!looks_like_art_list(ART_LIST_MAGIC.as_bytes()));
+    // Wrong count.
+    let err = parse_art_list(good.as_bytes(), Some(3)).unwrap_err();
+    assert!(
+        err.contains("2 pictures but the collection has 3 copies"),
+        "{err}"
+    );
+    // Bad cid.
+    let bad_cid = format!("{ART_LIST_MAGIC}\n{LIST_CID_A}\ncid://zNOTACID\n");
+    assert!(parse_art_list(bad_cid.as_bytes(), None)
+        .unwrap_err()
+        .contains("Picture 2"));
+    let http = format!("{ART_LIST_MAGIC}\nhttps://example.com/a.png\n");
+    assert!(parse_art_list(http.as_bytes(), None).is_err());
+    // Blank line, two trailing line ends, magic only, not text.
+    let blank = format!("{ART_LIST_MAGIC}\n{LIST_CID_A}\n\n{LIST_CID_B}\n");
+    assert!(parse_art_list(blank.as_bytes(), None)
+        .unwrap_err()
+        .contains("empty"));
+    let two_nl = format!("{ART_LIST_MAGIC}\n{LIST_CID_A}\n\n");
+    assert!(parse_art_list(two_nl.as_bytes(), None).is_err());
+    let only_magic = format!("{ART_LIST_MAGIC}\n");
+    assert!(parse_art_list(only_magic.as_bytes(), None)
+        .unwrap_err()
+        .contains("no pictures"));
+    assert!(parse_art_list(&[0xff, 0xfe, 0x00], None).is_err());
+    // Too big (bytes) and too many entries.
+    let mut huge = format!("{ART_LIST_MAGIC}\n").into_bytes();
+    huge.resize(MAX_ART_LIST_BYTES + 1, b'a');
+    assert!(parse_art_list(&huge, None).unwrap_err().contains("bytes"));
+    let mut many = format!("{ART_LIST_MAGIC}\n");
+    for _ in 0..=MAX_ART_LIST_ENTRIES {
+        many.push_str(LIST_CID_A);
+        many.push('\n');
+    }
+    assert!(many.len() <= MAX_ART_LIST_BYTES);
+    assert!(parse_art_list(many.as_bytes(), None)
+        .unwrap_err()
+        .contains("more than 1000"));
+
+    // Build is canonical and round-trips; 1,000 entries fit the byte cap.
+    let built = build_art_list(&[LIST_CID_A.to_owned(), LIST_CID_B.to_owned()]).unwrap();
+    assert_eq!(built, good);
+    let thousand: Vec<String> = (0..MAX_ART_LIST_ENTRIES)
+        .map(|_| LIST_CID_A.to_owned())
+        .collect();
+    let text = build_art_list(&thousand).unwrap();
+    assert!(text.len() as u64 <= estimated_list_bytes(MAX_ART_LIST_ENTRIES));
+    assert_eq!(
+        parse_art_list(text.as_bytes(), Some(1000)).unwrap().len(),
+        1000
+    );
+    assert!(build_art_list(&[]).is_err());
+    assert!(build_art_list(&["nope".to_owned()]).is_err());
+    let too_many: Vec<String> = (0..=MAX_ART_LIST_ENTRIES)
+        .map(|_| LIST_CID_A.to_owned())
+        .collect();
+    assert!(build_art_list(&too_many).is_err());
+
+    // Copy references.
+    assert_eq!(split_copy_ref("cid://zX#7"), ("cid://zX", Some(7)));
+    assert_eq!(split_copy_ref(" cid://zX "), ("cid://zX", None));
+    assert_eq!(split_copy_ref("cid://zX#0"), ("cid://zX", Some(0)));
+    assert_eq!(split_copy_ref("cid://zX#abc"), ("cid://zX", None));
+    assert_eq!(pick_entry(&parsed, None).unwrap(), LIST_CID_A);
+    // Copy number not known yet: no picture, never copy #1's.
+    assert!(pick_entry(&parsed, Some(0)).is_err());
+    assert_eq!(pick_entry(&parsed, Some(2)).unwrap(), LIST_CID_B);
+    assert!(pick_entry(&parsed, Some(3))
+        .unwrap_err()
+        .contains("copy #3"));
+}
+
+/// A synthetic one-piece ChunkTech file under `program`: (cid, tx map).
+fn synthetic_chunk_file(
+    program: &str,
+    bytes: &[u8],
+    mime: &str,
+) -> (String, std::collections::HashMap<String, Value>) {
+    use crate::art::encode_cid;
+    use sha2::{Digest as _, Sha256};
+    let root = synthetic_leaf_hash(0, bytes);
+    let sha: [u8; 32] = Sha256::digest(bytes).into();
+    let piece_msg = build_synthetic_piece_msg(&root, 0, 1, bytes);
+    let (piece_hex, piece_b64) = build_synthetic_public_tx(program, &piece_msg);
+    let piece_hash: [u8; 32] = hex::decode(&piece_hex).unwrap().try_into().unwrap();
+    let manifest_msg = build_synthetic_v2_manifest_msg(
+        &root,
+        bytes.len() as u64,
+        bytes.len() as u32,
+        1,
+        &sha,
+        "f",
+        mime,
+        &[piece_hash],
+        0,
+        bytes.len() as u64,
+    );
+    let (manifest_hex, manifest_b64) = build_synthetic_public_tx(program, &manifest_msg);
+    let manifest_hash: [u8; 32] = hex::decode(&manifest_hex).unwrap().try_into().unwrap();
+    let mut map = std::collections::HashMap::new();
+    map.insert(manifest_hex, json!([manifest_b64, 1]));
+    map.insert(piece_hex, json!([piece_b64, 1]));
+    (encode_cid(&manifest_hash), map)
+}
+
+#[test]
+fn per_copy_list_shows_copy_n_and_the_cover() {
+    use crate::art::{collection_picture_with, fetch_chunk_art_with, ArtCache};
+    use crate::config::DEFAULT_CHUNK_PROGRAMS;
+
+    let prog = DEFAULT_CHUNK_PROGRAMS[0].to_owned();
+    let allowed = vec![prog.clone()];
+    let red = encode_tiny_png(4, 4, &[255, 0, 0, 255].repeat(16));
+    let blue = encode_tiny_png(2, 2, &[0, 0, 255, 255].repeat(4));
+    let (red_cid, mut map) = synthetic_chunk_file(&prog, &red, "image/png");
+    let (blue_cid, blue_map) = synthetic_chunk_file(&prog, &blue, "image/png");
+    map.extend(blue_map);
+    let list_text = crate::artlist::build_art_list(&[red_cid.clone(), blue_cid.clone()]).unwrap();
+    let (list_cid, list_map) = synthetic_chunk_file(&prog, list_text.as_bytes(), "text/plain");
+    map.extend(list_map);
+
+    let fetches = std::cell::Cell::new(0usize);
+    let mut cache = ArtCache::default();
+    let mut get = |h: &str| {
+        fetches.set(fetches.get() + 1);
+        Ok(map.get(h).cloned())
+    };
+    // Copy #2 shows line 2 (blue), copy #1 line 1, no number = the cover (line 1).
+    let ((pic, _, _), pick) =
+        collection_picture_with(&allowed, &mut cache, &format!("{list_cid}#2"), &mut get).unwrap();
+    assert_eq!((pic.width, pic.height), (2, 2));
+    assert_eq!(&pic.rgba[..4], &[0, 0, 255, 255]);
+    let (_, n, count) = pick.unwrap();
+    assert_eq!((n, count), (2, 2));
+    let ((pic, _, _), pick) =
+        collection_picture_with(&allowed, &mut cache, &format!("{list_cid}#1"), &mut get).unwrap();
+    assert_eq!(&pic.rgba[..4], &[255, 0, 0, 255]);
+    assert_eq!(pick.unwrap().1, 1);
+    let ((pic, _, _), pick) =
+        collection_picture_with(&allowed, &mut cache, &list_cid, &mut get).unwrap();
+    assert_eq!((pic.width, pic.height), (4, 4));
+    assert_eq!(pick.unwrap().1, 1);
+    // No picture for copy #3.
+    let err = collection_picture_with(&allowed, &mut cache, &format!("{list_cid}#3"), &mut get)
+        .unwrap_err();
+    assert!(err.contains("copy #3"), "{err}");
+    // A one-picture cid ignores #N.
+    let ((pic, _, _), pick) =
+        collection_picture_with(&allowed, &mut cache, &format!("{red_cid}#9"), &mut get).unwrap();
+    assert_eq!((pic.width, pic.height), (4, 4));
+    assert!(pick.is_none());
+    // The list and pictures came from the cache after the first read.
+    let before = fetches.get();
+    let _ =
+        collection_picture_with(&allowed, &mut cache, &format!("{list_cid}#2"), &mut get).unwrap();
+    assert_eq!(fetches.get(), before);
+
+    // A list is not a picture where one picture is expected.
+    let err = fetch_chunk_art_with(&list_cid, &allowed, |h| Ok(map.get(h).cloned())).unwrap_err();
+    assert!(err.contains("list of pictures"), "{err}");
+    // Text that isn't a list is still refused as not a picture.
+    let (txt_cid, txt_map) = synthetic_chunk_file(&prog, b"hello there", "text/plain");
+    let mut c2 = ArtCache::default();
+    assert!(
+        collection_picture_with(&allowed, &mut c2, &txt_cid, |h| Ok(txt_map.get(h).cloned()))
+            .is_err()
+    );
+}
+
+#[test]
+fn copy_pda_vector_matches_mint_core_and_records_decode_strictly() {
+    use crate::collections::{copy_pda, decode_copy_record, read_copy_number_with};
+
+    let mint = bs58::encode([0x11u8; 32]).into_string();
+    let cfg = bs58::encode([0x22u8; 32]).into_string();
+    let hold = bs58::encode([0x33u8; 32]).into_string();
+    let other = bs58::encode([0x44u8; 32]).into_string();
+    // Same vector as the helper's `copy_pda_matches_the_app_core_vector` (mint_core::copy_pda).
+    assert_eq!(
+        copy_pda(&mint, &cfg, &hold).unwrap(),
+        "8RdrfSJRAs1gSrExweuqAAZNyiYP96UmDXf1vzomLDBC"
+    );
+    let record = |version: u8, c: [u8; 32], h: [u8; 32], n: u64| {
+        let mut out = vec![version];
+        out.extend_from_slice(&c);
+        out.extend_from_slice(&h);
+        out.extend_from_slice(&n.to_le_bytes());
+        out
+    };
+    let raw = record(1, [0x22; 32], [0x33; 32], 7);
+    assert_eq!(raw.len(), 73);
+    assert_eq!(decode_copy_record(&raw, &cfg, &hold), Some(7));
+    assert_eq!(decode_copy_record(&raw, &other, &hold), None);
+    assert_eq!(decode_copy_record(&raw, &cfg, &other), None);
+    assert_eq!(decode_copy_record(&raw[..72], &cfg, &hold), None);
+    assert_eq!(
+        decode_copy_record(&record(2, [0x22; 32], [0x33; 32], 7), &cfg, &hold),
+        None
+    );
+    assert_eq!(
+        decode_copy_record(&record(1, [0x22; 32], [0x33; 32], 0), &cfg, &hold),
+        None
+    );
+
+    let addr = copy_pda(&mint, &cfg, &hold).unwrap();
+    let n = read_copy_number_with(&mint, &cfg, &hold, |a, p| {
+        assert_eq!(p, mint);
+        Ok((a == addr).then(|| raw.clone()))
+    });
+    assert_eq!(n, Some(7));
+    assert_eq!(
+        read_copy_number_with(&mint, &cfg, &hold, |_, _| Ok(None)),
+        None
+    );
+    assert_eq!(
+        read_copy_number_with(&mint, &cfg, &hold, |_, _| Err("down".to_owned())),
+        None
+    );
+}
+
+#[test]
+fn collections_verify_under_mint_v2_only_when_it_is_set() {
+    use crate::collections;
+
+    let v1 = bs58::encode([0x11u8; 32]).into_string();
+    let v2 = bs58::encode([0x12u8; 32]).into_string();
+    let room_prog = bs58::encode([0x22u8; 32]).into_string();
+    let nft_prog = bs58::encode([0xAAu8; 32]).into_string();
+    let staging_bytes = [0x33u8; 32];
+    let staging = bs58::encode(staging_bytes).into_string();
+    let creator = bs58::encode([0xA1u8; 32]).into_string();
+    let salt = [0x77u8; 32];
+    let uri = format!("{LIST_CID_A}");
+
+    let mut store: std::collections::HashMap<(String, String), Vec<u8>> =
+        std::collections::HashMap::new();
+    let mut marker = vec![1u8];
+    marker.extend_from_slice(&[0x51u8; 32]);
+    marker.extend_from_slice(&1_797_500_012_345u64.to_le_bytes());
+    store.insert(
+        (
+            collections::actor_marker_pda(&room_prog, &creator).unwrap(),
+            room_prog.clone(),
+        ),
+        marker,
+    );
+    let mut add = |mint: &str, salt: [u8; 32], name: &str| {
+        let c = collections::config_pda(mint, &salt, &staging_bytes).unwrap();
+        let d = collections::definition_pda(mint, &salt, &staging_bytes).unwrap();
+        let m = collections::master_pda(mint, &salt, &staging_bytes).unwrap();
+        store.insert(
+            (c.clone(), mint.to_owned()),
+            encode_test_mint_state(salt, &staging, &d, &m, 0, &creator, name, &uri, 4, 2),
+        );
+        store.insert((d, nft_prog.clone()), encode_test_nft_def(name, 4, &uri));
+        c
+    };
+    let old_cfg = add(&v1, salt, "Old");
+    let new_cfg = add(&v2, [0x78u8; 32], "New");
+    // A config made by v2 but stored under v1 (wrong program) must not pass.
+    let fake = collections::config_pda(&v2, &[0x79u8; 32], &staging_bytes).unwrap();
+    let fake_def = collections::definition_pda(&v2, &[0x79u8; 32], &staging_bytes).unwrap();
+    let fake_master = collections::master_pda(&v2, &[0x79u8; 32], &staging_bytes).unwrap();
+    store.insert(
+        (fake.clone(), v1.clone()),
+        encode_test_mint_state(
+            [0x79u8; 32],
+            &staging,
+            &fake_def,
+            &fake_master,
+            0,
+            &creator,
+            "Fake",
+            &uri,
+            4,
+            0,
+        ),
+    );
+
+    let mut cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    cfg.mint_program = v1.clone();
+    cfg.room_program = room_prog.clone();
+    cfg.nft_program = nft_prog.clone();
+    let view = |a: &str, p: &str| Ok(store.get(&(a.to_owned(), p.to_owned())).cloned());
+
+    // v2 empty: 0.6.3 behaviour, the v2 collection is not found.
+    assert!(cfg.mint_program_v2.is_empty());
+    let old = collections::verify_collection_with(&cfg, &old_cfg, "", view).unwrap();
+    assert_eq!(old.mint_program, v1);
+    assert!(!old.records_copies);
+    assert!(collections::verify_collection_with(&cfg, &new_cfg, "", view).is_err());
+    assert!(collections::verify_collection_with(&cfg, &fake, "", view).is_err());
+    let offer = collections::per_copy_offer(&cfg, &json!({ "create_per_picture": "1" }), true);
+    assert_eq!(offer["available"], false);
+
+    // v2 set: both verify, each under its own program; v2 records copies.
+    cfg.mint_program_v2 = v2.clone();
+    let old = collections::verify_collection_with(&cfg, &old_cfg, "", view).unwrap();
+    assert!(!old.records_copies);
+    let new = collections::verify_collection_with(&cfg, &new_cfg, "", view).unwrap();
+    assert_eq!(new.mint_program, v2);
+    assert!(new.records_copies);
+    assert_eq!((new.copies, new.minted), (3, 2));
+    assert!(collections::verify_collection_with(&cfg, &fake, "", view).is_err());
+    let (listed, dropped) = collections::verify_listed_entries_with(
+        &cfg,
+        &[
+            json!({ "config": old_cfg }),
+            json!({ "config": new_cfg }),
+            json!({ "config": fake }),
+        ],
+        view,
+    );
+    assert_eq!(listed.len(), 2);
+    assert_eq!(dropped, 1);
+
+    // The add form offers one picture per copy only with v2 + helper 0.3.0 + faucet prices.
+    let priced = json!({ "create_per_picture": "1000000", "create_max_paid_pictures": "100" });
+    assert_eq!(
+        collections::per_copy_offer(&cfg, &priced, true)["available"],
+        true
+    );
+    assert_eq!(
+        collections::per_copy_offer(&cfg, &priced, false)["available"],
+        false
+    );
+    assert_eq!(
+        collections::per_copy_offer(&cfg, &json!({}), true)["available"],
+        false
+    );
+    assert_eq!(
+        collections::per_copy_offer(&cfg, &priced, true)["max_pictures"],
+        1000
+    );
+}
+
+#[test]
+fn per_copy_pricing_splits_faucet_and_creator_at_100_pictures() {
+    use crate::jobs::{lez_words, per_copy_shortfall, CreatePricing};
+
+    let listing = json!({
+        "create_amount": "15000000",
+        "create_overhead": "2000000",
+        "create_per_byte": "21",
+        "create_max_stored_bytes": "1048576",
+        "create_per_picture": "1000000",
+        "create_max_paid_pictures": "100"
+    });
+    let p = CreatePricing::from_listing(&listing);
+    assert_eq!(p.per_picture, Some(1_000_000));
+    assert_eq!(p.max_paid_pictures, 100);
+
+    // 10 pictures of 1,000 bytes: the faucet pays all of it.
+    let ten = p.per_copy_cost(&[1_000; 10]).unwrap();
+    assert_eq!(
+        (ten.pictures, ten.paid_pictures, ten.creator_share),
+        (10, 10, 0)
+    );
+    let list = crate::artlist::estimated_list_bytes(10);
+    assert_eq!(ten.faucet_stored, 10_000 + list);
+    assert_eq!(
+        ten.faucet_need,
+        (2_000_000u128 + 10 * 1_000_000 + 21 * u128::from(10_000 + list)).max(15_000_000)
+    );
+    assert_eq!(per_copy_shortfall(&ten, 0), None);
+
+    // 150 pictures: the faucet pays for 100, the creator for the other 50.
+    let mut sizes = vec![1_000u64; 100];
+    sizes.extend(vec![2_000u64; 50]);
+    let big = p.per_copy_cost(&sizes).unwrap();
+    assert_eq!(big.paid_pictures, 100);
+    assert_eq!(
+        big.faucet_stored,
+        100_000 + crate::artlist::estimated_list_bytes(150)
+    );
+    assert_eq!(big.creator_share, 50 * (1_000_000 + 21 * 2_000));
+    let words = per_copy_shortfall(&big, 1_000).unwrap();
+    assert!(words.contains("pays for 100 pictures"), "{words}");
+    assert!(words.contains("Pictures 101 to 150"), "{words}");
+    assert!(words.contains("52,100,000 LEZ"), "{words}");
+    assert!(words.contains("holds 1,000 LEZ"), "{words}");
+    assert!(words.contains("Add 52,099,000 LEZ more"), "{words}");
+    assert_eq!(per_copy_shortfall(&big, big.creator_share), None);
+    assert_eq!(lez_words(1_234_567), "1,234,567 LEZ");
+    assert_eq!(lez_words(0), "0 LEZ");
+    assert_eq!(lez_words(100), "100 LEZ");
+
+    // A faucet from before 0.7.0 doesn't price pictures: no per-copy create.
+    let old = CreatePricing::from_listing(&json!({
+        "create_amount": "15000000",
+        "create_overhead": "2000000",
+        "create_per_byte": "21",
+        "create_max_stored_bytes": "1048576"
+    }));
+    assert!(old.per_copy_cost(&[1_000; 3]).is_none());
+}
+
+#[test]
+fn v2_late_claims_and_old_records_get_their_copy_number() {
+    use crate::collections::{copy_pda, fill_missing_copy_numbers_with, HeldCopyRecord};
+    use crate::jobs::{late_claim_record, JobRecord};
+
+    let mint = bs58::encode([0x11u8; 32]).into_string();
+    let cfg_id = bs58::encode([0x22u8; 32]).into_string();
+    let hold = bs58::encode([0x33u8; 32]).into_string();
+    let job = JobRecord {
+        id: "collection_claim-2".to_owned(),
+        op: "collection_claim".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "claiming".to_owned(),
+        words: String::new(),
+        tx: Some("cd".repeat(32)),
+        block: None,
+        result: json!({
+            "config": cfg_id, "definition": "Def1", "name": "Orbit", "uri": LIST_CID_A,
+            "holding": hold, "mint_program": mint, "records_copies": true
+        }),
+        error: None,
+        started_ms: 0,
+        updated_ms: 0,
+    };
+    let rec = late_claim_record(&job, &"cd".repeat(32), 9).unwrap();
+    assert!(rec.records_copies);
+    assert_eq!(rec.mint_program, mint);
+    assert_eq!(rec.copy_number, 0);
+
+    let mut net = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    net.mint_program_v2 = mint.clone();
+    let mut raw = vec![1u8];
+    raw.extend_from_slice(&[0x22; 32]);
+    raw.extend_from_slice(&[0x33; 32]);
+    raw.extend_from_slice(&5u64.to_le_bytes());
+    let addr = copy_pda(&mint, &cfg_id, &hold).unwrap();
+    let mut copies = vec![
+        rec.clone(),
+        HeldCopyRecord {
+            copy_number: 0,
+            records_copies: false,
+            ..rec.clone()
+        },
+    ];
+    let changed = fill_missing_copy_numbers_with(&net, &mut copies, |a, p| {
+        assert_eq!(p, mint);
+        Ok((a == addr).then(|| raw.clone()))
+    });
+    assert!(changed);
+    assert_eq!(copies[0].copy_number, 5);
+    assert_eq!(copies[1].copy_number, 0, "a v1 copy is left alone");
+    assert!(!fill_missing_copy_numbers_with(
+        &net,
+        &mut copies,
+        |_, _| Ok(None)
+    ));
+
+    // Records written by 0.6.3 (no new fields) still load.
+    let old: HeldCopyRecord = serde_json::from_value(json!({
+        "config": "C", "definition": "D", "name": "N", "uri": "u", "holding": "H",
+        "copy_number": 2, "tx": "t", "block": 1
+    }))
+    .unwrap();
+    assert!(!old.records_copies);
+    assert!(old.mint_program.is_empty());
+}
+
+#[test]
+fn per_copy_create_is_refused_while_mint_v2_is_empty() {
+    let dir = temp_dir("col-percopy-off");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let mut cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    assert!(cfg.mint_program_v2.is_empty());
+    let args = json!({
+        "name": "Faces", "copies": "2", "pictures": ["/tmp/a.png", "/tmp/b.png"]
+    })
+    .to_string();
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper.clone()));
+    let reply: Value = serde_json::from_str(&core.start("collection_create", &args)).unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"].as_str().unwrap().contains("isn't available"),
+        "{reply}"
+    );
+    let st = crate::collections::CollectionsLocalState::load(&dir);
+    assert!(st.pending_create.is_none());
+
+    // With v2 set, the count must match the copies.
+    cfg.mint_program_v2 = bs58::encode([0x12u8; 32]).into_string();
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+    let three = json!({
+        "name": "Faces", "copies": "3", "pictures": ["/tmp/a.png", "/tmp/b.png"]
+    })
+    .to_string();
+    let reply: Value = serde_json::from_str(&core.start("collection_create", &three)).unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("2 pictures for 3 copies"),
+        "{reply}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn old_pending_create_state_still_loads() {
+    let p: crate::collections::PendingCreateState = serde_json::from_value(json!({
+        "name": "Art", "copies": 3, "picture_path": "/tmp/a.png", "pasted_cid": "",
+        "step": "upload", "faucet_tx": null, "cid": null, "uri": null, "piece_txs": {},
+        "staging": null, "salt": null, "config": null, "definition": null, "master": null,
+        "init_tx": null
+    }))
+    .unwrap();
+    assert!(p.mint_program.is_none());
+    assert!(p.pictures.is_empty());
+    assert!(p.picture_uris.is_empty());
+}
+
+#[test]
+fn faucet_listing_passes_per_picture_prices_and_create_sends_the_count() {
+    let seen = Arc::new(Mutex::new(String::new()));
+    let seen_bg = seen.clone();
+    let f_srv = spawn_http_server(move |path, body| match path {
+        "/faucet/pioneers/collections" => (
+            200,
+            json!({
+                "collections": [],
+                "create_amount": "15000000",
+                "claim_amount": "5000000",
+                "creates_per_account": "3",
+                "create_overhead": "6000000",
+                "create_per_byte": "21",
+                "create_max_stored_bytes": "1048576",
+                "create_per_picture": "1000000",
+                "create_max_paid_pictures": "100",
+                "create_max_picture_stored_bytes": "262144"
+            })
+            .to_string(),
+        ),
+        "/faucet/pioneers/create" => {
+            *seen_bg.lock().unwrap() = body.to_owned();
+            (
+                200,
+                json!({ "account": TEST_PUB, "amount": "28020000", "tx": "22".repeat(32) })
+                    .to_string(),
+            )
+        }
+        _ => (404, json!({ "error": "not found" }).to_string()),
+    });
+    let base = format!("{}/faucet/pioneers", f_srv.url);
+    let list = crate::faucet::get_collections(&base);
+    assert_eq!(list["create_per_picture"], "1000000");
+    assert_eq!(list["create_max_paid_pictures"], "100");
+    assert_eq!(list["create_max_picture_stored_bytes"], "262144");
+    let pricing = crate::jobs::CreatePricing::from_listing(&list);
+    assert_eq!(pricing.per_picture, Some(1_000_000));
+    let mut cfg = test_cfg("http://127.0.0.1:9", &base);
+    cfg.mint_program_v2 = bs58::encode([0x12u8; 32]).into_string();
+    assert_eq!(
+        crate::collections::per_copy_offer(&cfg, &list, true)["available"],
+        true
+    );
+    // A per-copy create sends the count; a one-picture create sends what 0.6.3 sent.
+    let cr = crate::faucet::post_create(&base, TEST_PUB, 120_000, 3);
+    assert_eq!(cr["ok"], true);
+    let sent: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
+    assert_eq!(sent["pictures"], "3");
+    assert_eq!(sent["stored_bytes"], "120000");
+    let _ = crate::faucet::post_create(&base, TEST_PUB, 120_000, 0);
+    let sent: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
+    assert!(sent.get("pictures").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn v2_claims_and_per_copy_creates_refuse_an_older_helper_before_spending() {
+    use crate::collections;
+    use crate::prover::{bin_dir, PER_COPY_HELPER_MESSAGE};
+
+    let v2 = bs58::encode([0x12u8; 32]).into_string();
+    let staging_bytes = [0x33u8; 32];
+    let staging = bs58::encode(staging_bytes).into_string();
+    let creator = bs58::encode([0xA1u8; 32]).into_string();
+    let salt = [0x78u8; 32];
+    let cfg_id = collections::config_pda(&v2, &salt, &staging_bytes).unwrap();
+    let def = collections::definition_pda(&v2, &salt, &staging_bytes).unwrap();
+    let master = collections::master_pda(&v2, &salt, &staging_bytes).unwrap();
+    let mut chain: std::collections::HashMap<(String, String), Vec<u8>> =
+        std::collections::HashMap::new();
+    chain.insert(
+        (cfg_id.clone(), v2.clone()),
+        encode_test_mint_state(
+            salt, &staging, &def, &master, 0, &creator, "Faces", LIST_CID_A, 4, 1,
+        ),
+    );
+    chain.insert(
+        (def.clone(), TEST_NFT.to_owned()),
+        encode_test_nft_def("Faces", 4, LIST_CID_A),
+    );
+    let mut marker = vec![1u8];
+    marker.extend_from_slice(&[0x51u8; 32]);
+    marker.extend_from_slice(&1_797_500_012_345u64.to_le_bytes());
+    chain.insert(
+        (
+            collections::actor_marker_pda(TEST_ROOM, &creator).unwrap(),
+            TEST_ROOM.to_owned(),
+        ),
+        marker,
+    );
+    let rpc = spawn_http_server(move |_path, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let p = &req["params"][0];
+        let key = (
+            p["account_id"].as_str().unwrap_or("").to_owned(),
+            p["program_account_id"].as_str().unwrap_or("").to_owned(),
+        );
+        let result = match chain.get(&key) {
+            Some(bytes) => {
+                let mut states = serde_json::Map::new();
+                states.insert(key.1.clone(), json!(bytes));
+                json!({ "data": { "actor_states": states } })
+            }
+            None => Value::Null,
+        };
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string(),
+        )
+    });
+    let faucet = spawn_http_server(|_path, _body| (200, json!({ "ok": true }).to_string()));
+
+    let dir = temp_dir("col-v2-old-helper");
+    write_executable_script(
+        &bin_dir(&dir).join("pioneers"),
+        "#!/bin/sh\necho 'pioneers-cli 0.2.0'\n",
+    );
+    write_executable_script(
+        &bin_dir(&dir).join("r0vm"),
+        "#!/bin/sh\necho 'risc0-r0vm 3.1.0'\n",
+    );
+    let mut cfg = test_cfg(&rpc.url, &format!("{}/faucet/pioneers", faucet.url));
+    cfg.mint_program_v2 = v2.clone();
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+
+    let started: Value = serde_json::from_str(
+        &core.start("collection_claim", &json!({ "config": cfg_id }).to_string()),
+    )
+    .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(
+        job["error"].as_str(),
+        Some(PER_COPY_HELPER_MESSAGE),
+        "{job}"
+    );
+    assert_eq!(
+        faucet.hits.load(Ordering::Relaxed),
+        0,
+        "nothing was asked of the faucet"
+    );
+
+    // A per-copy create is refused at once with the same sentence.
+    let res: Value = serde_json::from_str(
+        &core.start(
+            "collection_create",
+            &json!({ "name": "Faces", "copies": 2, "pictures": ["/tmp/a.png", "/tmp/b.png"] })
+                .to_string(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"].as_str(), Some(PER_COPY_HELPER_MESSAGE));
+    assert_eq!(faucet.hits.load(Ordering::Relaxed), 0);
+    let _ = std::fs::remove_dir_all(&dir);
 }

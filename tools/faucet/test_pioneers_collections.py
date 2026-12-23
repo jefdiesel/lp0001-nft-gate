@@ -441,5 +441,156 @@ class TestFaucetRules(unittest.TestCase):
             self.assertEqual(reloaded.payouts_today("2026-12-20"), 2)
 
 
+class TestPerCopyPictures(unittest.TestCase):
+    """App 0.7.0: mint v2 collections and one picture per copy."""
+
+    def setUp(self) -> None:
+        self.room_program = pc.b58encode(bytes([0x22] * 32))
+        self.v1 = pc.b58encode(bytes([0x11] * 32))
+        self.v2 = pc.b58encode(bytes([0x12] * 32))
+        self.actor = pc.b58encode(bytes([0xA1] * 32))
+        self.staging = pc.b58encode(bytes([0x33] * 32))
+        self.cfg = pc.CollectionsFaucetConfig(
+            room_program=self.room_program,
+            mint_program=self.v1,
+            mint_program_v2=self.v2,
+            create_amount=15_000_000,
+        )
+        self.state = pc.CollectionsFaucetState()
+        self.store = {
+            (pc.actor_marker_pda(self.room_program, self.actor), self.room_program): (
+                _encode_actor_marker()
+            ),
+        }
+        self.v1_cfg = self._add(self.v1, bytes([0x77] * 32), "Old")
+        self.v2_cfg = self._add(self.v2, bytes([0x78] * 32), "New")
+
+    def _add(self, mint: str, salt: bytes, name: str) -> str:
+        c = pc.config_pda(mint, salt, self.staging)
+        self.store[(c, mint)] = _encode_mint_state(
+            salt=salt,
+            staging_b58=self.staging,
+            definition_b58=pc.definition_pda(mint, salt, self.staging),
+            master_b58=pc.master_pda(mint, salt, self.staging),
+            price=0,
+            treasury_b58=self.actor,
+            name=name,
+            uri="cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw",
+            supply=4,
+            minted=0,
+        )
+        return c
+
+    def _view(self, account_id: str, program_id: str):
+        return self.store.get((account_id, program_id))
+
+    def test_listing_offers_per_picture_prices_only_with_v2(self) -> None:
+        body = pc.build_collections_listing_response(self.cfg, self.state).body
+        self.assertEqual(body["create_per_picture"], "1000000")
+        self.assertEqual(body["create_max_paid_pictures"], "100")
+        self.assertEqual(body["create_max_picture_stored_bytes"], str(256 * 1024))
+        old = pc.CollectionsFaucetConfig(room_program=self.room_program, mint_program=self.v1)
+        body_old = pc.build_collections_listing_response(old, self.state).body
+        self.assertNotIn("create_per_picture", body_old)
+        self.assertEqual(pc.mint_programs(old), [self.v1])
+        self.assertEqual(pc.mint_programs(self.cfg), [self.v1, self.v2])
+
+    def test_per_copy_payout_pays_for_up_to_100_pictures(self) -> None:
+        # 10 pictures: overhead + 10 per picture + per byte.
+        self.assertEqual(
+            pc.create_payout(self.cfg, "100000", "10"),
+            (6_000_000 + 10 * 1_000_000 + 21 * 100_000, ""),
+        )
+        # Small: never under the flat create amount.
+        self.assertEqual(pc.create_payout(self.cfg, "1000", "2"), (15_000_000, ""))
+        # 150 pictures: the faucet pays for 100 (the app sends those pictures' bytes + the list).
+        stored = 100 * 200_000 + 10_000
+        self.assertEqual(
+            pc.create_payout(self.cfg, str(stored), "150"),
+            (6_000_000 + 100 * 1_000_000 + 21 * stored, ""),
+        )
+        # Over the cap for the paid pictures, too many pictures, bad numbers: refused.
+        cap = 100 * 256 * 1024 + 128 * 1024
+        self.assertEqual(pc.create_payout(self.cfg, str(cap), "150")[0] is not None, True)
+        for stored_raw, pics in ((str(cap + 1), "150"), ("10", "1001"), ("10", "0"),
+                                 ("x", "2"), ("10", "two"), ("-1", "2")):
+            amount, err = pc.create_payout(self.cfg, stored_raw, pics)
+            self.assertIsNone(amount, (stored_raw, pics))
+            self.assertTrue(err)
+        # The cap: whatever count the app states, one create gets at most 100 full-size
+        # pictures' worth (the trust limit in per_copy_payout_cap's docstring).
+        top = pc.per_copy_payout_cap(self.cfg, 1000)
+        self.assertEqual(top, pc.per_copy_payout_cap(self.cfg, 100))
+        self.assertEqual(
+            top, 6_000_000 + 100 * (1_000_000 + 21 * 256 * 1024) + 21 * 128 * 1024)
+        self.assertEqual(pc.create_payout(self.cfg, str(cap), "1000"), (top, ""))
+        self.assertLess(top, 700_000_000)
+        for pics in ("1", "3", "50", "100", "150", "1000"):
+            n = min(int(pics), 100)
+            amount, _ = pc.create_payout(self.cfg, str(n * 256 * 1024 + 128 * 1024), pics)
+            self.assertLessEqual(amount, pc.per_copy_payout_cap(self.cfg, int(pics)))
+        # 3 pictures may not claim 100 pictures' storage.
+        self.assertIsNone(pc.create_payout(self.cfg, str(3 * 256 * 1024 + 128 * 1024 + 1), "3")[0])
+        # Without v2 the faucet refuses per-copy creates; the one-picture formula is unchanged.
+        old = pc.CollectionsFaucetConfig(room_program=self.room_program, mint_program=self.v1)
+        amount, err = pc.create_payout(old, "1000", "2")
+        self.assertIsNone(amount)
+        self.assertIn("one picture per copy", err)
+        self.assertEqual(pc.create_payout(old, str(1024 * 1024)), (6_000_000 + 21 * 1024 * 1024, ""))
+        # check_create passes pictures through.
+        r = pc.check_create(self.actor, self.cfg, self.state, self._view, today="2026-12-22",
+                            stored_raw="100000", pictures_raw="10")
+        self.assertTrue(r.ok, r.body)
+        self.assertEqual(r.body["amount"], str(6_000_000 + 10 * 1_000_000 + 21 * 100_000))
+        r_old = pc.check_create(self.actor, old, self.state, self._view, today="2026-12-22",
+                                stored_raw="100000", pictures_raw="10")
+        self.assertEqual(r_old.status, 400)
+
+    def test_v2_collections_list_and_claim_only_when_v2_is_set(self) -> None:
+        r = pc.check_list_collection(self.v2_cfg, self.cfg, self.state, self._view)
+        self.assertTrue(r.ok, r.body)
+        r1 = pc.check_list_collection(self.v1_cfg, self.cfg, self.state, self._view)
+        self.assertTrue(r1.ok, r1.body)
+        self.state.add_collection(self.v2_cfg, self.actor)
+        c = pc.check_claim(self.actor, self.v2_cfg, self.cfg, self.state, self._view,
+                           today="2026-12-22")
+        self.assertTrue(c.ok, c.body)
+        # Faucet without v2: the v2 collection is not found.
+        old = pc.CollectionsFaucetConfig(room_program=self.room_program, mint_program=self.v1)
+        self.assertEqual(
+            pc.check_list_collection(self.v2_cfg, old, pc.CollectionsFaucetState(), self._view).status,
+            400,
+        )
+        self.assertEqual(
+            pc.check_claim(self.actor, self.v2_cfg, old, self.state, self._view,
+                           today="2026-12-22").status,
+            404,
+        )
+
+    def test_a_config_is_checked_under_the_program_that_derives_it(self) -> None:
+        # One-arg views can't tell programs apart: the PDA match picks v2.
+        flat = {k[0]: v for k, v in self.store.items()}
+        r = pc.check_list_collection(self.v2_cfg, self.cfg, self.state, lambda a: flat.get(a))
+        self.assertTrue(r.ok, r.body)
+        # v1 state placed at a v2-derived address is still refused.
+        salt = bytes([0x79] * 32)
+        fake = pc.config_pda(self.v2, salt, self.staging)
+        self.store[(fake, self.v1)] = _encode_mint_state(
+            salt=salt,
+            staging_b58=self.staging,
+            definition_b58=pc.definition_pda(self.v2, salt, self.staging),
+            master_b58=pc.master_pda(self.v2, salt, self.staging),
+            price=0,
+            treasury_b58=self.actor,
+            name="Fake",
+            uri="cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw",
+            supply=4,
+            minted=0,
+        )
+        self.assertEqual(
+            pc.check_list_collection(fake, self.cfg, self.state, self._view).status, 400
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

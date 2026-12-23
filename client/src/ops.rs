@@ -27,9 +27,10 @@ use lez_chunk_core::{
     MAX_PIECE_V1, VERSION_1, VERSION_2,
 };
 use mint_core::{
-    config_pda, config_seed, definition_pda, definition_seed, master_pda, master_seed,
+    config_pda, config_seed, copy_pda, copy_seed, definition_pda, definition_seed, master_pda,
+    master_seed,
     nft_wire::{MetadataStandard, NftMetadata},
-    MintMessage, MintState,
+    CopyRecord, MintMessage, MintState,
 };
 use nft_core::NftState;
 use program_loader_core::LoaderActorState as _;
@@ -1536,6 +1537,167 @@ pub struct ChunkUploadParams {
     pub chunk_program: AccountId,
     pub payer: AccountId,
     pub existing_piece_txs: BTreeMap<u32, String>,
+    /// The file is a per-copy picture list (`pioneers-art-list/v1`, text), not a picture.
+    pub art_list: bool,
+    /// Where to keep this upload's progress ([`ChunkUploadProgress`]). A resumed upload reads it,
+    /// checks on chain whatever was sent but not confirmed, and sends only what is missing.
+    pub progress_file: Option<PathBuf>,
+}
+
+/// What a ChunkTech upload has sent so far, saved after every send (`--progress-file`), so a
+/// resumed upload never pays again for a piece or a manifest that landed after the last attempt
+/// stopped waiting. The cid is the manifest's tx hash, so it can't be worked out from the bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkUploadProgress {
+    /// Bundle root (hex) of the file being stored; progress saved for other bytes is ignored.
+    pub root: String,
+    /// Pieces confirmed on chain: index -> tx hash.
+    #[serde(default)]
+    pub piece_txs: BTreeMap<u32, String>,
+    /// A piece that was sent but not seen in a block yet: (index, tx hash).
+    #[serde(default)]
+    pub sent_piece: Option<(u32, String)>,
+    /// The manifest's tx hash once it was sent (the file's cid once it lands).
+    #[serde(default)]
+    pub manifest_tx: Option<String>,
+}
+
+impl ChunkUploadProgress {
+    /// The saved progress for the file whose bundle root is `root_hex`, or a fresh one.
+    pub fn load(path: &Path, root_hex: &str) -> Self {
+        std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
+            .filter(|p| p.root == root_hex)
+            .unwrap_or_else(|| Self {
+                root: root_hex.to_owned(),
+                ..Self::default()
+            })
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(self)?)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
+    }
+}
+
+/// How long a resumed upload keeps checking a saved, not yet seen transaction before it sends
+/// again (the app may have been closed seconds after sending it).
+const RESUME_RECHECK: Duration = Duration::from_secs(120);
+
+/// [`tx_landed`], checked every 15 s for up to [`RESUME_RECHECK`].
+async fn tx_landed_soon(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    hash: HashType,
+) -> Result<bool> {
+    let started = std::time::Instant::now();
+    loop {
+        if tx_landed(wallet, client, hash).await? {
+            return Ok(true);
+        }
+        if started.elapsed() >= RESUME_RECHECK {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(wait::DEFAULT_POLL_INTERVAL_MS)).await;
+    }
+}
+
+/// Whether `hash` is in a block and was not reverted. An RPC error is an error, never "no":
+/// a resumed upload must not send again when the chain can't say.
+async fn tx_landed(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    hash: HashType,
+) -> Result<bool> {
+    match client.inner.get_transaction(hash).await {
+        Ok(Some((_, block_id))) => {
+            let block = wallet
+                .get_block(block_id)
+                .await?
+                .ok_or_else(|| anyhow!("block {block_id} missing"))?;
+            let reverted = block
+                .body
+                .transactions
+                .iter()
+                .position(|t| t.hash() == hash)
+                .is_some_and(|i| block.body.is_reverted(i));
+            Ok(!reverted)
+        }
+        Ok(None) => Ok(false),
+        Err(e) => Err(anyhow!(
+            "Could not check {hash} on chain ({e}). Try again shortly."
+        )),
+    }
+}
+
+fn parse_tx_hash(hex: &str) -> Result<HashType> {
+    hex_decode_32(hex.trim())
+        .map(HashType)
+        .map_err(|e| anyhow!("invalid tx hash in the upload progress: {e}"))
+}
+
+/// First line of a per-copy picture list (the app's `artlist.rs`).
+pub const ART_LIST_MAGIC: &str = "pioneers-art-list/v1";
+/// Most bytes in a picture list: 1,000 `cid://` lines fit with room to spare.
+pub const MAX_ART_LIST_BYTES: u64 = 128 * 1024;
+/// Media type a picture list is stored with.
+pub const ART_LIST_MIME: &str = "text/plain";
+
+/// Checks a picture list's text: the magic first line, then one `cid://z…` per line (no blank
+/// lines; one final line end allowed). Returns the number of pictures.
+pub fn check_art_list_text(data: &[u8]) -> Result<usize> {
+    let text = std::str::from_utf8(data).map_err(|_| anyhow!("The picture list is not text."))?;
+    let body = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    let mut lines = body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    if lines.next() != Some(ART_LIST_MAGIC) {
+        bail!("That is not a picture list (it must start with {ART_LIST_MAGIC}).");
+    }
+    let mut count = 0usize;
+    for (i, line) in lines.enumerate() {
+        let ok = line
+            .strip_prefix("cid://z")
+            .is_some_and(|b| !b.is_empty() && b.chars().all(|c| c.is_ascii_alphanumeric()));
+        if !ok {
+            bail!(
+                "Line {} of the picture list is not a cid:// address.",
+                i + 1
+            );
+        }
+        count += 1;
+    }
+    if count == 0 {
+        bail!("The picture list has no pictures.");
+    }
+    Ok(count)
+}
+
+/// Validates a per-copy picture list file and packs it for ChunkTech like a picture.
+pub fn validate_and_pack_art_list(path: &Path) -> Result<PackedPicture> {
+    let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if !meta.is_file() {
+        bail!("The picture list must be a file.");
+    }
+    if meta.len() == 0 || meta.len() > MAX_ART_LIST_BYTES {
+        bail!("The picture list must be 1 to {MAX_ART_LIST_BYTES} bytes.");
+    }
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("File name must be valid UTF-8."))?
+        .to_owned();
+    if filename.len() > MAX_FILENAME || filename.chars().any(char::is_control) {
+        bail!("File name must be at most {MAX_FILENAME} bytes with no control characters.");
+    }
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    check_art_list_text(&data)?;
+    pack_for_chunk(path, filename, ART_LIST_MIME, &data, 0, 0)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1595,6 +1757,9 @@ pub struct CollectionClaimParams {
     pub holding: Option<AccountId>,
     pub payer: AccountId,
     pub force_fallback: bool,
+    /// The mint program is v2: the claim also writes the copy number to
+    /// `copy_pda(config, holding)`, which this transaction must declare.
+    pub record_copy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1703,15 +1868,26 @@ pub fn validate_and_pack_picture(path: &Path) -> Result<PackedPicture> {
     }
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let (mime, width, height) = validate_image_bytes(&data)?;
+    pack_for_chunk(path, filename, mime, &data, width, height)
+}
 
+/// Packs checked bytes for ChunkTech v2 (auto zstd if >=5% smaller, stored size <= 1 MiB).
+fn pack_for_chunk(
+    path: &Path,
+    filename: String,
+    mime: &str,
+    data: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<PackedPicture> {
     let piece_size = if data.len() <= MAX_PIECE_V1 {
         MAX_PIECE_V1 as u32
     } else {
         MAX_PIECE as u32
     };
-    let raw_res = lez_chunk_core::prepare(&data, piece_size, ENCODING_NONE);
+    let raw_res = lez_chunk_core::prepare(data, piece_size, ENCODING_NONE);
     let raw = raw_res.map_err(|e| anyhow!("{e}"))?;
-    let zstd = lez_chunk_core::prepare(&data, piece_size, ENCODING_ZSTD).ok();
+    let zstd = lez_chunk_core::prepare(data, piece_size, ENCODING_ZSTD).ok();
     let raw_limit = u128::from(raw.bundle.total_size) * u128::from(100 - AUTO_COMPRESS_MIN_GAIN);
     let chosen = match zstd {
         Some(z) if u128::from(z.bundle.total_size) * 100 <= raw_limit => z,
@@ -1854,10 +2030,61 @@ pub async fn upload_chunk_picture(
     client: &GuardedClient,
     params: ChunkUploadParams,
 ) -> Result<ChunkUploadResult> {
-    let packed = validate_and_pack_picture(&params.file)?;
+    let packed = if params.art_list {
+        validate_and_pack_art_list(&params.file)?
+    } else {
+        validate_and_pack_picture(&params.file)?
+    };
     let payer_id = AccountIdentity::Public(params.payer);
     let payer_chunk = payer_id.select_program_actor_state(params.chunk_program);
     let mentions = vec![payer_chunk];
+
+    // Resume: confirmed pieces are reused; a piece or manifest that was sent but not seen is
+    // checked on chain first and only sent again if it is not there.
+    let progress_path = params.progress_file.clone();
+    let root_hex = hex_encode(&packed.prepared.bundle.root);
+    let mut progress = progress_path
+        .as_deref()
+        .map(|p| ChunkUploadProgress::load(p, &root_hex));
+    let mut existing = params.existing_piece_txs.clone();
+    if let Some(prog) = progress.as_mut() {
+        for (i, h) in &prog.piece_txs {
+            existing.entry(*i).or_insert_with(|| h.clone());
+        }
+        if let Some((idx, h)) = prog.sent_piece.take() {
+            if tx_landed_soon(wallet, client, parse_tx_hash(&h)?).await? {
+                existing.insert(idx, h.clone());
+                prog.piece_txs.insert(idx, h);
+            }
+        }
+        if let Some(m) = prog.manifest_tx.clone() {
+            let hash = parse_tx_hash(&m)?;
+            if tx_landed_soon(wallet, client, hash).await? {
+                // Stored by an earlier attempt: nothing to send or pay.
+                let cid = encode_cid(&hash.0);
+                let piece_txs: Vec<String> = existing.values().cloned().collect();
+                return Ok(ChunkUploadResult {
+                    uri: format!("cid://{cid}"),
+                    cid,
+                    manifest_tx: hash.to_string(),
+                    piece_txs,
+                    stored_size: packed.info.stored_size,
+                    original_size: packed.info.original_size,
+                    compressed: packed.info.compressed,
+                    mime: packed.info.mime,
+                    width: packed.info.width,
+                    height: packed.info.height,
+                    piece_fee_paid: "0".to_owned(),
+                    manifest_fee_paid: "0".to_owned(),
+                    fee_paid: "0".to_owned(),
+                });
+            }
+            prog.manifest_tx = None;
+        }
+        if let Some(path) = progress_path.as_deref() {
+            prog.save(path)?;
+        }
+    }
 
     let mut piece_hashes: Vec<[u8; 32]> = Vec::with_capacity(packed.prepared.bundle.pieces.len());
     let mut piece_txs_hex: Vec<String> = Vec::with_capacity(packed.prepared.bundle.pieces.len());
@@ -1865,7 +2092,7 @@ pub async fn upload_chunk_picture(
 
     for (i, data) in packed.prepared.bundle.pieces.iter().enumerate() {
         let index = u32::try_from(i)?;
-        if let Some(existing_hex) = params.existing_piece_txs.get(&index) {
+        if let Some(existing_hex) = existing.get(&index) {
             let h = hex_decode_32(existing_hex.trim())
                 .map_err(|e| anyhow!("invalid existing piece tx {index}: {e}"))?;
             piece_hashes.push(h);
@@ -1884,7 +2111,16 @@ pub async fn upload_chunk_picture(
             .send_pub_tx_paid_by(mentions.clone(), 0, bytes, Some(params.payer))
             .await
             .map_err(|e| anyhow!("ChunkTech piece {index} send failed: {e}"))?;
+        if let (Some(prog), Some(path)) = (progress.as_mut(), progress_path.as_deref()) {
+            prog.sent_piece = Some((index, hash.to_string()));
+            prog.save(path)?;
+        }
         let _block = finish_guarded(wallet, client, hash).await?;
+        if let (Some(prog), Some(path)) = (progress.as_mut(), progress_path.as_deref()) {
+            prog.sent_piece = None;
+            prog.piece_txs.insert(index, hash.to_string());
+            prog.save(path)?;
+        }
         let after = read_balance(wallet, params.payer).await?;
         piece_fee_total = piece_fee_total.saturating_add(before.saturating_sub(after));
         piece_hashes.push(hash.0);
@@ -1904,6 +2140,10 @@ pub async fn upload_chunk_picture(
         .send_pub_tx_paid_by(mentions, 0, manifest_bytes, Some(params.payer))
         .await
         .map_err(|e| anyhow!("ChunkTech manifest send failed: {e}"))?;
+    if let (Some(prog), Some(path)) = (progress.as_mut(), progress_path.as_deref()) {
+        prog.manifest_tx = Some(manifest_hash.to_string());
+        prog.save(path)?;
+    }
     let _manifest_block = finish_guarded(wallet, client, manifest_hash).await?;
     let after_manifest = read_balance(wallet, params.payer).await?;
     let manifest_fee_paid = before_manifest.saturating_sub(after_manifest);
@@ -2143,6 +2383,17 @@ pub async fn claim_collection_copy(
                 .without_authorization(),
         );
     }
+    let copy_account = copy_pda(&params.mint_program, &cfg, &holding);
+    if params.record_copy {
+        accounts.push(
+            AccountIdentity::PublicPda {
+                program: params.mint_program,
+                seed: copy_seed(&cfg, &holding),
+            }
+            .select_program_actor_state(params.mint_program)
+            .without_authorization(),
+        );
+    }
     let bytes = borsh::to_vec(&MintMessage::Claim {
         payer: params.payer,
         to: holding,
@@ -2229,10 +2480,25 @@ pub async fn claim_collection_copy(
         bail!("Claim confirmed in block {block} but holding {holding} does not show the copy.");
     }
 
-    let cfg_after_raw = public_actor_state(wallet, params.mint_config, params.mint_program).await?;
-    let copy_number = MintState::decode(&cfg_after_raw)
-        .map(|s| s.minted)
-        .unwrap_or_else(|| state.minted.saturating_add(1));
+    let copy_number = if params.record_copy {
+        // v2: the number the program wrote in this same transaction; exact even when
+        // other claims land in the same block.
+        // If the record can't be read right now the claim still landed: report number 0 (the
+        // app fills it in from the record later) rather than an error a retry would act on.
+        match public_actor_state(wallet, copy_account, params.mint_program).await {
+            Ok(raw) => copy_number_from_record(&raw, &cfg, &holding).unwrap_or(0),
+            Err(e) => {
+                eprintln!("warning: copy record {copy_account} not readable yet: {e}");
+                0
+            }
+        }
+    } else {
+        let cfg_after_raw =
+            public_actor_state(wallet, params.mint_config, params.mint_program).await?;
+        MintState::decode(&cfg_after_raw)
+            .map(|s| s.minted)
+            .unwrap_or_else(|| state.minted.saturating_add(1))
+    };
 
     Ok(CollectionClaimResult {
         tx: hash.to_string(),
@@ -2247,9 +2513,109 @@ pub async fn claim_collection_copy(
     })
 }
 
+/// The copy number in a v2 copy record, if the record is for this collection and holding.
+pub fn copy_number_from_record(raw: &[u8], config: &AccountId, holding: &AccountId) -> Option<u64> {
+    let rec = CopyRecord::decode(raw)?;
+    (rec.config == *config && rec.holding == *holding && rec.number > 0).then_some(rec.number)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_pda_matches_the_app_core_vector() {
+        // Same vector as the app core's `copy_pda_vector_matches_mint_core` test.
+        let mint = AccountId::new([0x11; 32]);
+        let cfg = AccountId::new([0x22; 32]);
+        let hold = AccountId::new([0x33; 32]);
+        assert_eq!(
+            mint_core::copy_pda(&mint, &cfg, &hold).to_string(),
+            "8RdrfSJRAs1gSrExweuqAAZNyiYP96UmDXf1vzomLDBC"
+        );
+    }
+
+    #[test]
+    fn art_list_text_is_checked_before_upload() {
+        let cid = "cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5";
+        let good = format!("{ART_LIST_MAGIC}\n{cid}\n{cid}\n");
+        assert_eq!(check_art_list_text(good.as_bytes()).unwrap(), 2);
+        let crlf = format!("{ART_LIST_MAGIC}\r\n{cid}\r\n");
+        assert_eq!(check_art_list_text(crlf.as_bytes()).unwrap(), 1);
+        assert!(check_art_list_text(format!("not-a-list\n{cid}\n").as_bytes()).is_err());
+        assert!(
+            check_art_list_text(format!("{ART_LIST_MAGIC}\n{cid}\n\n{cid}\n").as_bytes()).is_err()
+        );
+        assert!(check_art_list_text(format!("{ART_LIST_MAGIC}\nhttps://x\n").as_bytes()).is_err());
+        assert!(check_art_list_text(format!("{ART_LIST_MAGIC}\n").as_bytes()).is_err());
+        assert!(check_art_list_text(&[0xff, 0xfe]).is_err());
+
+        let dir = std::env::temp_dir().join(format!("pio-artlist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("list.txt");
+        std::fs::write(&path, good.as_bytes()).unwrap();
+        let packed = validate_and_pack_art_list(&path).unwrap();
+        assert_eq!(packed.info.mime, ART_LIST_MIME);
+        assert_eq!(packed.info.original_size, good.len() as u64);
+        std::fs::write(&path, vec![b'a'; (MAX_ART_LIST_BYTES + 1) as usize]).unwrap();
+        assert!(validate_and_pack_art_list(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_progress_is_kept_only_for_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("chunk-progress-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("picture-00001.json");
+        let _ = std::fs::remove_file(&path);
+        let fresh = ChunkUploadProgress::load(&path, "aa");
+        assert_eq!(fresh.root, "aa");
+        assert!(
+            fresh.piece_txs.is_empty() && fresh.sent_piece.is_none() && fresh.manifest_tx.is_none()
+        );
+
+        let mut p = fresh.clone();
+        p.piece_txs.insert(0, "11".repeat(32));
+        p.sent_piece = Some((1, "22".repeat(32)));
+        p.manifest_tx = Some("33".repeat(32));
+        p.save(&path).unwrap();
+        assert_eq!(ChunkUploadProgress::load(&path, "aa"), p);
+        // Other bytes (another bundle root): start over, never reuse another file's pieces.
+        let other = ChunkUploadProgress::load(&path, "bb");
+        assert_eq!(other.root, "bb");
+        assert!(other.piece_txs.is_empty() && other.manifest_tx.is_none());
+        // A damaged file reads as fresh.
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(ChunkUploadProgress::load(&path, "aa").piece_txs.is_empty());
+        assert!(parse_tx_hash(&"ab".repeat(32)).is_ok());
+        assert!(parse_tx_hash("xyz").is_err());
+        // What the upload saves (a hash's Display) reads back as the same hash.
+        let h = HashType([0xab; 32]);
+        assert_eq!(parse_tx_hash(&h.to_string()).unwrap(), h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_record_gives_the_number_only_for_its_own_collection_and_holding() {
+        let cfg = AccountId::new([1; 32]);
+        let hold = AccountId::new([2; 32]);
+        let other = AccountId::new([3; 32]);
+        let raw = CopyRecord {
+            version: mint_core::COPY_RECORD_VERSION,
+            config: cfg,
+            holding: hold,
+            number: 7,
+        }
+        .encode();
+        assert_eq!(copy_number_from_record(&raw, &cfg, &hold), Some(7));
+        assert_eq!(copy_number_from_record(&raw, &other, &hold), None);
+        assert_eq!(copy_number_from_record(&raw, &cfg, &other), None);
+        assert_eq!(copy_number_from_record(&[], &cfg, &hold), None);
+        assert_eq!(
+            copy_number_from_record(&raw[..raw.len() - 1], &cfg, &hold),
+            None
+        );
+    }
 
     #[test]
     fn claim_refusal_reasons_translate_plainly() {

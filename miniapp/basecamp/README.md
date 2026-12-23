@@ -21,6 +21,17 @@ using `metadata.json`, declaring the `names` (`>=0.25.0`) dependency and `names.
 flake input (override with `--override-input names path:/abs/path/to/basecamp-module` when
 building outside a sibling checkout).
 
+**The helper inside the package (0.7.0).** The `pioneers` helper is built from the same commit
+and shipped in `qml/bundled/pioneers`, its SHA-256 written into `qml/pioneers_ui.mjs`
+(`BUNDLED_HELPER`) by `sh tools/bundle-helper.sh put <pioneers-cli>` before `nix build`; after the
+build, `sh tools/bundle-helper.sh check <app .lgx>` checks every variant. The app sends the path and
+checksum to the core, which checks the bytes and puts them at `<data_dir>/bin/pioneers` (once per
+opening, quietly; it keeps the same file or a newer one). There is no separate pioneers-tools
+download any more. RISC Zero's prover (`r0vm` 3.1.0) is shared by every Logos app: the core looks in
+`~/.config/logos-prover/risc0-3.1.0/r0vm`, then Names Wallet's `~/.config/logos-names/bin/r0vm`,
+then beside the helper, and "Install proving tools" fills the shared folder (it links to an existing
+link such as the Mini's r0vm guard, copies an existing file, or downloads RISC Zero's archive).
+
 Network defaults live in one per-network file (`qml/networks.mjs`, testnet only): no
 program id is hard-coded in `qml/Main.qml`, `qml/logic.mjs`, or `qml/verify.mjs`.
 The LEZ v0.4.1 testnet entry (`testnet04`) pins the RPC (`https://testnet.lez.logos.co`),

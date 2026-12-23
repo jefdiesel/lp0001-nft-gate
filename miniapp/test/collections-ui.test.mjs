@@ -209,14 +209,14 @@ test('Status lines, creator formatting, and resumable create summaries', () => {
   assert.equal(ColUi.formatCreator(addr, {}), '4dpBX5…S4BH');
 });
 
-test('StubModule supports all 9 Collections render states and interactive create/claim jobs', () => {
-  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 9);
+test('StubModule supports all 12 Collections render states and interactive create/claim jobs', () => {
+  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 12);
   for (const mode of ColUi.COLLECTION_STUB_MODES) {
     assert.equal(ColUi.isCollectionStubMode(mode), true, mode);
     const bridge = Stub.createStubBridge(mode);
     const st = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
     assert.equal(st.ok, true);
-    assert.equal(st.version, '0.4.3');
+    assert.equal(st.version, '0.5.0');
 
     const list = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_list', []));
     assert.equal(list.ok, true, `collections_list in ${mode}`);
@@ -241,13 +241,40 @@ test('StubModule supports all 9 Collections render states and interactive create
       assert.equal(merged.items.some((x) => x.isYours), true);
       assert.equal(merged.items.some((x) => x.heldCopy !== null), true);
       assert.equal(merged.items.some((x) => x.soldOut), true);
-    } else if (mode === 'add-pending') {
+    } else if (mode === 'add-pending' || mode === 'add-resume') {
       assert.ok(colSt.pending_create);
       assert.equal(colSt.pending_create.step, 'upload');
+      // One collection at a time: a new one is refused until this one is resumed or discarded.
+      const refused = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'start', ['collection_create', JSON.stringify({ name: 'Other', copies: 2 })]));
+      assert.equal(refused.ok, false);
+      assert.equal(refused.error, ColUi.PENDING_CREATE_LINE);
     } else if (mode === 'add-done') {
       assert.equal(list.collections.length, 4);
     } else if (mode === 'collections-claimed') {
       assert.equal(colSt.copies.length, 2);
+    } else if (mode === 'add-form-multi') {
+      assert.equal(list.per_copy.available, true);
+      assert.equal(list.per_copy.create_per_picture, '1000000');
+    } else if (mode === 'collections-claimed-percopy') {
+      const faces = colSt.copies.find((c) => c.records_copies === true);
+      assert.ok(faces);
+      assert.equal(faces.copy_number, 3);
+      const merged = ColUi.mergeCollectionsList(list.collections, colSt.copies, st.accounts.public);
+      assert.equal(merged.items.some((x) => x.recordsCopies && x.heldCopyNumber === 3), true);
+      // Copy #3's own picture differs from the cover.
+      const own = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'cid_pixels', [ColUi.heldCopyUri(faces.uri, 3, true), '128']));
+      assert.equal(own.ok, true);
+      assert.notEqual(own.value.rgba_b64, px.value.rgba_b64);
+      // The reply says the picture came from a list (copy 3 of 104); a one-picture cid ignores #N.
+      assert.equal(own.value.list.copy, 3);
+      assert.equal(own.value.list.count, 104);
+      const single = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'cid_pixels', [px.value.cid ? 'cid://' + px.value.cid + '#3' : '', '128']));
+      assert.equal(single.value.rgba_b64, px.value.rgba_b64);
+      assert.equal(single.value.list, undefined);
+    }
+    // One picture per copy is offered only in the per-copy states (mint v2 off elsewhere).
+    if (mode !== 'add-form-multi' && mode !== 'collections-claimed-percopy') {
+      assert.equal(list.per_copy.available, false, mode);
     }
   }
 
@@ -282,4 +309,82 @@ test('StubModule supports all 9 Collections render states and interactive create
   assert.ok(mainQml.includes('ColUi.COST_FAUCET_LINE'));
   assert.ok(!mainQml.includes('text: ColUi.SOLD_OUT_LINE'));
   assert.ok(!mainQml.includes('data:image'));
+});
+
+test('0.7.0: one picture per copy: file order, count, cost split at 100 pictures, held copy picture', () => {
+  // Copy N gets the Nth file by name, numbers compared as numbers.
+  assert.deepEqual(
+    ColUi.sortPicturePaths(['file:///p/face-10.png', '/p/face-2.png', 'file:///p/face-1.png', '', '/p/Face-3.png']),
+    ['/p/face-1.png', '/p/face-2.png', '/p/Face-3.png', '/p/face-10.png'],
+  );
+  assert.equal(ColUi.fileNameOf('/a/b/c.png'), 'c.png');
+  assert.equal(ColUi.naturalCompare('a2', 'a10'), -1);
+  assert.equal(ColUi.naturalCompare('a10', 'a10'), 0);
+
+  // The count must equal the copies; checking, errors and a short account block Add.
+  const base = { name: 'Faces', copies: '3', pictureMode: 'files', pictureCount: 3, picturesReady: true };
+  assert.equal(ColUi.validateAddForm(base).ok, true);
+  assert.match(ColUi.validateAddForm({ ...base, pictureCount: 2 }).error, /2 pictures for 3 copies/);
+  assert.match(ColUi.validateAddForm({ ...base, pictureCount: 0 }).error, /one picture per copy/i);
+  assert.match(ColUi.validateAddForm({ ...base, copies: '1001', pictureCount: 1001 }).error, /11,111|1,000/);
+  assert.match(ColUi.validateAddForm({ ...base, picturesChecking: true }).error, /Checking/);
+  assert.equal(ColUi.validateAddForm({ ...base, picturesError: 'Picture 2 (b.png): bad' }).error, 'Picture 2 (b.png): bad');
+  assert.equal(ColUi.validateAddForm({ ...base, costShort: true, costLine: 'add more' }).error, 'add more');
+  // The one-picture modes are unchanged.
+  assert.equal(ColUi.validateAddForm({ name: 'A', copies: '2', pictureMode: 'file', picturePath: '/x.png', pictureReady: true }).ok, true);
+
+  // Cost: the faucet pays the base create + up to 100 pictures; the creator pays the rest.
+  const offer = {
+    create_per_picture: '1000000', create_max_paid_pictures: '100',
+    create_overhead: '6000000', create_per_byte: '21', create_amount: '15000000',
+  };
+  const all = ColUi.perCopyCost(offer, [1000, 1000, 1000]);
+  assert.equal(all.creatorShare, 0);
+  assert.equal(all.paidPictures, 3);
+  assert.match(ColUi.perCopyCostLine(all, '0').line, /Paid by the Logos Pioneers faucet \(all 3 pictures\)/);
+  const sizes = Array(100).fill(1000).concat(Array(50).fill(2000));
+  const split = ColUi.perCopyCost(offer, sizes);
+  assert.equal(split.paidPictures, 100);
+  assert.equal(split.creatorShare, 50 * (1000000 + 21 * 2000));
+  // Same numbers as the core's per_copy_cost test.
+  assert.equal(split.faucetNeed, 6000000 + 100 * 1000000 + 21 * (100 * 1000 + 21 + 150 * 64));
+  const short = ColUi.perCopyCostLine(split, '1000');
+  assert.equal(short.short, true);
+  assert.match(short.line, /The faucet pays for 100 pictures\. Pictures 101 to 150 cost about 52,100,000 LEZ/);
+  assert.match(short.line, /add 52,099,000 LEZ more first/);
+  assert.equal(ColUi.perCopyCostLine(split, '60000000').short, false);
+  assert.equal(ColUi.perCopyCostLine(split, '').short, false);
+  assert.equal(ColUi.perCopyCost({}, [1]), null);
+  assert.equal(ColUi.perCopyCostLine(null, '0').short, true);
+
+  // A held copy of a per-copy collection shows uri#N; others show the collection picture.
+  assert.equal(ColUi.heldCopyUri('cid://zX', 3, true), 'cid://zX#3');
+  assert.equal(ColUi.heldCopyUri('cid://zX', 3, false), 'cid://zX');
+  assert.equal(ColUi.heldCopyUri('cid://zX', 0, true), 'cid://zX#0');
+  // A per-copy list with no number yet shows no picture (never copy #1's); a one-picture cid
+  // ignores #0 (the stub follows the core).
+  {
+    const bridge = Stub.createStubBridge('collections-claimed-percopy');
+    const listCid = 'cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5';
+    const none = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'cid_pixels', [listCid + '#0', '128']));
+    assert.equal(none.ok, false);
+    const one = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'cid_pixels', ['cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNzaok1NRXq3FnTuzZw#0', '128']));
+    assert.equal(one.ok, true);
+  }
+  // Discard asks twice and says nothing paid is refunded; Add waits while one is unfinished.
+  const mq = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(mq.includes('"Press again to discard"'));
+  assert.ok(mq.includes('ColUi.DISCARD_WARNING_LINE'));
+  assert.match(ColUi.DISCARD_WARNING_LINE, /not refunded/);
+  assert.ok(mq.includes('root.pendingCreate === null && root.addFormCheck.ok'));
+  // A refused start (one already unfinished) loads it, so Resume and Discard show.
+  assert.ok(mq.includes('if (res && res.pending_create === true) refreshCollections(null)'));
+
+  // Main.qml: the chooser only shows when offered, gives feedback, and Your copies uses uri#N.
+  const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
+  assert.ok(mainQml.includes('label: "Choose one picture per copy"'));
+  assert.ok(mainQml.includes('visible: root.perCopyAvailable'));
+  assert.ok(mainQml.includes('fileMode: FileDialog.OpenFiles'));
+  assert.ok(mainQml.includes('ColUi.heldCopyUri('));
+  assert.ok(mainQml.includes('payload.pictures = paths'));
 });

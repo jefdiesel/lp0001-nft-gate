@@ -2,6 +2,9 @@
 # Manual Linux x86_64 Basecamp package builds (`nix build .#lgx-portable`) for
 # `logos_pioneers_core` and `logos_pioneers`. Mac variants are built on the Mini
 # and merged with `lgx merge` + signed there.
+# 0.7.0: the `pioneers` helper is built here from this commit and shipped inside the app
+# (qml/bundled/pioneers, SHA-256 in qml/pioneers_ui.mjs; tools/bundle-helper.sh), so there is no
+# separate pioneers-tools release. The shared prover (r0vm) still comes from RISC Zero's archive.
 name: Build Linux LGX packages
 
 on:
@@ -47,6 +50,20 @@ jobs:
           cp -L "$SRC" "$OUT"
           echo "CORE_LGX=$OUT" >> "$GITHUB_ENV"
 
+      - uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: System libraries for the helper (wallet Keycard / pcsc)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libpcsclite-dev pkg-config
+
+      - name: Build the pioneers helper and put it inside the app (qml/bundled)
+        run: |
+          cargo build --release --locked --manifest-path client/Cargo.toml --bin pioneers-cli
+          strip client/target/release/pioneers-cli
+          client/target/release/pioneers-cli --version | tee /dev/stderr | grep -q '^pioneers-cli 0\.3\.'
+          sh tools/bundle-helper.sh put client/target/release/pioneers-cli
+          # Nix builds a git checkout from tracked files only: add the copy and its checksum.
+          git add -f miniapp/basecamp/qml/bundled/pioneers miniapp/basecamp/qml/pioneers_ui.mjs
+
       - name: Build logos_pioneers (.#lgx-portable)
         working-directory: miniapp/basecamp
         run: |
@@ -65,6 +82,22 @@ jobs:
           esac
           cp -L "$SRC" "$OUT"
           echo "APP_LGX=$OUT" >> "$GITHUB_ENV"
+
+      - name: The packaged helper matches its checksum (rebuilt once if packaging changed it)
+        run: |
+          if ! got=$(sh tools/bundle-helper.sh check "$APP_LGX"); then
+            packaged=$(printf '%s\n' "$got" | tail -n 1)
+            echo "packaging changed the helper: writing the packaged checksum $packaged and building again"
+            tmp="$RUNNER_TEMP/packaged-helper"; mkdir -p "$tmp"
+            p=$(tar tzf "$APP_LGX" | grep 'qml/bundled/pioneers$' | head -n 1)
+            tar xzOf "$APP_LGX" "$p" > "$tmp/pioneers"; chmod 755 "$tmp/pioneers"
+            sh tools/bundle-helper.sh put "$tmp/pioneers"
+            git add -f miniapp/basecamp/qml/bundled/pioneers miniapp/basecamp/qml/pioneers_ui.mjs
+            (cd miniapp/basecamp && nix build .#lgx-portable --no-write-lock-file --out-link "$RUNNER_TEMP/app-result2")
+            SRC="$(find -L "$RUNNER_TEMP/app-result2" -maxdepth 2 -type f -name '*.lgx' | head -n 1)"
+            cp -L "$SRC" "$APP_LGX"
+            sh tools/bundle-helper.sh check "$APP_LGX"
+          fi
 
       - name: Inspect variants and print SHA-256
         run: |

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const MODULE_VERSION: &str = "0.4.3";
+pub const MODULE_VERSION: &str = "0.5.0";
 pub const WALLET_SDK_NAME: &str = "names-wallet";
 pub const WALLET_SDK_VERSION: &str = "1.1";
 pub const OWNER_APP: &str = "logos_pioneers";
@@ -85,8 +85,14 @@ impl PlatformTools {
     pub fn is_ready_to_install(&self) -> bool {
         !self.helper_url.trim().is_empty()
             && is_valid_sha256(&self.helper_sha256)
-            && !self.prover_url.trim().is_empty()
-            && is_valid_sha256(&self.prover_sha256)
+            && self.is_prover_ready_to_install()
+    }
+
+    /// True when the shared prover (`r0vm`) download has a URL and a valid SHA-256. Since 0.7.0
+    /// the `pioneers` helper ships inside the Logos Pioneers package, so this is all
+    /// "Install proving tools" needs to download.
+    pub fn is_prover_ready_to_install(&self) -> bool {
+        !self.prover_url.trim().is_empty() && is_valid_sha256(&self.prover_sha256)
     }
 }
 
@@ -152,6 +158,11 @@ pub struct NetworkConfig {
     /// Left empty on testnet04 until Logos Pioneers Mint is deployed.
     #[serde(default)]
     pub mint_program: String,
+    /// Mint v2 (records each copy's number, so a collection can show one picture per copy).
+    /// New collections go here once it is set; listed collections are read under both. Left
+    /// empty until it is deployed: then everything behaves as on `mint_program` alone.
+    #[serde(default)]
+    pub mint_program_v2: String,
     #[serde(default)]
     pub mint_salt: String,
     #[serde(default)]
@@ -175,7 +186,8 @@ pub struct NetworkConfig {
     /// Empty until the testnet faucet URL is published.
     #[serde(default)]
     pub faucet_url: String,
-    /// Per-platform download URLs and SHA-256 checksums for `pioneers` helper and `r0vm` 3.1.0.
+    /// Per-platform download URLs and SHA-256 checksums for `r0vm` 3.1.0 (and, for app versions
+    /// before 0.7.0, the `pioneers` helper; 0.7.0 ships the helper inside its package).
     #[serde(default)]
     pub tools: ToolDownloads,
     /// LNS registry program ID on this network for read-only reverse lookups via `getAccountView`.
@@ -194,6 +206,10 @@ pub struct NetworkConfig {
     pub shield_fee_reserve: u128,
     #[serde(default = "default_full_run_needed")]
     pub full_run_needed: u128,
+    /// The folder holding the shared prover (`.config/logos-prover`) and Names Wallet's
+    /// (`.config/logos-names/bin`). Empty means `$HOME`; tests point it at a temp folder.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prover_home: String,
 }
 
 fn default_submission_id() -> String {
@@ -243,6 +259,8 @@ impl Default for NetworkConfig {
             gate_image_id: "614b3d674c522c3034666e99a789c655531570334f9ce3d25f6941032cc63c1d"
                 .to_owned(),
             mint_program: "ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN".to_owned(),
+            // Mint v2 (copy records), deployed immutable on the official 0.4.1 testnet 2026-12-23.
+            mint_program_v2: "23eARzbKafnY943Ve2tyQ2rN8UTsn2TFFwsT5aY5836K".to_owned(),
             mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591"
                 .to_owned(),
             mint_staging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r".to_owned(),
@@ -262,6 +280,7 @@ impl Default for NetworkConfig {
             enter_fee_reserve: DEFAULT_ENTER_FEE_RESERVE,
             shield_fee_reserve: DEFAULT_SHIELD_FEE_RESERVE,
             full_run_needed: DEFAULT_FULL_RUN_NEEDED,
+            prover_home: String::new(),
         }
     }
 }

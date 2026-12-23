@@ -26,6 +26,9 @@ const LEE_PDA_PREFIX: &[u8] = b"/LEE/v0.2/AccountId/PDA/\0\0\0\0\0\0\0\0";
 const DOMAIN_MINT_CONFIG: &[u8] = b"lp0001/pioneers/mint/config/v1:";
 const DOMAIN_MINT_DEFINITION: &[u8] = b"lp0001/pioneers/mint/definition/v1:";
 const DOMAIN_MINT_MASTER: &[u8] = b"lp0001/pioneers/mint/master/v1:";
+const DOMAIN_MINT_COPY: &[u8] = b"lp0001/pioneers/mint/copy/v1:";
+const COPY_RECORD_VERSION: u8 = 1;
+const COPY_RECORD_LEN: usize = 1 + 32 + 32 + 8;
 const DOMAIN_ROOM_ACTOR: &[u8] = b"lp0001/pioneers/room/actor/v1:";
 
 const MINT_STATE_VERSION: u8 = 1;
@@ -86,6 +89,46 @@ pub fn master_pda(
     let mp = decode_b58_32(mint_program)?;
     let seed = sha256_parts(&[DOMAIN_MINT_MASTER, salt, staging]);
     Ok(derive_pda(&mp, &seed))
+}
+
+/// Mint v2: the account where the copy printed to `holding` from collection `config` records its
+/// number (`copy_pda` in programs/mint/core).
+pub fn copy_pda(mint_program: &str, config: &str, holding: &str) -> Result<String, String> {
+    let mp = decode_b58_32(mint_program)?;
+    let cfg = decode_b58_32(config)?;
+    let hold = decode_b58_32(holding)?;
+    let seed = sha256_parts(&[DOMAIN_MINT_COPY, &cfg, &hold]);
+    Ok(derive_pda(&mp, &seed))
+}
+
+/// The copy number in a mint v2 copy record (Borsh `{version u8, config, holding, number u64}`),
+/// if the record is for this collection and holding. Anything else is None, never a panic.
+pub fn decode_copy_record(bytes: &[u8], config: &str, holding: &str) -> Option<u64> {
+    if bytes.len() != COPY_RECORD_LEN || bytes[0] != COPY_RECORD_VERSION {
+        return None;
+    }
+    let cfg = decode_b58_32(config).ok()?;
+    let hold = decode_b58_32(holding).ok()?;
+    if bytes[1..33] != cfg || bytes[33..65] != hold {
+        return None;
+    }
+    let number = u64::from_le_bytes(bytes[65..73].try_into().ok()?);
+    (number > 0).then_some(number)
+}
+
+/// Reads the copy number mint v2 recorded for `holding`'s copy of `config` (None if absent).
+pub fn read_copy_number_with<F>(
+    mint_program: &str,
+    config: &str,
+    holding: &str,
+    mut view: F,
+) -> Option<u64>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let addr = copy_pda(mint_program, config, holding).ok()?;
+    let raw = view(&addr, mint_program).ok()??;
+    decode_copy_record(&raw, config, holding)
 }
 
 pub fn actor_marker_pda(room_program: &str, actor: &str) -> Result<String, String> {
@@ -322,6 +365,11 @@ pub fn read_native_balance(rpc_url: &str, account_id: &str) -> Result<u128, Stri
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifiedCollection {
     pub config: String,
+    /// The mint program the config was found under (`mint_program` or `mint_program_v2`).
+    pub mint_program: String,
+    /// Mint v2: each claim records its copy number on chain, so a picture list (artlist.rs) can
+    /// show one picture per copy. Claims need `--record-copy` and helper 0.3.0.
+    pub records_copies: bool,
     pub definition: String,
     pub master: String,
     pub creator: String,
@@ -347,15 +395,24 @@ where
     if !cfg.mint_config.trim().is_empty() && config_id == cfg.mint_config.trim() {
         return Err("Logos Pioneers main collection is excluded.".to_owned());
     }
-    let mint_prog = cfg.mint_program.trim();
+    let mint_v1 = cfg.mint_program.trim();
+    let mint_v2 = cfg.mint_program_v2.trim();
     let nft_prog = cfg.nft_program.trim();
     let room_prog = cfg.room_program.trim();
-    if mint_prog.is_empty() || nft_prog.is_empty() || room_prog.is_empty() {
+    if mint_v1.is_empty() || nft_prog.is_empty() || room_prog.is_empty() {
         return Err("Network programs are not configured.".to_owned());
     }
 
-    let mint_raw = view(&config_id, mint_prog)?
-        .ok_or_else(|| "Mint config account was not found on chain.".to_owned())?;
+    // A config is a PDA of the mint program that made it, so it has state under one of them.
+    let (mint_prog, mint_raw) = match view(&config_id, mint_v1)? {
+        Some(raw) => (mint_v1, raw),
+        None if !mint_v2.is_empty() && mint_v2 != mint_v1 => (
+            mint_v2,
+            view(&config_id, mint_v2)?
+                .ok_or_else(|| "Mint config account was not found on chain.".to_owned())?,
+        ),
+        None => return Err("Mint config account was not found on chain.".to_owned()),
+    };
     let ms =
         decode_mint_state(&mint_raw)?.ok_or_else(|| "Mint config account is empty.".to_owned())?;
 
@@ -396,6 +453,8 @@ where
     let copies = (ms.supply - 1) as u64;
     Ok(VerifiedCollection {
         config: config_id,
+        mint_program: mint_prog.to_owned(),
+        records_copies: !mint_v2.is_empty() && mint_prog == mint_v2,
         definition: ms.definition,
         master: ms.master,
         creator: ms.treasury,
@@ -495,7 +554,40 @@ where
     Ok(got)
 }
 
+/// What the add form needs to offer one picture per copy: whether it can (mint v2 set, helper
+/// new enough, and a faucet that prices per-copy pictures) and the faucet's prices.
+pub fn per_copy_offer(cfg: &NetworkConfig, listing: &Value, helper_ready: bool) -> Value {
+    let field = |k: &str| listing.get(k).cloned().unwrap_or(Value::Null);
+    let faucet_prices = listing
+        .get("create_per_picture")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    json!({
+        "available": !cfg.mint_program_v2.trim().is_empty() && helper_ready && faucet_prices,
+        "mint_v2": !cfg.mint_program_v2.trim().is_empty(),
+        "helper_ready": helper_ready,
+        "faucet_prices": faucet_prices,
+        "max_pictures": crate::artlist::MAX_ART_LIST_ENTRIES,
+        "max_picture_stored_bytes": crate::artlist::MAX_PER_COPY_PICTURE_STORED_BYTES,
+        "create_per_picture": field("create_per_picture"),
+        "create_max_paid_pictures": field("create_max_paid_pictures"),
+        "create_overhead": field("create_overhead"),
+        "create_per_byte": field("create_per_byte"),
+        "create_amount": field("create_amount")
+    })
+}
+
 pub fn fetch_and_verify_collections(cfg: &NetworkConfig, faucet_url: &str) -> Value {
+    fetch_and_verify_collections_for(cfg, faucet_url, false)
+}
+
+/// [`fetch_and_verify_collections`], also saying whether one picture per copy can be offered
+/// (`helper_ready`: the helper is 0.3.0 or newer).
+pub fn fetch_and_verify_collections_for(
+    cfg: &NetworkConfig,
+    faucet_url: &str,
+    helper_ready: bool,
+) -> Value {
     let raw = faucet::get_collections(faucet_url);
     if raw["ok"].as_bool() != Some(true) {
         return raw;
@@ -521,13 +613,14 @@ pub fn fetch_and_verify_collections(cfg: &NetworkConfig, faucet_url: &str) -> Va
         "dropped": dropped,
         "create_amount": raw["create_amount"],
         "claim_amount": raw["claim_amount"],
-        "creates_per_account": raw["creates_per_account"]
+        "creates_per_account": raw["creates_per_account"],
+        "per_copy": per_copy_offer(cfg, &raw, helper_ready)
     })
 }
 
 // ── Persisted local state (held copies + resumable create) ───────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeldCopyRecord {
     pub config: String,
     pub definition: String,
@@ -537,6 +630,13 @@ pub struct HeldCopyRecord {
     pub copy_number: u64,
     pub tx: String,
     pub block: u64,
+    /// The mint program the copy was claimed from ("" = `mint_program`, as before 0.7.0).
+    #[serde(default)]
+    pub mint_program: String,
+    /// Mint v2: `copy_number` comes from the on-chain copy record, and the collection may show
+    /// one picture per copy (`uri#copy_number`).
+    #[serde(default)]
+    pub records_copies: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -572,7 +672,26 @@ pub struct PendingCreateState {
     /// Balance the room account must reach once a faucet payout lands (set while waiting).
     #[serde(default)]
     pub funds_target: Option<String>,
+    /// The mint program this collection is made on, chosen when the create starts (None: the
+    /// network's `mint_program`, as before 0.7.0). Resume keeps it, so the addresses never move.
+    #[serde(default)]
+    pub mint_program: Option<String>,
+    /// One picture per copy: the picture files in copy order (empty = one picture for all).
+    #[serde(default)]
+    pub pictures: Vec<String>,
+    /// Pictures already stored, by index, so Resume never pays to store one twice.
+    #[serde(default)]
+    pub picture_uris: BTreeMap<u32, String>,
 }
+
+/// Folder (in the data folder) for the unfinished create's upload progress files.
+pub const CREATE_UPLOAD_DIR: &str = "collection-upload";
+
+/// Refusal when a new create is asked for while one is unfinished.
+pub const PENDING_CREATE_MESSAGE: &str = "Finish or discard the collection you started first.";
+
+/// Serialises every load-change-save of `collections_state.json` in this process.
+static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CollectionsLocalState {
@@ -596,6 +715,46 @@ impl CollectionsLocalState {
         let bytes = serde_json::to_vec_pretty(self)
             .map_err(|e| format!("encode collections state: {e}"))?;
         write_private_atomic(&path, &bytes)
+    }
+
+    /// Loads, changes and saves the state under one lock. Every writer goes through here (the
+    /// create job, a claim, the list's copy-number fill, Discard), so none of them can save an
+    /// old copy over another's newer change, such as a picture the create job just stored.
+    pub fn update<R>(data_dir: &Path, change: impl FnOnce(&mut Self) -> R) -> Result<R, String> {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = Self::load(data_dir);
+        let out = change(&mut st);
+        st.save(data_dir)?;
+        Ok(out)
+    }
+
+    /// Sets the unfinished create (None: clears it, with its upload progress files), leaving the
+    /// held copies as they are on disk.
+    pub fn set_pending_create(
+        data_dir: &Path,
+        pending: Option<PendingCreateState>,
+    ) -> Result<(), String> {
+        let clearing = pending.is_none();
+        Self::update(data_dir, |st| st.pending_create = pending)?;
+        if clearing {
+            let _ = std::fs::remove_dir_all(data_dir.join(CREATE_UPLOAD_DIR));
+        }
+        Ok(())
+    }
+
+    /// Starts a new create unless one is already unfinished (checked under the lock, so two
+    /// presses can't both start one). False: one is unfinished; nothing changed.
+    pub fn start_pending_create(
+        data_dir: &Path,
+        pending: PendingCreateState,
+    ) -> Result<bool, String> {
+        Self::update(data_dir, |st| {
+            if st.pending_create.is_some() {
+                return false;
+            }
+            st.pending_create = Some(pending);
+            true
+        })
     }
 
     pub fn record_copy(&mut self, rec: HeldCopyRecord) {
@@ -636,6 +795,7 @@ where
                 "copy_number": rec.copy_number,
                 "tx": rec.tx,
                 "block": rec.block,
+                "records_copies": rec.records_copies,
                 "verified_on_chain": true
             }));
         }
@@ -643,9 +803,66 @@ where
     out
 }
 
+/// Fills the copy number of mint v2 copies recorded without one (a claim that landed after the
+/// app stopped waiting) from their on-chain copy records. True if any changed.
+pub fn fill_missing_copy_numbers_with<F>(
+    cfg: &NetworkConfig,
+    copies: &mut [HeldCopyRecord],
+    mut view: F,
+) -> bool
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let mut changed = false;
+    for rec in copies.iter_mut() {
+        if !rec.records_copies || rec.copy_number != 0 {
+            continue;
+        }
+        let mint = if rec.mint_program.trim().is_empty() {
+            cfg.mint_program_v2.trim()
+        } else {
+            rec.mint_program.trim()
+        };
+        if mint.is_empty() {
+            continue;
+        }
+        if let Some(n) = read_copy_number_with(mint, &rec.config, &rec.holding, &mut view) {
+            rec.copy_number = n;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Copies the copy numbers found in `found` into `copies` where `copies` still has none (same
+/// collection and holding). Nothing else in `copies` changes.
+pub fn merge_copy_numbers(copies: &mut [HeldCopyRecord], found: &[HeldCopyRecord]) {
+    for rec in copies.iter_mut().filter(|r| r.copy_number == 0) {
+        if let Some(n) = found
+            .iter()
+            .find(|f| f.config == rec.config && f.holding == rec.holding && f.copy_number != 0)
+            .map(|f| f.copy_number)
+        {
+            rec.copy_number = n;
+        }
+    }
+}
+
 pub fn load_verified_local_state(data_dir: &Path, cfg: &NetworkConfig) -> Value {
-    let state = CollectionsLocalState::load(data_dir);
+    let mut state = CollectionsLocalState::load(data_dir);
     let rpc_url = cfg.rpc.trim().to_owned();
+    if !rpc_url.is_empty()
+        && fill_missing_copy_numbers_with(cfg, &mut state.copies, |acct, prog| {
+            read_actor_state(&rpc_url, acct, prog)
+        })
+    {
+        // The chain reads above take time: write back only the numbers found, into the state as
+        // it is on disk now, so a create job's newer progress is never overwritten.
+        let found = state.copies.clone();
+        let _ = CollectionsLocalState::update(data_dir, |st| {
+            merge_copy_numbers(&mut st.copies, &found)
+        });
+    }
     let nft_prog = cfg.nft_program.trim();
     let copies = if nft_prog.is_empty() || rpc_url.is_empty() {
         Vec::new()

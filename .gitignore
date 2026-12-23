@@ -6,3 +6,6 @@ node_modules/
 /out/
 /e2e-run/
 neon-job/
+
+# The helper copied into the app package at build time (tools/bundle-helper.sh)
+miniapp/basecamp/qml/bundled/

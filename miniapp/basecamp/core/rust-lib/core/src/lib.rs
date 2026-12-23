@@ -10,6 +10,7 @@
 //!    deny-all QML network sandbox), and background operations.
 
 pub mod art;
+pub mod artlist;
 pub mod collections;
 pub mod config;
 pub mod faucet;
@@ -349,6 +350,7 @@ impl PioneersCore {
                 "gate": self.cfg.gate,
                 "gate_image_id": self.cfg.gate_image_id,
                 "mint_program": self.cfg.mint_program,
+                "mint_program_v2": self.cfg.mint_program_v2,
                 "mint_salt": self.cfg.mint_salt,
                 "mint_staging": self.cfg.mint_staging,
                 "mint_config": self.cfg.mint_config,
@@ -626,7 +628,14 @@ impl PioneersCore {
     /// that fail and capping at 200 entries.
     pub fn collections_list(&mut self) -> String {
         let active_faucet = self.active_faucet_url();
-        collections::fetch_and_verify_collections(&self.cfg, &active_faucet).to_string()
+        // Whether the add form may offer one picture per copy (mint v2 set + helper 0.3.0).
+        let helper_ready = !self.cfg.mint_program_v2.trim().is_empty()
+            && crate::prover::helper_supports_per_copy(
+                &self.data_dir,
+                self.helper_override.as_deref(),
+            );
+        collections::fetch_and_verify_collections_for(&self.cfg, &active_faucet, helper_ready)
+            .to_string()
     }
 
     /// Returns this wallet's held copies (each re-checked on chain via `getAccountView`) and any
@@ -637,9 +646,14 @@ impl PioneersCore {
 
     /// Discards an unfinished `pending_create` state so the user can start fresh.
     pub fn clear_pending_create(&mut self) -> String {
-        let mut st = collections::CollectionsLocalState::load(&self.data_dir);
-        st.pending_create = None;
-        match st.save(&self.data_dir) {
+        // Never while its job runs: the job would save it back, half done.
+        if let Some(job) = self.jobs.running_collection_job() {
+            if job.op == "collection_create" {
+                return json!({ "ok": false, "error": "Wait for this step to finish, then discard." })
+                    .to_string();
+            }
+        }
+        match collections::CollectionsLocalState::set_pending_create(&self.data_dir, None) {
             Ok(()) => json!({ "ok": true }).to_string(),
             Err(e) => json!({ "ok": false, "error": e }).to_string(),
         }

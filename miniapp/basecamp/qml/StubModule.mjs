@@ -10,7 +10,7 @@
 
 import * as Codec from "./pioneers_codec.mjs"
 import * as Verify from "./verify.mjs"
-import { stubArtPixels } from "./stub_art_pixels.mjs"
+import { stubArtPixels, stubCopyArtPixels } from "./stub_art_pixels.mjs"
 
 var STUB_PUB = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH"
 var STUB_PUB_INIT_KEY = "001111111111111111111111111111111111111111111111111111111111111111"
@@ -46,6 +46,10 @@ var STUB_HOLDING_1 = "FtmNjUkTMD35UFqKpiCgqU1HspNJFGupGgzTUwU6WSpY"
 var STUB_HOLDING_2 = "Etv9jNGLgtjznwn9WjEkic8xEc2eTy8zzQq5WC4MbmYX"
 var STUB_COL_CFG_NEW = "86b3wUJ3FiQmBz7UzxYkS3rn9tKgxnWoxdeCp9YHhaUV"
 var STUB_COL_DEF_NEW = "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4"
+var STUB_HOLDING_3 = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH"
+// A one-picture-per-copy list (stub): cover = picture 1, cid_pixels("#N") = picture N.
+var STUB_LIST_CID = "cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5"
+var STUB_LIST_COUNT = 104
 
 var STUB_LNS_NAMES = {}
 STUB_LNS_NAMES[STUB_OTHER_1] = { name: "alice", display: "alice" }
@@ -846,8 +850,10 @@ export function createStubBridge(mode) {
     var isToolsOutdated = m === "tools-outdated"
     var isColNotEntered = m === "collections-not-entered"
     var isColEntered = m === "collections-empty" || m === "collections-list-3" || m === "claiming"
-        || m === "collections-claimed" || m === "add-form" || m === "add-pending"
-        || m === "add-done" || m === "faucet-refused"
+        || m === "collections-claimed" || m === "add-form" || m === "add-pending" || m === "add-resume"
+        || m === "add-done" || m === "faucet-refused" || m === "add-form-multi"
+        || m === "collections-claimed-percopy"
+    var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy"
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
     var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || isColNotEntered
     var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied" || isToolsOutdated || isColEntered
@@ -908,8 +914,24 @@ export function createStubBridge(mode) {
             listed_at: "2026-12-20T13:00:00Z"
         }])
     }
+    if (m === "collections-claimed-percopy") {
+        initialCollections = initialCollections.concat([{
+            config: STUB_COL_CFG_NEW,
+            definition: STUB_COL_DEF_NEW,
+            master: STUB_COL_DEF_NEW,
+            creator: STUB_OTHER_1,
+            name: "Pioneer Faces",
+            uri: STUB_LIST_CID,
+            copies: 104,
+            supply: "105",
+            minted: 3,
+            sold_out: false,
+            listed_at: "2026-12-22T09:00:00Z",
+            records_copies: true
+        }])
+    }
     var initialCopies = []
-    if (m === "collections-list-3" || m === "claiming" || m === "faucet-refused" || m === "add-form" || m === "add-pending" || m === "add-done") {
+    if (m === "collections-list-3" || m === "claiming" || m === "faucet-refused" || m === "add-form" || m === "add-pending" || m === "add-resume" || m === "add-done" || m === "add-form-multi" || m === "collections-claimed-percopy") {
         initialCopies = [{
             config: STUB_COL_CFG_1,
             definition: STUB_COL_DEF_1,
@@ -921,6 +943,20 @@ export function createStubBridge(mode) {
             block: 20440,
             verified_on_chain: true
         }]
+        if (m === "collections-claimed-percopy") {
+            initialCopies.push({
+                config: STUB_COL_CFG_NEW,
+                definition: STUB_COL_DEF_NEW,
+                name: "Pioneer Faces",
+                uri: STUB_LIST_CID,
+                holding: STUB_HOLDING_3,
+                copy_number: 3,
+                tx: STUB_TX,
+                block: 20470,
+                records_copies: true,
+                verified_on_chain: true
+            })
+        }
     } else if (m === "collections-claimed") {
         initialCopies = [
             {
@@ -947,7 +983,7 @@ export function createStubBridge(mode) {
             }
         ]
     }
-    var initialPendingCreate = m === "add-pending" ? {
+    var initialPendingCreate = (m === "add-pending" || m === "add-resume") ? {
         name: "Orbit Postcards",
         copies: 12,
         picture_path: "/Users/example/Pictures/orbit.png",
@@ -1074,7 +1110,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.4.3",
+                module_version: "0.5.0",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -1083,7 +1119,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.4.3",
+                version: "0.5.0",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1157,7 +1193,7 @@ export function createStubBridge(mode) {
                     r0vm_installed: state.proverReady || state.helperOutdated,
                     install_configured: true,
                     message: state.helperOutdated
-                        ? "The proving tools are out of date. Press Update proving tools."
+                        ? "The Logos Pioneers helper is out of date. Press Update proving tools."
                         : (state.proverReady
                             ? "Prover installed and ready."
                             : "The proving tools aren't installed yet. Install them once before claiming or proving.")
@@ -1404,7 +1440,7 @@ export function createStubBridge(mode) {
                     ok: false,
                     prover_missing: true,
                     helper_outdated: true,
-                    error: "The proving tools are out of date. Press Update proving tools."
+                    error: "The Logos Pioneers helper is out of date. Press Update proving tools."
                 })
             }
             if (op === "collection_claim") {
@@ -1464,6 +1500,9 @@ export function createStubBridge(mode) {
             if (op === "collection_create") {
                 var createArgs = {}
                 try { createArgs = JSON.parse(String(a[1] || "{}")) } catch (eCr) { createArgs = {} }
+                if (createArgs.resume !== true && state.pendingCreate) {
+                    return JSON.stringify({ ok: false, pending_create: true, error: "Finish or discard the collection you started first." })
+                }
                 var jidCreate = nextId("col-create")
                 var cname = String(createArgs.name || (state.pendingCreate ? state.pendingCreate.name : "New Collection"))
                 var ccopies = Number(createArgs.copies || (state.pendingCreate ? state.pendingCreate.copies : 10))
@@ -1505,7 +1544,20 @@ export function createStubBridge(mode) {
                 dropped: 0,
                 create_amount: "15000000",
                 claim_amount: "5000000",
-                creates_per_account: "3"
+                creates_per_account: "3",
+                per_copy: {
+                    available: perCopyMode,
+                    mint_v2: perCopyMode,
+                    helper_ready: perCopyMode,
+                    faucet_prices: perCopyMode,
+                    max_pictures: 1000,
+                    max_picture_stored_bytes: 262144,
+                    create_per_picture: perCopyMode ? "1000000" : null,
+                    create_max_paid_pictures: perCopyMode ? "100" : null,
+                    create_overhead: "6000000",
+                    create_per_byte: "21",
+                    create_amount: "15000000"
+                }
             })
         }
         if (method === "collections_state") {
@@ -1520,7 +1572,18 @@ export function createStubBridge(mode) {
             return JSON.stringify({ ok: true })
         }
         if (method === "cid_pixels") {
-            var pxRes = stubArtPixels(String(a[1] || "160"))
+            // cid://LIST#N: copy N's own picture on a per-copy collection.
+            var pxRef = String(a[0] || "")
+            var hashAt = pxRef.lastIndexOf("#")
+            var pxBase = hashAt > 0 ? pxRef.slice(0, hashAt) : pxRef
+            var pxCopy = hashAt > 0 ? parseInt(pxRef.slice(hashAt + 1), 10) : 0
+            var pxIsList = pxBase === STUB_LIST_CID
+            // As in the core: #0 on a list = number not known yet, no picture.
+            if (pxIsList && hashAt > 0 && pxCopy === 0) {
+                return JSON.stringify({ ok: false, success: false, value: null, error: "This copy's number isn't known yet." })
+            }
+            // A #N on a one-picture cid is ignored, as in the core.
+            var pxRes = pxIsList ? stubCopyArtPixels(String(a[1] || "160"), pxCopy > 0 ? pxCopy : 1) : stubArtPixels(String(a[1] || "160"))
             var pxVal = null
             if (pxRes.ok === true) {
                 pxVal = {}
@@ -1528,6 +1591,7 @@ export function createStubBridge(mode) {
                 for (var pi = 0; pi < pk.length; pi++) pxVal[pk[pi]] = pxRes.value[pk[pi]]
                 pxVal.source_width = 800
                 pxVal.source_height = 800
+                if (pxIsList) pxVal.list = { cid: STUB_LIST_CID.slice(6), copy: pxCopy > 0 ? pxCopy : 1, count: STUB_LIST_COUNT }
             }
             return JSON.stringify({
                 ok: pxRes.ok === true,
@@ -1541,15 +1605,16 @@ export function createStubBridge(mode) {
                 return JSON.stringify({
                     ok: false,
                     helper_outdated: true,
-                    error: "The proving tools are out of date. Press Update proving tools."
+                    error: "The Logos Pioneers helper is out of date. Press Update proving tools."
                 })
             }
             var p = String(a[0] || "/Users/example/Pictures/orbit.png")
             var px = stubArtPixels("128").value
+            var pSlash = p.lastIndexOf("/")
             return JSON.stringify({
                 ok: true,
                 path: p,
-                filename: "orbit.png",
+                filename: pSlash >= 0 ? p.slice(pSlash + 1) : p,
                 mime: "image/png",
                 size: 37088,
                 stored_size: 33573,

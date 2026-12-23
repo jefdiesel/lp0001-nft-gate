@@ -13,6 +13,12 @@ export var MAX_SOURCE_SIDE = 2048
 export var THUMB_SIDE = 160
 export var BIG_SIDE = 512
 export var BIG_VIEW_MAX = 480
+// One picture per copy (mint v2): at most this many pictures, each at most this many bytes
+// stored; the faucet pays for the first DEFAULT_MAX_PAID_PICTURES, the creator for the rest.
+export var MAX_PER_COPY_PICTURES = 1000
+export var MAX_PER_COPY_STORED_BYTES = 262144
+export var DEFAULT_MAX_PAID_PICTURES = 100
+export var ART_LIST_MAGIC = "pioneers-art-list/v1"
 
 export var TAB_PIONEER = "pioneer"
 export var TAB_COLLECTIONS = "collections"
@@ -29,9 +35,12 @@ export var COLLECTION_STUB_MODES = [
     "claiming",
     "collections-claimed",
     "add-form",
+    "add-form-multi",
+    "collections-claimed-percopy",
     "add-pending",
     "add-done",
-    "faucet-refused"
+    "faucet-refused",
+    "add-resume"
 ]
 
 export function isCollectionStubMode(mode) {
@@ -219,13 +228,140 @@ export function dialogPath(raw) {
     return s
 }
 
+// Compares file names the way people number them: "2.png" before "10.png".
+export function naturalCompare(a, b) {
+    var x = String(a || "").toLowerCase()
+    var y = String(b || "").toLowerCase()
+    var re = /(\d+|\D+)/g
+    var xs = x.match(re) || []
+    var ys = y.match(re) || []
+    for (var i = 0; i < Math.min(xs.length, ys.length); i++) {
+        var p = xs[i]
+        var q = ys[i]
+        if (p === q) continue
+        var pn = /^\d/.test(p)
+        var qn = /^\d/.test(q)
+        if (pn && qn) {
+            var d = parseInt(p, 10) - parseInt(q, 10)
+            if (d !== 0) return d < 0 ? -1 : 1
+            if (p.length !== q.length) return p.length < q.length ? -1 : 1
+            continue
+        }
+        return p < q ? -1 : 1
+    }
+    if (xs.length !== ys.length) return xs.length < ys.length ? -1 : 1
+    return 0
+}
+
+export function fileNameOf(path) {
+    var p = String(path || "")
+    var cut = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"))
+    return cut >= 0 ? p.slice(cut + 1) : p
+}
+
+// Dialog picks (file:// URLs or paths) as plain paths in copy order: sorted by file name.
+export function sortPicturePaths(picks) {
+    var arr = Array.isArray(picks) ? picks : []
+    var out = []
+    for (var i = 0; i < arr.length; i++) {
+        var p = dialogPath(arr[i])
+        if (p !== "") out.push(p)
+    }
+    out.sort(function(a, b) {
+        var c = naturalCompare(fileNameOf(a), fileNameOf(b))
+        return c !== 0 ? c : (a < b ? -1 : (a > b ? 1 : 0))
+    })
+    return out
+}
+
+function listBytesEstimate(count) {
+    return ART_LIST_MAGIC.length + 1 + count * 64
+}
+
+// Who pays for a one-picture-per-copy collection, mirroring the core (jobs.rs per_copy_cost):
+// the faucet pays the base create plus up to `create_max_paid_pictures` pictures; the creator's
+// own account pays for the rest. `offer` is collections_list's per_copy; `stored` lists each
+// picture's stored bytes in copy order. Returns null when the faucet doesn't price pictures.
+export function perCopyCost(offer, stored) {
+    var o = offer || {}
+    var perPicture = Number(o.create_per_picture)
+    if (!(o.create_per_picture !== undefined && o.create_per_picture !== null && String(o.create_per_picture) !== "") || isNaN(perPicture)) {
+        return null
+    }
+    var sizes = Array.isArray(stored) ? stored : []
+    var maxPaid = Math.floor(Number(o.create_max_paid_pictures) || DEFAULT_MAX_PAID_PICTURES)
+    var overhead = Number(o.create_overhead) || 0
+    var perByte = Number(o.create_per_byte) || 0
+    var flat = Number(o.create_amount) || 0
+    var n = sizes.length
+    var paid = Math.min(n, maxPaid)
+    var faucetStored = listBytesEstimate(n)
+    for (var i = 0; i < paid; i++) faucetStored += Math.max(0, Number(sizes[i]) || 0)
+    var faucetNeed = Math.max(flat, overhead + perPicture * paid + perByte * faucetStored)
+    var creatorShare = 0
+    for (var j = paid; j < n; j++) creatorShare += perPicture + perByte * Math.max(0, Number(sizes[j]) || 0)
+    return { pictures: n, paidPictures: paid, faucetNeed: faucetNeed, creatorShare: creatorShare }
+}
+
+// The plain cost line for the add form, and whether the creator's account is short.
+// `balance` is the Pioneers account's balance ("" or null = not known yet).
+export function perCopyCostLine(cost, balance) {
+    if (!cost) return { line: "The faucet can't pay for one picture per copy yet.", short: true }
+    if (cost.creatorShare <= 0) {
+        return { line: COST_FAUCET_LINE + " (all " + formatNumber(cost.pictures) + " pictures).", short: false }
+    }
+    var line = "The faucet pays for " + formatNumber(cost.paidPictures) + " pictures. Pictures "
+        + formatNumber(cost.paidPictures + 1) + " to " + formatNumber(cost.pictures)
+        + " cost about " + formatNumber(cost.creatorShare) + " LEZ from your Pioneers account."
+    var known = balance !== null && balance !== undefined && String(balance) !== ""
+    var bal = known ? Math.max(0, Number(balance) || 0) : 0
+    if (known && bal < cost.creatorShare) {
+        line += " It holds " + formatNumber(bal) + " LEZ: add " + formatNumber(cost.creatorShare - bal) + " LEZ more first."
+        return { line: line, short: true }
+    }
+    return { line: line, short: false }
+}
+
+// A new collection while one is unfinished (the core says the same).
+export const PENDING_CREATE_LINE = "Finish or discard the collection you started first."
+// Shown after the first press of Discard.
+export const DISCARD_WARNING_LINE = "Discarding drops this collection. What was already paid for (the test LEZ and any pictures stored) is not refunded."
+
+// The picture a held copy shows: its own picture on a per-copy collection, else the collection's.
+// A copy whose number isn't read yet asks for "#0": a per-copy list then shows no picture (never
+// copy #1's), while a one-picture collection still shows its picture.
+export function heldCopyUri(uri, copyNumber, recordsCopies) {
+    var u = String(uri || "").trim()
+    var n = Math.floor(Number(copyNumber) || 0)
+    if (u === "" || recordsCopies !== true) return u
+    return u + "#" + (n < 1 ? 0 : n)
+}
+
 export function validateAddForm(opts) {
     var o = opts || {}
     var nameCheck = validateCollectionName(o.name)
     var copiesCheck = validateCopies(o.copies)
-    var mode = o.pictureMode === "cid" ? "cid" : "file"
+    var mode = o.pictureMode === "cid" ? "cid" : (o.pictureMode === "files" ? "files" : "file")
     var pictureError = ""
-    if (mode === "cid") {
+    if (mode === "files") {
+        var count = Math.floor(Number(o.pictureCount) || 0)
+        if (count === 0) {
+            pictureError = "Choose one picture per copy."
+        } else if (count > MAX_PER_COPY_PICTURES) {
+            pictureError = "One picture per copy works for up to " + formatNumber(MAX_PER_COPY_PICTURES) + " copies."
+        } else if (copiesCheck.ok && count !== copiesCheck.copies) {
+            pictureError = "You chose " + formatNumber(count) + " pictures for " + formatNumber(copiesCheck.copies)
+                + " copies. Choose one picture per copy."
+        } else if (o.picturesChecking) {
+            pictureError = "Checking the pictures…"
+        } else if (o.picturesError) {
+            pictureError = String(o.picturesError)
+        } else if (!o.picturesReady) {
+            pictureError = "Choose valid pictures (each at most 256 KiB stored and 2048 px a side)."
+        } else if (o.costShort) {
+            pictureError = String(o.costLine || "Your Pioneers account can't pay for the pictures past the faucet's share.")
+        }
+    } else if (mode === "cid") {
         var cidCheck = validateCidInput(o.pastedCid)
         if (!cidCheck.ok) {
             pictureError = cidCheck.error
@@ -326,6 +462,8 @@ export function mergeCollectionsList(rawList, heldCopies, ownActor) {
             heldCopy: held,
             // 0 = not known (a claim that landed after the app stopped waiting).
             heldCopyNumber: held ? Math.max(0, Math.floor(Number(held.copy_number || held.copyNumber || 0))) : 0,
+            // Mint v2: copies have numbers on chain and may each have their own picture.
+            recordsCopies: item.records_copies === true,
             copiesLine: copiesCountLine(minted, copies)
         })
     }

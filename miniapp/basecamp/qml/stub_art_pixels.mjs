@@ -275,3 +275,41 @@ export function stubArtPixels(sideArg) {
     cachedBySide[key] = value
     return { ok: true, value: value }
 }
+
+var cachedCopyBySide = {}
+
+// A per-copy stub picture: copy N gets the stub art tinted (amber or teal by N % 3; copy 1 is the
+// cover as is), so a held copy's own picture looks different from the cover in render checks.
+export function stubCopyArtPixels(sideArg, copyNumber) {
+    var n = Math.floor(Number(copyNumber) || 1)
+    var turn = ((n - 1) % 3 + 3) % 3
+    if (turn === 0) return stubArtPixels(sideArg)
+    var parsed = parseSideArg(sideArg)
+    if (!parsed.ok) return { ok: false, error: parsed.error }
+    var key = String(parsed.side) + "/" + turn
+    if (cachedCopyBySide[key]) return { ok: true, value: cachedCopyBySide[key] }
+    var scaled = scaleNearest(decodeBaseRgba(), STUB_ART_BASE_SIDE, parsed.side)
+    var src = scaled.rgba
+    var out = new Array(src.length)
+    var tint = turn === 1 ? [1.0, 0.72, 0.25] : [0.25, 0.8, 1.0]
+    for (var i = 0; i + 3 < src.length; i += 4) {
+        var v = Math.max(src[i], src[i + 1], src[i + 2])
+        out[i] = Math.round(v * tint[0])
+        out[i + 1] = Math.round(v * tint[1])
+        out[i + 2] = Math.round(v * tint[2])
+        out[i + 3] = src[i + 3]
+    }
+    var value = {
+        width: scaled.width,
+        height: scaled.height,
+        rgba_b64: b64encode(out),
+        cid: STUB_ART_CID,
+        manifest_hash: STUB_ART_MANIFEST_HASH,
+        mime: STUB_ART_MIME,
+        sha256: STUB_ART_SHA256,
+        source: "pinned",
+        source_label: "Pinned art CID (committed fixture), copy picture " + n
+    }
+    cachedCopyBySide[key] = value
+    return { ok: true, value: value }
+}

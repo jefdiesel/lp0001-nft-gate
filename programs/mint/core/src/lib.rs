@@ -21,6 +21,11 @@ pub const PIONEERS_ART_URI: &str = "cid://zz3MgqSM4ydjCmpFoMogDh5XZnCohL3hooQNza
 pub const DOMAIN_MINT_CONFIG: &[u8] = b"lp0001/pioneers/mint/config/v1:";
 pub const DOMAIN_MINT_DEFINITION: &[u8] = b"lp0001/pioneers/mint/definition/v1:";
 pub const DOMAIN_MINT_MASTER: &[u8] = b"lp0001/pioneers/mint/master/v1:";
+/// Per-copy record PDA domain (mint v2): which copy number a holding received.
+pub const DOMAIN_MINT_COPY: &[u8] = b"lp0001/pioneers/mint/copy/v1:";
+
+/// State version byte for [`CopyRecord`].
+pub const COPY_RECORD_VERSION: u8 = 1;
 
 // ---------------------------------------------------------------------------------------------
 // Deploy-constant parsing & SHA-256 helpers
@@ -110,6 +115,22 @@ pub fn master_pda(mint_program: &AccountId, salt: &[u8; 32], staging: &AccountId
     AccountId::for_public_pda(mint_program, &master_seed(salt, staging))
 }
 
+/// Copy record PDA seed: one record per `(config, holding)`.
+#[must_use]
+pub fn copy_seed(config: &AccountId, holding: &AccountId) -> PdaSeed {
+    PdaSeed::new(sha256_parts(&[
+        DOMAIN_MINT_COPY,
+        config.value(),
+        holding.value(),
+    ]))
+}
+
+/// Copy record PDA account under `mint_program` for the copy `holding` claimed from `config`.
+#[must_use]
+pub fn copy_pda(mint_program: &AccountId, config: &AccountId, holding: &AccountId) -> AccountId {
+    AccountId::for_public_pda(mint_program, &copy_seed(config, holding))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Minimal wire codecs for Logos's reference NFT program (`lez-programs` @ 1a549ea9)
 // ---------------------------------------------------------------------------------------------
@@ -197,6 +218,34 @@ impl MintState {
     }
 }
 
+/// Which copy number a holding received (mint v2), stored at `copy_pda(config, holding)` when
+/// the copy is printed. A copy later moved to another account keeps its record here, under the
+/// holding it was first printed to.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct CopyRecord {
+    pub version: u8,
+    pub config: AccountId,
+    pub holding: AccountId,
+    /// 1-based: the collection's `minted` count right after this claim.
+    pub number: u64,
+}
+
+impl CopyRecord {
+    #[must_use]
+    /// `None` for an empty account, bytes that don't decode, or another record version:
+    /// apps read these from chain and must not crash on a bad account.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        borsh::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|r| r.version == COPY_RECORD_VERSION)
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        borsh::to_vec(self).expect("borsh serialization is infallible")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum MintMessage {
     /// Root call on an authorized staging public account. Admits `config_pda(salt, staging)`,
@@ -229,4 +278,6 @@ pub enum MintInternal {
         price: u128,
         treasury: AccountId,
     },
+    /// Sent by `claim_root` from the config actor to `copy_pda(config, holding)` (mint v2).
+    RecordCopy { holding: AccountId, number: u64 },
 }

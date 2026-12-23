@@ -211,6 +211,13 @@ enum AppCommand {
         /// Optional JSON object mapping piece index strings to already-confirmed tx hashes.
         #[arg(long)]
         existing_pieces_json: Option<String>,
+        /// The file is a one-picture-per-copy list (`pioneers-art-list/v1`), not a picture.
+        #[arg(long)]
+        art_list: bool,
+        /// Keep this upload's progress in this file. A rerun with the same file checks on chain
+        /// what was sent but not seen, and sends only what is missing.
+        #[arg(long)]
+        progress_file: Option<std::path::PathBuf>,
     },
     /// Initialize a new free collection on the Logos Pioneers mint program; outputs JSON.
     CollectionInit {
@@ -247,6 +254,9 @@ enum AppCommand {
         /// Test-only switch: force the move-funds-first fallback claim path instead of 2-signer.
         #[arg(long, hide = true)]
         force_fallback: bool,
+        /// The mint program records each copy's number (mint v2); declare the copy record.
+        #[arg(long)]
+        record_copy: bool,
     },
 }
 
@@ -819,6 +829,8 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             file,
             chunk_program,
             existing_pieces_json,
+            art_list,
+            progress_file,
         } => {
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
@@ -845,6 +857,8 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     chunk_program: chunk_id,
                     payer: pub_id,
                     existing_piece_txs,
+                    art_list,
+                    progress_file,
                 },
             )
             .await?;
@@ -906,6 +920,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             mint_config,
             holding,
             force_fallback,
+            record_copy,
         } => {
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
@@ -934,6 +949,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     holding: holding_id,
                     payer: pub_id,
                     force_fallback,
+                    record_copy,
                 },
             )
             .await?;
@@ -2162,6 +2178,6 @@ mod tests {
             .err()
             .expect("--version should exit with DisplayVersion");
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(err.to_string(), "pioneers-cli 0.2.0\n");
+        assert_eq!(err.to_string(), "pioneers-cli 0.3.0\n");
     }
 }

@@ -170,8 +170,7 @@ fn run_helper_unlocked(
 ) -> Result<Value, CliError> {
     let helper = find_helper(data_dir, helper_override).ok_or_else(|| {
         CliError::Failed(
-            "The Logos Pioneers helper binary isn't installed yet. Install the proving tools first."
-                .to_owned(),
+            "The Logos Pioneers helper isn't in place yet. Press Install proving tools.".to_owned(),
         )
     })?;
     let wdir = wallet_dir(data_dir);
@@ -204,7 +203,7 @@ fn run_helper_unlocked(
 
     let dev_mode = std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1");
     if !dev_mode {
-        if let Some(r0vm) = find_r0vm(data_dir, Some(&helper)) {
+        if let Some(r0vm) = find_r0vm(data_dir, cfg, Some(&helper)) {
             cmd.env("RISC0_SERVER_PATH", r0vm);
             cmd.env("RISC0_PROVER", "ipc");
         }
@@ -520,6 +519,8 @@ pub fn chunk_upload(
     helper_override: Option<&Path>,
     file: &str,
     existing_pieces_json: Option<&str>,
+    art_list: bool,
+    progress_file: Option<&Path>,
 ) -> Result<Value, CliError> {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
@@ -530,6 +531,10 @@ pub fn chunk_upload(
         "--file".to_owned(),
         file.to_owned(),
     ];
+    // A per-copy picture list (text), not a picture: needs helper 0.3.0.
+    if art_list {
+        args.push("--art-list".to_owned());
+    }
     if let Some(prog) = cfg.chunk_programs.first().filter(|s| !s.trim().is_empty()) {
         args.push("--chunk-program".to_owned());
         args.push(prog.trim().to_owned());
@@ -537,6 +542,12 @@ pub fn chunk_upload(
     if let Some(pieces) = existing_pieces_json.filter(|s| !s.trim().is_empty()) {
         args.push("--existing-pieces-json".to_owned());
         args.push(pieces.to_owned());
+    }
+    // The upload's progress (helper 0.3.0): a rerun checks on chain what was sent but not seen,
+    // so a piece or manifest that landed late is never paid for twice.
+    if let Some(p) = progress_file {
+        args.push("--progress-file".to_owned());
+        args.push(p.display().to_string());
     }
     run_wallet_tx(data_dir, cfg, helper_override, &args)
 }
@@ -546,6 +557,7 @@ pub fn collection_init(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
+    mint_program: &str,
     name: &str,
     copies: u64,
     uri: &str,
@@ -559,7 +571,7 @@ pub fn collection_init(
         "--wallet-dir".to_owned(),
         wdir.display().to_string(),
         "--mint-program".to_owned(),
-        cfg.mint_program.trim().to_owned(),
+        mint_program.trim().to_owned(),
         "--nft-program".to_owned(),
         cfg.nft_program.trim().to_owned(),
         "--name".to_owned(),
@@ -581,12 +593,13 @@ pub fn collection_init(
 }
 
 /// Makes a fresh public account in the built-in wallet, checked unused on chain, and returns its
-/// ID. `for_mint` also checks it is unused by the mint program (a collection's staging account).
+/// ID. `for_mint` (a mint program ID) also checks it is unused by that mint program (a
+/// collection's staging account).
 pub fn new_public_account(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
-    for_mint: bool,
+    for_mint: Option<&str>,
 ) -> Result<String, CliError> {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
@@ -597,9 +610,9 @@ pub fn new_public_account(
         "--nft-program".to_owned(),
         cfg.nft_program.trim().to_owned(),
     ];
-    if for_mint {
+    if let Some(mint) = for_mint.map(str::trim).filter(|m| !m.is_empty()) {
         args.push("--mint-program".to_owned());
-        args.push(cfg.mint_program.trim().to_owned());
+        args.push(mint.to_owned());
     }
     let val = run_helper_json(data_dir, cfg, helper_override, &args)?;
     val["account"]
@@ -609,10 +622,14 @@ pub fn new_public_account(
         .ok_or_else(|| CliError::Failed("The helper did not return a new account.".to_owned()))
 }
 
+/// Claims one copy of `mint_config` under `mint_program`. `record_copy` is set for a mint v2
+/// collection (the claim also writes the copy's number on chain; needs helper 0.3.0).
 pub fn collection_claim(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
+    mint_program: &str,
+    record_copy: bool,
     mint_config: &str,
     holding: Option<&str>,
 ) -> Result<Value, CliError> {
@@ -623,7 +640,7 @@ pub fn collection_claim(
         "--wallet-dir".to_owned(),
         wdir.display().to_string(),
         "--mint-program".to_owned(),
-        cfg.mint_program.trim().to_owned(),
+        mint_program.trim().to_owned(),
         "--nft-program".to_owned(),
         cfg.nft_program.trim().to_owned(),
         "--mint-config".to_owned(),
@@ -632,6 +649,9 @@ pub fn collection_claim(
     if let Some(h) = holding.filter(|s| !s.trim().is_empty()) {
         args.push("--holding".to_owned());
         args.push(h.trim().to_owned());
+    }
+    if record_copy {
+        args.push("--record-copy".to_owned());
     }
     run_wallet_tx(data_dir, cfg, helper_override, &args)
 }

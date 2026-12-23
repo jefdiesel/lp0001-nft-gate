@@ -12,10 +12,10 @@ use lee_core::{
     RootCall,
 };
 use mint_core::{
-    config_pda, definition_pda, master_pda,
+    config_pda, copy_pda, definition_pda, master_pda,
     nft_wire::{MetadataStandard, NftMessage, NftMetadata},
-    MintMessage, MintState, DEFAULT_PIONEERS_COPIES, DEFAULT_PIONEERS_SUPPLY, MINT_STATE_VERSION,
-    PIONEERS_ART_URI,
+    CopyRecord, MintInternal, MintMessage, MintState, COPY_RECORD_VERSION, DEFAULT_PIONEERS_COPIES,
+    DEFAULT_PIONEERS_SUPPLY, MINT_STATE_VERSION, PIONEERS_ART_URI,
 };
 use nft_core::{NftCopy, NftDefinition, NftMaster, NftState};
 use room_core::RoomMessage;
@@ -226,6 +226,10 @@ impl TestChain {
                 (Actor::new(def, mint::NFT_PROGRAM), Authority::None),
                 (Actor::new(mstr, mint::NFT_PROGRAM), Authority::None),
                 (Actor::new(buyer, mint::NFT_PROGRAM), hold_auth),
+                (
+                    Actor::new(copy_pda(&MINT_PROGRAM, &cfg, &buyer), MINT_PROGRAM),
+                    Authority::None,
+                ),
             ],
             vec![buyer],
         )
@@ -580,8 +584,9 @@ fn claim_emits_only_payment_holding_and_print_with_minimal_grants() {
         .unwrap(),
     };
     let resp = mint::handle_message(&input);
-    // 3 siblings (no clock, no room, no VerifyOpen): Transfer, InitializeHolding, PrintNft.
-    assert_eq!(resp.sync_messages.len(), 3);
+    // 4 siblings (no clock, no room, no VerifyOpen): Transfer, InitializeHolding, PrintNft,
+    // RecordCopy (v2).
+    assert_eq!(resp.sync_messages.len(), 4);
     assert_eq!(
         resp.sync_messages[0].grants,
         BTreeSet::from([Actor::native_balance(BUYER)]),
@@ -596,6 +601,14 @@ fn claim_emits_only_payment_holding_and_print_with_minimal_grants() {
         resp.sync_messages[2].grants.is_empty(),
         "PrintNft uses master PDA seed, 0 user grants"
     );
+    assert!(
+        resp.sync_messages[3].grants.is_empty(),
+        "RecordCopy uses the copy PDA seed, 0 user grants"
+    );
+    assert_eq!(
+        resp.sync_messages[3].to,
+        Actor::new(copy_pda(&MINT_PROGRAM, &cfg, &BUYER), MINT_PROGRAM)
+    );
 }
 
 #[test]
@@ -607,7 +620,8 @@ fn claim_with_zero_price_skips_native_transfer_and_prints_without_balance_grant(
     let def = definition_pda(&MINT_PROGRAM, &SALT, &STAGING);
     let mstr = master_pda(&MINT_PROGRAM, &SALT, &STAGING);
 
-    // 1. Direct handler check: price == 0 emits 2 siblings (InitializeHolding + PrintNft only).
+    // 1. Direct handler check: price == 0 emits 3 siblings (InitializeHolding + PrintNft +
+    //    RecordCopy).
     let cfg_state = MintState::decode(&chain.actor_state(cfg, MINT_PROGRAM)).unwrap();
     assert_eq!(cfg_state.price, 0);
     let mut grants = BTreeSet::new();
@@ -623,7 +637,7 @@ fn claim_with_zero_price_skips_native_transfer_and_prints_without_balance_grant(
         })
         .unwrap(),
     });
-    assert_eq!(resp.sync_messages.len(), 2);
+    assert_eq!(resp.sync_messages.len(), 3);
     assert!(resp
         .sync_messages
         .iter()
@@ -644,6 +658,10 @@ fn claim_with_zero_price_skips_native_transfer_and_prints_without_balance_grant(
                 (Actor::new(def, mint::NFT_PROGRAM), Authority::None),
                 (Actor::new(mstr, mint::NFT_PROGRAM), Authority::None),
                 (Actor::new(BUYER, mint::NFT_PROGRAM), Authority::Signer),
+                (
+                    Actor::new(copy_pda(&MINT_PROGRAM, &cfg, &BUYER), MINT_PROGRAM),
+                    Authority::None,
+                ),
             ],
             vec![BUYER],
         )
@@ -822,4 +840,76 @@ fn faucet_pda_and_state_vectors_match_rust() {
         u64::from_le_bytes(marker_bytes[33..41].try_into().unwrap()),
         1_797_500_012_345
     );
+}
+
+#[test]
+fn each_claim_records_its_copy_number_once() {
+    let mut chain = TestChain::new();
+    chain.init_mint(4, 0).unwrap();
+    let cfg = config_pda(&MINT_PROGRAM, &SALT, &STAGING);
+    let b2 = AccountId::new([0x66; 32]);
+    chain.admitted.insert(b2);
+
+    chain.claim_with_options(BUYER, true).unwrap();
+    chain.claim_with_options(b2, true).unwrap();
+    for (holding, number) in [(BUYER, 1), (b2, 2)] {
+        let rec = CopyRecord::decode(
+            &chain.actor_state(copy_pda(&MINT_PROGRAM, &cfg, &holding), MINT_PROGRAM),
+        )
+        .expect("copy record");
+        assert_eq!(
+            rec,
+            CopyRecord {
+                version: COPY_RECORD_VERSION,
+                config: cfg,
+                holding,
+                number,
+            }
+        );
+    }
+
+    // A second claim into a holding that has a copy is refused; its record stays #1.
+    let err = chain.claim_with_options(BUYER, true).unwrap_err();
+    assert!(err.contains("already holds"), "unexpected error: {err}");
+    let rec =
+        CopyRecord::decode(&chain.actor_state(copy_pda(&MINT_PROGRAM, &cfg, &BUYER), MINT_PROGRAM))
+            .unwrap();
+    assert_eq!(rec.number, 1);
+}
+
+#[test]
+fn record_copy_refuses_overwrite_wrong_target_and_outside_senders() {
+    let cfg = config_pda(&MINT_PROGRAM, &SALT, &STAGING);
+    let target = copy_pda(&MINT_PROGRAM, &cfg, &BUYER);
+    let msg = borsh::to_vec(&MintInternal::RecordCopy {
+        holding: BUYER,
+        number: 7,
+    })
+    .unwrap();
+    let call = |receiver: AccountId, from: Actor, pre: Vec<u8>| {
+        let input = ReceiveInput {
+            receiver: Actor::new(receiver, MINT_PROGRAM),
+            from: Some(from),
+            grants: BTreeSet::new(),
+            pre_state: ActorState::from(pre),
+            message: msg.clone(),
+        };
+        std::panic::catch_unwind(|| mint::handle_message(&input))
+    };
+    // OK from the config actor to the right PDA.
+    assert!(call(target, Actor::new(cfg, MINT_PROGRAM), Vec::new()).is_ok());
+    // Never overwrites.
+    let existing = CopyRecord {
+        version: COPY_RECORD_VERSION,
+        config: cfg,
+        holding: BUYER,
+        number: 1,
+    }
+    .encode();
+    assert!(call(target, Actor::new(cfg, MINT_PROGRAM), existing).is_err());
+    // Wrong target account (not this config's copy PDA for the holding).
+    let other_cfg = AccountId::new([0x12; 32]);
+    assert!(call(target, Actor::new(other_cfg, MINT_PROGRAM), Vec::new()).is_err());
+    // From another program: refused before decoding.
+    assert!(call(target, Actor::new(cfg, mint::NFT_PROGRAM), Vec::new()).is_err());
 }
