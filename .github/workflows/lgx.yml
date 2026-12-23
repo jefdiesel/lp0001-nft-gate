@@ -81,6 +81,7 @@ jobs:
             *) OUT="$RUNNER_TEMP/lgx/logos_pioneers-linux-x86_64.lgx" ;;
           esac
           cp -L "$SRC" "$OUT"
+          chmod 644 "$OUT"   # the nix store copy is read-only; the recheck below may replace it
           echo "APP_LGX=$OUT" >> "$GITHUB_ENV"
 
       - name: The packaged helper matches its checksum (rebuilt once if packaging changed it)
@@ -95,7 +96,9 @@ jobs:
             git add -f miniapp/basecamp/qml/bundled/pioneers miniapp/basecamp/qml/pioneers_ui.mjs
             (cd miniapp/basecamp && nix build .#lgx-portable --no-write-lock-file --out-link "$RUNNER_TEMP/app-result2")
             SRC="$(find -L "$RUNNER_TEMP/app-result2" -maxdepth 2 -type f -name '*.lgx' | head -n 1)"
+            rm -f "$APP_LGX"
             cp -L "$SRC" "$APP_LGX"
+            chmod 644 "$APP_LGX"
             sh tools/bundle-helper.sh check "$APP_LGX"
           fi
 
