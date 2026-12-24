@@ -692,6 +692,10 @@ impl PioneersCore {
     /// - `status` (args `{game_id}`): how an accepted claim stands; records the copy once it is
     ///   printed and seen on chain.
     /// - `claims`: every saved claim (an unfinished one shows Try again).
+    /// - `balance`: what the main account holds now (the sheet after a payment).
+    ///
+    /// Every quote carries `answer` (`{ok, state, message, replay_cid, number}`) for an answer
+    /// that ends the request (a refusal, a claim already accepted, or one running now).
     ///
     /// The claim itself is the background job `start("finisher_claim", …)`.
     pub fn finisher(&mut self, caller: &Caller, op: &str, args_json: &str) -> String {
@@ -712,19 +716,24 @@ impl PioneersCore {
         let mut cfg = self.cfg.clone();
         cfg.faucet_url = self.active_faucet_url();
         match op.trim() {
-            "quote" => jobs::finisher_quote(
-                &self.data_dir,
-                &cfg,
-                self.helper_override.as_deref(),
-                &args,
-            ),
+            "quote" => {
+                let running = self.jobs.running_finisher_game();
+                jobs::finisher_quote(
+                    &self.data_dir,
+                    &cfg,
+                    self.helper_override.as_deref(),
+                    &args,
+                    running.as_deref(),
+                )
+            }
+            "balance" => jobs::finisher_balance(&self.data_dir, &cfg),
             "status" => {
                 jobs::finisher_poll(&self.data_dir, &cfg, args["game_id"].as_str().unwrap_or(""))
             }
             "claims" => jobs::finisher_claims(&self.data_dir),
             other => json!({
                 "ok": false,
-                "error": format!("Unknown finisher operation '{other}'. Expected quote, status, or claims.")
+                "error": format!("Unknown finisher operation '{other}'. Expected quote, status, claims, or balance.")
             }),
         }
         .to_string()

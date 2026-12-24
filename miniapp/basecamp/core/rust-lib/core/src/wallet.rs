@@ -11,7 +11,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +38,19 @@ pub const WALLET_BUSY_MARK: &str = "WALLET_BUSY";
 /// What the app says while an earlier helper run still has the wallet (0.7.1).
 pub const HELPER_BUSY_WORDS: &str =
     "The last step is still finishing in the background. Wait a minute, then try again.";
+/// What a step says when Logos Pioneers stopped it for taking too long (0.7.2).
+pub const STEP_STOPPED_WORDS: &str =
+    "The network didn't answer in time, so Logos Pioneers stopped this step.";
+/// What a step says when it was stopped from outside before it finished.
+pub const STEP_ENDED_WORDS: &str = "This step was stopped before it finished.";
+/// The line the helper writes (stderr) just before it sends a transaction (helper 0.3.1, 0.7.2):
+/// a step stopped without it never sent anything.
+pub const SENDING_MARK: &str = "SENDING_TX ";
+/// The line a helper that writes [`SENDING_MARK`] before every send writes when it starts
+/// (0.7.2). Without it (an older helper), a stopped run may have sent something.
+pub const SENDS_MARKED_LINE: &str = "SENDS_MARKED 1";
+/// The helper's own wait for one sent transaction to show in a block, in milliseconds.
+pub const WAIT_MS_ENV: &str = "GATE_CLI_WAIT_MS";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedAccounts {
@@ -198,9 +213,40 @@ fn run_helper_output(
     args: &[String],
     stdout: &mut String,
 ) -> Result<Value, CliError> {
+    let (ran, password) = spawn_helper(data_dir, cfg, helper_override, args, &RunOpts::default())?;
+    *stdout = ran.stdout.clone();
+    read_helper_answer(&ran, &password)
+}
+
+/// How a helper run is started: a time limit (None: as long as it takes, as for proofs) and
+/// extra environment.
+#[derive(Debug, Clone, Default)]
+struct RunOpts {
+    limit: Option<Duration>,
+    env: Vec<(&'static str, String)>,
+}
+
+/// What a helper run printed and how it ended.
+#[derive(Debug, Clone, Default)]
+struct Ran {
+    stdout: String,
+    stderr: String,
+    code: Option<i32>,
+    success: bool,
+    /// Stopped by Logos Pioneers at `RunOpts::limit`.
+    stopped: bool,
+}
+
+fn spawn_helper(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    args: &[String],
+    opts: &RunOpts,
+) -> Result<(Ran, String), CliError> {
     let helper = find_helper(data_dir, helper_override).ok_or_else(|| {
         CliError::Failed(
-            "The Logos Pioneers helper isn't in place yet. Press Install proving tools.".to_owned(),
+            "The Logos Pioneers tools aren't in place yet. Press Install proving tools.".to_owned(),
         )
     })?;
     let wdir = wallet_dir(data_dir);
@@ -220,6 +266,9 @@ fn run_helper_output(
         .env("LEE_WALLET_HOME_DIR", &wdir)
         .env("LEE_WALLET_PASSWORD", &password)
         .stdin(Stdio::null());
+    for (k, v) in &opts.env {
+        cmd.env(k, v);
+    }
 
     // Put our data_dir/bin first on PATH so helper and r0vm resolve cleanly.
     let mut path_parts = vec![bin_dir(data_dir).display().to_string()];
@@ -239,17 +288,105 @@ fn run_helper_output(
         }
     }
 
-    let out = cmd
-        .output()
-        .map_err(|e| CliError::Failed(format!("could not start helper binary: {e}")))?;
+    let start_failed = |e: std::io::Error| {
+        CliError::Failed(format!("Logos Pioneers could not start its tools ({e})."))
+    };
+    let Some(limit) = opts.limit else {
+        let out = cmd.output().map_err(start_failed)?;
+        let ran = Ran {
+            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+            code: out.status.code(),
+            success: out.status.success(),
+            stopped: false,
+        };
+        return Ok((ran, password));
+    };
+    Ok((
+        run_within_limit(cmd, limit).map_err(start_failed)?,
+        password,
+    ))
+}
 
-    *stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    let code = out.status.code();
+/// Reads one pipe on its own thread, passing on each piece as it comes.
+fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    if let Some(mut p) = pipe {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match p.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    rx
+}
+
+/// What a pipe passed on, until it closed or `until`.
+fn collect(rx: &mpsc::Receiver<Vec<u8>>, until: Instant) -> String {
+    let mut out = Vec::new();
+    loop {
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(piece) => out.extend_from_slice(&piece),
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Runs `cmd` and stops it once it has run `limit` (0.7.2). Its output is read on threads, so a
+/// full pipe never blocks it; a pipe still held open after it ended is not waited for long.
+fn run_within_limit(mut cmd: Command, limit: Duration) -> std::io::Result<Ran> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let out_rx = drain(child.stdout.take());
+    let err_rx = drain(child.stderr.take());
+    let deadline = Instant::now() + limit;
+    let mut stopped = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() >= deadline => {
+                stopped = true;
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+    };
+    // A pipe something else still holds open (a child it left behind) is not waited for long.
+    let until = Instant::now() + Duration::from_secs(2);
+    Ok(Ran {
+        stdout: collect(&out_rx, until),
+        stderr: collect(&err_rx, until),
+        code: status.and_then(|s| s.code()),
+        success: !stopped && status.is_some_and(|s| s.success()),
+        stopped,
+    })
+}
+
+/// Turns a finished helper run into its JSON answer or a plain failure.
+fn read_helper_answer(ran: &Ran, password: &str) -> Result<Value, CliError> {
+    let stdout = &ran.stdout;
+    let stderr = &ran.stderr;
+    let code = ran.code;
+    if ran.stopped {
+        return Err(CliError::Failed(STEP_STOPPED_WORDS.to_owned()));
+    }
 
     if code == Some(EXIT_NOT_SEEN_YET) || stdout.contains("NOT_SEEN_YET ") {
         let hash = extract_not_seen_hash(stdout)
-            .or_else(|| extract_not_seen_hash(&stderr))
+            .or_else(|| extract_not_seen_hash(stderr))
             .unwrap_or_default();
         return Err(CliError::NotSeenYet {
             hash: hash.clone(),
@@ -263,29 +400,88 @@ fn run_helper_output(
         });
     }
 
-    if !out.status.success()
-        && (code == Some(EXIT_WALLET_BUSY) || stderr.contains(WALLET_BUSY_MARK))
-    {
+    if !ran.success && (code == Some(EXIT_WALLET_BUSY) || stderr.contains(WALLET_BUSY_MARK)) {
         return Err(CliError::Failed(HELPER_BUSY_WORDS.to_owned()));
     }
 
-    if !out.status.success() {
-        let raw_err = last_nonempty_line(&stderr)
-            .or_else(|| last_nonempty_line(stdout))
-            .unwrap_or_else(|| format!("helper exited with status {:?}", code));
-        let cleaned = sanitize_error(&raw_err, &password);
+    if !ran.success {
+        // Killed from outside (no exit code): its last line may be anything it was printing.
+        if code.is_none() {
+            return Err(CliError::Failed(STEP_ENDED_WORDS.to_owned()));
+        }
+        let raw_err = last_nonempty_line_but_marks(stderr)
+            .unwrap_or_else(|| "This step stopped with an error.".to_owned());
+        let cleaned = sanitize_error(&raw_err, password);
         return Err(CliError::Failed(cleaned));
     }
 
     let line = last_nonempty_line(stdout).ok_or_else(|| {
-        CliError::Failed("helper succeeded but produced no JSON output".to_owned())
+        CliError::Failed("The last step gave no answer Logos Pioneers can read.".to_owned())
     })?;
-    serde_json::from_str::<Value>(&line).map_err(|e| {
-        CliError::Failed(format!(
-            "helper produced unreadable JSON ({e}): {}",
-            sanitize_error(&line, &password)
-        ))
-    })
+    serde_json::from_str::<Value>(&line)
+        .map_err(|_| CliError::Failed("The last step's answer couldn't be read.".to_owned()))
+}
+
+/// How a paid step with a time limit ended (0.7.2): its answer, whether Logos Pioneers stopped
+/// it, whether it had started sending a transaction ([`SENDING_MARK`]), and whether the helper
+/// marks its sends at all ([`SENDS_MARKED_LINE`]; when not, `sent: false` proves nothing).
+#[derive(Debug, Clone)]
+pub struct StepOutcome {
+    pub result: Result<Value, CliError>,
+    pub stopped: bool,
+    pub sent: bool,
+    pub marks_sends: bool,
+}
+
+impl StepOutcome {
+    /// Whether a transaction may have gone out: a send was announced, or the helper doesn't
+    /// announce them.
+    pub fn may_have_sent(&self) -> bool {
+        self.sent || !self.marks_sends
+    }
+}
+
+/// Runs a helper command that sends transactions, stopped at `limit`, with the helper's own
+/// inclusion wait set to `tx_wait` (so a slow block is reported with its hash first).
+fn run_wallet_step(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    args: &[String],
+    limit: Duration,
+    tx_wait: Duration,
+) -> StepOutcome {
+    if let Err(e) = ensure_helper_up_to_date(data_dir, helper_override) {
+        return StepOutcome {
+            result: Err(e),
+            stopped: false,
+            sent: false,
+            marks_sends: true,
+        };
+    }
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let opts = RunOpts {
+        limit: Some(limit),
+        env: vec![(WAIT_MS_ENV, tx_wait.as_millis().to_string())],
+    };
+    let out = match spawn_helper(data_dir, cfg, helper_override, args, &opts) {
+        Ok((ran, password)) => StepOutcome {
+            result: read_helper_answer(&ran, &password),
+            stopped: ran.stopped,
+            sent: ran.stderr.contains(SENDING_MARK),
+            marks_sends: ran.stderr.lines().any(|l| l.trim() == SENDS_MARKED_LINE),
+        },
+        // It never started: nothing was sent.
+        Err(e) => StepOutcome {
+            result: Err(e),
+            stopped: false,
+            sent: false,
+            marks_sends: true,
+        },
+    };
+    sync::mark_changed(data_dir);
+    out
 }
 
 pub fn ensure_wallet(
@@ -616,14 +812,17 @@ pub fn chunk_upload(
 }
 
 /// Stores a game run record (`lns-game-replay/1`) on ChunkTech from the room account (helper
-/// 0.3.1, Finisher NFTs). `progress_file` lets a retry send only what is missing.
+/// 0.3.1, Finisher NFTs). `progress_file` lets a retry send only what is missing. Stopped at
+/// `limit` (0.7.2).
 pub fn chunk_upload_replay(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
     file: &Path,
     progress_file: &Path,
-) -> Result<Value, CliError> {
+    limit: Duration,
+    tx_wait: Duration,
+) -> StepOutcome {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
         "app".to_owned(),
@@ -640,18 +839,22 @@ pub fn chunk_upload_replay(
     }
     args.push("--progress-file".to_owned());
     args.push(progress_file.display().to_string());
-    run_wallet_tx(data_dir, cfg, helper_override, &args)
+    run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
 }
 
 /// Opens `holding` (a public account of this wallet) as an empty NFT holding of `definition`,
 /// paid by the room account (helper 0.3.1). An open holding is left as it is (`opened: false`).
+/// Stopped at `limit` (0.7.2).
+#[allow(clippy::too_many_arguments)]
 pub fn holding_open(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
     definition: &str,
     holding: &str,
-) -> Result<Value, CliError> {
+    limit: Duration,
+    tx_wait: Duration,
+) -> StepOutcome {
     let wdir = wallet_dir(data_dir);
     let args = vec![
         "app".to_owned(),
@@ -665,7 +868,7 @@ pub fn holding_open(
         "--holding".to_owned(),
         holding.trim().to_owned(),
     ];
-    run_wallet_tx(data_dir, cfg, helper_override, &args)
+    run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -939,6 +1142,18 @@ fn last_nonempty_line(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// [`last_nonempty_line`], leaving out the helper's [`SENDING_MARK`] and [`SENDS_MARKED_LINE`]
+/// lines.
+fn last_nonempty_line_but_marks(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| {
+            !l.is_empty() && !l.starts_with(SENDING_MARK.trim_end()) && *l != SENDS_MARKED_LINE
+        })
+        .map(str::to_owned)
+}
+
 fn sanitize_error(text: &str, password: &str) -> String {
     let stripped = text
         .trim()
@@ -1003,4 +1218,83 @@ pub fn plan_shield_amount(
     Err(format!(
         "Not enough test LEZ yet: need {min_shield} more in your private account (plus {shield_fee} move fee); short by {short}. Claim test LEZ from the faucet first."
     ))
+}
+
+#[cfg(all(test, unix))]
+mod step_limit_tests {
+    use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(script).stdin(Stdio::null());
+        c
+    }
+
+    #[test]
+    fn a_step_past_its_limit_is_stopped_with_what_it_printed() {
+        let t0 = Instant::now();
+        let ran = run_within_limit(
+            sh("echo 'SENDING_TX abc' >&2; echo partial; exec sleep 30"),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert!(ran.stopped && !ran.success, "{ran:?}");
+        assert!(ran.stderr.contains(SENDING_MARK), "{ran:?}");
+        assert!(ran.stdout.contains("partial"), "{ran:?}");
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        let err = read_helper_answer(&ran, "pw").unwrap_err();
+        assert_eq!(err.message(), STEP_STOPPED_WORDS);
+    }
+
+    #[test]
+    fn a_quick_step_keeps_its_answer_and_a_held_pipe_does_not_hang() {
+        let ran = run_within_limit(sh("echo '{\"ok\":true}'"), Duration::from_secs(5)).unwrap();
+        assert!(ran.success && !ran.stopped, "{ran:?}");
+        assert_eq!(read_helper_answer(&ran, "pw").unwrap()["ok"], true);
+        // A child left running with the pipes open: the step still ends.
+        let t0 = Instant::now();
+        let ran = run_within_limit(
+            sh("sleep 4 & echo '{\"ok\":1}'; exit 0"),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(!ran.stopped && ran.success, "{ran:?}");
+        assert!(ran.stdout.contains("{\"ok\":1}"), "{ran:?}");
+        assert!(
+            t0.elapsed() < Duration::from_millis(3500),
+            "{:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[test]
+    fn failures_read_as_plain_words() {
+        let killed = Ran {
+            code: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            read_helper_answer(&killed, "pw").unwrap_err().message(),
+            STEP_ENDED_WORDS
+        );
+        let silent = Ran {
+            code: Some(1),
+            stderr: "SENDS_MARKED 1\nSENDING_TX abc\n".to_owned(),
+            ..Default::default()
+        };
+        let w = read_helper_answer(&silent, "pw").unwrap_err();
+        assert!(
+            !w.message().contains("SENDING_TX") && !w.message().contains("status"),
+            "{w:?}"
+        );
+        let empty = Ran {
+            code: Some(0),
+            success: true,
+            ..Default::default()
+        };
+        assert!(!read_helper_answer(&empty, "pw")
+            .unwrap_err()
+            .message()
+            .contains("helper"));
+    }
 }

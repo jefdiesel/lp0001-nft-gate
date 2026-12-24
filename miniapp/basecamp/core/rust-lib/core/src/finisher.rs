@@ -60,6 +60,15 @@ pub const GAMES_UNREACHABLE_WORDS: &str =
 pub const NO_ANSWER_WORDS: &str = "No clear answer from the referee. Press Try again in Logos Pioneers → Collections: it asks the referee first, so nothing is claimed or paid twice.";
 pub const ANOTHER_CLAIM_WORDS: &str =
     "Logos Pioneers is already busy with a Finisher claim. Let it finish, then try again.";
+/// A second request for a claim that is already running (0.7.2): nothing new is started.
+pub const ALREADY_WORKING_WORDS: &str =
+    "Logos Pioneers is already working on this claim. See Logos Pioneers → Collections.";
+/// The answer LNS Browser gets when the claim is still running at the answer deadline.
+pub const STILL_WORKING_WORDS: &str =
+    "Logos Pioneers is still working on your claim. See Logos Pioneers → Collections for how it ends.";
+/// The run record names its game copy as `cid://…` (or with spaces): the referee compares the
+/// listed root strings exactly, so it would refuse it after the run record was paid for.
+pub const REPLAY_ROOT_FORM_WORDS: &str = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen.";
 
 fn landed_words(title: &str, number: u64) -> String {
     if number > 0 {
@@ -168,7 +177,11 @@ fn valid_root(raw: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishRequest {
     pub game_id: String,
+    /// The game root LNS Browser named (`game_root`, `cid://` allowed).
     pub root: String,
+    /// The run record's own `root`, exactly as written in it: the referee compares it with the
+    /// roots it lists, character for character.
+    pub replay_root: String,
     pub name: String,
     pub title: String,
     pub replay: String,
@@ -232,9 +245,11 @@ pub fn check_finish_params(params: &Value) -> Result<FinishRequest, String> {
         );
     }
     let replay_sha256 = hex::encode(Sha256::digest(replay.as_bytes()));
+    let replay_root = run["root"].as_str().unwrap_or_default().to_owned();
     Ok(FinishRequest {
         game_id,
         root,
+        replay_root,
         name,
         title,
         replay: replay.to_owned(),
@@ -265,6 +280,24 @@ impl FinisherGame {
             .iter()
             .find(|r| root_key(r) == want)
             .map(String::as_str)
+    }
+
+    /// Whether `replay_root` is one of the listed roots, exactly (bare `z…`, no `cid://`, no
+    /// spaces): the referee compares the strings as they are (0.7.2).
+    pub fn lists_root_exactly(&self, replay_root: &str) -> bool {
+        !replay_root.starts_with("cid://") && self.roots.iter().any(|r| r == replay_root)
+    }
+
+    /// Why a run record with this `root` can't be claimed for this game, before anything is
+    /// paid; None when the referee will take it.
+    pub fn replay_root_refusal(&self, replay_root: &str) -> Option<&'static str> {
+        if self.lists_root_exactly(replay_root) {
+            None
+        } else if self.knows_root(replay_root).is_some() {
+            Some(REPLAY_ROOT_FORM_WORDS)
+        } else {
+            Some(WRONG_ROOT_WORDS)
+        }
     }
 
     /// The name people know the game by.
@@ -516,6 +549,9 @@ pub struct FinisherClaim {
     pub collection_name: String,
     #[serde(default)]
     pub uri: String,
+    /// The run record's own `root` (what the referee is sent and compares exactly).
+    #[serde(default)]
+    pub replay_root: String,
     /// SHA-256 of the run record in `finisher/<game_id>/replay.json`.
     #[serde(default)]
     pub replay_sha256: String,
@@ -524,6 +560,10 @@ pub struct FinisherClaim {
     /// The stored run record (`cid://…`); empty until it is stored.
     #[serde(default)]
     pub replay_cid: String,
+    /// Storing the run record was started (saved before the first piece is sent, 0.7.2): from
+    /// then on LEZ may have been spent, so LNS Browser is never told the claim was refused.
+    #[serde(default)]
+    pub upload_started: bool,
     /// The public account the copy goes to, chosen and saved before anything is sent.
     #[serde(default)]
     pub holding: String,
@@ -693,10 +733,19 @@ pub fn claim_for(
         c.title = req.title.clone();
     }
     if !reuse_replay {
+        // The same run handed over again keeps what its upload already sent (0.7.2).
+        let same_run =
+            c.replay_sha256 == req.replay_sha256 && root_key(&c.root) == root_key(&req.root);
         c.root = req.root.clone();
+        c.replay_root = req.replay_root.clone();
         c.replay_sha256 = req.replay_sha256.clone();
         c.replay_chars = req.replay_chars;
         c.replay_cid = String::new();
+        if !same_run {
+            c.upload_started = false;
+        }
+    } else if c.replay_root.is_empty() {
+        c.replay_root = req.replay_root.clone();
     }
     c.last_code = String::new();
     c.message = String::new();
@@ -716,9 +765,62 @@ pub fn estimate_costs(replay_bytes: u64, reuse_replay: bool, holding_open: bool)
     (storage, holding)
 }
 
-/// The intent's answer object (`{ok, message, replay_cid}`) for LNS Browser.
-pub fn answer(ok: bool, message: &str, replay_cid: &str) -> Value {
-    json!({ "ok": ok, "message": message, "replay_cid": replay_cid })
+// ── The answer LNS Browser reads ─────────────────────────────────────────────
+
+/// Answer states (0.7.2, agreed with LNS Browser). An `ok: true` answer is one of the first
+/// four: once anything was spent or sent (the run record's upload started, the holding opened,
+/// the referee asked), the claim is never reported as refused, so a retry from LNS Browser can't
+/// pay for a second run record.
+pub const STATE_WORKING: &str = "working";
+pub const STATE_VERIFIED: &str = "verified";
+pub const STATE_SENT: &str = "sent";
+pub const STATE_LANDED: &str = "landed";
+/// `ok: false`: nothing was started (a refusal before paying, too little LEZ, a run too long,
+/// a game without Finisher NFTs).
+pub const STATE_REFUSED: &str = "refused";
+/// `ok: false`: the person cancelled; nothing was sent or paid.
+pub const STATE_CANCELLED: &str = "cancelled";
+
+/// The intent's answer object for LNS Browser: `{ok, state, message, replay_cid, number}`.
+/// Every field but `ok` is a string (the copy number too, "" when not known).
+pub fn answer(ok: bool, state: &str, message: &str, replay_cid: &str, number: u64) -> Value {
+    json!({
+        "ok": ok,
+        "state": state,
+        "message": message,
+        "replay_cid": replay_cid,
+        "number": if number > 0 { number.to_string() } else { String::new() }
+    })
+}
+
+/// A refusal before anything was started.
+pub fn refused_answer(message: &str) -> Value {
+    answer(false, STATE_REFUSED, message, "", 0)
+}
+
+/// Whether anything was spent or sent for this claim: from then on it is `ok: true`.
+pub fn anything_started(c: &FinisherClaim) -> bool {
+    c.upload_started || !c.replay_cid.is_empty() || c.holding_open || c.submitted || c.accepted()
+}
+
+/// The answer for a saved claim, with `message` as its words: its own state once the referee
+/// accepted, "working" once anything was started (a failure then says where to go on), else a
+/// refusal.
+pub fn claim_answer(c: &FinisherClaim, message: &str) -> Value {
+    let number = c.number;
+    if c.accepted() {
+        return answer(true, &c.state, message, &c.replay_cid, number);
+    }
+    if anything_started(c) {
+        let can_retry = claim_view(c)["can_retry"].as_bool() == Some(true);
+        let words = if can_retry && !message.contains("Logos Pioneers → Collections") {
+            format!("{message} Go on from Logos Pioneers → Collections: nothing is paid twice.")
+        } else {
+            message.to_owned()
+        };
+        return answer(true, STATE_WORKING, words.trim(), &c.replay_cid, number);
+    }
+    refused_answer(message)
 }
 
 /// A saved claim as the app shows it.
