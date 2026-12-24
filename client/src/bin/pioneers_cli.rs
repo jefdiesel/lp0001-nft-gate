@@ -214,6 +214,9 @@ enum AppCommand {
         /// The file is a one-picture-per-copy list (`pioneers-art-list/v1`), not a picture.
         #[arg(long)]
         art_list: bool,
+        /// The file is a game run record (`lns-game-replay/1` JSON), not a picture.
+        #[arg(long, conflicts_with = "art_list")]
+        replay: bool,
         /// Keep this upload's progress in this file. A rerun with the same file checks on chain
         /// what was sent but not seen, and sends only what is missing.
         #[arg(long)]
@@ -246,6 +249,20 @@ enum AppCommand {
         /// Mint v3 only: plain text about the collection (at most 280 bytes).
         #[arg(long, allow_hyphen_values = true)]
         description: Option<String>,
+    },
+    /// Open an empty NFT holding of a collection (`InitializeHolding`) in a public account of
+    /// this wallet (a fresh one unless `--holding`), paid by the room account; outputs JSON.
+    /// A holding that is already open is left as it is.
+    HoldingOpen {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        nft_program: String,
+        /// The collection's NFT definition.
+        #[arg(long)]
+        definition: String,
+        #[arg(long)]
+        holding: Option<String>,
     },
     /// Claim 1 copy of a listed collection into a fresh unused public account; outputs JSON.
     CollectionClaim {
@@ -851,6 +868,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             chunk_program,
             existing_pieces_json,
             art_list,
+            replay,
             progress_file,
         } => {
             let (mut wallet, client, _) =
@@ -879,7 +897,44 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     payer: pub_id,
                     existing_piece_txs,
                     art_list,
+                    replay,
                     progress_file,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::HoldingOpen {
+            wallet_dir,
+            nft_program,
+            definition,
+            holding,
+        } => {
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let parse = |what: &str, s: &str| {
+                s.trim()
+                    .trim_start_matches("Public/")
+                    .parse::<AccountId>()
+                    .map_err(|e| anyhow!("{what}: {e}"))
+            };
+            let nft_id = parse("nft_program", &nft_program)?;
+            let def_id = parse("definition", &definition)?;
+            let holding_id = holding
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| parse("holding", s))
+                .transpose()?;
+            let res = ops::open_holding(
+                &mut wallet,
+                &client,
+                ops::HoldingOpenParams {
+                    nft_program: nft_id,
+                    definition: def_id,
+                    holding: holding_id,
+                    payer: pub_id,
                 },
             )
             .await?;
@@ -2269,6 +2324,47 @@ mod tests {
             "alice",
         ]);
         assert!(c7.is_ok());
+
+        // 0.3.1: a run record upload and opening a holding (Finisher NFTs).
+        let c8 = Cli::try_parse_from([
+            "pioneers-cli",
+            "app",
+            "chunk-upload",
+            "--wallet-dir",
+            "/tmp/w",
+            "--file",
+            "/tmp/replay.json",
+            "--replay",
+            "--progress-file",
+            "/tmp/p.json",
+        ]);
+        assert!(c8.is_ok());
+        let c9 = Cli::try_parse_from([
+            "pioneers-cli",
+            "app",
+            "chunk-upload",
+            "--wallet-dir",
+            "/tmp/w",
+            "--file",
+            "/tmp/replay.json",
+            "--replay",
+            "--art-list",
+        ]);
+        assert!(c9.is_err(), "--replay and --art-list are exclusive");
+        let c10 = Cli::try_parse_from([
+            "pioneers-cli",
+            "app",
+            "holding-open",
+            "--wallet-dir",
+            "/tmp/w",
+            "--nft-program",
+            "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w",
+            "--definition",
+            "8txFF6wdRoe529AWqUGbH6Z2cF3xeTJ2pNZ8SuUALeGz",
+            "--holding",
+            "HpqdWyzk1111111111111111111111111111111111",
+        ]);
+        assert!(c10.is_ok());
     }
 
     #[test]
@@ -2277,6 +2373,6 @@ mod tests {
             .err()
             .expect("--version should exit with DisplayVersion");
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(err.to_string(), "pioneers-cli 0.3.0\n");
+        assert_eq!(err.to_string(), "pioneers-cli 0.3.1\n");
     }
 }

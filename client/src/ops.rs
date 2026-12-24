@@ -1754,6 +1754,8 @@ pub struct ChunkUploadParams {
     pub existing_piece_txs: BTreeMap<u32, String>,
     /// The file is a per-copy picture list (`pioneers-art-list/v1`, text), not a picture.
     pub art_list: bool,
+    /// The file is a game run record (`lns-game-replay/1`, JSON), not a picture (helper 0.3.1).
+    pub replay: bool,
     /// Where to keep this upload's progress ([`ChunkUploadProgress`]). A resumed upload reads it,
     /// checks on chain whatever was sent but not confirmed, and sends only what is missing.
     pub progress_file: Option<PathBuf>,
@@ -1942,6 +1944,62 @@ pub fn validate_and_pack_art_list(path: &Path) -> Result<PackedPicture> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     check_art_list_text(&data)?;
     pack_for_chunk(path, filename, ART_LIST_MIME, &data, 0, 0)
+}
+
+/// The Names Browser's record of a finished game run (helper 0.3.1, Finisher NFTs).
+pub const REPLAY_FORMAT: &str = "lns-game-replay/1";
+/// Most bytes in a stored replay (the Browser's own limit; Basecamp passes at most 65,536
+/// characters, so a replay that reached the app is far below it).
+pub const MAX_REPLAY_BYTES: u64 = 256 * 1024;
+/// Media type a replay is stored with.
+pub const REPLAY_MIME: &str = "application/json";
+
+/// Checks a replay's text: UTF-8 JSON, one object, `"format": "lns-game-replay/1"` and a
+/// `game_id` of 32 lowercase hex. Returns the game id. Nothing else is judged here: the referee
+/// replays the run with its own engine.
+pub fn check_replay_text(data: &[u8]) -> Result<String> {
+    if data.is_empty() || data.len() as u64 > MAX_REPLAY_BYTES {
+        bail!("The run record must be 1 to {MAX_REPLAY_BYTES} bytes.");
+    }
+    let text = std::str::from_utf8(data).map_err(|_| anyhow!("The run record is not text."))?;
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|_| anyhow!("The run record is not readable JSON."))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| anyhow!("The run record is not a JSON object."))?;
+    if obj.get("format").and_then(serde_json::Value::as_str) != Some(REPLAY_FORMAT) {
+        bail!("That is not a game run record (format must be {REPLAY_FORMAT}).");
+    }
+    let game_id = obj
+        .get("game_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    if game_id.len() != 32 || !game_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        bail!("The run record has no valid game id.");
+    }
+    Ok(game_id.to_owned())
+}
+
+/// Validates a replay file and packs it for ChunkTech (stored as `application/json`).
+pub fn validate_and_pack_replay(path: &Path) -> Result<PackedPicture> {
+    let meta = std::fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if !meta.is_file() {
+        bail!("The run record must be a file.");
+    }
+    if meta.len() == 0 || meta.len() > MAX_REPLAY_BYTES {
+        bail!("The run record must be 1 to {MAX_REPLAY_BYTES} bytes.");
+    }
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("File name must be valid UTF-8."))?
+        .to_owned();
+    if filename.len() > MAX_FILENAME || filename.chars().any(char::is_control) {
+        bail!("File name must be at most {MAX_FILENAME} bytes with no control characters.");
+    }
+    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    check_replay_text(&data)?;
+    pack_for_chunk(path, filename, REPLAY_MIME, &data, 0, 0)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2355,7 +2413,9 @@ pub async fn upload_chunk_picture(
     client: &GuardedClient,
     params: ChunkUploadParams,
 ) -> Result<ChunkUploadResult> {
-    let packed = if params.art_list {
+    let packed = if params.replay {
+        validate_and_pack_replay(&params.file)?
+    } else if params.art_list {
         validate_and_pack_art_list(&params.file)?
     } else {
         validate_and_pack_picture(&params.file)?
@@ -2949,6 +3009,175 @@ fn holds_public_key(wallet: &GuardedWallet, account: AccountId) -> bool {
         .any(|(id, _)| id == account)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Opening a holding (helper 0.3.1): a collection with a minter (mint v3) prints only into a
+// holding its owner opened first, since the minter holds no key for it (Finisher NFTs).
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct HoldingOpenParams {
+    pub nft_program: AccountId,
+    /// The collection's NFT definition the holding is opened for.
+    pub definition: AccountId,
+    /// A public account of this wallet; `None` makes a fresh one.
+    pub holding: Option<AccountId>,
+    /// Pays the fee (the wallet's main public account).
+    pub payer: AccountId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoldingOpenResult {
+    pub holding: String,
+    pub definition: String,
+    /// True when this run opened it; false when it was open already (nothing sent).
+    pub opened: bool,
+    /// The holding already holds its copy (a print landed).
+    pub owns_copy: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tx: String,
+    pub block: u64,
+    pub fee_paid: String,
+    pub move_fee_paid: String,
+    pub two_signer: bool,
+}
+
+/// What an account's state under the NFT program says about a holding of `definition`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldingState {
+    /// No NFT state: it can be opened.
+    Empty,
+    /// An open holding of `definition` with nothing in it yet.
+    Open,
+    /// It holds its copy of `definition`.
+    Owns,
+    /// It holds something else (another collection's holding or copy, or unreadable state).
+    Other,
+}
+
+pub fn holding_state(raw: &[u8], definition: &AccountId) -> HoldingState {
+    if raw.is_empty() {
+        return HoldingState::Empty;
+    }
+    match borsh::from_slice::<NftState>(raw) {
+        Ok(NftState::Copy(c)) if c.definition_id == *definition && c.owned => HoldingState::Owns,
+        Ok(NftState::Copy(c)) if c.definition_id == *definition => HoldingState::Open,
+        _ => HoldingState::Other,
+    }
+}
+
+/// Opens `params.holding` (or a fresh account) as an empty holding of `params.definition`
+/// (`InitializeHolding`): the holding signs, `params.payer` pays (two signers), or, if the chain
+/// won't take that, the holding is funded first and pays itself. An open holding is left as it is.
+pub async fn open_holding(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: HoldingOpenParams,
+) -> Result<HoldingOpenResult> {
+    let holding = match params.holding {
+        Some(id) => {
+            if !holds_public_key(wallet, id) {
+                bail!("This wallet has no key for account {id}, so it can't open it.");
+            }
+            id
+        }
+        None => ensure_fresh_public_account(wallet, Some(params.nft_program), None)
+            .await?
+            .account
+            .parse::<AccountId>()?,
+    };
+    let done = |opened: bool, owns_copy: bool| HoldingOpenResult {
+        holding: holding.to_string(),
+        definition: params.definition.to_string(),
+        opened,
+        owns_copy,
+        tx: String::new(),
+        block: 0,
+        fee_paid: "0".to_owned(),
+        move_fee_paid: "0".to_owned(),
+        two_signer: true,
+    };
+    let raw = public_actor_state(wallet, holding, params.nft_program)
+        .await
+        .map_err(|e| anyhow!("{}", nothing_sent_words(&e.to_string())))?;
+    match holding_state(&raw, &params.definition) {
+        HoldingState::Open => return Ok(done(false, false)),
+        HoldingState::Owns => return Ok(done(false, true)),
+        HoldingState::Other => {
+            bail!("Account {holding} already holds another NFT, so it can't hold this one.")
+        }
+        HoldingState::Empty => {}
+    }
+
+    let accounts = vec![
+        AccountIdentity::Public(holding).select_program_actor_state(params.nft_program),
+        AccountIdentity::PublicNoSign(params.definition)
+            .select_program_actor_state(params.nft_program)
+            .without_authorization(),
+    ];
+    let bytes = borsh::to_vec(&nft_core::Message::InitializeHolding {
+        definition: params.definition,
+    })?;
+
+    let mut effective_payer = params.payer;
+    let mut two_signer = true;
+    let mut move_fee_paid: u128 = 0;
+    wallet.set_dry_run(true);
+    let sim = wallet
+        .send_pub_tx_paid_by(accounts.clone(), 0, bytes.clone(), Some(params.payer))
+        .await;
+    wallet.set_dry_run(false);
+    match sim {
+        Err(ExecutionFailureKind::DryRun(report)) => {
+            let text = report.to_string();
+            if text.contains("action REVERTS:") {
+                bail!("Opening the holding was refused in simulation: {text}");
+            }
+        }
+        Err(e) => {
+            if let DryRunRefusal::Transport(why) = classify_dry_run_error(&e) {
+                bail!("{}", nothing_sent_words(&why));
+            }
+            move_fee_paid = fund_fallback_account(wallet, client, params.payer, holding).await?;
+            effective_payer = holding;
+            two_signer = false;
+        }
+        Ok(_) => bail!("Holding dry-run unexpectedly sent a transaction"),
+    }
+
+    let payer_before = read_balance(wallet, effective_payer).await?;
+    let hash = wallet
+        .send_pub_tx_paid_by(accounts, 0, bytes, Some(effective_payer))
+        .await
+        .map_err(|e| anyhow!("Opening the holding failed to send: {e}"))?;
+    let block = finish_guarded(wallet, client, hash).await?;
+    // It landed: a failed read now only leaves the fee unknown.
+    let fee_paid = match read_balance(wallet, effective_payer).await {
+        Ok(after) => payer_before.saturating_sub(after).to_string(),
+        Err(e) => {
+            eprintln!("warning: balance not readable after holding open {hash}: {e}");
+            String::new()
+        }
+    };
+    match public_actor_state(wallet, holding, params.nft_program).await {
+        Ok(after) if holding_state(&after, &params.definition) == HoldingState::Empty => bail!(
+            "Opening the holding confirmed in block {block} but {holding} shows no holding."
+        ),
+        Ok(_) => {}
+        Err(e) => eprintln!("warning: holding {holding} not readable after {hash}: {e}"),
+    }
+    Ok(HoldingOpenResult {
+        holding: holding.to_string(),
+        definition: params.definition.to_string(),
+        opened: true,
+        owns_copy: false,
+        tx: hash.to_string(),
+        block,
+        fee_paid,
+        move_fee_paid: move_fee_paid.to_string(),
+        two_signer,
+    })
+}
+
 /// The copy number in a v2 copy record, if the record is for this collection and holding.
 pub fn copy_number_from_record(raw: &[u8], config: &AccountId, holding: &AccountId) -> Option<u64> {
     let rec = CopyRecord::decode(raw)?;
@@ -3255,6 +3484,62 @@ mod tests {
         std::fs::write(&path, vec![b'a'; (MAX_ART_LIST_BYTES + 1) as usize]).unwrap();
         assert!(validate_and_pack_art_list(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_text_is_checked_before_upload() {
+        let good = r#"{"format":"lns-game-replay/1","game_id":"fe1ceb2d5b6231c208f69ac7aabaf102","root":"zR","steps":3,"runs":[[2,3]]}"#;
+        assert_eq!(
+            check_replay_text(good.as_bytes()).unwrap(),
+            "fe1ceb2d5b6231c208f69ac7aabaf102"
+        );
+        // Wrong format, no or bad game id, not an object, not JSON, not text, empty, too long.
+        for bad in [
+            r#"{"format":"lns-game-replay/2","game_id":"fe1ceb2d5b6231c208f69ac7aabaf102"}"#,
+            r#"{"format":"lns-game-replay/1"}"#,
+            r#"{"format":"lns-game-replay/1","game_id":"FE1CEB2D5B6231C208F69AC7AABAF102"}"#,
+            r#"{"format":"lns-game-replay/1","game_id":"fe1ceb2d"}"#,
+            r#"["lns-game-replay/1"]"#,
+            "not json",
+            "",
+        ] {
+            assert!(check_replay_text(bad.as_bytes()).is_err(), "{bad}");
+        }
+        assert!(check_replay_text(&[0xff, 0xfe]).is_err());
+        let long = format!(
+            r#"{{"format":"lns-game-replay/1","game_id":"fe1ceb2d5b6231c208f69ac7aabaf102","pad":"{}"}}"#,
+            "a".repeat(MAX_REPLAY_BYTES as usize)
+        );
+        assert!(check_replay_text(long.as_bytes()).is_err());
+
+        let dir = temp("replay");
+        let path = dir.join("replay.json");
+        std::fs::write(&path, good.as_bytes()).unwrap();
+        let packed = validate_and_pack_replay(&path).unwrap();
+        assert_eq!(packed.info.mime, REPLAY_MIME);
+        assert_eq!(packed.info.original_size, good.len() as u64);
+        std::fs::write(&path, b"{}").unwrap();
+        assert!(validate_and_pack_replay(&path).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn holding_state_tells_empty_open_owned_and_other_apart() {
+        let def = AccountId::new([7; 32]);
+        let other = AccountId::new([8; 32]);
+        let copy = |d: AccountId, owned: bool| {
+            borsh::to_vec(&NftState::Copy(nft_core::NftCopy {
+                definition_id: d,
+                owned,
+            }))
+            .unwrap()
+        };
+        assert_eq!(holding_state(&[], &def), HoldingState::Empty);
+        assert_eq!(holding_state(&copy(def, false), &def), HoldingState::Open);
+        assert_eq!(holding_state(&copy(def, true), &def), HoldingState::Owns);
+        assert_eq!(holding_state(&copy(other, false), &def), HoldingState::Other);
+        assert_eq!(holding_state(&copy(other, true), &def), HoldingState::Other);
+        assert_eq!(holding_state(&[9, 9, 9], &def), HoldingState::Other);
     }
 
     #[test]
