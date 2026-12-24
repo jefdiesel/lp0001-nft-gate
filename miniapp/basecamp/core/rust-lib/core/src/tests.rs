@@ -2214,10 +2214,14 @@ fn collections_pdas_and_verification_drop_bad_entries_and_cap_200() {
         json!({ "config": cfg.mint_config, "listed_at": "" }), // Pioneers excluded
     ]);
 
-    let (verified, dropped) =
-        collections::verify_listed_entries_with(&cfg, &raw_entries, |a, p| {
-            Ok(store.get(&(a.to_owned(), p.to_owned())).cloned())
-        });
+    let collections::ListCheck {
+        verified,
+        dropped,
+        unreachable,
+    } = collections::verify_listed_entries_with(&cfg, &raw_entries, |a, p| {
+        Ok(store.get(&(a.to_owned(), p.to_owned())).cloned())
+    });
+    assert_eq!(unreachable, 0);
     assert_eq!(verified.len(), 1);
     assert_eq!(verified[0].name, "Sunset Cats");
     assert_eq!(verified[0].copies, 4);
@@ -4245,7 +4249,7 @@ fn collections_verify_under_mint_v2_only_when_it_is_set() {
     assert!(new.records_copies);
     assert_eq!((new.copies, new.minted), (3, 2));
     assert!(collections::verify_collection_with(&cfg, &fake, "", view).is_err());
-    let (listed, dropped) = collections::verify_listed_entries_with(
+    let check = collections::verify_listed_entries_with(
         &cfg,
         &[
             json!({ "config": old_cfg }),
@@ -4254,8 +4258,8 @@ fn collections_verify_under_mint_v2_only_when_it_is_set() {
         ],
         view,
     );
-    assert_eq!(listed.len(), 2);
-    assert_eq!(dropped, 1);
+    assert_eq!(check.verified.len(), 2);
+    assert_eq!((check.dropped, check.unreachable), (1, 0));
 
     // The add form offers one picture per copy only with v2 + helper 0.3.0 + faucet prices.
     let priced = json!({ "create_per_picture": "1000000", "create_max_paid_pictures": "100" });
@@ -5785,5 +5789,156 @@ fn a_note_or_name_starting_with_a_hyphen_reaches_the_helper_as_one_argument() {
     .unwrap();
     let args = last_args();
     assert!(args.lines().any(|a| a == "--name=-Zero-"), "{args}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+type ChainStore = std::collections::HashMap<(String, String), Vec<u8>>;
+
+/// Puts a free 3-copy collection by a creator who entered the room into `store` (under
+/// `cfg`'s programs and mint program `mint`) and returns its config account. `tag` makes its
+/// addresses its own: verified reads are cached for the whole test process.
+fn add_listed_collection(
+    store: &mut ChainStore,
+    cfg: &NetworkConfig,
+    mint: &str,
+    tag: u8,
+) -> String {
+    use crate::collections;
+    let (salt, staging_bytes) = ([tag; 32], [0x5cu8; 32]);
+    let staging = bs58::encode(staging_bytes).into_string();
+    let creator = bs58::encode([0xA1u8; 32]).into_string();
+    let config = collections::config_pda(mint, &salt, &staging_bytes).unwrap();
+    let def = collections::definition_pda(mint, &salt, &staging_bytes).unwrap();
+    let master = collections::master_pda(mint, &salt, &staging_bytes).unwrap();
+    let name = format!("Set {tag}");
+    let state = encode_test_mint_state(
+        salt, &staging, &def, &master, 0, &creator, &name, LIST_CID_A, 4, 1,
+    );
+    store.insert((config.clone(), mint.to_owned()), state);
+    store.insert(
+        (def, cfg.nft_program.clone()),
+        encode_test_nft_def(&name, 4, LIST_CID_A),
+    );
+    let mut marker = vec![1u8];
+    marker.extend_from_slice(&[0x51u8; 40]);
+    store.insert(
+        (
+            collections::actor_marker_pda(&cfg.room_program, &creator).unwrap(),
+            cfg.room_program.clone(),
+        ),
+        marker,
+    );
+    config
+}
+
+/// A sequencer answering `getAccountView` from `store`; `fails(account)` makes it answer 502.
+fn spawn_chain<F>(store: ChainStore, fails: F) -> FakeServer
+where
+    F: Fn(&str) -> bool + Send + Sync + 'static,
+{
+    spawn_http_server(move |_, body| {
+        let req: Value = serde_json::from_str(body).unwrap();
+        let acct = req["params"][0]["account_id"].as_str().unwrap().to_owned();
+        let prog = req["params"][0]["program_account_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if fails(&acct) {
+            return (502, "…".repeat(200));
+        }
+        let states = match store.get(&(acct, prog.clone())) {
+            Some(raw) => json!({ prog: raw }),
+            None => json!({}),
+        };
+        (
+            200,
+            json!({ "result": { "data": { "actor_states": states } } }).to_string(),
+        )
+    })
+}
+
+fn spawn_list_faucet(configs: &[String]) -> FakeServer {
+    let entries: Vec<Value> = configs.iter().map(|c| json!({ "config": c })).collect();
+    spawn_http_server(move |_, _| (200, json!({ "collections": entries }).to_string()))
+}
+
+fn held_copy(config: &str) -> crate::collections::HeldCopyRecord {
+    crate::collections::HeldCopyRecord {
+        config: config.to_owned(),
+        definition: TEST_COL.to_owned(),
+        name: "Mine".to_owned(),
+        holding: TEST_OTHER_PUB.to_owned(),
+        copy_number: 2,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn an_unreachable_sequencer_is_an_error_not_an_empty_list() {
+    use crate::collections;
+    let mut cfg = test_cfg("http://127.0.0.1:9", "");
+    let mut store = ChainStore::new();
+    let a = add_listed_collection(&mut store, &cfg, TEST_MINT, 0x91);
+    let b = add_listed_collection(&mut store, &cfg, TEST_MINT, 0x92);
+    let faucet = spawn_list_faucet(&[a.clone(), b.clone()]);
+
+    let list = collections::fetch_and_verify_collections(&cfg, &faucet.url);
+    assert_eq!(list["ok"], false, "{list}");
+    assert_eq!(
+        list["error"],
+        "Could not reach the network. Your list may be out of date."
+    );
+    assert_eq!(list["unreachable"], 2);
+
+    // One entry can't be read: the other is listed and the gap is counted, not called dropped.
+    let chain = spawn_chain(store, move |acct| acct == b);
+    cfg.rpc = chain.url.clone();
+    let list = collections::fetch_and_verify_collections(&cfg, &faucet.url);
+    assert_eq!(list["ok"], true, "{list}");
+    assert_eq!(list["collections"].as_array().unwrap().len(), 1);
+    assert_eq!(list["collections"][0]["config"], a);
+    assert_eq!(
+        (&list["unreachable"], &list["dropped"]),
+        (&json!(1), &json!(0))
+    );
+
+    // An entry the chain doesn't have failed verification; nothing was unreachable.
+    let gone = bs58::encode([0x93u8; 32]).into_string();
+    let faucet = spawn_list_faucet(&[gone]);
+    let list = collections::fetch_and_verify_collections(&cfg, &faucet.url);
+    assert_eq!(list["ok"], true, "{list}");
+    assert_eq!(
+        (&list["unreachable"], &list["dropped"]),
+        (&json!(0), &json!(1))
+    );
+}
+
+#[test]
+fn a_held_copy_that_could_not_be_checked_is_kept_and_marked() {
+    use crate::collections;
+    let dir = temp_dir("held-unchecked");
+    collections::CollectionsLocalState::update(&dir, |st| st.record_copy(held_copy(TEST_MINT)))
+        .unwrap();
+
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let st = collections::load_verified_local_state(&dir, &cfg);
+    assert_eq!(st["copies"].as_array().unwrap().len(), 1, "{st}");
+    assert_eq!(st["copies"][0]["unchecked"], true);
+    assert_eq!(st["copies"][0]["verified_on_chain"], false);
+    assert_eq!(st["copies"][0]["copy_number"], 2);
+
+    let holding = (TEST_OTHER_PUB.to_owned(), TEST_NFT.to_owned());
+    let mut store = ChainStore::new();
+    store.insert(holding.clone(), encode_test_nft_copy(TEST_COL, true));
+    let chain = spawn_chain(store.clone(), |_| false);
+    let st = collections::load_verified_local_state(&dir, &test_cfg(&chain.url, ""));
+    assert_eq!(st["copies"][0]["unchecked"], false, "{st}");
+    assert_eq!(st["copies"][0]["verified_on_chain"], true);
+
+    // The chain says it is not held: gone, as before.
+    store.insert(holding, encode_test_nft_copy(TEST_COL, false));
+    let chain = spawn_chain(store, |_| false);
+    let st = collections::load_verified_local_state(&dir, &test_cfg(&chain.url, ""));
+    assert_eq!(st["copies"].as_array().unwrap().len(), 0, "{st}");
     let _ = std::fs::remove_dir_all(&dir);
 }

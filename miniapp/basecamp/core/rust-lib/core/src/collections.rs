@@ -468,20 +468,36 @@ where
     })
 }
 
+/// What checking the faucet's list on chain gave.
+#[derive(Debug, Clone, Default)]
+pub struct ListCheck {
+    /// Verified collections, newest first.
+    pub verified: Vec<VerifiedCollection>,
+    /// Entries that failed verification, were listed twice, or are past the cap.
+    pub dropped: usize,
+    /// Entries that could not be checked because a chain read failed: they may well be fine.
+    pub unreachable: usize,
+}
+
+/// The answer when not one listed collection could be read.
+pub const LIST_UNREACHABLE_MESSAGE: &str =
+    "Could not reach the network. Your list may be out of date.";
+
 /// Verifies up to [`MAX_LISTED_COLLECTIONS`] (200) raw faucet entries on chain via `view`,
 /// newest first (the faucet appends new collections at the end), dropping duplicates and any
-/// entry that fails on-chain verification.
+/// entry that fails on-chain verification. An entry with a failed read is counted apart.
 pub fn verify_listed_entries_with<F>(
     cfg: &NetworkConfig,
     entries: &[Value],
     mut view: F,
-) -> (Vec<VerifiedCollection>, usize)
+) -> ListCheck
 where
     F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
 {
     let mut verified = Vec::new();
     let mut seen = BTreeSet::new();
     let mut dropped = 0usize;
+    let mut unreachable = 0usize;
 
     for entry in entries.iter().rev().take(MAX_LISTED_COLLECTIONS) {
         let Some(cfg_str) = entry.get("config").and_then(Value::as_str) else {
@@ -503,15 +519,24 @@ where
             dropped += 1;
             continue;
         }
-        match verify_collection_with(cfg, &canonical, listed_at, &mut view) {
+        let mut read_failed = false;
+        let checked = verify_collection_with(cfg, &canonical, listed_at, |acct, prog| {
+            view(acct, prog).inspect_err(|_| read_failed = true)
+        });
+        match checked {
             Ok(col) => verified.push(col),
+            Err(_) if read_failed => unreachable += 1,
             Err(_) => dropped += 1,
         }
     }
     if entries.len() > MAX_LISTED_COLLECTIONS {
         dropped += entries.len() - MAX_LISTED_COLLECTIONS;
     }
-    (verified, dropped)
+    ListCheck {
+        verified,
+        dropped,
+        unreachable,
+    }
 }
 
 type ReadCache = std::sync::Mutex<std::collections::BTreeMap<(String, String), Vec<u8>>>;
@@ -602,15 +627,24 @@ pub fn fetch_and_verify_collections_for(
         .filter_map(|e| e.get("config").and_then(Value::as_str))
         .filter_map(|c| parse_account_b58(c).ok())
         .collect();
-    let (verified, dropped) = verify_listed_entries_with(cfg, &entries, |acct, prog| {
+    let check = verify_listed_entries_with(cfg, &entries, |acct, prog| {
         cached_actor_state(&configs, acct, prog, |a, p| {
             read_actor_state(&rpc_url, a, p)
         })
     });
+    if check.verified.is_empty() && check.unreachable > 0 {
+        return json!({
+            "ok": false,
+            "error": LIST_UNREACHABLE_MESSAGE,
+            "dropped": check.dropped,
+            "unreachable": check.unreachable
+        });
+    }
     json!({
         "ok": true,
-        "collections": verified,
-        "dropped": dropped,
+        "collections": check.verified,
+        "dropped": check.dropped,
+        "unreachable": check.unreachable,
         "create_amount": raw["create_amount"],
         "claim_amount": raw["claim_amount"],
         "creates_per_account": raw["creates_per_account"],
@@ -780,7 +814,8 @@ impl CollectionsLocalState {
 }
 
 /// Re-checks every locally recorded copy on chain via `getAccountView(holding, nft_program)`,
-/// keeping only copies verified owned on chain.
+/// leaving out copies the chain says are not held. A copy whose read failed stays, marked
+/// `"unchecked": true`, since nothing says it is gone.
 pub fn verify_held_copies_with<F>(
     nft_program: &str,
     copies: &[HeldCopyRecord],
@@ -791,14 +826,15 @@ where
 {
     let mut out = Vec::new();
     for rec in copies {
-        let verified = match view(&rec.holding, nft_program) {
-            Ok(Some(bytes)) => decode_nft_copy(&bytes)
+        let read = view(&rec.holding, nft_program);
+        let unchecked = read.is_err();
+        let held = read.ok().flatten().is_some_and(|bytes| {
+            decode_nft_copy(&bytes)
                 .ok()
                 .flatten()
-                .is_some_and(|c| c.owned && c.definition_id == rec.definition),
-            _ => false,
-        };
-        if verified {
+                .is_some_and(|c| c.owned && c.definition_id == rec.definition)
+        });
+        if held || unchecked {
             out.push(json!({
                 "config": rec.config,
                 "definition": rec.definition,
@@ -809,7 +845,8 @@ where
                 "tx": rec.tx,
                 "block": rec.block,
                 "records_copies": rec.records_copies,
-                "verified_on_chain": true
+                "verified_on_chain": held,
+                "unchecked": unchecked
             }));
         }
     }
@@ -910,13 +947,12 @@ pub fn load_verified_local_state(data_dir: &Path, cfg: &NetworkConfig) -> Value 
         });
     }
     let nft_prog = cfg.nft_program.trim();
-    let copies = if nft_prog.is_empty() || rpc_url.is_empty() {
-        Vec::new()
-    } else {
-        verify_held_copies_with(nft_prog, &state.copies, |acct, prog| {
-            read_actor_state(&rpc_url, acct, prog)
-        })
-    };
+    let copies = verify_held_copies_with(nft_prog, &state.copies, |acct, prog| {
+        if nft_prog.is_empty() || rpc_url.is_empty() {
+            return Err("No network is configured.".to_owned());
+        }
+        read_actor_state(&rpc_url, acct, prog)
+    });
     json!({
         "ok": true,
         "copies": copies,
