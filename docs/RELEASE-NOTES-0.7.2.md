@@ -69,6 +69,22 @@ except `ok` is a string, and `number` is the copy number or "".
 - The sheet's buttons wrap on a narrow window, so Cancel stays on screen at 390 px.
 - The sheet names the game as the referee lists it. The asking app's name appears only in the
   "Asked by" line, without right-to-left or other direction characters.
+- Whether a claim is paid for is judged per game, not per run: once a run record or the NFT
+  holding was paid for, every answer for that game is "working", even for a newer run, and
+  Cancel no longer says nothing was paid.
+- A request that arrives while another claim runs or another sheet is open answers that game's
+  own state (landed, or working if paid); only a game with nothing paid is told to wait.
+- A claim the referee lost and can't be reached for: after about 9 minutes of resends the claim
+  says the referee couldn't be reached and offers Try again, which pays nothing new.
+- The "not enough LEZ" sheet reads the balance every 12 seconds and turns Claim on by itself
+  once the faucet's LEZ arrives.
+- A refusal ends the sheet (Basecamp takes one answer per request): ask again from LNS Browser,
+  or use Try again on the claim in Collections.
+- Opening the NFT holding gives up within 5 minutes on a silent network, the new account and the
+  wallet's wait included.
+- The claim sheet's cost line covers each transaction's fee reserve, which is lower than before:
+  a claim with a 15,633-byte run record and a new holding now shows about 2.1M LEZ (it reserves
+  about 1.0M and pays about 0.5M).
 
 ## Room entry
 
@@ -77,14 +93,27 @@ except `ok` is a string, and `number` is the copy number or "".
   is on its way, turns the Enter button off, and updates itself when the entry lands. Nothing is
   paid for a second proof.
 - A new proof is held for 60 minutes after an entry was sent (it was 15 minutes from approval),
-  so a slow network can't lead to paying twice. A helper that stops, times out or loses its
-  connection after sending counts the entry as sent, not failed.
+  so a slow network can't lead to paying twice. After an entry goes out, it counts as failed
+  only when the sequencer refused it before taking it, or it reverted; a lost connection, a
+  stopped helper or a timeout counts it as sent.
+- An entry still running counts as on its way, also after closing and reopening the Logos
+  Pioneers tab, so the Enter button stays off.
+- If an entry is not on chain 60 minutes after it went out, the page says so (NOT_LANDED) and
+  offers Try again. An entry that reverted while Logos Pioneers was closed shows the reason.
 
 ## Known limits
 
-- The claim sheet's costs are upper estimates, so the balance check is never too tight. The two
-  live claims on testnet 0.4.1 (2026-12-24) cost about 0.5M LEZ each in all, run record and NFT
-  holding together, against a sheet total of about 5.1M–5.3M LEZ.
+- The claim sheet's costs are estimates of the fee reserves, so the balance check is not too
+  tight. The two live claims on testnet 0.4.1 (2026-12-24) each paid about 0.5M LEZ in all.
+- If opening the NFT holding needs the fallback (a fresh holding account funded with 3M LEZ), the
+  estimate leaves out that 3M; a claim short of it stops after the run record is stored, and Try
+  again after a top-up reuses the record.
+- A referee that never answers keeps a claim marked verified, with Check now but no Try again.
+  Only a referee that says it lost the claim leads to Try again.
+- An entry that never left the computer, because the connection failed right at the send, is
+  also held for 60 minutes before a new one is offered.
+- An answer lost while the proof, the move to private or the NFT claim is being sent still ends
+  as failed with Try again; for the proof that can mean paying for a second one.
 - LNS Browser hears only Logos Pioneers' answer to its request. If a claim is finished later from
   Logos Pioneers → Collections (Try again), the copy shows there; LNS Browser's finish screen
   shows it after you press its claim button again, which costs nothing.
