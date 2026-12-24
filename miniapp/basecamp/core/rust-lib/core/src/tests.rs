@@ -6065,6 +6065,27 @@ fn a_silent_sequencer_cannot_hold_the_list_past_its_time_budget() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_silent_dns_server_cannot_hold_a_read_past_its_time() {
+    let started = std::time::Instant::now();
+    let read = crate::rpc::rpc_call_within(
+        "http://sequencer.test",
+        "getAccountView",
+        json!([]),
+        Duration::from_millis(300),
+        |_| {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(Vec::new())
+        },
+    );
+    assert!(read.is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 /// A sequencer that has every transaction, in block 77.
 fn spawn_landed_chain() -> FakeServer {
     spawn_http_server(|_, _| (200, json!({ "result": [{}, 77] }).to_string()))

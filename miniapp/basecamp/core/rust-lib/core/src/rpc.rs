@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only JSON-RPC proxy to the pinned sequencer with a strict method allowlist.
 
+use std::io;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -76,16 +79,55 @@ pub fn raw_rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value,
     rpc_call_on(&agent, rpc_url, method, params)
 }
 
-/// [`raw_rpc_call`] that gives up after `within`, whatever the sequencer does.
+/// Runs `work` on its own thread and waits for it at most `within` (None: not done by then; the
+/// thread is left to end by itself).
+pub fn run_within<T: Send + 'static>(
+    within: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(within).ok()
+}
+
+fn look_up(netloc: &str) -> io::Result<Vec<SocketAddr>> {
+    Ok(netloc.to_socket_addrs()?.collect())
+}
+
+/// [`raw_rpc_call`] that gives up after `within`, whatever the sequencer or DNS does.
 pub fn raw_rpc_call_within(
     rpc_url: &str,
     method: &str,
     params: Value,
     within: Duration,
 ) -> Result<Value, String> {
+    rpc_call_within(rpc_url, method, params, within, look_up)
+}
+
+/// [`raw_rpc_call_within`] with the host's addresses from `look_up`. ureq's own deadline does not
+/// cover the lookup, so it is timed here.
+pub(crate) fn rpc_call_within(
+    rpc_url: &str,
+    method: &str,
+    params: Value,
+    within: Duration,
+    look_up: fn(&str) -> io::Result<Vec<SocketAddr>>,
+) -> Result<Value, String> {
+    let connect = within.min(CONNECT_TIMEOUT);
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(within.min(CONNECT_TIMEOUT))
+        .timeout_connect(connect)
         .timeout(within)
+        .resolver(move |netloc: &str| {
+            let host = netloc.to_owned();
+            run_within(connect, move || look_up(&host)).unwrap_or_else(|| {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "DNS did not answer in time",
+                ))
+            })
+        })
         .build();
     rpc_call_on(&agent, rpc_url, method, params)
 }
