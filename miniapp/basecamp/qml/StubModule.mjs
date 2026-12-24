@@ -1173,11 +1173,12 @@ export function createStubBridge(mode) {
                     elapsed_seconds: state.syncing ? 83 : 0,
                     known: !state.syncing,
                     fresh: !state.syncing,
-                    synced_at_ms: state.syncing ? 0 : 1766000000000,
+                    synced_at_ms: state.syncing ? 0 : Date.now(),
                     wallet_busy: false,
                     error: null
                 },
                 syncing: state.syncing,
+                synced_at_ms: state.syncing ? 0 : Date.now(),
                 room: state.syncing ? null : {
                     initialized: state.deployed,
                     total: state.roomTotal,

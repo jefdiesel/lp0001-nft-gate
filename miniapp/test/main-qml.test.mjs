@@ -286,3 +286,46 @@ test('review #39/#43: a held or unchecked copy never shows Claim', () => {
   assert.equal(ColUi.showsClaim({ ...other, soldOut: true }, true), false);
   assert.ok(MAIN_QML.includes('visible: ColUi.showsClaim(modelData, root.heldCopiesKnown)'));
 });
+
+test('review #1: the 101+ picture form can check the balance again', () => {
+  const h = loadMain({ perCopyOffer: OFFER, addPictureMode: 'files', publicBalance: '0', coreAnswered: true });
+  const m = h.main;
+  const status = (balance, syncedAt) => ({
+    ok: true, faucet_url: '', sync: { known: true, fresh: true, running: false }, synced_at_ms: syncedAt, balances: { public: balance, private: '0' },
+  });
+  // Not synced yet: no "It holds 0 LEZ".
+  m.addPictures = Array(104).fill({ stored: 30000 });
+  assert.equal(m.addPerCopyCostInfo.short, false);
+  assert.ok(!m.addCostLine.includes('It holds'));
+
+  h.main.refreshCoreStatus(null);
+  h.take('status').reply(status('1000', h.clock.now));
+  assert.equal(m.addPerCopyCostInfo.short, true);
+  assert.equal(m.addBalanceShort, true);
+
+  // Refresh asks for the balance too, and keeps asking until a newer sync answers.
+  m.refreshCollections(null);
+  assert.ok(m.balanceCheckAskedMs > 0);
+  h.take('status').reply(status('1000', h.clock.now - 60000));
+  assert.ok(m.balanceCheckAskedMs > 0);
+  m.pollWallet();
+  h.take('status').reply(status('50000000', h.clock.now + 1000));
+  assert.equal(m.balanceCheckAskedMs, 0);
+  assert.equal(m.addPerCopyCostInfo.short, false);
+  assert.equal(m.addBalanceShort, false);
+
+  // So does a finished picture check.
+  m.checkCollectionPictures(['/p/1.png']);
+  h.take('prepare_picture').reply({ ok: true, path: '/p/1.png', stored_size: 10, ...PIXEL });
+  assert.equal(h.waiting('status'), 1);
+
+  // The stub's status ends a check too (as the core's does).
+  const stub = Stub.createStubBridge('add-form-multi');
+  h.main.balanceCheckAskedMs = h.clock.now = Date.now();
+  h.take('status').reply(stub.callModule(Ui.CORE_MODULE, 'status', []));
+  assert.equal(m.balanceCheckAskedMs, 0);
+
+  // And the button beside the cost line.
+  const cost = MAIN_QML.slice(MAIN_QML.indexOf('text: root.addCostLine'));
+  assert.match(cost.slice(0, 1600), /visible: root\.addBalanceShort[\s\S]*label: "Refresh balance"[\s\S]*onPressed: root\.checkBalanceNow\(\)/);
+});

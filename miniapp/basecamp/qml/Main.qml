@@ -251,6 +251,7 @@ Item {
     }
     readonly property var addPerCopyCostInfo: ColUi.perCopyCostLine(ColUi.perCopyCost(perCopyOffer, addPicturesStored), pioneersBalance)
     readonly property bool addHasPerCopyCost: addPictureMode === "files" && addPictures.length > 0 && !addPicturesChecking
+    readonly property bool addBalanceShort: addHasPerCopyCost && perCopyAvailable && addPerCopyCostInfo.short
     readonly property string addCostLine: addHasPerCopyCost ? addPerCopyCostInfo.line
         : (addPictureMode === "files" ? ColUi.COST_FAUCET_LINE
         : ColUi.singleCostLine(perCopyOffer, addPictureMode === "file" && addPictureInfo ? (addPictureInfo.stored_size || addPictureInfo.size) : 0, pioneersBalance))
@@ -1810,6 +1811,8 @@ Item {
     function refreshCollections(onDone) {
         collectionsLoading = true
         collectionsError = ""
+        // The add form's cost line depends on the balance.
+        checkBalanceNow()
         callModule(Ui.CORE_MODULE, "collections_list", [], function(rawList) {
             var listRes = parseJson(rawList)
             if (listRes && listRes.ok === true && Array.isArray(listRes.collections)) {
@@ -1925,6 +1928,7 @@ Item {
                 addPictures = done
                 addPicturesChecking = false
                 addPicturesProgress = ""
+                checkBalanceNow()
                 return
             }
             addPicturesProgress = "Checking pictures… " + ColUi.formatNumber(i + 1) + " / " + ColUi.formatNumber(list.length)
@@ -3213,6 +3217,28 @@ Item {
                                 font.family: look.sans
                                 font.pixelSize: look.px(14)
                                 wrapMode: Text.Wrap
+                            }
+
+                            RowLayout {
+                                visible: root.addBalanceShort
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Action {
+                                    look: root.look
+                                    label: "Refresh balance"
+                                    busyLabel: "Checking…"
+                                    working: root.balanceCheckAskedMs > 0
+                                    onPressed: root.checkBalanceNow()
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: Ui.walletSyncLine(root.coreSync)
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
                             }
 
                             Text {

@@ -1519,8 +1519,8 @@ test('0.5.7: Main.qml wiring for sync, deployed, room and after-transaction poll
   assert.ok(src.includes('enabledNow: root.activePublicAccount !== ""'));
   assert.ok(src.includes('onPressed: root.copyToClipboard(root.activePublicAccount)'));
   // "Refresh balance" says "Checking…" until a sync after the press is in; "Claim test LEZ" rests until balances are known.
-  assert.equal(src.split('onPressed: root.checkBalanceNow()').length - 1, 2);
-  assert.equal(src.split('working: root.balanceCheckAskedMs > 0').length - 1, 2);
+  assert.equal(src.split('onPressed: root.checkBalanceNow()').length - 1, 3);
+  assert.equal(src.split('working: root.balanceCheckAskedMs > 0').length - 1, 3);
   assert.ok(src.includes('!root.faucetClaimedNow && root.balancesKnown'));
 });
 
