@@ -1176,6 +1176,8 @@ Item {
         // "done" callback both report the same approval; one claim press made two claims before (2026-12-17).
         // The first answer settles it: an approval runs the action, a refusal or error reports once.
         var fired = false
+        // The SDK calls `waiting` again on each read while the request is open: approve it once.
+        var asked = false
         var runOnce = function() {
             if (fired) return
             fired = true
@@ -1190,7 +1192,8 @@ Item {
         }
         s.connect(reason, {}, {
             waiting: function(req) {
-                if (!usingNamesWallet && req && req.request) {
+                if (!usingNamesWallet && req && req.request && !asked) {
+                    asked = true
                     pendingAccessRequest = {
                         id: req.request,
                         reason: reason,

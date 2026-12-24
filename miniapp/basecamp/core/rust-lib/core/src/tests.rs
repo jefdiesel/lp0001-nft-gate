@@ -4802,6 +4802,41 @@ fn claim_retry_reuses_the_saved_holding() {
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
+/// Finding 23 + 10: an old unseen claim whose holding still reads empty is closed, and the new
+/// claim goes into that same holding (so the old one can never add a second copy).
+#[cfg(unix)]
+#[test]
+fn released_unseen_claim_is_retried_into_the_same_holding() {
+    use crate::jobs::CLAIM_TAKEN_OVER_WORDS;
+    let fx = claim_fixture("col-claim-release", false, "ok");
+    let mut unseen = fx.earlier_attempt("not_seen_yet", 1);
+    unseen.tx = Some("ab".repeat(32));
+    unseen.step = "claiming".to_owned();
+    unseen.error = None;
+    crate::jobs::JobStore::load(fx.dir.clone()).insert(unseen);
+    let mut core = fx.core();
+    let started: Value = serde_json::from_str(&core.start(
+        &Caller::Host,
+        "collection_claim",
+        &json!({ "config": fx.cfg_id }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    assert_ne!(started["job_id"], "col-claim-old", "{started}");
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    let old: Value = serde_json::from_str(&core.job("col-claim-old")).unwrap();
+    assert_eq!(old["state"], "failed", "{old}");
+    assert_eq!(old["words"], CLAIM_TAKEN_OVER_WORDS, "{old}");
+    let runs = fx.helper_runs();
+    assert!(
+        runs.contains(&format!("collection-claim {}", fx.hold)),
+        "{runs}"
+    );
+    assert!(!runs.contains("new-public-account"), "{runs}");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
 /// Finding 24 (core side): the helper failed a read after its claim landed; the holding has the
 /// copy, so the job ends done and the copy is recorded.
 #[cfg(unix)]

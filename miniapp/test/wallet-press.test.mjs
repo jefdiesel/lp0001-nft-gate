@@ -45,6 +45,8 @@ function simulate(kind, returning) {
   let granted = returning;
   let proposed = 0;
   let started = 0;
+  let accessApprovals = 0;
+  let accessPolls = 0;
   const env = (v) => JSON.stringify({ success: true, value: v });
   const acc = [
     { account: 'Public/A', account_kind: 'public' },
@@ -55,11 +57,19 @@ function simulate(kind, returning) {
     if (m === 'granted_accounts') return env({ connected: granted, accounts: granted ? acc : [] });
     if (m === 'request_access') return env(granted ? { request: null, state: 'approved' } : { request: 'c1', state: 'pending' });
     if (m === 'approve_request') {
-      if (a[0] === 'c1') granted = true;
-      else started++;
+      if (a[0] === 'c1') {
+        // As the real core: a request is approved once.
+        if (accessApprovals++ > 0) return JSON.stringify({ success: false, value: null, error: "Request is already 'approved'." });
+        granted = true;
+      } else started++;
       return env({ request: a[0], state: a[0] === 'c1' ? 'approved' : 'running', kind: 'private_call' });
     }
-    if (m === 'request_status') return env({ request: a[0], state: a[0] === 'c1' ? (granted ? 'approved' : 'pending') : 'running' });
+    if (m === 'request_status') {
+      // The first read of the access request still says pending (it answered before the
+      // approval was stored), so the SDK reports `waiting` a second time.
+      if (a[0] === 'c1' && accessPolls++ === 0) return env({ request: 'c1', state: 'pending' });
+      return env({ request: a[0], state: a[0] === 'c1' ? (granted ? 'approved' : 'pending') : 'running' });
+    }
     if (m === 'propose_private_call') { proposed++; return env({ request: 'claim' + proposed, state: 'pending', kind: 'private_call' }); }
     if (m === 'request_membership_proof') { proposed++; return env({ request: 'proof' + proposed, state: 'pending', kind: 'membership_proof', status: { state: 'pending' } }); }
     if (m === 'account_balances') return env([]);
@@ -88,7 +98,7 @@ return { startClaim, startEnterRoom, ui: () => ({ claimBusy, claimLine, enterBus
     now = t;
     f();
   }
-  return { proposed, started, seen };
+  return { proposed, started, seen, accessApprovals };
 }
 
 for (const returning of [false, true]) {
@@ -99,11 +109,13 @@ for (const returning of [false, true]) {
     assert.equal(r.started, 1, 'one claim started');
     assert.equal(r.seen[0].claimBusy, true, 'the first press shows busy at once');
     assert.ok(r.seen[0].claimLine !== '', 'and a line');
+    assert.ok(r.accessApprovals <= 1, 'the access request is approved once');
   });
   test(`three Enter presses while the wallet probe waits: one proof, busy at once (${who})`, () => {
     const r = simulate('startEnterRoom', returning);
     assert.equal(r.proposed, 1, 'one proof requested');
     assert.equal(r.started, 1, 'one proof started');
     assert.equal(r.seen[0].enterBusy, true, 'the first press shows busy at once');
+    assert.ok(r.accessApprovals <= 1, 'the access request is approved once');
   });
 }

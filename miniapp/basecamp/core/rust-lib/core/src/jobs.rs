@@ -265,7 +265,8 @@ impl JobStore {
         let mut recorded = 0;
         for config in configs {
             for attempt in self.claim_attempts(&config, "") {
-                if attempt.updated_ms < since {
+                // A running claim records its own copy.
+                if attempt.updated_ms < since || attempt.state == "running" {
                     continue;
                 }
                 let holding = attempt.result["holding"].as_str().unwrap_or_default();
