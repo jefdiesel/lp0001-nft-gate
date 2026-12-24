@@ -107,6 +107,22 @@ test('review #21: a proof that is ready without its slot ends as a failure in pl
   assert.equal(ok.main.enterBusy, true);
 });
 
+test('0.7.2: a proof refused as already in the room, or for a full one, reads the page again', () => {
+  for (const [code, reads] of [['ALREADY_ENTERED', 1], ['ROOM_FULL', 1], ['ENTRY_ON_ITS_WAY', 0], ['FEE_RESERVE', 0]]) {
+    const h = loadMain({ enterBusy: true, activeProofReq: { request: 'proof-1', status: { state: 'checking' } } });
+    const m = h.main;
+    m.ensureSdk().current = { module: Ui.CORE_MODULE };
+    let status = 0, room = 0;
+    m.refreshCoreStatus = () => { status++; };
+    m.refreshRoomList = () => { room++; };
+    m.pollMembershipProof();
+    h.take('membership_proof_status').reply({ success: true, value: { request: 'proof-1', state: 'failed', status: { state: 'failed', code, plain_message: 'Plain words.' } } });
+    assert.deepEqual([status, room], [reads, reads], code);
+    assert.equal(m.enterBusy, false);
+    assert.equal(m.enterLine, 'Plain words.');
+  }
+});
+
 // A room of `total` entries read through the stub, failing `fails(number, tries)` reads.
 function roomRpc(fails) {
   const bridge = Stub.createStubBridge('entered');
