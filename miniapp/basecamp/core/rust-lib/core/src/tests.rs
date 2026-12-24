@@ -234,8 +234,8 @@ case "$sub" in
   enter)
     echo "SENDS_MARKED 1" >&2
     echo "SENDING_TX {TEST_TX}" >&2
-    if [ -f "$wdir/enter-refused" ]; then echo "nonce too low" >&2; exit 1; fi
-    if [ -f "$wdir/enter-timeout" ]; then echo "Request timeout" >&2; exit 1; fi
+    if [ -f "$wdir/enter-refused" ]; then echo "SEND_REFUSED {TEST_TX}" >&2; echo "Failed to get data from sequencer" >&2; exit 1; fi
+    if [ -f "$wdir/enter-lost" ]; then echo "Failed to get data from sequencer" >&2; exit 1; fi
     if [ -f "$wdir/enter-waits" ]; then sleep 3; fi
     touch "$wdir/entered"
     echo '{{"tx":"{TEST_TX}","block":25,"number":1,"actor":"{TEST_PUB}","slot":"{TEST_SLOT}","block_time_ms":2000,"message":"Hello Pioneers","fee_paid":"1448648"}}'
@@ -6231,7 +6231,13 @@ fn no_proof_is_paid_for_while_an_entry_is_on_its_way() {
         let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
         let owner = Caller::App(OWNER_APP.to_owned());
         let entry: Value = serde_json::from_str(&core.request_status(&owner, "e1")).unwrap();
-        assert_eq!(entry["value"]["state"], "sent", "{entry}");
+        // One that never arrived ends, with words, so an open page is not stuck on it.
+        let lost = code.is_null();
+        let state = if lost { "failed" } else { "sent" };
+        assert_eq!(entry["value"]["state"], state, "{entry}");
+        let st: Value = serde_json::from_str(&core.status()).unwrap();
+        assert_eq!(st["room_entry"]["on_its_way"], !lost, "{st}");
+        assert_eq!(st["room_entry"]["error"].is_string(), lost, "{st}");
         let proof = approved_proof(&mut core);
         assert_eq!(proof["status"]["code"], code, "{proof}");
         let paid = dir.join("wallet/shielded").exists();
@@ -6295,6 +6301,12 @@ fn an_entry_is_saved_as_it_goes_out_not_when_the_helper_returns() {
     let v: Value = serde_json::from_str(&core.request_status(&owner, &id)).unwrap();
     assert_eq!(v["value"]["state"], "running", "{v}");
     assert!(saved().contains(TEST_TX), "saved while the helper waits");
+    // Only the page was closed and opened again: still on its way, and nothing new is paid for.
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(st["room_entry"]["on_its_way"], true, "{st}");
+    let proof = approved_proof(&mut core);
+    assert_eq!(proof["status"]["code"], "ENTRY_ON_ITS_WAY", "{proof}");
+    assert!(!dir.join("wallet/shielded").exists());
 
     // Opened again from what is on disk, with the helper still running.
     let again = temp_dir("entry-saved-at-send-again");
@@ -6340,7 +6352,7 @@ fn an_entry_is_saved_as_it_goes_out_not_when_the_helper_returns() {
 
 #[test]
 fn a_lost_answer_after_the_send_is_not_a_refusal() {
-    for (flag, state) in [("enter-timeout", "sent"), ("enter-refused", "failed")] {
+    for (flag, state) in [("enter-lost", "sent"), ("enter-refused", "failed")] {
         let dir = temp_dir(flag);
         let helper = write_fake_helper(&dir, true, "ok");
         let chain = spawn_http_server(|_, _| (200, json!({ "result": null }).to_string()));

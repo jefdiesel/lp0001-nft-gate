@@ -807,7 +807,19 @@ impl SdkProvider {
         };
         let Some(sent) = sent else { return };
         let Some(tx) = sent.tx.as_deref() else { return };
-        if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, tx) {
+        let seen = rpc::check_tx_on_chain(&cfg.rpc, tx);
+        // The chain answered and doesn't have it, long after it was sent (0.7.2).
+        if matches!(seen, Ok(None)) && is_entry(&sent) && entry_hold_over(&sent) {
+            self.update_req(rid, |r| {
+                if r.state == "sent" {
+                    r.state = "failed".to_owned();
+                    r.error_code = Some("NOT_LANDED".to_owned());
+                    r.error = Some(ENTRY_NOT_LANDED.to_owned());
+                }
+            });
+            return;
+        }
+        if let Ok(Some(block_id)) = seen {
             // LEZ puts failed transactions in blocks too: only a room that knows the account
             // makes a landed entry a real one. If that can't be read, the next check asks again.
             let entered = match entry_in_room(cfg, &sent) {
@@ -1591,31 +1603,38 @@ impl SdkProvider {
         }
     }
 
-    /// Room entries sent in the last [`ENTRY_HOLD`] and not settled, as (request, app). An older
-    /// one is taken as lost, so it can't keep anyone out for good.
-    fn entries_on_their_way(&self) -> Vec<(String, String)> {
-        let hold = ENTRY_HOLD.as_millis() as u64;
-        let now = now_ms();
+    /// Room entries sent and not settled, as (request, app).
+    fn sent_entries(&self) -> Vec<(String, String)> {
         let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
         data.requests
             .iter()
             .filter(|r| {
-                r.kind == "call"
-                    && r.state == "sent"
-                    && r.payload["room_slot"].is_string()
-                    && r.tx.as_deref().is_some_and(|t| !t.is_empty())
-                    && now.saturating_sub(r.sent_ms.or(r.decided).unwrap_or(r.created)) < hold
+                is_entry(r) && r.state == "sent" && r.tx.as_deref().is_some_and(|t| !t.is_empty())
             })
             .map(|r| (r.id.clone(), r.app.clone()))
             .collect()
+    }
+
+    /// Whether a room entry may still land: its helper is still at work (also when the page that
+    /// asked for it was closed), or it was sent in the last [`ENTRY_HOLD`]. An older one is taken
+    /// as lost, so it can't keep anyone out for good.
+    fn entry_on_its_way(&self) -> bool {
+        let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        data.requests.iter().any(|r| {
+            is_entry(r)
+                && (r.state == "running"
+                    || (r.state == "sent"
+                        && r.tx.as_deref().is_some_and(|t| !t.is_empty())
+                        && !entry_hold_over(r)))
+        })
     }
 
     /// The room entry sent before this opening, for the page: `on_its_way` until it is settled
     /// and the wallet was read after it; `error` when it ended without entering. Checks the chain
     /// in the background, at most every [`ENTRY_CHECK_MS`].
     pub fn room_entry(&self, cfg: &NetworkConfig, wallet_fresh: bool) -> Value {
-        let waiting = self.entries_on_their_way();
-        if !waiting.is_empty() {
+        let sent = self.sent_entries();
+        if !sent.is_empty() {
             let mut last = self
                 .entries_checked_ms
                 .lock()
@@ -1624,22 +1643,27 @@ impl SdkProvider {
                 *last = now_ms();
                 let (provider, cfg) = (self.clone(), cfg.clone());
                 std::thread::spawn(move || {
-                    for (rid, app) in waiting {
+                    for (rid, app) in sent {
                         provider.settle_sent(&cfg, &app, &rid);
                     }
                 });
             }
+        }
+        if self.entry_on_its_way() {
             return json!({ "on_its_way": true, "error": Value::Null });
         }
         let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let newest = data
             .requests
             .iter()
-            .filter(|r| r.kind == "call" && r.payload["room_slot"].is_string())
+            .filter(|r| is_entry(r))
             .max_by_key(|r| r.created);
         let landed_unread = !wallet_fresh && newest.is_some_and(|r| r.state == "done");
         let error = newest
-            .filter(|r| r.state == "failed" && r.error_code.as_deref() == Some("REVERTED"))
+            .filter(|r| {
+                r.state == "failed"
+                    && matches!(r.error_code.as_deref(), Some("REVERTED" | "NOT_LANDED"))
+            })
             .and_then(|r| r.error.clone());
         json!({ "on_its_way": landed_unread, "error": error })
     }
@@ -1776,11 +1800,11 @@ impl SdkProvider {
         // first, so that the status below counts it.
         let for_room = consumer == cfg.room_program.trim();
         if for_room {
-            for (rid, app) in self.entries_on_their_way() {
+            for (rid, app) in self.sent_entries() {
                 self.settle_sent(cfg, &app, &rid);
             }
             // Before the wallet is read: the helper of that entry may still have it.
-            if !self.entries_on_their_way().is_empty() {
+            if self.entry_on_its_way() {
                 self.update_req(id, |r| {
                     r.state = "failed".to_owned();
                     r.proof_status = json!({
@@ -2015,12 +2039,6 @@ impl SdkProvider {
             }
             Err(CliError::Failed(e)) => {
                 self.update_req(id, |r| {
-                    // It went out and only the answer is missing: it may still land.
-                    if r.tx.is_some() && no_answer_after_send(&e) {
-                        r.state = "sent".to_owned();
-                        r.error = None;
-                        return;
-                    }
                     r.state = "failed".to_owned();
                     r.error = Some(if e.contains("but REVERTED") {
                         r.error_code = Some("REVERTED".to_owned());
@@ -2050,14 +2068,18 @@ const ENTRY_REVERTED: &str =
 const ENTRY_HOLD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 const ENTRY_CHECK_MS: u64 = 5_000;
 
-/// Whether a helper that had announced its send ended without saying what became of it: it was
-/// stopped, or the network gave no answer. A refusal by the sequencer is an answer.
-fn no_answer_after_send(error: &str) -> bool {
-    let e = error.to_ascii_lowercase();
-    error == wallet::STEP_ENDED_WORDS
-        || e.contains("timeout")
-        || e.contains("timed out")
-        || e.contains("networking or low-level protocol error")
+const ENTRY_NOT_LANDED: &str =
+    "Your room entry was sent but never arrived, so you're not in the room. Try again.";
+
+/// Whether `r` is a room entry.
+fn is_entry(r: &SdkRequest) -> bool {
+    r.kind == "call" && r.payload["room_slot"].is_string()
+}
+
+/// Whether [`ENTRY_HOLD`] is over for a sent entry: it is taken as lost.
+fn entry_hold_over(r: &SdkRequest) -> bool {
+    let sent = r.sent_ms.or(r.decided).unwrap_or(r.created);
+    now_ms().saturating_sub(sent) >= ENTRY_HOLD.as_millis() as u64
 }
 
 const ENTRY_ON_ITS_WAY: &str =

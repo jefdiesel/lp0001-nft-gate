@@ -37,6 +37,9 @@ pub type OnSendFn = Box<dyn Fn(&HashType) + Send + Sync>;
 /// Written on stderr just before each transaction goes out (0.7.2), followed by its hash: the
 /// app reads it when it had to stop a step, to tell whether anything was sent.
 pub const SENDING_MARK: &str = "SENDING_TX";
+/// `SEND_REFUSED <hash>` on stderr: the sequencer answered that send with an error, so it was not
+/// taken. Any other failure after [`SENDING_MARK`] leaves it unknown whether it went out (0.7.2).
+pub const SEND_REFUSED_MARK: &str = "SEND_REFUSED";
 /// Written on stderr when an `app` command starts (0.7.2): this helper writes [`SENDING_MARK`]
 /// before every send, so a stopped run without one sent nothing. An older helper writes neither.
 pub const SENDS_MARKED_LINE: &str = "SENDS_MARKED 1";
@@ -135,10 +138,16 @@ impl WalletSequencerClient for GuardedClient {
         // Saved before it goes out: a lost reply must not make a resumed run pay again.
         self.note_sending(&tx.hash());
         // Told to the app too (0.7.2): a step it has to stop without this line sent nothing.
-        eprintln!("{SENDING_MARK} {}", tx.hash());
+        let sending = tx.hash();
+        eprintln!("{SENDING_MARK} {sending}");
         let hash = WalletSequencerClient::send_transaction(&self.inner, tx)
             .await
-            .map_err(GuardError::Client)?;
+            .map_err(|e| {
+                if matches!(e, sequencer_service_rpc::ClientError::Call(_)) {
+                    eprintln!("{SEND_REFUSED_MARK} {sending}");
+                }
+                GuardError::Client(e)
+            })?;
         self.passed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

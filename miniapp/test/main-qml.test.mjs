@@ -139,8 +139,19 @@ test('0.7.2: an entry sent before the app was closed is followed until it lands'
   r.applyRoomEntry({ on_its_way: true, error: null });
   r.applyRoomEntry({ on_its_way: false, error: 'It did not go through.' });
   assert.deepEqual([r.entryOnItsWay, r.enterIsProblem, r.enterLine], [false, true, 'It did not go through.']);
+  assert.equal(r.activeEnterReq.error, 'It did not go through.');
   r.applyRoomEntry(undefined);
   assert.equal(r.entryOnItsWay, false);
+
+  // It ended while the app was closed: the reason shows on the first read, but not over a new try.
+  const c = loadMain({ holdsNft: true }).main;
+  c.applyRoomEntry({ on_its_way: false, error: 'It did not go through.' });
+  assert.deepEqual([c.enterIsProblem, c.enterLine, c.activeEnterReq.state], [true, 'It did not go through.', 'failed']);
+  const n = loadMain({ holdsNft: true }).main;
+  n.activeProofReq = { state: 'failed' };
+  n.enterLine = 'Newer words';
+  n.applyRoomEntry({ on_its_way: false, error: 'It did not go through.' });
+  assert.equal(n.enterLine, 'Newer words');
 });
 
 // A room of `total` entries read through the stub, failing `fails(number, tries)` reads.
