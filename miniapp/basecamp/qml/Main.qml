@@ -2935,6 +2935,7 @@ Item {
                                 font.pixelSize: look.px(18)
                                 font.weight: Font.DemiBold
                                 Layout.fillWidth: true
+                                wrapMode: Text.Wrap
                             }
 
                             Action {
@@ -3424,7 +3425,8 @@ Item {
                                 look: root.look
                                 strong: true
                                 label: "Add collection"
-                                busyLabel: root.addLine !== "" ? root.addLine : "Adding…"
+                                // Short: the line above says the rest.
+                                busyLabel: root.addLine === ColUi.LOST_CREATE_LINE ? "Checking…" : "Adding…"
                                 working: root.addBusy
                                 enabledNow: !root.addBusy && !root.colClaimBusy && root.pendingCreate === null && root.addFormCheck.ok
                                 onPressed: root.submitAddCollection(true)

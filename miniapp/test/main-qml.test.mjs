@@ -682,3 +682,13 @@ function answerRefreshed(h, list, state) {
   h.main.refreshCollections(null);
   answerRefresh(h, list, state);
 }
+
+test('review #39: on a narrow window the add button stays short and its card title wraps', () => {
+  const expr = /busyLabel: (root\.addLine .*)/.exec(MAIN_QML)[1];
+  const label = (line) => new Function('root', 'ColUi', `return ${expr}`)({ addLine: line }, ColUi);
+  assert.equal(label(ColUi.LOST_CREATE_LINE), 'Checking…');
+  assert.equal(label(ColUi.addStatusLine('upload', 'Orbit Postcards', '')), 'Adding…');
+  assert.equal(label(''), 'Adding…');
+  const title = MAIN_QML.slice(MAIN_QML.indexOf('text: "Add a collection"'));
+  assert.match(title.slice(0, title.indexOf('Action {')), /Layout\.fillWidth: true\s+wrapMode: Text\.Wrap/);
+});
