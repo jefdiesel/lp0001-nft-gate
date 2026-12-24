@@ -4306,9 +4306,19 @@ pub fn finisher_quote(
     let (storage, holding_fee) =
         finisher::estimate_costs(req.replay.len() as u64, reuse_replay, holding_open);
     let total = storage + holding_fee;
+    // Paid for in part already (this run's record, or the game's holding): leaving the sheet
+    // answers "working" too, so LNS Browser never pays twice (0.7.2).
+    let left_answer = saved
+        .as_ref()
+        .filter(|c| {
+            finisher::anything_started(c)
+                && (c.replay_sha256 == req.replay_sha256 || c.holding_open)
+        })
+        .map(|c| finisher::claim_answer(c, finisher::LEFT_PAID_WORDS));
     json!({
         "ok": true,
         "already": false,
+        "left_answer": left_answer,
         "game_id": req.game_id,
         "title": title,
         "name": if req.name.is_empty() { game.name.clone() } else { req.name.clone() },

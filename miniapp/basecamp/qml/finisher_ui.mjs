@@ -45,6 +45,8 @@ export var TIMED_OUT_LINE = "Logos Pioneers is still working on your claim. See 
 // A second request for the claim that runs now: nothing new starts (0.7.2).
 export var ALREADY_WORKING_LINE = "Logos Pioneers is already working on this claim. See Logos Pioneers → Collections."
 // A second request while the sheet for the same game waits for Claim or Cancel.
+// The core's words for a sheet left when the claim was paid for in part already.
+export var LEFT_PAID_LINE = "Your claim is waiting in Logos Pioneers: its run record or NFT holding is already paid for. Go on from Logos Pioneers → Collections: nothing is paid twice."
 export var ALREADY_SHOWING_LINE = "Logos Pioneers is already showing this claim. Press Claim or Cancel there."
 // What the core says when it stopped opening a holding that the network never answered.
 export var HOLDING_STOPPED_LINE = "The network didn't answer while opening your NFT holding. Nothing was paid for it. Try again."

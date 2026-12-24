@@ -64,6 +64,8 @@ except `ok` is a string, and `number` is the copy number or "".
   stored run record and the same NFT holding are sent again, and nothing new is paid. If the
   referee refuses it then, the claim says why, with Try again.
 - Every claim on its way is checked until it lands, not only the latest one.
+- Leaving the claim sheet (Cancel, Close, or no press for 9 minutes) answers "working", not
+  "cancelled", when the run record or NFT holding was already paid for.
 - The sheet's buttons wrap on a narrow window, so Cancel stays on screen at 390 px.
 - The sheet names the game as the referee lists it. The asking app's name appears only in the
   "Asked by" line, without right-to-left or other direction characters.

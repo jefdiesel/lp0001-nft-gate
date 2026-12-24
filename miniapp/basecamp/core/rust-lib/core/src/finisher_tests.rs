@@ -691,6 +691,10 @@ fn a_finisher_claim_runs_end_to_end_and_a_retry_pays_nothing_twice() {
     assert_eq!(quote["ok"], true, "{quote}");
     assert_eq!(quote["already"], false);
     assert_eq!(quote["title"], "Gauntlet Run");
+    assert!(
+        quote["left_answer"].is_null(),
+        "nothing paid yet: leaving is \"cancelled\""
+    );
     assert_eq!(quote["account"], PUB);
     assert_eq!(quote["balance"], "50000000");
     assert_eq!(quote["enough"], true);
@@ -1366,6 +1370,14 @@ fn a_claim_the_referee_lost_is_sent_again_and_never_on_its_way_for_ever() {
     );
     assert_eq!(q["already"], false, "no longer on its way: {q}");
     assert_eq!(q["costs"]["total"], "0", "both already paid for: {q}");
+    // Leaving this sheet answers "working": something was paid already.
+    assert_eq!(q["left_answer"]["ok"], true, "{q}");
+    assert_eq!(q["left_answer"]["state"], "working", "{q}");
+    assert_eq!(
+        q["left_answer"]["message"],
+        finisher::LEFT_PAID_WORDS,
+        "{q}"
+    );
     let claims = call(&mut core, "claims", &json!({}));
     assert_eq!(
         claims["claims"][0]["message"],

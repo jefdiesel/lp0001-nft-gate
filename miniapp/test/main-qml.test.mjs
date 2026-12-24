@@ -948,3 +948,54 @@ test('0.7.2: the sheet names the game as the referee does, and the asking app wi
   // The sheet's buttons wrap on a narrow window.
   assert.ok(/Wraps on narrow windows \(390 px[^\n]*\n\s*Flow \{\n\s*visible: finSheetCard\.showsCost/.test(MAIN_QML));
 });
+
+test('0.7.2: leaving a sheet whose claim was paid for in part answers working, never cancelled', () => {
+  const paidQuote = Object.assign({}, FIN_QUOTE, { costs: { storage: '0', holding: '0', total: '0' }, reuse_replay: true,
+    left_answer: { ok: true, state: 'working', message: FinUi.LEFT_PAID_LINE, replay_cid: 'zrun', number: '' } });
+  const open = () => {
+    const f = finMain();
+    f.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+    f.h.take('finisher', 'quote').reply(paidQuote);
+    return f;
+  };
+  for (const leave of ['cancelFinisher', 'closeFinisherSheet']) {
+    const f = open();
+    f.m[leave]();
+    assert.equal(f.answers.length, 1, leave);
+    assert.equal(f.answers[0].data.ok, true, leave);
+    assert.equal(f.answers[0].data.state, 'working', leave);
+    assert.equal(f.answers[0].data.replay_cid, 'zrun', leave);
+  }
+  // Nine minutes with no press.
+  const d = open();
+  d.h.clock.now += FinUi.ANSWER_BY_MS + 1;
+  d.m.finisherAnswerDeadline();
+  assert.equal(d.answers[0].data.state, 'working');
+  // The same game asked again while it shows: working, and the sheet stays.
+  const dup = open();
+  dup.m.finisherIntentArrived('req-2', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  assert.equal(dup.answers[0].id, 'req-2');
+  assert.equal(dup.answers[0].data.ok, true);
+  assert.equal(dup.answers[0].data.state, 'working');
+  assert.equal(dup.m.finIntent.id, 'req-1');
+  // Nothing paid yet: Cancel stays "cancelled".
+  const plain = finMain();
+  openSheet(plain);
+  plain.m.cancelFinisher();
+  assert.equal(plain.answers[0].data.state, 'cancelled');
+});
+
+test('0.7.2: a request that arrives while an older quote is out is quoted when that reply comes', () => {
+  const f = finMain();
+  openSheet(f);
+  f.m.quoteFinisher(0, true);
+  const late = f.h.take('finisher', 'quote');
+  f.m.closeFinisherSheet();
+  f.m.finisherIntentArrived('req-9', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  assert.equal(f.h.waiting('finisher'), 0, 'its own quote waited for the one out');
+  late.reply({ ok: false, message: 'old' });
+  const mine = f.h.take('finisher', 'quote');
+  mine.reply(FIN_QUOTE);
+  assert.equal(f.m.finIntent.id, 'req-9');
+  assert.ok(f.m.finSheet, 'the newer request has its sheet');
+});

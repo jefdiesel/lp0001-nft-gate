@@ -683,7 +683,23 @@ Item {
         // Only this request's own claim counts (a Try again of another game may run meanwhile).
         var ownClaim = finClaimBusy && finJobGame !== "" && finJobGame === String(it.params.game_id || "").toLowerCase()
         if (ownClaim) answerFinisher(true, FinUi.TIMED_OUT_LINE, "", FinUi.STATE_WORKING)
-        else answerFinisher(false, FinUi.SHEET_WAITED_LINE, "", FinUi.STATE_CANCELLED)
+        else answerFinisherLeft(FinUi.SHEET_WAITED_LINE)
+    }
+
+    // The core's answer for leaving this sheet when its claim was paid for in part already
+    // (the quote's left_answer), else null.
+    function finLeftAnswer() {
+        if (!finIntent || !finIntent.quote) return null
+        var a = finIntent.quote.left_answer
+        return (a !== undefined && a !== null && typeof a === "object") ? a : null
+    }
+
+    // Cancel, Close or no press: "cancelled", or "working" when something was paid already, so
+    // LNS Browser never pays twice (0.7.2).
+    function answerFinisherLeft(line) {
+        var paid = finLeftAnswer()
+        if (paid !== null) answerFinisherWith(FinUi.fromCore(paid, { ok: true, message: FinUi.LEFT_PAID_LINE, state: FinUi.STATE_WORKING }))
+        else answerFinisher(false, line, "", FinUi.STATE_CANCELLED)
     }
 
     function finPatch(change) {
@@ -756,7 +772,11 @@ Item {
         }
         if (finIntent !== null && finIntent.answered !== true) {
             var same = asked !== "" && asked === String(finIntent.params.game_id || "").toLowerCase()
-            respondIntent(requestId, FinUi.answer(false, same ? FinUi.ALREADY_SHOWING_LINE : FinUi.BUSY_LINE, "", FinUi.STATE_REFUSED))
+            // Paid for in part already: "working" (the sheet goes on with it), never "refused".
+            if (same && finLeftAnswer() !== null)
+                respondIntent(requestId, FinUi.answer(true, FinUi.ALREADY_SHOWING_LINE, "", FinUi.STATE_WORKING))
+            else
+                respondIntent(requestId, FinUi.answer(false, same ? FinUi.ALREADY_SHOWING_LINE : FinUi.BUSY_LINE, "", FinUi.STATE_REFUSED))
             activeTab = ColUi.TAB_COLLECTIONS
             showFinisherSheet()
             return
@@ -790,7 +810,12 @@ Item {
         callModule(Ui.CORE_MODULE, "finisher", ["quote", JSON.stringify(finIntent.params)], function(raw) {
             finQuoting = false
             if (!collectionsLoaded && !collectionsLoading) refreshCollections(null)
-            if (!finIntent || finIntent.id !== askedFor) return
+            if (!finIntent) return
+            if (finIntent.id !== askedFor) {
+                // A newer request arrived while this quote was out (its own quote waited): ask for it.
+                if (!finIntent.quote && finIntent.problem === "" && finIntent.answered !== true) quoteFinisher()
+                return
+            }
             var res = parseJson(raw)
             // Just opened: the helper or the wallet is still being set up. Ask again shortly.
             if (res && res.ok !== true && res.retry_soon === true && n < 6) {
@@ -829,7 +854,7 @@ Item {
 
     function cancelFinisher() {
         if (!finIntent || finClaimBusy) return
-        answerFinisher(false, FinUi.CANCELLED_LINE, "", FinUi.STATE_CANCELLED)
+        answerFinisherLeft(FinUi.CANCELLED_LINE)
         finIntent = null
         finLine = ""
         finFaucetLine = ""
@@ -837,7 +862,7 @@ Item {
 
     function closeFinisherSheet() {
         if (finClaimBusy) return
-        if (finIntent && finIntent.answered !== true) answerFinisher(false, FinUi.CANCELLED_LINE, "", FinUi.STATE_CANCELLED)
+        if (finIntent && finIntent.answered !== true) answerFinisherLeft(FinUi.CANCELLED_LINE)
         finIntent = null
         finLine = ""
         finFaucetLine = ""

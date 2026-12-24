@@ -64,6 +64,8 @@ pub const ANOTHER_CLAIM_WORDS: &str =
 pub const ALREADY_WORKING_WORDS: &str =
     "Logos Pioneers is already working on this claim. See Logos Pioneers → Collections.";
 /// The answer LNS Browser gets when the claim is still running at the answer deadline.
+/// A sheet left (Cancel, Close, unanswered) for a claim already paid for in part (0.7.2).
+pub const LEFT_PAID_WORDS: &str = "Your claim is waiting in Logos Pioneers: its run record or NFT holding is already paid for. Go on from Logos Pioneers → Collections: nothing is paid twice.";
 /// The referee no longer has an accepted claim, and it can't be sent again by itself (0.7.2).
 pub const CLAIM_LOST_WORDS: &str = "The referee no longer has your claim. Press Try again: your run record and NFT holding are already paid for, so nothing is paid again.";
 pub const STILL_WORKING_WORDS: &str =
