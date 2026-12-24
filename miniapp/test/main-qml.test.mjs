@@ -609,3 +609,76 @@ test('review #43: switching tabs while collections load does not start a second 
   assert.equal(h.waiting('collections_list'), 0);
   assert.equal(m.collectionsLoading, false);
 });
+
+test('review #44: a claim ends in its own row, beside the button that was pressed', () => {
+  const { list, state } = listed();
+  const h = loadMain();
+  const m = h.main;
+  answerRefreshed(h, list, state);
+  const note = (item) => {
+    const expr = /property string claimNote: (.*\n.*)\n/.exec(MAIN_QML)[1];
+    return new Function('root', 'modelData', `return ${expr}`)(m, item);
+  };
+  const [first, item] = m.mergedCollections;
+  assert.equal(m.colClaimInList, false);
+  m.startCollectionClaim(item);
+  assert.equal(m.colClaimInList, true);
+  assert.equal(note(item), m.colClaimLine);
+  assert.notEqual(note(item), '');
+  h.take('start').reply({ ok: false, error: 'You already hold a copy of this collection.' });
+  assert.equal(note(item), 'You already hold a copy of this collection.');
+  assert.equal(note(first), '');
+  // Above the list only when the collection isn't in it.
+  assert.ok(MAIN_QML.includes('visible: root.colClaimRefused && root.colClaimError !== "" && !root.colClaimInList\n'));
+  assert.ok(MAIN_QML.includes('visible: root.colClaimLine !== "" && !root.colClaimInList\n'));
+  const row = MAIN_QML.slice(MAIN_QML.indexOf('id: colRow'), MAIN_QML.indexOf('id: bigArtCol'));
+  assert.match(row, /visible: colCard\.claimNote !== ""\s+Layout\.fillWidth: true[\s\S]*?text: colCard\.claimNote[\s\S]*?label: "Claim"/);
+  m.collectionsRaw = [];
+  assert.equal(m.colClaimInList, false);
+});
+
+test('review #44: an add ends beside the button that started it', () => {
+  const { list } = listed();
+  const form = {
+    addName: 'Orbit Postcards', addCopies: '12', addPicturePath: '/p/orbit.png', addPictureInfo: { stored_size: 10 },
+    activePublicAccount: list.collections[0].creator, collectionsRaw: list.collections, addFormOpen: true,
+  };
+  const h = loadMain(form);
+  const m = h.main;
+  m.submitAddCollection(true);
+  assert.equal(m.addShownAtForm, true);
+  h.take('start').reply({ ok: false, error: 'The faucet is not answering.' });
+  assert.equal(m.addError, 'The faucet is not answering.');
+  assert.equal(m.addShownAtForm, true);
+  // Hidden with the form, it shows at the top of the card.
+  m.addFormOpen = false;
+  assert.equal(m.addShownAtForm, false);
+  m.addFormOpen = true;
+
+  // The Resume above the form is answered up there.
+  m.pendingCreate = { name: 'Orbit Postcards', step: 'upload' };
+  m.startResumeCreate();
+  assert.equal(m.addShownAtForm, false);
+  h.take('start').reply({ ok: false, error: 'No.' });
+  m.startResumeCreate(true);
+  assert.equal(m.addShownAtForm, true);
+
+  const card = MAIN_QML.slice(MAIN_QML.indexOf('id: addCard'), MAIN_QML.indexOf('// Listed collections'));
+  assert.match(card, /visible: root\.addLine !== "" && root\.addShownAtForm[\s\S]*visible: root\.addError !== "" && root\.addShownAtForm[\s\S]*label: "Add collection"\n[\s\S]*submitAddCollection\(true\)/);
+
+  // Done: the form closes, so the card's top, with the result, comes into view.
+  const done = (contentY) => {
+    const d = loadMain({ ...form, addAtForm: true, activeTab: ColUi.TAB_COLLECTIONS });
+    Object.assign(d.main, { look: { edge: 20 }, mainCol: { y: 20 }, flick: { contentY }, addCard: { height: 900, mapToItem: () => ({ y: 400 }) } });
+    d.main.finishAddForm('Orbit Postcards is now listed.');
+    return d.main.flick.contentY;
+  };
+  assert.equal(done(800), 400);
+  assert.equal(done(100), 100, 'already in view');
+  assert.equal(done(2000), 2000, 'reading further down');
+});
+
+function answerRefreshed(h, list, state) {
+  h.main.refreshCollections(null);
+  answerRefresh(h, list, state);
+}

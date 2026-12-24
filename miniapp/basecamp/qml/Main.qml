@@ -242,6 +242,13 @@ Item {
     property string addJobId: ""
     property string addLine: ""
     property string addError: ""
+    // The last add was started at the bottom of the form (else at the top of the card): its
+    // progress and result show there, beside the button that was pressed.
+    property bool addAtForm: false
+    readonly property bool addShownAtForm: addAtForm && (addFormOpen || addBusy)
+    // The claim's progress and result show in that collection's row, beside its Claim button
+    // (above the list only when it isn't listed).
+    readonly property bool colClaimInList: mergedCollections.some(function(c) { return c.config === colClaimConfig })
     property string addDoneLine: ""
     // One picture per copy (mint v2): offered when collections_list says so (per_copy.available).
     property var perCopyOffer: null
@@ -2283,8 +2290,9 @@ Item {
         }, 15000)
     }
 
-    function submitAddCollection() {
+    function submitAddCollection(atForm) {
         if (addBusy || colClaimBusy) return
+        addAtForm = atForm === true
         // One collection at a time: an unfinished one must be finished or discarded first.
         if (pendingCreate !== null) {
             addError = ColUi.PENDING_CREATE_LINE
@@ -2336,8 +2344,9 @@ Item {
         }, 20000)
     }
 
-    function startResumeCreate() {
+    function startResumeCreate(atForm) {
         if (addBusy || colClaimBusy || !pendingCreate) return
+        addAtForm = atForm === true
         discardArmed = false
         addBusy = true
         addError = ""
@@ -2369,6 +2378,7 @@ Item {
             return
         }
         discardBusy = true
+        addAtForm = false
         callModule(Ui.CORE_MODULE, "clear_pending_create", [], function(raw) {
             var res = parseJson(raw)
             discardBusy = false
@@ -2386,6 +2396,12 @@ Item {
 
     // The collection is listed: say so and empty the form.
     function finishAddForm(doneLine) {
+        // The form closes under the button: bring the line at the top of the card into view, unless
+        // the user is looking at something else.
+        if (addShownAtForm && activeTab === ColUi.TAB_COLLECTIONS && typeof addCard !== "undefined") {
+            var top = addCard.mapToItem(mainCol, 0, 0).y + mainCol.y
+            if (top < flick.contentY && top + addCard.height > flick.contentY) flick.contentY = Math.max(0, top - look.edge)
+        }
         addLine = ""
         addError = ""
         addDoneLine = doneLine
@@ -2689,7 +2705,7 @@ Item {
 
                 // Faucet refusal banner with Try again
                 Rectangle {
-                    visible: root.colClaimRefused && root.colClaimError !== ""
+                    visible: root.colClaimRefused && root.colClaimError !== "" && !root.colClaimInList
                     Layout.fillWidth: true
                     implicitHeight: faucetRefusedCol.implicitHeight + 24
                     radius: 8
@@ -2732,7 +2748,7 @@ Item {
 
                 // Claim progress or confirmation line
                 Rectangle {
-                    visible: root.colClaimLine !== ""
+                    visible: root.colClaimLine !== "" && !root.colClaimInList
                     Layout.fillWidth: true
                     implicitHeight: claimBannerText.implicitHeight + 20
                     radius: 8
@@ -2893,6 +2909,7 @@ Item {
 
                 // Add a collection (room entrants only)
                 Rectangle {
+                    id: addCard
                     visible: root.roomEntered
                     Layout.fillWidth: true
                     implicitHeight: addCardCol.implicitHeight + 28
@@ -2987,7 +3004,7 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
-                            visible: root.addLine !== ""
+                            visible: root.addLine !== "" && !root.addShownAtForm
                             Layout.fillWidth: true
                             text: root.addLine
                             color: look.brass
@@ -3010,7 +3027,7 @@ Item {
                         }
 
                         RowLayout {
-                            visible: root.addError !== ""
+                            visible: root.addError !== "" && !root.addShownAtForm
                             Layout.fillWidth: true
                             spacing: 10
 
@@ -3365,6 +3382,44 @@ Item {
                                 wrapMode: Text.Wrap
                             }
 
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.addLine !== "" && root.addShownAtForm
+                                Layout.fillWidth: true
+                                text: root.addLine
+                                color: look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(15)
+                                font.weight: Font.DemiBold
+                                wrapMode: Text.Wrap
+                            }
+
+                            RowLayout {
+                                visible: root.addError !== "" && root.addShownAtForm
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: root.addError
+                                    color: look.brass
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Action {
+                                    look: root.look
+                                    visible: !root.addBusy
+                                    label: root.pendingCreate !== null ? "Resume" : "Try again"
+                                    onPressed: {
+                                        if (root.pendingCreate !== null) root.startResumeCreate(true)
+                                        else root.submitAddCollection(true)
+                                    }
+                                }
+                            }
+
                             Action {
                                 look: root.look
                                 strong: true
@@ -3372,7 +3427,7 @@ Item {
                                 busyLabel: root.addLine !== "" ? root.addLine : "Adding…"
                                 working: root.addBusy
                                 enabledNow: !root.addBusy && !root.colClaimBusy && root.pendingCreate === null && root.addFormCheck.ok
-                                onPressed: root.submitAddCollection()
+                                onPressed: root.submitAddCollection(true)
                             }
                         }
                     }
@@ -3463,6 +3518,8 @@ Item {
                                 id: colCard
                                 required property var modelData
                                 readonly property bool bigOpen: root.colBigKey !== "" && root.colBigKey === String(modelData.config || "")
+                                readonly property string claimNote: root.colClaimConfig !== modelData.config ? ""
+                                    : (root.colClaimError !== "" ? root.colClaimError : root.colClaimLine)
                                 Layout.fillWidth: true
                                 implicitHeight: colRow.implicitHeight + 20 + (bigOpen ? bigArtCol.implicitHeight + 12 : 0)
                                 radius: 6
@@ -3551,6 +3608,26 @@ Item {
                                             font.pixelSize: look.px(13)
                                             wrapMode: Text.Wrap
                                         }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            visible: colCard.claimNote !== ""
+                                            Layout.fillWidth: true
+                                            Layout.topMargin: 4
+                                            text: colCard.claimNote
+                                            color: root.colClaimError !== "" ? look.brass : (root.colClaimBusy ? look.ink : look.good)
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(14)
+                                            font.weight: Font.DemiBold
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        Link {
+                                            look: root.look
+                                            visible: colCard.claimNote !== "" && root.colClaimError !== ""
+                                            text: "Dismiss"
+                                            onPressed: { root.colClaimRefused = false; root.colClaimError = "" }
+                                        }
                                     }
 
                                     ColumnLayout {
@@ -3576,7 +3653,7 @@ Item {
                                             look: root.look
                                             visible: ColUi.showsClaim(modelData, root.heldCopiesKnown)
                                             label: "Claim"
-                                            // Short: the line above the list says the rest.
+                                            // Short: the line under the collection's name says the rest.
                                             busyLabel: root.colClaimLine === ColUi.LOST_CLAIM_LINE ? "Checking…" : "Claiming…"
                                             working: root.colClaimBusy && root.colClaimConfig === modelData.config
                                             enabledNow: !root.colClaimBusy && !root.addBusy
