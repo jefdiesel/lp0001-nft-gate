@@ -268,3 +268,25 @@ unchanged. Source: `programs/mint/src/mint_v3.rs`, guest bin `lp0001-mint-v3`, t
   numbered in claim order by the same `copy_pda(config, holding)` records as v2.
 - Deployed by `~/lp0001-official/official-deploy-mint-v3.sh <tree>` on the mbp (ids in
   `mint-v3-ids.env` there), the v2 script with its own state, work and bin paths.
+
+### First v3 collection: Gauntlet Run Finishers (2026-12-24)
+
+| What | Value |
+|---|---|
+| Config | `5rgtCwddmHHBQUGVx4urwegDGtBundP7Qca8y99LHHSX` |
+| Definition (collection id) | `8txFF6wdRoe529AWqUGbH6Z2cF3xeTJ2pNZ8SuUALeGz` |
+| Master | `5TYMrexM9QrjyMQ66bQZ8qBLB8J3z49BmyTK1g3jrtRY` |
+| Minter = treasury | referee `2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD` (wallet on the M2, `~/lez-chain/referee-wallet`) |
+| Price / supply | 0 / 100,000 copies (printable supply 100,001) |
+| Picture | `cid://zz3MgqSM55CSwxPKiY3hPB534ZP2cnf5SNqKVtssaFuzPyNJiVv9p` (ChunkTech v2, 960x720 PNG, last frame of the void-ascent video) |
+| Init tx | `f157dcce3d2c28eb4e83fabbb4e889d84ee104dec3b61cf0daffafe81aab5088` (block 28527) |
+| Copy #1 | `370bf858f7c77e89e1ca8378e0ba6635dd959d76ebc6371353d3b07ccca055f5` (block 28530): the referee claimed to test holding `HpqdWyzk…xyej`; copy record `Hu7PTkRe…t9fp` holds number 1 |
+| Refused self-claim | `901e194275d35c6ba9bbc9d153a687f0b7686bad98dcbd10ba02b5e7d3776e87` (block 28536, receipt `success: false`): "mint: only this collection's minter may claim" |
+
+Known limits:
+- A refused claim panics, and a panic is charged the transaction's whole gas limit. With the
+  wallet's default gas limit (10,000,000) the reserve is about 80M, so the refused test claim ran
+  with the test wallet's `gas_limit` lowered to 300,000 for that one run (a full claim uses about
+  73k gas). Normal claims are not affected: they are measured.
+- On the M2, referee commands need `RISC0_SERVER_PATH=~/lez-chain/referee-bin/r0vm` (r0vm 3.1.0);
+  the M2's own `~/lez-chain/bin/r0vm` is 3.0.5.
