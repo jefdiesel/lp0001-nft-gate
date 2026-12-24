@@ -56,6 +56,9 @@ pub struct RefreshState {
     pub started_ms: u64,
     pub finished_ms: u64,
     pub error: Option<String>,
+    /// The last run found an earlier helper run still holding the wallet: not an error, but the
+    /// next run waits the usual gap instead of starting at once (0.7.1).
+    pub helper_busy: bool,
 }
 
 fn cache_path(data_dir: &Path) -> PathBuf {
@@ -129,7 +132,9 @@ pub fn start_refresh(data_dir: &Path, cfg: &NetworkConfig, helper_override: Opti
             return false;
         }
         let since = now_ms().saturating_sub(st.finished_ms);
-        let due = st.finished_ms == 0 || since >= REFRESH_GAP_MS || (stale && st.error.is_none());
+        let due = st.finished_ms == 0
+            || since >= REFRESH_GAP_MS
+            || (stale && st.error.is_none() && !st.helper_busy);
         if !due || wallet::wallet_busy(data_dir) {
             return false;
         }
@@ -151,7 +156,9 @@ pub fn start_refresh(data_dir: &Path, cfg: &NetworkConfig, helper_override: Opti
         st.running = false;
         st.finished_ms = now_ms();
         // An earlier helper run still finishing is not a sync error: the next sync reads it.
-        st.error = res.err().filter(|e| e != wallet::HELPER_BUSY_WORDS);
+        let err = res.err();
+        st.helper_busy = err.as_deref() == Some(wallet::HELPER_BUSY_WORDS);
+        st.error = err.filter(|e| e != wallet::HELPER_BUSY_WORDS);
     });
     true
 }

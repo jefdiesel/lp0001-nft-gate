@@ -40,7 +40,8 @@ export var COLLECTION_STUB_MODES = [
     "add-pending",
     "add-done",
     "faucet-refused",
-    "add-resume"
+    "add-resume",
+    "add-adopted"
 ]
 
 export function isCollectionStubMode(mode) {

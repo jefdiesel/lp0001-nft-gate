@@ -853,6 +853,9 @@ export function createStubBridge(mode) {
         || m === "collections-claimed" || m === "add-form" || m === "add-pending" || m === "add-resume"
         || m === "add-done" || m === "faucet-refused" || m === "add-form-multi"
         || m === "collections-claimed-percopy"
+    // add-adopted: the screen was reopened while a create still runs in the core (0.7.1).
+    var isAddAdopted = m === "add-adopted"
+    if (isAddAdopted) isColEntered = true
     var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy"
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
     var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || isColNotEntered
@@ -983,7 +986,7 @@ export function createStubBridge(mode) {
             }
         ]
     }
-    var initialPendingCreate = (m === "add-pending" || m === "add-resume") ? {
+    var initialPendingCreate = (m === "add-pending" || m === "add-resume" || isAddAdopted) ? {
         name: "Orbit Postcards",
         copies: 12,
         picture_path: "/Users/example/Pictures/orbit.png",
@@ -1030,6 +1033,17 @@ export function createStubBridge(mode) {
         requests: {},
         jobs: {},
         seq: 1
+    }
+    if (isAddAdopted) {
+        state.jobs["collection_create-adopted"] = {
+            ok: true,
+            id: "collection_create-adopted",
+            op: "collection_create",
+            state: "running",
+            step: "upload",
+            words: "Storing picture 3 of 12…",
+            result: null
+        }
     }
 
     function indexEntry(ent) {
@@ -1198,7 +1212,9 @@ export function createStubBridge(mode) {
                             ? "Prover installed and ready."
                             : "The proving tools aren't installed yet. Install them once before claiming or proving.")
                 },
-                active_job: null
+                active_job: null,
+                collection_job: state.jobs["collection_create-adopted"] && state.jobs["collection_create-adopted"].state === "running"
+                    ? state.jobs["collection_create-adopted"] : null
             })
         }
         if (method === "granted_accounts") {

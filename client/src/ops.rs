@@ -2135,10 +2135,11 @@ pub enum DryRunRefusal {
     MayNeedFunding,
 }
 
-/// Sorts a dry run's error. On LEZ 0.4.1 a fresh, unfunded account in a two-signer
-/// transaction comes back as a revert reason inside the dry-run report, which is handled before
-/// this; what reaches here is a read failure or a build refusal. Only the latter may still mean
-/// "fund it first" (as on older networks), so a brief RPC failure no longer moves 3,000,000.
+/// Sorts a dry run's error. Read from the v0.4.1 source, not seen on chain: an unadmitted
+/// actor's refusal is chargeable there, so it seems to come back as a revert reason inside the
+/// dry-run report, which is handled before this. What reaches here should then be a read
+/// failure or a build refusal. Only a build refusal is still taken to mean "fund it first" (as
+/// on older networks), so a brief RPC failure no longer moves funds.
 pub fn classify_dry_run_error(e: &ExecutionFailureKind) -> DryRunRefusal {
     match e {
         ExecutionFailureKind::SequencerError(_)

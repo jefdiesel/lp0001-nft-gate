@@ -5386,6 +5386,37 @@ fn a_helper_busy_with_an_earlier_run_reads_as_the_last_step_still_finishing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Finding 27 (app side): a background sync that finds the wallet held by an earlier run shows
+/// no error, and the next sync waits the usual gap instead of starting again at once.
+#[cfg(unix)]
+#[test]
+fn a_busy_background_sync_shows_no_error_and_waits_before_the_next() {
+    let dir = temp_dir("sync-busy");
+    let helper = dir.join("fake-bin").join("pioneers");
+    write_exec(
+        &helper,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pioneers-cli 0.3.1'; exit 0; fi\necho 'WALLET_BUSY: another pioneers run still has this wallet; try again shortly.' >&2\nexit 4\n",
+    );
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    assert!(crate::sync::start_refresh(&dir, &cfg, Some(&helper)));
+    let mut st = crate::sync::refresh_state(&dir);
+    for _ in 0..200 {
+        if !st.running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        st = crate::sync::refresh_state(&dir);
+    }
+    assert!(!st.running);
+    assert!(st.error.is_none(), "{:?}", st.error);
+    assert!(st.helper_busy);
+    assert!(
+        !crate::sync::start_refresh(&dir, &cfg, Some(&helper)),
+        "a busy run is not retried back to back"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Finding 12 (rest): a "Your copies" record whose holding shows no copy on chain (a late claim
 /// that reverted) no longer refuses the next claim; the stale record is dropped.
 #[cfg(unix)]

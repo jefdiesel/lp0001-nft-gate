@@ -2037,7 +2037,17 @@ Item {
             colClaimError = ""
             colClaimRefused = false
             colClaimNotSeenSinceMs = 0
-            if (job.result && job.result.config) colClaimConfig = String(job.result.config)
+            if (job.result && job.result.config) {
+                colClaimConfig = String(job.result.config)
+                // So Try again shows if the followed claim then fails.
+                for (var ci = 0; ci < mergedCollections.length; ci++) {
+                    if (mergedCollections[ci] && String(mergedCollections[ci].config || "") === colClaimConfig) {
+                        colClaimLastItem = mergedCollections[ci]
+                        if (!job.result.name && mergedCollections[ci].name) colClaimName = String(mergedCollections[ci].name)
+                        break
+                    }
+                }
+            }
             if (job.result && job.result.name) colClaimName = String(job.result.name)
             colClaimLine = String(job.words || ColUi.claimStatusLine(job.step, colClaimName, 0, ""))
             if (stubMode !== "") pollCollectionClaimJob()
@@ -2046,7 +2056,9 @@ Item {
 
     // A start refused because another collection step runs (`busy_job`): follow that step.
     function adoptBusyJob(res) {
-        if (!res || !res.busy_job) return
+        // No reply (it came too late): the next status names a step that did start.
+        if (!res) { refreshCoreStatus(null); return }
+        if (!res.busy_job) return
         callModule(Ui.CORE_MODULE, "job", [String(res.busy_job)], function(raw) {
             var job = parseJson(raw)
             if (job && job.ok === true) adoptCollectionJob(job)

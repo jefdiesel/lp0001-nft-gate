@@ -113,6 +113,9 @@ function adoptApp(jobs) {
 let addBusy = false, addJobId = '', addError = 'x', addNotSeenSinceMs = 5, addLine = '', addName = '';
 let colClaimBusy = false, colClaimJobId = '', colClaimError = 'x', colClaimRefused = true;
 let colClaimNotSeenSinceMs = 5, colClaimConfig = '', colClaimName = '', colClaimLine = '';
+let colClaimLastItem = null, statusRefreshes = 0;
+const mergedCollections = [{ config: 'Other', name: 'Other' }, { config: 'Cfg', name: 'Orbit Postcards' }];
+const refreshCoreStatus = () => { statusRefreshes++; };
 let stubMode = '';
 const Ui = { CORE_MODULE: 'core' };
 const ColUi = { addStatusLine: () => 'add', claimStatusLine: () => 'claim' };
@@ -121,7 +124,7 @@ const pollCollectionCreateJob = () => {}, pollCollectionClaimJob = () => {};
 const callModule = (mod, m, a, cb) => { cb(JSON.stringify(Object.assign({ ok: true }, jobs[a[0]]))); return true; };
 ${cut('adoptCollectionJob')}
 ${cut('adoptBusyJob')}
-return { adoptCollectionJob, adoptBusyJob, ui: () => ({ addBusy, addJobId, addError, addLine, colClaimBusy, colClaimJobId, colClaimConfig, colClaimLine, colClaimRefused }) };`;
+return { adoptCollectionJob, adoptBusyJob, ui: () => ({ addBusy, addJobId, addError, addLine, colClaimBusy, colClaimJobId, colClaimConfig, colClaimLine, colClaimRefused, colClaimLastItem, colClaimName, statusRefreshes }) };`;
   return new Function('jobs', body)(jobs);
 }
 
@@ -143,12 +146,17 @@ test('finding 4: a running create or claim reported by status is followed', () =
   assert.equal(ui.colClaimJobId, 'k1');
   assert.equal(ui.colClaimConfig, 'Cfg');
   assert.equal(ui.colClaimRefused, false);
+  // Try again shows for the followed claim if it fails, and it carries the collection's name.
+  assert.equal(ui.colClaimLastItem && ui.colClaimLastItem.config, 'Cfg');
+  assert.equal(ui.colClaimName, 'Orbit Postcards');
 });
 
 test('finding 4: a start refused as busy follows the step that runs', () => {
   const app = adoptApp({ k9: { id: 'k9', op: 'collection_claim', state: 'running', words: 'Asking the faucet…', result: { config: 'C' } } });
   app.adoptBusyJob({ ok: false, error: 'Another collection step is still running.' });
   assert.equal(app.ui().colClaimBusy, false, 'no busy_job, nothing to follow');
+  app.adoptBusyJob(null);
+  assert.equal(app.ui().statusRefreshes, 1, 'a start with no reply asks status, which names a step that did start');
   app.adoptBusyJob({ ok: false, busy_job: 'k9', busy_op: 'collection_claim' });
   assert.equal(app.ui().colClaimBusy, true);
   assert.equal(app.ui().colClaimJobId, 'k9');

@@ -1738,7 +1738,7 @@ pub const CREATE_KEPT_WORDS: &str = "The test LEZ for this collection was alread
 
 /// The faucet's answer to a create ask was lost (no connection, a timeout, or an unreadable
 /// reply): it may have paid, so the create is kept and Resume waits for the balance first.
-pub const FAUCET_ANSWER_LOST: &str = "Could not get an answer from the faucet. Press Resume in a minute: it first checks whether the test LEZ arrived, so it never asks twice.";
+pub const FAUCET_ANSWER_LOST: &str = "Could not get an answer from the faucet. Press Resume in a minute: it first checks whether the test LEZ arrived before it asks again.";
 
 /// The faucet's collections listing (its prices) could not be read.
 pub const FAUCET_LISTING_UNREADABLE: &str = "Could not reach the faucet to read its prices. Nothing was paid or sent. Press Resume in a minute.";

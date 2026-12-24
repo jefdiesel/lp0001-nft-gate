@@ -209,8 +209,8 @@ test('Status lines, creator formatting, and resumable create summaries', () => {
   assert.equal(ColUi.formatCreator(addr, {}), '4dpBX5…S4BH');
 });
 
-test('StubModule supports all 12 Collections render states and interactive create/claim jobs', () => {
-  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 12);
+test('StubModule supports all 13 Collections render states and interactive create/claim jobs', () => {
+  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 13);
   for (const mode of ColUi.COLLECTION_STUB_MODES) {
     assert.equal(ColUi.isCollectionStubMode(mode), true, mode);
     const bridge = Stub.createStubBridge(mode);
@@ -248,6 +248,10 @@ test('StubModule supports all 12 Collections render states and interactive creat
       const refused = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'start', ['collection_create', JSON.stringify({ name: 'Other', copies: 2 })]));
       assert.equal(refused.ok, false);
       assert.equal(refused.error, ColUi.PENDING_CREATE_LINE);
+    } else if (mode === 'add-adopted') {
+      assert.ok(colSt.pending_create);
+      assert.equal(st.collection_job.op, 'collection_create');
+      assert.equal(st.collection_job.state, 'running');
     } else if (mode === 'add-done') {
       assert.equal(list.collections.length, 4);
     } else if (mode === 'collections-claimed') {
