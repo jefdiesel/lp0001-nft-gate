@@ -51,7 +51,8 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn approve_request(&mut self, request_id: String, accounts_csv: String) -> String;
     fn reject_request(&mut self, request_id: String) -> String;
 
-    // Logos Pioneers extras
+    // Logos Pioneers extras (start, set_faucet_url, mark_post_copied and clear_pending_create:
+    // logos_pioneers / Host only via current_caller)
     fn status(&mut self) -> String;
     fn faucet(&mut self, url: String) -> String;
     fn read(&mut self, method: String, params_json: String) -> String;
@@ -302,7 +303,8 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     }
 
     fn start(&mut self, op: String, args_json: String) -> String {
-        self.safe_call(|m| m.start(&op, &args_json))
+        let caller = current_app_caller();
+        self.safe_call(|m| m.start(&caller, &op, &args_json))
     }
 
     fn job(&mut self, id: String) -> String {
@@ -310,11 +312,13 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     }
 
     fn set_faucet_url(&mut self, url: String) -> String {
-        self.safe_call(|m| m.set_faucet_url(&url))
+        let caller = current_app_caller();
+        self.safe_call(|m| m.set_faucet_url(&caller, &url))
     }
 
     fn mark_post_copied(&mut self, account: String) -> String {
-        self.safe_call(|m| m.mark_post_copied(&account))
+        let caller = current_app_caller();
+        self.safe_call(|m| m.mark_post_copied(&caller, &account))
     }
 
     fn collections_list(&mut self) -> String {
@@ -326,7 +330,8 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     }
 
     fn clear_pending_create(&mut self) -> String {
-        self.safe_call(|m| m.clear_pending_create())
+        let caller = current_app_caller();
+        self.safe_call(|m| m.clear_pending_create(&caller))
     }
 
     fn cid_pixels(&mut self, cid: String, side: String) -> String {

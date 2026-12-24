@@ -70,6 +70,14 @@ pub fn busy_env(error: impl Into<String>) -> Value {
     json!({ "success": false, "busy": true, "value": Value::Null, "error": error.into() })
 }
 
+/// Refusals while the same kind of request already runs (approve_request).
+pub const CLAIM_ALREADY_RUNNING: &str =
+    "Your claim is already running. Wait for it to finish; nothing new was sent.";
+pub const PROOF_ALREADY_RUNNING: &str =
+    "A membership proof is already running. Wait for it to finish; nothing new was sent.";
+pub const ENTRY_ALREADY_RUNNING: &str =
+    "Your room entry is already being sent. Wait for it to finish; nothing new was sent.";
+
 const STILL_SYNCING: &str = "The wallet is still syncing with the testnet; ask again shortly.";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1408,9 +1416,17 @@ impl SdkProvider {
                 }
                 let view = {
                     let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    // One claim at a time: a second press would shield and claim again (0.7.1).
+                    if Self::another_running(&data, rid, "private_call") {
+                        return err_env(CLAIM_ALREADY_RUNNING);
+                    }
                     let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
                         return err_env("No such request.");
                     };
+                    // Checked again under this lock: two approvals of one request start it once.
+                    if req.state != "pending" {
+                        return err_env(format!("Request is already '{}'.", req.state));
+                    }
                     req.state = "running".to_owned();
                     req.decided = Some(now);
                     req.phase = Some("simulate".to_owned());
@@ -1444,9 +1460,17 @@ impl SdkProvider {
                     .to_owned();
                 let view = {
                     let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    // One room entry at a time (0.7.1).
+                    if Self::another_running(&data, rid, "call") {
+                        return err_env(ENTRY_ALREADY_RUNNING);
+                    }
                     let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
                         return err_env("No such request.");
                     };
+                    // Checked again under this lock: two approvals of one request start it once.
+                    if req.state != "pending" {
+                        return err_env(format!("Request is already '{}'.", req.state));
+                    }
                     req.state = "running".to_owned();
                     req.decided = Some(now);
                     req.phase = Some("submit".to_owned());
@@ -1488,9 +1512,17 @@ impl SdkProvider {
 
                 let view = {
                     let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    // One proof at a time: each one is minutes of proving and a paid send (0.7.1).
+                    if Self::another_running(&data, rid, "membership_proof") {
+                        return err_env(PROOF_ALREADY_RUNNING);
+                    }
                     let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
                         return err_env("No such request.");
                     };
+                    // Checked again under this lock: two approvals of one request start it once.
+                    if req.state != "pending" {
+                        return err_env(format!("Request is already '{}'.", req.state));
+                    }
                     req.state = "running".to_owned();
                     req.decided = Some(now);
                     req.proof_status = json!({ "state": "checking" });
@@ -1514,6 +1546,13 @@ impl SdkProvider {
             }
             other => err_env(format!("Unsupported request kind '{other}'.")),
         }
+    }
+
+    /// Whether a request of `kind` other than `rid` is running now.
+    fn another_running(data: &ProviderData, rid: &str, kind: &str) -> bool {
+        data.requests
+            .iter()
+            .any(|r| r.id != rid && r.kind == kind && r.state == "running")
     }
 
     fn update_req<F: FnOnce(&mut SdkRequest)>(&self, id: &str, f: F) {

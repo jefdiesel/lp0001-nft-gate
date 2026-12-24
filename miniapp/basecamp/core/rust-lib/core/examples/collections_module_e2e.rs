@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use pioneers_core::config::NetworkConfig;
 use pioneers_core::faucet;
+use pioneers_core::sdk::Caller;
 use pioneers_core::PioneersCore;
 use serde_json::{json, Value};
 
@@ -107,7 +108,7 @@ fn onboard_entrant(
     assert_eq!(f["ok"], true, "{label} pioneers faucet failed: {f}");
     wait_for_public_balance(&mut core, 20_000_000, label);
 
-    let c_start = parse(&core.start("claim", "{}"));
+    let c_start = parse(&core.start(&Caller::Host, "claim", "{}"));
     assert_eq!(c_start["ok"], true, "{label} claim start failed: {c_start}");
     let c_id = c_start["job_id"].as_str().unwrap();
     let c_lbl = format!("{label}:claim");
@@ -115,7 +116,7 @@ fn onboard_entrant(
     println!("  [{label}] Pioneer claimed: {}", c_done["words"]);
 
     let enter_payload = json!({ "message": note, "username": "" }).to_string();
-    let e_start = parse(&core.start("enter", &enter_payload));
+    let e_start = parse(&core.start(&Caller::Host, "enter", &enter_payload));
     assert_eq!(e_start["ok"], true, "{label} enter start failed: {e_start}");
     let e_id = e_start["job_id"].as_str().unwrap();
     let e_lbl = format!("{label}:enter");
@@ -218,7 +219,7 @@ fn main() {
         "resume": false
     })
     .to_string();
-    let cr_start = parse(&core_a.start("collection_create", &create_args));
+    let cr_start = parse(&core_a.start(&Caller::Host, "collection_create", &create_args));
     assert_eq!(
         cr_start["ok"], true,
         "A collection_create start failed: {cr_start}"
@@ -265,7 +266,7 @@ fn main() {
     // 4. B claims copy #1 THROUGH logos_pioneers_core!
     println!("\n=== B claims Copy #1 via logos_pioneers_core ===");
     let claim_arg = json!({ "config": col1_cfg }).to_string();
-    let b_start = parse(&core_b.start("collection_claim", &claim_arg));
+    let b_start = parse(&core_b.start(&Caller::Host, "collection_claim", &claim_arg));
     assert_eq!(b_start["ok"], true, "B claim start failed: {b_start}");
     let b_id = b_start["job_id"].as_str().unwrap();
     let (b_done, _) = wait_for_job(&mut core_b, b_id, "B:claim-1", 180);
@@ -306,7 +307,7 @@ fn main() {
 
     // 7. D claims copy #2 -> holds copy #2 in a fresh account!
     println!("\n=== D claims Copy #2 via logos_pioneers_core ===");
-    let d_start = parse(&core_d.start("collection_claim", &claim_arg));
+    let d_start = parse(&core_d.start(&Caller::Host, "collection_claim", &claim_arg));
     assert_eq!(d_start["ok"], true, "D claim start failed: {d_start}");
     let d_id = d_start["job_id"].as_str().unwrap();
     let (d_done, _) = wait_for_job(&mut core_d, d_id, "D:claim-2", 180);
@@ -337,7 +338,7 @@ fn main() {
         "resume": false
     })
     .to_string();
-    let p_start = parse(&core_a.start("collection_create", &paste_args));
+    let p_start = parse(&core_a.start(&Caller::Host, "collection_create", &paste_args));
     assert_eq!(
         p_start["ok"], true,
         "pasted cid create start failed: {p_start}"

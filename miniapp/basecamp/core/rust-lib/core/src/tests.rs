@@ -428,7 +428,8 @@ fn faucet_handles_ok_refused_down_bad_scheme_and_custom_account() {
 
     // 6. set_faucet_url normalizes base URL -> /faucet/pioneers, persists, and resets
     let set_ok: Value =
-        serde_json::from_str(&core.set_faucet_url("https://lez.itsremi.app")).unwrap();
+        serde_json::from_str(&core.set_faucet_url(&Caller::Host, "https://lez.itsremi.app"))
+            .unwrap();
     assert_eq!(set_ok["ok"], true);
     assert_eq!(set_ok["custom"], true);
     assert_eq!(
@@ -436,9 +437,10 @@ fn faucet_handles_ok_refused_down_bad_scheme_and_custom_account() {
         "https://lez.itsremi.app/faucet/pioneers"
     );
     let set_bad: Value =
-        serde_json::from_str(&core.set_faucet_url("http://evil.example.org/faucet")).unwrap();
+        serde_json::from_str(&core.set_faucet_url(&Caller::Host, "http://evil.example.org/faucet"))
+            .unwrap();
     assert_eq!(set_bad["ok"], false);
-    let reset: Value = serde_json::from_str(&core.set_faucet_url("")).unwrap();
+    let reset: Value = serde_json::from_str(&core.set_faucet_url(&Caller::Host, "")).unwrap();
     assert_eq!(reset["ok"], true);
     assert_eq!(reset["custom"], false);
 
@@ -520,7 +522,7 @@ fn job_state_machine_handles_not_seen_yet_without_blind_resend() {
     let mut core = PioneersCore::with_config(dir.clone(), test_cfg(&srv.url, ""), Some(helper));
 
     // Start claim -> helper exits 3 (NOT_SEEN_YET)
-    let started: Value = serde_json::from_str(&core.start("claim", "{}")).unwrap();
+    let started: Value = serde_json::from_str(&core.start(&Caller::Host, "claim", "{}")).unwrap();
     assert_eq!(started["ok"], true);
     let jid = started["job_id"].as_str().unwrap().to_owned();
 
@@ -530,7 +532,7 @@ fn job_state_machine_handles_not_seen_yet_without_blind_resend() {
     assert!(polled["error"].is_null());
 
     // Calling start("claim") again MUST reuse the original not_seen_yet job and NEVER re-invoke claim!
-    let again: Value = serde_json::from_str(&core.start("claim", "{}")).unwrap();
+    let again: Value = serde_json::from_str(&core.start(&Caller::Host, "claim", "{}")).unwrap();
     assert_eq!(again["ok"], true);
     assert_eq!(again["job_id"], jid);
     assert_eq!(again["reused_not_seen_yet"], true);
@@ -573,7 +575,7 @@ fn prover_missing_reports_plainly_and_refuses_proving_without_hanging() {
     assert_eq!(st["prover"]["r0vm_installed"], false);
     assert!(st["prover"]["message"].as_str().unwrap().contains("r0vm"));
 
-    let res: Value = serde_json::from_str(&core.start("claim", "{}")).unwrap();
+    let res: Value = serde_json::from_str(&core.start(&Caller::Host, "claim", "{}")).unwrap();
     assert_eq!(res["ok"], false);
     assert_eq!(res["prover_missing"], true);
 
@@ -594,7 +596,7 @@ fn error_output_redacts_password_if_helper_echoes_it() {
         .unwrap()
         .trim()
         .to_owned();
-    let started: Value = serde_json::from_str(&core.start("claim", "{}")).unwrap();
+    let started: Value = serde_json::from_str(&core.start(&Caller::Host, "claim", "{}")).unwrap();
     let jid = started["job_id"].as_str().unwrap();
     let done = wait_for_job(&mut core, jid);
     assert_eq!(done["state"], "failed");
@@ -1667,7 +1669,8 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
     cfg_ok.tools.linux_x86_64 = good_plat;
     let mut core_ok = PioneersCore::with_config(data_ok.clone(), cfg_ok.clone(), None);
     let started: Value =
-        serde_json::from_str(&core_ok.start("install", &bundled_args(&helper_sha))).unwrap();
+        serde_json::from_str(&core_ok.start(&Caller::Host, "install", &bundled_args(&helper_sha)))
+            .unwrap();
     assert_eq!(started["ok"], true, "start install failed: {started}");
     let done = wait_for_job(&mut core_ok, started["job_id"].as_str().unwrap());
     assert_eq!(done["state"], "done", "install job failed: {done}");
@@ -1701,8 +1704,12 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
     let mut cfg_bad_h = cfg_ok.clone();
     cfg_bad_h.prover_home = home_bad_h.display().to_string();
     let mut core_bad_h = PioneersCore::with_config(data_bad_h.clone(), cfg_bad_h, None);
-    let s_bh: Value =
-        serde_json::from_str(&core_bad_h.start("install", &bundled_args(&"0".repeat(64)))).unwrap();
+    let s_bh: Value = serde_json::from_str(&core_bad_h.start(
+        &Caller::Host,
+        "install",
+        &bundled_args(&"0".repeat(64)),
+    ))
+    .unwrap();
     assert_eq!(s_bh["ok"], true);
     let d_bh = wait_for_job(&mut core_bad_h, s_bh["job_id"].as_str().unwrap());
     assert_eq!(d_bh["state"], "failed");
@@ -1713,23 +1720,28 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
     assert!(!bin_dir(&data_bad_h).join("pioneers").exists());
     assert!(!shared_r0vm_path(&home_bad_h).exists());
 
-    // 3. Checksum mismatch on prover .tgz fails closed (exit 7) and does not install r0vm.
+    // 3. Checksum mismatch on prover .tgz fails closed (exit 7) and does not install r0vm. The
+    //    download comes from the network config only: a `tools` argument with the right
+    //    checksum (or any other URL) is ignored since 0.7.1, so it can't swap the prover.
     let data_bad_p = temp_dir("install-bad-prover");
     let home_bad_p = temp_dir("install-bad-prover-home");
     let mut cfg_bad_p = cfg_ok.clone();
     cfg_bad_p.prover_home = home_bad_p.display().to_string();
+    cfg_bad_p.tools.darwin_arm64.prover_sha256 = "f".repeat(64);
+    cfg_bad_p.tools.linux_x86_64.prover_sha256 = "f".repeat(64);
     let mut core_bad_p = PioneersCore::with_config(data_bad_p.clone(), cfg_bad_p, None);
     let args_bad_p = json!({
         "bundled_helper": { "path": helper_src.display().to_string(), "sha256": helper_sha },
         "tools": {
             plat_key: {
                 "prover_url": prover_url,
-                "prover_sha256": "f".repeat(64)
+                "prover_sha256": tgz_sha
             }
         }
     })
     .to_string();
-    let s_bp: Value = serde_json::from_str(&core_bad_p.start("install", &args_bad_p)).unwrap();
+    let s_bp: Value =
+        serde_json::from_str(&core_bad_p.start(&Caller::Host, "install", &args_bad_p)).unwrap();
     assert_eq!(s_bp["ok"], true);
     let d_bp = wait_for_job(&mut core_bad_p, s_bp["job_id"].as_str().unwrap());
     assert_eq!(d_bp["state"], "failed");
@@ -1742,22 +1754,32 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
 
     // 4. Empty or placeholder SHA-256 is refused upfront by core (prover and bundled helper) AND
     //    directly by INSTALLER_SCRIPT.
+    let data_empty = temp_dir("install-empty-sha");
+    let mut cfg_empty = cfg_ok.clone();
+    cfg_empty.tools.darwin_arm64.prover_sha256 = String::new();
+    cfg_empty.tools.linux_x86_64.prover_sha256 = String::new();
+    let mut core_empty = PioneersCore::with_config(data_empty.clone(), cfg_empty, None);
     let args_empty = json!({
-        "tools": { plat_key: { "prover_url": prover_url, "prover_sha256": "" } }
+        "bundled_helper": { "path": helper_src.display().to_string(), "sha256": helper_sha },
+        "tools": { plat_key: { "prover_url": prover_url, "prover_sha256": tgz_sha } }
     })
     .to_string();
-    let s_empty: Value = serde_json::from_str(&core_bad_h.start("install", &args_empty)).unwrap();
-    assert_eq!(s_empty["ok"], false);
+    let s_empty: Value =
+        serde_json::from_str(&core_empty.start(&Caller::Host, "install", &args_empty)).unwrap();
+    assert_eq!(s_empty["ok"], false, "{s_empty}");
+    let _ = std::fs::remove_dir_all(&data_empty);
     for bad in ["", "@HELPER_SHA256@", "ABCD"] {
         let s_bad: Value =
-            serde_json::from_str(&core_bad_h.start("install", &bundled_args(bad))).unwrap();
+            serde_json::from_str(&core_bad_h.start(&Caller::Host, "install", &bundled_args(bad)))
+                .unwrap();
         assert_eq!(
             s_bad["ok"], false,
             "bundled sha {bad:?} must be refused upfront"
         );
     }
     let s_only: Value =
-        serde_json::from_str(&core_bad_h.start("install", "{\"helper_only\":true}")).unwrap();
+        serde_json::from_str(&core_bad_h.start(&Caller::Host, "install", "{\"helper_only\":true}"))
+            .unwrap();
     assert_eq!(s_only["ok"], false);
     assert_eq!(
         s_only["error"].as_str(),
@@ -1933,7 +1955,7 @@ fn one_helper_at_a_time_per_wallet() {
 
     // A claim job (status read, shield, claim) while the app polls status and another thread
     // reads the wallet status the way SDK runs do.
-    let started: Value = serde_json::from_str(&core.start("claim", "{}")).unwrap();
+    let started: Value = serde_json::from_str(&core.start(&Caller::Host, "claim", "{}")).unwrap();
     let jid = started["job_id"].as_str().unwrap().to_owned();
     let (d2, c2, h2) = (dir.clone(), cfg.clone(), helper.clone());
     let side = std::thread::spawn(move || wallet::read_wallet_status(&d2, &c2, Some(&h2)));
@@ -1977,13 +1999,15 @@ fn post_copied_is_remembered_per_account_across_restarts() {
         let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), None);
         let st: Value = serde_json::from_str(&core.status()).unwrap();
         assert_eq!(st["post_copied"], json!([]));
-        let ok: Value = serde_json::from_str(&core.mark_post_copied(acct)).unwrap();
+        let ok: Value = serde_json::from_str(&core.mark_post_copied(&Caller::Host, acct)).unwrap();
         assert_eq!(ok["ok"], true);
         // Twice is fine and keeps one entry.
-        let again: Value = serde_json::from_str(&core.mark_post_copied(acct)).unwrap();
+        let again: Value =
+            serde_json::from_str(&core.mark_post_copied(&Caller::Host, acct)).unwrap();
         assert_eq!(again["ok"], true);
         for bad in ["", "  ", "a b", "x\"y", "<script>"] {
-            let res: Value = serde_json::from_str(&core.mark_post_copied(bad)).unwrap();
+            let res: Value =
+                serde_json::from_str(&core.mark_post_copied(&Caller::Host, bad)).unwrap();
             assert_eq!(res["ok"], false, "must refuse {bad:?}");
         }
     }
@@ -1993,7 +2017,7 @@ fn post_copied_is_remembered_per_account_across_restarts() {
     assert_eq!(st["post_copied"], json!([acct]));
     // The list stays small: the oldest go first.
     for i in 0..(crate::config::POST_COPIED_MAX + 5) {
-        let _ = core.mark_post_copied(&format!("acct{i}"));
+        let _ = core.mark_post_copied(&Caller::Host, &format!("acct{i}"));
     }
     let st: Value = serde_json::from_str(&core.status()).unwrap();
     let list = st["post_copied"].as_array().unwrap();
@@ -2399,7 +2423,7 @@ fn collections_pending_create_persists_and_clears() {
     assert_eq!(read["pending_create"]["step"], "init");
     assert_eq!(read["pending_create"]["name"], "My Art");
 
-    let cleared: Value = serde_json::from_str(&core.clear_pending_create()).unwrap();
+    let cleared: Value = serde_json::from_str(&core.clear_pending_create(&Caller::Host)).unwrap();
     assert_eq!(cleared["ok"], true);
     let after: Value = serde_json::from_str(&core.collections_state()).unwrap();
     assert!(after["pending_create"].is_null());
@@ -2809,7 +2833,7 @@ fn helper_version_check_outdated_env_override_and_action_refusal() {
             "{\"config\":\"BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH\"}",
         ),
     ] {
-        let res: Value = serde_json::from_str(&core_old.start(op, args)).unwrap();
+        let res: Value = serde_json::from_str(&core_old.start(&Caller::Host, op, args)).unwrap();
         assert_eq!(res["ok"], false, "op={op} must fail");
         assert_eq!(res["helper_outdated"], true, "op={op} helper_outdated");
         assert_eq!(
@@ -2920,7 +2944,8 @@ fn install_replaces_existing_outdated_helper_and_adopts_valid_r0vm() {
         "bundled_helper": { "path": new_helper_src.display().to_string(), "sha256": new_helper_sha }
     })
     .to_string();
-    let started: Value = serde_json::from_str(&core.start("install", &args)).unwrap();
+    let started: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "install", &args)).unwrap();
     assert_eq!(started["ok"], true, "start install failed: {started}");
     let done = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
     assert_eq!(done["state"], "done", "update install failed: {done}");
@@ -3202,7 +3227,8 @@ fn bundled_helper_install_checks_and_keeps() {
         "bundled_helper": { "path": src.display().to_string(), "sha256": sha }
     })
     .to_string();
-    let started: Value = serde_json::from_str(&core.start("install", &args)).unwrap();
+    let started: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "install", &args)).unwrap();
     assert_eq!(started["ok"], true, "{started}");
     let done = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
     assert_eq!(done["state"], "done", "{done}");
@@ -3252,7 +3278,8 @@ fn collection_claim_refuses_a_collection_already_held() {
     let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
     for raw in [held.to_owned(), format!("Public/{held}")] {
         let args = json!({ "config": raw }).to_string();
-        let res: Value = serde_json::from_str(&core.start("collection_claim", &args)).unwrap();
+        let res: Value =
+            serde_json::from_str(&core.start(&Caller::Host, "collection_claim", &args)).unwrap();
         assert_eq!(res["ok"], false, "{raw}");
         assert_eq!(res["already_held"], true, "{raw}");
         assert_eq!(res["copy_number"], 3, "{raw}");
@@ -3493,11 +3520,20 @@ fn second_collection_step_is_refused_while_one_runs() {
 }
 
 #[test]
+#[cfg(unix)]
 fn not_seen_collection_step_is_reused_not_resent() {
     use crate::jobs::{JobRecord, JobStore};
+    use crate::prover::bin_dir;
     let dir = temp_dir("col-notseen");
     std::fs::create_dir_all(&dir).unwrap();
+    write_executable_script(
+        &bin_dir(&dir).join("pioneers"),
+        "#!/bin/sh\necho 'pioneers-cli 0.3.0'\n",
+    );
+    let config_a = bs58::encode([0x71u8; 32]).into_string();
+    let config_b = bs58::encode([0x72u8; 32]).into_string();
     let store = JobStore::load(dir.clone());
+    // Saved without a holding (core 0.4.2 and older): it holds for a day.
     store.insert(JobRecord {
         id: "collection_claim-9".to_owned(),
         op: "collection_claim".to_owned(),
@@ -3506,17 +3542,30 @@ fn not_seen_collection_step_is_reused_not_resent() {
         words: String::new(),
         tx: Some("cd".repeat(32)),
         block: None,
-        result: Value::Null,
+        result: json!({ "config": config_a }),
         error: None,
         started_ms: 1,
-        updated_ms: 1,
+        updated_ms: crate::jobs::now_ms(),
     });
     // The RPC is unreachable, so the tx stays unseen and the old job comes back.
     let cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
-    let r = store.start_job("collection_claim", r#"{"config":"x"}"#, cfg, None);
-    assert_eq!(r["ok"], true);
+    let args_a = json!({ "config": config_a }).to_string();
+    let r = store.start_job("collection_claim", &args_a, cfg.clone(), None);
+    assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["job_id"], "collection_claim-9");
     assert_eq!(r["reused_not_seen_yet"], true);
+    // 0.7.1: it no longer blocks claims of other collections.
+    let args_b = json!({ "config": config_b }).to_string();
+    let r = store.start_job("collection_claim", &args_b, cfg, None);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_ne!(r["job_id"], "collection_claim-9", "{r}");
+    assert_ne!(r["reused_not_seen_yet"], true, "{r}");
+    for _ in 0..200 {
+        if store.running_collection_job().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4291,7 +4340,8 @@ fn per_copy_create_is_refused_while_mint_v2_is_empty() {
     })
     .to_string();
     let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper.clone()));
-    let reply: Value = serde_json::from_str(&core.start("collection_create", &args)).unwrap();
+    let reply: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "collection_create", &args)).unwrap();
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(
         reply["error"].as_str().unwrap().contains("isn't available"),
@@ -4307,7 +4357,8 @@ fn per_copy_create_is_refused_while_mint_v2_is_empty() {
         "name": "Faces", "copies": "3", "pictures": ["/tmp/a.png", "/tmp/b.png"]
     })
     .to_string();
-    let reply: Value = serde_json::from_str(&core.start("collection_create", &three)).unwrap();
+    let reply: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "collection_create", &three)).unwrap();
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(
         reply["error"]
@@ -4459,9 +4510,11 @@ fn v2_claims_and_per_copy_creates_refuse_an_older_helper_before_spending() {
     cfg.mint_program_v2 = v2.clone();
     let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
 
-    let started: Value = serde_json::from_str(
-        &core.start("collection_claim", &json!({ "config": cfg_id }).to_string()),
-    )
+    let started: Value = serde_json::from_str(&core.start(
+        &Caller::Host,
+        "collection_claim",
+        &json!({ "config": cfg_id }).to_string(),
+    ))
     .unwrap();
     assert_eq!(started["ok"], true, "{started}");
     let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
@@ -4480,6 +4533,7 @@ fn v2_claims_and_per_copy_creates_refuse_an_older_helper_before_spending() {
     // A per-copy create is refused at once with the same sentence.
     let res: Value = serde_json::from_str(
         &core.start(
+            &Caller::Host,
             "collection_create",
             &json!({ "name": "Faces", "copies": 2, "pictures": ["/tmp/a.png", "/tmp/b.png"] })
                 .to_string(),
@@ -4489,5 +4543,663 @@ fn v2_claims_and_per_copy_creates_refuse_an_older_helper_before_spending() {
     assert_eq!(res["ok"], false);
     assert_eq!(res["error"].as_str(), Some(PER_COPY_HELPER_MESSAGE));
     assert_eq!(faucet.hits.load(Ordering::Relaxed), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── 0.7.1 review fixes ───────────────────────────────────────────────────────────────────────
+
+/// A mint v1 collection "Faces" on a fake chain, with the room account funded so no faucet
+/// claim is needed, and a helper that logs `<subcommand> <--holding>` per run. The holding
+/// `hold` holds a copy when `owned_at_start`, or once the helper touched `landed` (mode
+/// `fail_after_landing`: the claim lands, then a read fails).
+struct ClaimFixture {
+    dir: PathBuf,
+    cfg_id: String,
+    def: String,
+    hold: String,
+    log: PathBuf,
+    helper: PathBuf,
+    rpc: FakeServer,
+    faucet_claims: Arc<AtomicUsize>,
+    _faucet: FakeServer,
+}
+
+#[cfg(unix)]
+fn claim_fixture(label: &str, owned_at_start: bool, mode: &str) -> ClaimFixture {
+    use crate::collections;
+    let dir = temp_dir(label);
+    std::fs::create_dir_all(&dir).unwrap();
+    let staging_bytes = [0x44u8; 32];
+    let staging = bs58::encode(staging_bytes).into_string();
+    let creator = bs58::encode([0xA2u8; 32]).into_string();
+    let hold = bs58::encode([0x5Au8; 32]).into_string();
+    let salt = [0x79u8; 32];
+    let cfg_id = collections::config_pda(TEST_MINT, &salt, &staging_bytes).unwrap();
+    let def = collections::definition_pda(TEST_MINT, &salt, &staging_bytes).unwrap();
+    let master = collections::master_pda(TEST_MINT, &salt, &staging_bytes).unwrap();
+    let mut chain: std::collections::HashMap<(String, String), Vec<u8>> =
+        std::collections::HashMap::new();
+    chain.insert(
+        (cfg_id.clone(), TEST_MINT.to_owned()),
+        encode_test_mint_state(
+            salt, &staging, &def, &master, 0, &creator, "Faces", LIST_CID_A, 4, 1,
+        ),
+    );
+    chain.insert(
+        (def.clone(), TEST_NFT.to_owned()),
+        encode_test_nft_def("Faces", 4, LIST_CID_A),
+    );
+    let mut marker = vec![1u8];
+    marker.extend_from_slice(&[0x52u8; 32]);
+    marker.extend_from_slice(&1_797_500_012_345u64.to_le_bytes());
+    chain.insert(
+        (
+            collections::actor_marker_pda(TEST_ROOM, &creator).unwrap(),
+            TEST_ROOM.to_owned(),
+        ),
+        marker,
+    );
+    chain.insert(
+        (
+            TEST_PUB.to_owned(),
+            "11111111111111111111111111111111".to_owned(),
+        ),
+        40_000_000u128.to_le_bytes().to_vec(),
+    );
+    let landed = dir.join("landed");
+    let landed_bg = landed.clone();
+    let hold_bg = hold.clone();
+    let copy_bytes = encode_test_nft_copy(&def, true);
+    let rpc = spawn_http_server(move |_path, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let p = &req["params"][0];
+        let key = (
+            p["account_id"].as_str().unwrap_or("").to_owned(),
+            p["program_account_id"].as_str().unwrap_or("").to_owned(),
+        );
+        // `hold` (an earlier attempt's holding) from the start, or the new account the helper
+        // claimed into once it landed.
+        let holding_owns = key.1 == TEST_NFT
+            && ((key.0 == hold_bg && owned_at_start)
+                || (key.0 == TEST_OTHER_PUB && landed_bg.exists()));
+        let bytes = if holding_owns {
+            Some(copy_bytes.clone())
+        } else {
+            chain.get(&key).cloned()
+        };
+        let result = match bytes {
+            Some(bytes) => {
+                let mut states = serde_json::Map::new();
+                states.insert(key.1.clone(), json!(bytes));
+                json!({ "data": { "actor_states": states } })
+            }
+            None => Value::Null,
+        };
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string(),
+        )
+    });
+    let faucet_claims = Arc::new(AtomicUsize::new(0));
+    let claims_bg = faucet_claims.clone();
+    let faucet = spawn_http_server(move |path, _body| {
+        if path.contains("claim") {
+            claims_bg.fetch_add(1, Ordering::Relaxed);
+        }
+        (404, json!({ "ok": false }).to_string())
+    });
+    let log = dir.join("helper-runs.txt");
+    let helper = dir.join("fake-bin").join("pioneers");
+    write_exec(
+        &helper,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'pioneers-cli 0.3.0'; exit 0; fi
+sub=""; prev=""; holding=""; wdir=""
+for a in "$@"; do
+  if [ "$prev" = "app" ]; then sub="$a"; fi
+  if [ "$prev" = "--holding" ]; then holding="$a"; fi
+  if [ "$prev" = "--wallet-dir" ]; then wdir="$a"; fi
+  prev="$a"
+done
+mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
+echo "$sub $holding" >> "{log}"
+case "$sub" in
+  ensure-wallet) echo '{{"public":"{TEST_PUB}","private":"{TEST_PRIV}","created":false}}' ;;
+  new-public-account) echo '{{"account":"Public/{TEST_OTHER_PUB}"}}' ;;
+  collection-claim)
+    if [ "{mode}" = "fail_after_landing" ]; then
+      touch "{landed}"
+      echo "FAILED: Could not read the balance after the claim." >&2
+      exit 1
+    fi
+    echo "{{\"holding\":\"$holding\",\"tx\":\"{TEST_TX}\",\"block\":31}}"
+    ;;
+  *) echo "unknown subcommand: $sub" >&2; exit 1 ;;
+esac
+"#,
+            log = log.display(),
+            landed = landed.display(),
+        ),
+    );
+    write_exec(
+        &dir.join("fake-bin").join("r0vm"),
+        "#!/bin/sh\necho 'r0vm 3.1.0'\n",
+    );
+    ClaimFixture {
+        dir,
+        cfg_id,
+        def,
+        hold,
+        log,
+        helper,
+        rpc,
+        faucet_claims,
+        _faucet: faucet,
+    }
+}
+
+#[cfg(unix)]
+impl ClaimFixture {
+    fn core(&self) -> PioneersCore {
+        let faucet = format!("{}/faucet/pioneers", self._faucet.url);
+        PioneersCore::with_config(
+            self.dir.clone(),
+            test_cfg(&self.rpc.url, &faucet),
+            Some(self.helper.clone()),
+        )
+    }
+
+    /// An earlier claim of this collection that saved `hold` and then stopped (app closed).
+    fn earlier_attempt(&self, state: &str, updated_ms: u64) -> crate::jobs::JobRecord {
+        crate::jobs::JobRecord {
+            id: "col-claim-old".to_owned(),
+            op: "collection_claim".to_owned(),
+            state: state.to_owned(),
+            step: "failed".to_owned(),
+            words: crate::jobs::CLAIM_STOPPED_WORDS.to_owned(),
+            tx: None,
+            block: None,
+            result: json!({
+                "config": self.cfg_id, "definition": self.def, "name": "Faces",
+                "uri": LIST_CID_A, "holding": self.hold
+            }),
+            error: Some(crate::jobs::CLAIM_STOPPED_WORDS.to_owned()),
+            started_ms: updated_ms,
+            updated_ms,
+        }
+    }
+
+    fn helper_runs(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+/// Finding 10: a claim that landed after the app closed is found from its saved holding: the
+/// next Claim records it with no faucet call and no second claim.
+#[cfg(unix)]
+#[test]
+fn claim_after_a_restart_finds_the_landed_copy_instead_of_claiming_again() {
+    let fx = claim_fixture("col-claim-landed", true, "ok");
+    crate::jobs::JobStore::load(fx.dir.clone()).insert(fx.earlier_attempt("failed", 1));
+    let mut core = fx.core();
+    let started: Value = serde_json::from_str(&core.start(
+        &Caller::Host,
+        "collection_claim",
+        &json!({ "config": fx.cfg_id }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["words"], "You hold a copy of Faces.", "{job}");
+    assert_eq!(job["result"]["holding"], fx.hold.as_str(), "{job}");
+    assert_eq!(
+        fx.faucet_claims.load(Ordering::Relaxed),
+        0,
+        "no faucet claim"
+    );
+    assert!(
+        !fx.helper_runs().contains("collection-claim"),
+        "no second claim: {}",
+        fx.helper_runs()
+    );
+    let st: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(st["copies"][0]["holding"], fx.hold.as_str(), "{st}");
+    let old: Value = serde_json::from_str(&core.job("col-claim-old")).unwrap();
+    assert_eq!(old["state"], "done", "the stopped claim is closed: {old}");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// Finding 10: an earlier claim whose holding is still empty is retried into that same holding
+/// (the program refuses a second copy into one holding), never into a new account.
+#[cfg(unix)]
+#[test]
+fn claim_retry_reuses_the_saved_holding() {
+    let fx = claim_fixture("col-claim-reuse", false, "ok");
+    crate::jobs::JobStore::load(fx.dir.clone()).insert(fx.earlier_attempt("failed", 1));
+    let mut core = fx.core();
+    let started: Value = serde_json::from_str(&core.start(
+        &Caller::Host,
+        "collection_claim",
+        &json!({ "config": fx.cfg_id }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    let runs = fx.helper_runs();
+    assert!(
+        runs.contains(&format!("collection-claim {}", fx.hold)),
+        "{runs}"
+    );
+    assert!(!runs.contains("new-public-account"), "{runs}");
+    assert_eq!(
+        fx.faucet_claims.load(Ordering::Relaxed),
+        0,
+        "already funded"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// Finding 24 (core side): the helper failed a read after its claim landed; the holding has the
+/// copy, so the job ends done and the copy is recorded.
+#[cfg(unix)]
+#[test]
+fn claim_that_landed_before_a_failed_read_is_recorded() {
+    let fx = claim_fixture("col-claim-failread", false, "fail_after_landing");
+    let mut core = fx.core();
+    let started: Value = serde_json::from_str(&core.start(
+        &Caller::Host,
+        "collection_claim",
+        &json!({ "config": fx.cfg_id }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["result"]["holding"], TEST_OTHER_PUB, "{job}");
+    let st: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(st["copies"][0]["holding"], TEST_OTHER_PUB, "{st}");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// Finding 10: the Collections tab records a late-landed claim on its own.
+#[cfg(unix)]
+#[test]
+fn collections_state_records_a_claim_that_landed_late() {
+    let fx = claim_fixture("col-claim-recover", true, "ok");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    crate::jobs::JobStore::load(fx.dir.clone()).insert(fx.earlier_attempt("failed", now));
+    let mut core = fx.core();
+    let st: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(st["copies"][0]["holding"], fx.hold.as_str(), "{st}");
+    assert_eq!(st["copies"][0]["name"], "Faces", "{st}");
+    let old: Value = serde_json::from_str(&core.job("col-claim-old")).unwrap();
+    assert_eq!(old["state"], "done", "{old}");
+    assert!(!fx.helper_runs().contains("collection-claim"), "read only");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// Finding 10: a claim stopped by the app closing, after it saved its holding, says that Try
+/// again checks the chain first.
+#[test]
+fn claim_stopped_by_a_restart_says_try_again_checks_first() {
+    use crate::jobs::{JobRecord, JobStore, CLAIM_STOPPED_WORDS};
+    let dir = temp_dir("col-claim-stopped");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = JobStore::load(dir.clone());
+    for (id, result) in [
+        ("with-holding", json!({ "config": "C", "holding": "H" })),
+        ("no-holding", json!({ "config": "C" })),
+    ] {
+        store.insert(JobRecord {
+            id: id.to_owned(),
+            op: "collection_claim".to_owned(),
+            state: "running".to_owned(),
+            step: "claiming".to_owned(),
+            words: String::new(),
+            tx: None,
+            block: None,
+            result,
+            error: None,
+            started_ms: 1,
+            updated_ms: 1,
+        });
+    }
+    let again = JobStore::load(dir.clone());
+    assert_eq!(
+        again.get("with-holding").unwrap().words,
+        CLAIM_STOPPED_WORDS
+    );
+    assert_eq!(
+        again.get("no-holding").unwrap().words,
+        "Stopped when the app closed."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn earlier_claim_outcome_checks_each_saved_holding() {
+    use crate::jobs::{earlier_claim_outcome, EarlierClaim, JobRecord};
+    let attempt = |id: &str, holding: &str| JobRecord {
+        id: id.to_owned(),
+        op: "collection_claim".to_owned(),
+        state: "failed".to_owned(),
+        step: "failed".to_owned(),
+        words: String::new(),
+        tx: None,
+        block: None,
+        result: json!({ "config": "C", "holding": holding }),
+        error: None,
+        started_ms: 1,
+        updated_ms: 1,
+    };
+    let def = bs58::encode([0x61u8; 32]).into_string();
+    let other_def = bs58::encode([0x62u8; 32]).into_string();
+    let attempts = vec![attempt("new", "H2"), attempt("old", "H1")];
+    let owns = encode_test_nft_copy(&def, true);
+    let empty = encode_test_nft_copy(&def, false);
+    let other = encode_test_nft_copy(&other_def, true);
+
+    assert_eq!(
+        earlier_claim_outcome(&[], TEST_NFT, &def, |_, _| Ok(None)),
+        EarlierClaim::None
+    );
+    // The older attempt landed: found, whatever the newer one shows.
+    match earlier_claim_outcome(&attempts, TEST_NFT, &def, |a, _| {
+        Ok(Some(if a == "H1" {
+            owns.clone()
+        } else {
+            empty.clone()
+        }))
+    }) {
+        EarlierClaim::Landed(j) => assert_eq!(j.id, "old"),
+        other => panic!("{other:?}"),
+    }
+    // None landed: the newest empty holding is reused; a holding with another NFT never is.
+    assert_eq!(
+        earlier_claim_outcome(&attempts, TEST_NFT, &def, |a, _| {
+            Ok((a == "H1").then(|| empty.clone()))
+        }),
+        EarlierClaim::Reuse("H2".to_owned())
+    );
+    assert_eq!(
+        earlier_claim_outcome(&attempts, TEST_NFT, &def, |a, _| {
+            Ok(Some(if a == "H2" {
+                other.clone()
+            } else {
+                empty.clone()
+            }))
+        }),
+        EarlierClaim::Reuse("H1".to_owned())
+    );
+    assert_eq!(
+        earlier_claim_outcome(&attempts, TEST_NFT, &def, |_, _| Ok(Some(other.clone()))),
+        EarlierClaim::None
+    );
+    // A failed read sends nothing.
+    assert!(matches!(
+        earlier_claim_outcome(&attempts, TEST_NFT, &def, |_, _| Err("timeout".to_owned())),
+        EarlierClaim::Unreadable(_)
+    ));
+}
+
+/// Finding 23: an unseen claim holds back a new claim of the same collection only until the
+/// hold time has passed and its holding reads empty.
+#[test]
+fn unseen_claim_gate_holds_then_releases() {
+    use crate::jobs::{
+        unseen_claim_gate, JobRecord, UnseenClaim, NOT_SEEN_CLAIM_HOLD,
+        NOT_SEEN_CLAIM_HOLD_NO_HOLDING,
+    };
+    let def = bs58::encode([0x63u8; 32]).into_string();
+    let job = |result: Value| JobRecord {
+        id: "c".to_owned(),
+        op: "collection_claim".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "claiming".to_owned(),
+        words: String::new(),
+        tx: Some("ab".repeat(32)),
+        block: None,
+        result,
+        error: None,
+        started_ms: 1_000,
+        updated_ms: 1_000,
+    };
+    let with = job(json!({ "config": "C", "definition": def, "holding": "H" }));
+    let hold = NOT_SEEN_CLAIM_HOLD.as_millis() as u64;
+    let empty = |_: &str, _: &str| Ok(None);
+    assert_eq!(
+        unseen_claim_gate(&with, 1_000 + hold - 1, TEST_NFT, empty),
+        UnseenClaim::Hold
+    );
+    assert_eq!(
+        unseen_claim_gate(&with, 1_000 + hold, TEST_NFT, empty),
+        UnseenClaim::Release
+    );
+    let owns = encode_test_nft_copy(&def, true);
+    assert_eq!(
+        unseen_claim_gate(&with, 1_000, TEST_NFT, |_, _| Ok(Some(owns.clone()))),
+        UnseenClaim::Landed
+    );
+    assert_eq!(
+        unseen_claim_gate(&with, 1_000 + hold * 9, TEST_NFT, |_, _| Err(
+            "down".to_owned()
+        )),
+        UnseenClaim::Hold,
+        "an unreadable holding keeps holding"
+    );
+    let old = job(json!({ "config": "C" }));
+    let day = NOT_SEEN_CLAIM_HOLD_NO_HOLDING.as_millis() as u64;
+    assert_eq!(
+        unseen_claim_gate(&old, 1_000 + day - 1, TEST_NFT, empty),
+        UnseenClaim::Hold
+    );
+    assert_eq!(
+        unseen_claim_gate(&old, 1_000 + day, TEST_NFT, empty),
+        UnseenClaim::Release
+    );
+}
+
+/// Finding 23: an unseen create no longer blocks creates (Resume checks the chain first), and
+/// Discard closes it.
+#[cfg(unix)]
+#[test]
+fn unseen_create_does_not_block_and_discard_closes_it() {
+    use crate::jobs::{JobRecord, JobStore, CREATE_TAKEN_OVER_WORDS};
+    let dir = temp_dir("col-create-unseen");
+    std::fs::create_dir_all(&dir).unwrap();
+    JobStore::load(dir.clone()).insert(JobRecord {
+        id: "col-create-old".to_owned(),
+        op: "collection_create".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "init".to_owned(),
+        words: String::new(),
+        tx: Some("ef".repeat(32)),
+        block: None,
+        result: Value::Null,
+        error: None,
+        started_ms: 1,
+        updated_ms: 1,
+    });
+    let cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+    // Not handed the old job (here it is refused for other reasons: no helper, no name).
+    let r: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "collection_create", "{}")).unwrap();
+    assert_ne!(r["reused_not_seen_yet"], true, "{r}");
+    assert_ne!(r["job_id"], "col-create-old", "{r}");
+    let cleared: Value = serde_json::from_str(&core.clear_pending_create(&Caller::Host)).unwrap();
+    assert_eq!(cleared["ok"], true, "{cleared}");
+    let old: Value = serde_json::from_str(&core.job("col-create-old")).unwrap();
+    assert_eq!(old["state"], "failed", "{old}");
+    assert_eq!(old["words"], CREATE_TAKEN_OVER_WORDS, "{old}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 19: only the Logos Pioneers app (or the host) can start jobs, change the faucet,
+/// discard a create or mark the post copied.
+#[cfg(unix)]
+#[test]
+fn owner_only_methods_refuse_other_callers() {
+    use crate::config::UserSettings;
+    use crate::prover::bin_dir;
+    use crate::OWNER_ONLY_MESSAGE;
+    let dir = temp_dir("owner-only");
+    let stage = temp_dir("owner-only-stage");
+    let src = stage.join("pioneers");
+    std::fs::write(&src, "#!/bin/sh\necho 'pioneers-cli 0.3.0'\n").unwrap();
+    let sha = {
+        use sha2::{Digest as _, Sha256};
+        hex::encode(Sha256::digest(std::fs::read(&src).unwrap()))
+    };
+    let cfg = test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+    let install = json!({
+        "helper_only": true,
+        "bundled_helper": { "path": src.display().to_string(), "sha256": sha }
+    })
+    .to_string();
+    let claim = json!({ "config": TEST_COL }).to_string();
+    for stranger in [Caller::App("other_app".to_owned()), Caller::Unknown] {
+        for (op, args) in [
+            ("install", install.as_str()),
+            ("collection_claim", claim.as_str()),
+        ] {
+            let r: Value = serde_json::from_str(&core.start(&stranger, op, args)).unwrap();
+            assert_eq!(r["ok"], false, "{op}: {r}");
+            assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{op}: {r}");
+        }
+        let r: Value =
+            serde_json::from_str(&core.set_faucet_url(&stranger, "http://evil.example.org/faucet"))
+                .unwrap();
+        assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{r}");
+        let r: Value = serde_json::from_str(&core.clear_pending_create(&stranger)).unwrap();
+        assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{r}");
+        let r: Value = serde_json::from_str(&core.mark_post_copied(&stranger, TEST_PUB)).unwrap();
+        assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{r}");
+    }
+    let settings = UserSettings::load(&dir);
+    assert!(settings.custom_faucet_url.is_empty());
+    assert!(settings.post_copied.is_empty());
+    assert!(
+        !bin_dir(&dir).join("pioneers").exists(),
+        "nothing installed"
+    );
+
+    // The app itself still can.
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let started: Value = serde_json::from_str(&core.start(&owner, "install", &install)).unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let done = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(done["state"], "done", "{done}");
+    let r: Value = serde_json::from_str(&core.mark_post_copied(&owner, TEST_PUB)).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let r: Value =
+        serde_json::from_str(&core.set_faucet_url(&owner, "https://lez.itsremi.app")).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let r: Value = serde_json::from_str(&core.clear_pending_create(&owner)).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    for d in [&dir, &stage] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// Finding 38 (core side): a second claim or membership proof is refused while one runs, and
+/// one request approved twice starts once.
+#[test]
+fn second_claim_or_proof_is_refused_while_one_runs() {
+    use crate::sdk::{CLAIM_ALREADY_RUNNING, PROOF_ALREADY_RUNNING};
+    let dir = temp_dir("sdk-one-at-a-time");
+    let helper = write_fake_helper(&dir, true, "slow");
+    let mut core = PioneersCore::with_config(
+        dir.clone(),
+        test_cfg("http://127.0.0.1:9", ""),
+        Some(helper),
+    );
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let access: Value =
+        serde_json::from_str(&core.request_access(&owner, "Claim and enter Logos Pioneers"))
+            .unwrap();
+    let access_id = access["value"]["request"].as_str().unwrap().to_owned();
+    let _ = core.approve_request(&owner, &access_id, "");
+
+    let priv_call = json!({
+        "programs": [TEST_MINT, TEST_NFT, TEST_ROOM],
+        "action": "pioneers_claim"
+    })
+    .to_string();
+    let propose = |core: &mut PioneersCore| -> String {
+        let r: Value = serde_json::from_str(&core.propose_private_call(
+            &owner,
+            &format!("Private/{TEST_PRIV}"),
+            &priv_call,
+            "Claim a free Logos Pioneers NFT",
+        ))
+        .unwrap();
+        assert_eq!(r["success"], true, "{r}");
+        r["value"]["request"].as_str().unwrap().to_owned()
+    };
+    let first = propose(&mut core);
+    let second = propose(&mut core);
+    let ok: Value = serde_json::from_str(&core.approve_request(&owner, &first, "")).unwrap();
+    assert_eq!(ok["success"], true, "{ok}");
+    let twice: Value = serde_json::from_str(&core.approve_request(&owner, &first, "")).unwrap();
+    assert_eq!(twice["success"], false, "{twice}");
+    let refused: Value = serde_json::from_str(&core.approve_request(&owner, &second, "")).unwrap();
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"], CLAIM_ALREADY_RUNNING, "{refused}");
+    // The "slow" helper syncs for 2 s first: wait longer than wait_for_sdk_request does.
+    let settle = |core: &mut PioneersCore, id: &str, proof: bool| -> Value {
+        for _ in 0..600 {
+            let raw = if proof {
+                core.membership_proof_status(&owner, id)
+            } else {
+                core.request_status(&owner, id)
+            };
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            if v["value"]["state"].as_str() != Some("running") {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!("request {id} did not finish in time");
+    };
+    let done = settle(&mut core, &first, false);
+    assert_eq!(done["value"]["state"], "done", "{done}");
+    let claims = std::fs::read_to_string(dir.join("claim-invocations.txt")).unwrap();
+    assert_eq!(claims.lines().count(), 1, "one claim sent");
+
+    let proof_json = json!({
+        "program": TEST_NFT,
+        "collection": TEST_COL,
+        "purpose": "Enter Logos Pioneers room",
+        "onchain": {
+            "consumer": TEST_ROOM,
+            "actor": TEST_PUB,
+            "submission_id": "a3b5bd391edabe0df1106a66dcdf16fac02f7e5c59e32c6405b4509239746daa"
+        },
+        "ttl": 3600000
+    })
+    .to_string();
+    let ask = |core: &mut PioneersCore| -> String {
+        let r: Value =
+            serde_json::from_str(&core.request_membership_proof(&owner, &proof_json)).unwrap();
+        assert_eq!(r["success"], true, "{r}");
+        r["value"]["request"].as_str().unwrap().to_owned()
+    };
+    let p1 = ask(&mut core);
+    let p2 = ask(&mut core);
+    let ok: Value = serde_json::from_str(&core.approve_request(&owner, &p1, "")).unwrap();
+    assert_eq!(ok["success"], true, "{ok}");
+    let refused: Value = serde_json::from_str(&core.approve_request(&owner, &p2, "")).unwrap();
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["error"], PROOF_ALREADY_RUNNING, "{refused}");
+    let done = settle(&mut core, &p1, true);
+    assert_eq!(done["value"]["state"], "done", "{done}");
     let _ = std::fs::remove_dir_all(&dir);
 }

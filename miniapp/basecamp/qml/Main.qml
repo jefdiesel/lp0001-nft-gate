@@ -124,6 +124,7 @@ Item {
     // Each Claim press gets a number; replies from an older attempt are ignored (an expired earlier
     // request once reset a running claim to "problem", 2026-12-17).
     property int claimAttempt: 0
+    property int enterAttempt: 0
     property var pendingProofRequest: null
     property string pendingProofMessage: ""
     property var pendingEnterCallRequest: null
@@ -806,8 +807,12 @@ Item {
                     }
                 })
             }
-            // 2. Probe candidate wallets through Names Wallet SDK (`names` first, else built-in).
+            // 2. Use the wallet picked with nothing probed yet (the built-in one) at once, and probe
+            //    the candidate wallets through Names Wallet SDK in the background. Without Names
+            //    installed that probe waits about 3.5 minutes for an answer; Claim and Enter must
+            //    not wait for it (0.7.1).
             var s = ensureSdk()
+            selectWalletModule(Ui.pickStartupWallet([]).module)
             s.listWallets(function(probed) {
                 var hasNames = false
                 for (var i = 0; i < probed.length; i++) {
@@ -816,8 +821,9 @@ Item {
                     }
                 }
                 namesWalletAvailable = hasNames
+                // Switching forgets the wallet and its open requests: only when nothing runs.
                 var pick = Ui.pickStartupWallet(probed)
-                selectWalletModule(pick.module)
+                if (pick.module !== activeWalletModule && !anyBusy) selectWalletModule(pick.module)
             })
         })
     }
@@ -1159,7 +1165,8 @@ Item {
 
     // ── Connect wallet via SDK (with in-app approval for built-in wallet) ────
 
-    function connectWalletForAction(reason, onConnected) {
+    // onFailed(words): the wallet couldn't be connected (each press ends in a plain result; 0.7.1).
+    function connectWalletForAction(reason, onConnected, onFailed) {
         var s = ensureSdk()
         if (walletConnected && activePublicAccount !== "") {
             onConnected()
@@ -1167,11 +1174,19 @@ Item {
         }
         // One approval runs the action once. The approve button (approvePendingAccess) and the connect
         // "done" callback both report the same approval; one claim press made two claims before (2026-12-17).
+        // The first answer settles it: an approval runs the action, a refusal or error reports once.
         var fired = false
         var runOnce = function() {
             if (fired) return
             fired = true
             onConnected()
+        }
+        var failOnce = function(words) {
+            if (fired) return
+            fired = true
+            var line = String(words || "Could not connect the wallet.")
+            walletProblem = line
+            if (onFailed) onFailed(line)
         }
         s.connect(reason, {}, {
             waiting: function(req) {
@@ -1179,7 +1194,8 @@ Item {
                     pendingAccessRequest = {
                         id: req.request,
                         reason: reason,
-                        onApproved: runOnce
+                        onApproved: runOnce,
+                        onFailed: failOnce
                     }
                     // Built-in wallet: pressing the step button IS the approval (no surprise auth sheet).
                     approvePendingAccess()
@@ -1190,10 +1206,13 @@ Item {
                     pendingAccessRequest = null
                     refreshActiveWalletBalances()
                     runOnce()
+                } else {
+                    var plain = "The wallet wasn't connected. Press the button to try again."
+                    failOnce(usingNamesWallet ? (SDK.requestLine(req, "the connection") || plain) : plain)
                 }
             },
             failed: function(err) {
-                walletProblem = String((err && err.error) || "Could not connect wallet.")
+                failOnce((err && err.error) || "Could not connect the wallet.")
             }
         })
     }
@@ -1211,6 +1230,7 @@ Item {
                 })
             } else {
                 walletProblem = res.error
+                if (req.onFailed) req.onFailed(res.error)
             }
         })
     }
@@ -1290,6 +1310,8 @@ Item {
     // ── Claim your Pioneer (via SDK propose_private_call) ────────────────────
 
     function startClaim() {
+        // One press, one claim: busy (and a line) at once, also while the wallet connects (0.7.1).
+        if (claimBusy) return
         claimIsProblem = false
         claimOfferBuiltin = false
         claimStartedNeedsShield = claimNeedsShieldNow
@@ -1297,18 +1319,21 @@ Item {
         claimPartStartedMs = Date.now()
         claimElapsedSeconds = 0
         activeClaimReq = null
+        claimBusy = true
+        claimLine = "Connecting your wallet…"
+        claimAttempt = claimAttempt + 1
+        var attempt = claimAttempt
         connectWalletForAction("Claim a free Logos Pioneers NFT into your private account", function() {
+            if (attempt !== claimAttempt) return
             if (!activePrivateAccount) {
+                claimBusy = false
                 claimIsProblem = true
                 claimLine = "No private account was shared by this wallet."
                 activeClaimReq = { state: "failed", phase: claimStartedNeedsShield ? "shield" : "prove", error: claimLine }
                 if (usingNamesWallet) claimOfferBuiltin = true
                 return
             }
-            claimBusy = true
             claimLine = "Preparing your claim…"
-            claimAttempt = claimAttempt + 1
-            var attempt = claimAttempt
             var callObj = Ui.buildClaimPrivateCall(currentConfigObject())
             var privId = "Private/" + Ui.stripAccountPrefix(activePrivateAccount)
             ensureSdk().proposePrivateCall(privId, callObj, "Claim a free Logos Pioneers NFT", {
@@ -1360,6 +1385,11 @@ Item {
                     if (usingNamesWallet) claimOfferBuiltin = true
                 }
             })
+        }, function(words) {
+            if (attempt !== claimAttempt) return
+            claimBusy = false
+            claimIsProblem = true
+            claimLine = words
         })
     }
 
@@ -1412,16 +1442,23 @@ Item {
             enterLine = messageCheck.error
             return
         }
+        // One press, one proof: busy (and a line) at once, also while the wallet connects (0.7.1).
+        if (enterBusy) return
         activeProofReq = null
         activeEnterReq = null
         enterLastPartId = ""
         enterPartStartedMs = Date.now()
         enterElapsedSeconds = 0
+        enterBusy = true
+        enterLine = "Connecting your wallet…"
+        enterAttempt = enterAttempt + 1
+        var attempt = enterAttempt
         connectWalletForAction("Enter the Logos Pioneers room with your public account", function() {
-            enterBusy = true
+            if (attempt !== enterAttempt) return
             enterLine = "Preparing membership proof…"
             var reqObj = Ui.buildMembershipProofRequest(currentConfigObject(), activePublicAccount, roomMessage)
             ensureSdk().call("request_membership_proof", [JSON.stringify(reqObj)], function(val) {
+                if (attempt !== enterAttempt) return
                 activeProofReq = val
                 syncEnterPartTimer(val, null)
                 enterLine = Ui.enterStatusLine(val, null, usingNamesWallet)
@@ -1434,6 +1471,7 @@ Item {
                     ensureSdk().open()
                 }
             }, function(err) {
+                if (attempt !== enterAttempt) return
                 enterBusy = false
                 enterIsProblem = true
                 var msg = String((err && err.error) || "Could not request membership proof.")
@@ -1446,6 +1484,11 @@ Item {
                 }
                 activeProofReq = { state: "failed", status: { state: "failed", plain_message: enterLine } }
             })
+        }, function(words) {
+            if (attempt !== enterAttempt) return
+            enterBusy = false
+            enterIsProblem = true
+            enterLine = words
         })
     }
 

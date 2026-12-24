@@ -803,6 +803,39 @@ where
     out
 }
 
+/// What a collection claim's holding account shows on chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldingCheck {
+    /// It holds a copy of the collection's definition: the claim landed.
+    OwnsCopy,
+    /// It holds nothing (no NFT state yet, or a holding of this definition with no copy in it):
+    /// a new claim may print into it.
+    Empty,
+    /// It holds something else, so a new claim must not use it.
+    Other,
+}
+
+/// Reads `holding` under the NFT program: has a claim of `definition` landed in it? A failed
+/// read is an error (nothing is known then).
+pub fn check_claim_holding_with<F>(
+    nft_program: &str,
+    holding: &str,
+    definition: &str,
+    mut view: F,
+) -> Result<HoldingCheck, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let Some(bytes) = view(holding, nft_program)?.filter(|b| !b.is_empty()) else {
+        return Ok(HoldingCheck::Empty);
+    };
+    Ok(match decode_nft_copy(&bytes) {
+        Ok(Some(c)) if c.definition_id == definition && c.owned => HoldingCheck::OwnsCopy,
+        Ok(Some(c)) if c.definition_id == definition => HoldingCheck::Empty,
+        _ => HoldingCheck::Other,
+    })
+}
+
 /// Fills the copy number of mint v2 copies recorded without one (a claim that landed after the
 /// app stopped waiting) from their on-chain copy records. True if any changed.
 pub fn fill_missing_copy_numbers_with<F>(

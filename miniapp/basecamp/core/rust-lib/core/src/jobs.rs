@@ -28,7 +28,7 @@ use crate::prover::{
 use crate::rpc;
 use crate::wallet::{self, CliError};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobRecord {
     pub id: String,
     pub op: String,
@@ -66,9 +66,21 @@ impl JobStore {
                         "The app restarted after sending a transaction. Checking the chain before doing anything else."
                             .to_owned();
                 } else {
+                    // A collection claim saves its holding before it sends, so a claim that was
+                    // waiting for its block can still land: the next Claim (and the Collections
+                    // tab) checks that holding on chain first and reuses it (0.7.1).
+                    let words = if rec.op == "collection_claim"
+                        && rec.result["holding"]
+                            .as_str()
+                            .is_some_and(|h| !h.is_empty())
+                    {
+                        CLAIM_STOPPED_WORDS
+                    } else {
+                        "Stopped when the app closed."
+                    };
                     rec.state = "failed".to_owned();
-                    rec.error = Some("Stopped when the app closed.".to_owned());
-                    rec.words = "Stopped when the app closed.".to_owned();
+                    rec.error = Some(words.to_owned());
+                    rec.words = words.to_owned();
                 }
             }
         }
@@ -140,8 +152,163 @@ impl JobStore {
             .cloned()
     }
 
+    /// The newest `not_seen_yet` claim of collection `config` that recorded a tx hash.
+    pub fn find_not_seen_claim(&self, config: &str) -> Option<JobRecord> {
+        let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .values()
+            .filter(|j| {
+                j.op == "collection_claim"
+                    && j.state == "not_seen_yet"
+                    && j.tx.as_deref().is_some_and(|t| !t.is_empty())
+                    && j.result["config"].as_str() == Some(config)
+            })
+            .max_by_key(|j| j.updated_ms)
+            .cloned()
+    }
+
+    /// Earlier claims of collection `config` (any state, `except` left out) that saved their
+    /// holding before sending: newest first, one per holding.
+    pub fn claim_attempts(&self, config: &str, except: &str) -> Vec<JobRecord> {
+        let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut found: Vec<JobRecord> = guard
+            .values()
+            .filter(|j| {
+                j.op == "collection_claim"
+                    && j.id != except
+                    && j.result["config"].as_str() == Some(config)
+                    && j.result["holding"].as_str().is_some_and(|h| !h.is_empty())
+            })
+            .cloned()
+            .collect();
+        found.sort_by_key(|j| std::cmp::Reverse(j.updated_ms));
+        let mut seen = std::collections::BTreeSet::new();
+        found.retain(|j| seen.insert(j.result["holding"].as_str().unwrap_or_default().to_owned()));
+        found
+    }
+
+    /// Closes every `not_seen_yet` job of `op` with a plain sentence (a newer attempt that checks
+    /// the chain first takes over, or the person discarded what it was for).
+    pub fn close_not_seen(&self, op: &str, words: &str) {
+        let mut guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_ms();
+        let mut changed = false;
+        for rec in guard.values_mut() {
+            if rec.op == op && rec.state == "not_seen_yet" {
+                rec.state = "failed".to_owned();
+                rec.step = "closed".to_owned();
+                rec.error = Some(words.to_owned());
+                rec.words = words.to_owned();
+                rec.updated_ms = now;
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist_locked(&guard);
+        }
+    }
+
+    /// Marks every claim job that used `holding` done: its copy is in "Your copies" now.
+    fn close_claims_into(&self, holding: &str, words: &str) {
+        let mut guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_ms();
+        for rec in guard.values_mut() {
+            if rec.op == "collection_claim"
+                && rec.state != "done"
+                && rec.state != "running"
+                && rec.result["holding"].as_str() == Some(holding)
+            {
+                rec.state = "done".to_owned();
+                rec.step = "done".to_owned();
+                rec.error = None;
+                rec.words = words.to_owned();
+                rec.updated_ms = now;
+            }
+        }
+        self.persist_locked(&guard);
+    }
+
+    /// Looks on chain for collection claims that landed after the app stopped following them
+    /// (the app closed while a claim waited for its block, or a read after the send failed) and
+    /// records each one found in "Your copies". Only claims of the last
+    /// `LATE_CLAIM_LOOKBACK`, and only collections not recorded yet; a failed read is skipped
+    /// (asked again next time). Returns how many copies were recorded.
+    pub fn recover_landed_claims_with<F>(&self, nft_program: &str, mut view: F) -> usize
+    where
+        F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+    {
+        if nft_program.trim().is_empty() {
+            return 0;
+        }
+        let held: std::collections::BTreeSet<String> = CollectionsLocalState::load(&self.data_dir)
+            .copies
+            .into_iter()
+            .map(|c| c.config)
+            .collect();
+        let since = now_ms()
+            .saturating_sub(u64::try_from(LATE_CLAIM_LOOKBACK.as_millis()).unwrap_or(u64::MAX));
+        let configs: std::collections::BTreeSet<String> = {
+            let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .values()
+                .filter(|j| {
+                    j.op == "collection_claim"
+                        && j.state != "done"
+                        && j.state != "running"
+                        && j.updated_ms >= since
+                        && j.result["holding"].as_str().is_some_and(|h| !h.is_empty())
+                })
+                .filter_map(|j| j.result["config"].as_str().map(str::to_owned))
+                .filter(|c| !held.contains(c))
+                .collect()
+        };
+        let mut recorded = 0;
+        for config in configs {
+            for attempt in self.claim_attempts(&config, "") {
+                if attempt.updated_ms < since {
+                    continue;
+                }
+                let holding = attempt.result["holding"].as_str().unwrap_or_default();
+                let definition = attempt.result["definition"].as_str().unwrap_or_default();
+                if matches!(
+                    collections::check_claim_holding_with(
+                        nft_program,
+                        holding,
+                        definition,
+                        &mut view
+                    ),
+                    Ok(collections::HoldingCheck::OwnsCopy)
+                ) {
+                    if self.record_found_copy(&attempt, &mut view).is_some() {
+                        recorded += 1;
+                    }
+                    break;
+                }
+            }
+        }
+        recorded
+    }
+
+    /// Records the copy an earlier claim attempt `attempt` put in its holding (found on chain),
+    /// with its mint v2 copy number when it has one, and closes the claims into that holding
+    /// (a running one is left to its own thread).
+    fn record_found_copy<F>(&self, attempt: &JobRecord, view: F) -> Option<HeldCopyRecord>
+    where
+        F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+    {
+        let tx = attempt.tx.clone().unwrap_or_default();
+        let mut copy = late_claim_record(attempt, &tx, attempt.block.unwrap_or(0))?;
+        fill_copy_number_with(&mut copy, view);
+        let words = held_copy_words(&copy);
+        let rec = copy.clone();
+        let _ = CollectionsLocalState::update(&self.data_dir, |st| st.record_copy(rec));
+        self.close_claims_into(&copy.holding, &words);
+        Some(copy)
+    }
+
     /// Checks a `not_seen_yet` job's original tx hash on the sequencer before anything is re-sent.
-    pub fn reconcile_not_seen(&self, id: &str, rpc_url: &str) -> Option<JobRecord> {
+    pub fn reconcile_not_seen(&self, id: &str, cfg: &NetworkConfig) -> Option<JobRecord> {
+        let rpc_url = cfg.rpc.as_str();
         let current = self.get(id)?;
         if current.state != "not_seen_yet" {
             return Some(current);
@@ -151,33 +318,51 @@ impl JobStore {
             return Some(current);
         }
         if let Ok(Some(block_id)) = rpc::check_tx_on_chain(rpc_url, tx) {
+            let view = |a: &str, p: &str| collections::read_actor_state(rpc_url, a, p);
             let late_copy = (current.op == "collection_claim")
                 .then(|| late_claim_record(&current, tx, block_id))
-                .flatten()
-                .map(|mut copy| {
-                    // Mint v2 wrote the copy's number on chain in the same transaction.
-                    if copy.records_copies && !copy.mint_program.is_empty() {
-                        if let Some(n) = collections::read_copy_number_with(
-                            &copy.mint_program,
-                            &copy.config,
-                            &copy.holding,
-                            |a, p| collections::read_actor_state(rpc_url, a, p),
-                        ) {
-                            copy.copy_number = n;
-                        }
+                .flatten();
+            if let Some(copy) = &late_copy {
+                // LEZ puts failed transactions in blocks too, and the unseen hash may be the
+                // helper's transfer to the holding rather than the claim: only a copy in the
+                // holding counts (0.7.1).
+                match collections::check_claim_holding_with(
+                    &cfg.nft_program,
+                    &copy.holding,
+                    &copy.definition,
+                    view,
+                ) {
+                    Ok(collections::HoldingCheck::OwnsCopy) => {}
+                    Ok(_) => {
+                        let words = format!(
+                            "The claim of {} was in block {block_id} but no copy reached your account (the last copies may have been taken). Press Try again: it uses the same account, so it can never make a second copy.",
+                            copy.name
+                        );
+                        self.update(id, |rec| {
+                            rec.state = "failed".to_owned();
+                            rec.step = "failed".to_owned();
+                            rec.block = Some(block_id);
+                            rec.error = Some(words.clone());
+                            rec.words = words;
+                        });
+                        return self.get(id);
                     }
-                    copy
-                });
+                    // Can't read the holding now: ask again on the next check.
+                    Err(_) => return Some(current),
+                }
+            }
+            let late_copy = late_copy.map(|mut copy| {
+                // Mint v2 wrote the copy's number on chain in the same transaction.
+                fill_copy_number_with(&mut copy, view);
+                copy
+            });
             if let Some(copy) = &late_copy {
                 let _ = CollectionsLocalState::update(&self.data_dir, |st| {
                     st.record_copy(copy.clone())
                 });
             }
             let words = match (&late_copy, current.op.as_str()) {
-                (Some(copy), _) if copy.copy_number > 0 => {
-                    format!("You hold copy #{} of {}.", copy.copy_number, copy.name)
-                }
-                (Some(copy), _) => format!("You hold a copy of {}.", copy.name),
+                (Some(copy), _) => held_copy_words(copy),
                 (None, "collection_create") => format!(
                     "Sent in block {block_id}. Press Resume to finish; it checks the chain first."
                 ),
@@ -230,12 +415,13 @@ impl JobStore {
         }
 
         // Check any previous not_seen_yet tx for this op BEFORE starting a new send!
-        if matches!(
-            op,
-            "claim" | "enter" | "collection_create" | "collection_claim"
-        ) {
+        // Collection steps have their own checks (0.7.1): a create's Resume reads the chain
+        // first (each upload's progress file, then the config its saved staging and salt fix),
+        // and a claim waits only on an unseen claim of the same collection (below), so one
+        // dropped transaction no longer blocks every later create or claim.
+        if matches!(op, "claim" | "enter") {
             if let Some(prev) = self.find_not_seen_for_op(op) {
-                if let Some(checked) = self.reconcile_not_seen(&prev.id, &cfg.rpc) {
+                if let Some(checked) = self.reconcile_not_seen(&prev.id, &cfg) {
                     if checked.state == "not_seen_yet" {
                         return json!({
                             "ok": true,
@@ -371,7 +557,7 @@ impl JobStore {
                 // SHA-256, sent by the app); only the shared prover is downloaded.
                 // `helper_only`: put the bundled helper in place and download nothing (the app
                 // does this quietly each time it opens).
-                let tools = resolve_install_tools(&cfg, &args);
+                let tools = resolve_install_tools(&cfg);
                 let Some(plat_key) = current_platform_key() else {
                     return json!({
                         "ok": false,
@@ -600,6 +786,12 @@ impl JobStore {
                     }
                     p
                 };
+                // An unseen send of an earlier attempt is checked once more, then left to this
+                // one, which reads the chain before it sends anything.
+                if let Some(prev) = self.find_not_seen_for_op("collection_create") {
+                    let _ = self.reconcile_not_seen(&prev.id, &cfg);
+                }
+                self.close_not_seen("collection_create", CREATE_TAKEN_OVER_WORDS);
                 let id = new_job_id("col-create");
                 let now = now_ms();
                 let initial_words = match pending.step.as_str() {
@@ -650,6 +842,35 @@ impl JobStore {
                     Ok(c) => c,
                     Err(e) => return json!({ "ok": false, "error": e }),
                 };
+                // An unseen claim of this collection is checked on chain first. It holds back a
+                // new claim until `NOT_SEEN_CLAIM_HOLD` has passed and its saved holding reads
+                // empty; the new claim then reuses that holding (run_collection_claim_job), so
+                // the program refuses a second copy even if the old claim lands after all.
+                if let Some(prev) = self.find_not_seen_claim(&config_id) {
+                    let checked = self.reconcile_not_seen(&prev.id, &cfg).unwrap_or(prev);
+                    if checked.state == "not_seen_yet" {
+                        let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
+                        match unseen_claim_gate(&checked, now_ms(), &cfg.nft_program, view) {
+                            UnseenClaim::Hold => {
+                                return json!({
+                                    "ok": true,
+                                    "job_id": checked.id,
+                                    "reused_not_seen_yet": true
+                                });
+                            }
+                            // Recorded now; the check below answers "you already hold it".
+                            UnseenClaim::Landed => {
+                                let _ = self.record_found_copy(&checked, view);
+                            }
+                            UnseenClaim::Release => self.update(&checked.id, |rec| {
+                                rec.state = "failed".to_owned();
+                                rec.step = "closed".to_owned();
+                                rec.error = Some(CLAIM_TAKEN_OVER_WORDS.to_owned());
+                                rec.words = CLAIM_TAKEN_OVER_WORDS.to_owned();
+                            }),
+                        }
+                    }
+                }
                 // One copy per collection per wallet, also when the room account pays its own fees.
                 if let Some(held) = CollectionsLocalState::load(&self.data_dir)
                     .copies
@@ -1047,7 +1268,7 @@ fn run_refresh_job(
             .collect()
     };
     for nid in nsy_ids {
-        let _ = store.reconcile_not_seen(&nid, &cfg.rpc);
+        let _ = store.reconcile_not_seen(&nid, cfg);
     }
 
     match wallet::read_wallet_status(&store.data_dir, cfg, helper_override) {
@@ -1071,34 +1292,11 @@ fn run_refresh_job(
     }
 }
 
-fn resolve_platform_tools(base: &PlatformTools, ov: Option<&Value>) -> PlatformTools {
-    let pick = |key: &str, fallback: &str| -> String {
-        ov.and_then(|o| o.get(key))
-            .and_then(|v| v.as_str())
-            .unwrap_or(fallback)
-            .trim()
-            .to_owned()
-    };
-    PlatformTools {
-        helper_url: pick("helper_url", &base.helper_url),
-        helper_sha256: pick("helper_sha256", &base.helper_sha256),
-        prover_url: pick("prover_url", &base.prover_url),
-        prover_sha256: pick("prover_sha256", &base.prover_sha256),
-    }
-}
-
-fn resolve_install_tools(cfg: &NetworkConfig, args: &Value) -> ToolDownloads {
-    let tools_obj = args.get("tools");
-    ToolDownloads {
-        darwin_arm64: resolve_platform_tools(
-            &cfg.tools.darwin_arm64,
-            tools_obj.and_then(|t| t.get("darwin-arm64")),
-        ),
-        linux_x86_64: resolve_platform_tools(
-            &cfg.tools.linux_x86_64,
-            tools_obj.and_then(|t| t.get("linux-x86_64")),
-        ),
-    }
+/// The prover download comes from this module's own network config only. An install request
+/// can't point it at another file (before 0.7.1 a `tools` argument could replace the URL and
+/// checksum, and the file went into the shared folder Names Wallet uses too).
+fn resolve_install_tools(cfg: &NetworkConfig) -> ToolDownloads {
+    cfg.tools.clone()
 }
 
 /// What an `install` job does (see `start_job`'s `install`).
@@ -1361,6 +1559,140 @@ pub(crate) fn late_claim_record(job: &JobRecord, tx: &str, block: u64) -> Option
         mint_program: r["mint_program"].as_str().unwrap_or_default().to_owned(),
         records_copies: r["records_copies"].as_bool().unwrap_or(false),
     })
+}
+
+/// A claim interrupted when the app closed, after it saved its holding (it may have sent).
+pub const CLAIM_STOPPED_WORDS: &str =
+    "Stopped when the app closed. Press Try again: it checks the chain for this claim first and never makes a second copy.";
+/// An unseen create send that a newer attempt (Resume or a new create) or Discard took over.
+pub const CREATE_TAKEN_OVER_WORDS: &str =
+    "Not seen on chain. The next attempt checks the chain before it sends anything.";
+/// An unseen claim that a new claim of the same collection took over, into the same holding.
+pub const CLAIM_TAKEN_OVER_WORDS: &str =
+    "Not seen on chain. A new claim took over, into the same account, so there can't be a second copy.";
+/// The earlier attempt's holding could not be read.
+pub const CLAIM_CHECK_FAILED: &str =
+    "Couldn't check the chain for your earlier claim of this collection, so nothing was sent. Press Try again in a minute.";
+
+/// How long a claim that was sent but not seen yet holds back a new claim of the same
+/// collection (the app's own wait gives up after the same time).
+pub const NOT_SEEN_CLAIM_HOLD: Duration = Duration::from_secs(15 * 60);
+/// The same for an unseen claim saved without its holding (core 0.4.2 and older).
+pub const NOT_SEEN_CLAIM_HOLD_NO_HOLDING: Duration = Duration::from_secs(24 * 60 * 60);
+/// How far back `collections_state` looks for claims that may have landed late.
+pub const LATE_CLAIM_LOOKBACK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// What to do with a `not_seen_yet` claim when a new claim of its collection is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnseenClaim {
+    /// Keep waiting on it: return it instead of starting a new claim.
+    Hold,
+    /// Its holding has the copy: record it.
+    Landed,
+    /// Let a new claim start (it reuses the saved holding).
+    Release,
+}
+
+/// An unseen claim holds back a new one until `NOT_SEEN_CLAIM_HOLD` has passed since it went
+/// unseen AND its saved holding reads empty on chain; a holding with the copy means it landed.
+/// A failed read or a holding with anything else keeps holding. One saved without a holding
+/// (core 0.4.2 and older) waits `NOT_SEEN_CLAIM_HOLD_NO_HOLDING`.
+pub fn unseen_claim_gate<F>(job: &JobRecord, now: u64, nft_program: &str, view: F) -> UnseenClaim
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let age = now.saturating_sub(job.updated_ms);
+    let Some(holding) = job.result["holding"].as_str().filter(|h| !h.is_empty()) else {
+        return if age >= duration_ms(NOT_SEEN_CLAIM_HOLD_NO_HOLDING) {
+            UnseenClaim::Release
+        } else {
+            UnseenClaim::Hold
+        };
+    };
+    let definition = job.result["definition"].as_str().unwrap_or_default();
+    match collections::check_claim_holding_with(nft_program, holding, definition, view) {
+        Ok(collections::HoldingCheck::OwnsCopy) => UnseenClaim::Landed,
+        Ok(collections::HoldingCheck::Empty) if age >= duration_ms(NOT_SEEN_CLAIM_HOLD) => {
+            UnseenClaim::Release
+        }
+        _ => UnseenClaim::Hold,
+    }
+}
+
+/// What earlier claims of a collection left on chain.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EarlierClaim {
+    /// No earlier claim saved a holding.
+    None,
+    /// None landed; the newest empty holding, for the new claim to reuse.
+    Reuse(String),
+    /// This attempt's holding has the copy.
+    Landed(JobRecord),
+    /// A holding could not be read (nothing is sent then).
+    Unreadable(String),
+}
+
+/// Checks the holdings of `attempts` (newest first, as `claim_attempts` gives them) for a copy
+/// of `definition`. A holding that holds something else is never reused.
+pub fn earlier_claim_outcome<F>(
+    attempts: &[JobRecord],
+    nft_program: &str,
+    definition: &str,
+    mut view: F,
+) -> EarlierClaim
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let mut reuse = None;
+    for attempt in attempts {
+        let holding = attempt.result["holding"].as_str().unwrap_or_default();
+        if holding.is_empty() {
+            continue;
+        }
+        match collections::check_claim_holding_with(nft_program, holding, definition, &mut view) {
+            Ok(collections::HoldingCheck::OwnsCopy) => {
+                return EarlierClaim::Landed(attempt.clone())
+            }
+            Ok(collections::HoldingCheck::Empty) => {
+                if reuse.is_none() {
+                    reuse = Some(holding.to_owned());
+                }
+            }
+            Ok(collections::HoldingCheck::Other) => {}
+            Err(e) => return EarlierClaim::Unreadable(e),
+        }
+    }
+    reuse.map_or(EarlierClaim::None, EarlierClaim::Reuse)
+}
+
+/// Mint v2 wrote the copy's number on chain in the claim's own transaction: read it if missing.
+fn fill_copy_number_with<F>(copy: &mut HeldCopyRecord, view: F)
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    if copy.records_copies && copy.copy_number == 0 && !copy.mint_program.is_empty() {
+        if let Some(n) = collections::read_copy_number_with(
+            &copy.mint_program,
+            &copy.config,
+            &copy.holding,
+            view,
+        ) {
+            copy.copy_number = n;
+        }
+    }
+}
+
+/// "You hold copy #3 of Orbit." (or "a copy" when the number isn't known).
+pub fn held_copy_words(copy: &HeldCopyRecord) -> String {
+    if copy.copy_number > 0 {
+        format!("You hold copy #{} of {}.", copy.copy_number, copy.name)
+    } else {
+        format!("You hold a copy of {}.", copy.name)
+    }
 }
 
 fn fail_job(store: &JobStore, id: &str, msg: String, extra: Value) {
@@ -2408,6 +2740,46 @@ fn run_collection_claim_job(
             return;
         }
     };
+    let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
+    // 0.7.1: an earlier claim of this collection may have landed after the app stopped following
+    // it (the app closed while it waited for its block, or a read after the send failed). Its
+    // holding is checked first, before the faucet or a send, and an empty one is reused below:
+    // the program refuses a second copy into one holding, so a retry can never claim twice.
+    let reuse_holding = match earlier_claim_outcome(
+        &store.claim_attempts(config_id, id),
+        &cfg.nft_program,
+        &verified.definition,
+        view,
+    ) {
+        EarlierClaim::None => None,
+        EarlierClaim::Reuse(h) => Some(h),
+        EarlierClaim::Landed(mut attempt) => {
+            // The copy is recorded as the chain shows this collection now.
+            for (key, value) in [
+                ("definition", json!(verified.definition)),
+                ("name", json!(verified.name)),
+                ("uri", json!(verified.uri)),
+                ("mint_program", json!(verified.mint_program)),
+                ("records_copies", json!(verified.records_copies)),
+            ] {
+                attempt.result[key] = value;
+            }
+            match store.record_found_copy(&attempt, view) {
+                Some(copy) => finish_found_claim(store, id, &copy),
+                None => fail_job(store, id, CLAIM_CHECK_FAILED.to_owned(), Value::Null),
+            }
+            return;
+        }
+        EarlierClaim::Unreadable(e) => {
+            fail_job(
+                store,
+                id,
+                format!("{CLAIM_CHECK_FAILED} ({e})"),
+                json!({ "config": config_id }),
+            );
+            return;
+        }
+    };
     if verified.sold_out {
         fail_job(
             store,
@@ -2487,18 +2859,22 @@ fn run_collection_claim_job(
         }
     }
 
-    // Step 3: Claim into a fresh unused public account, chosen and saved before the send so a
-    // claim that lands late can still be recorded in "Your copies".
+    // Step 3: Claim into the earlier attempt's holding (above) or a fresh unused public account,
+    // chosen and saved before the send so a claim that lands late can still be recorded in
+    // "Your copies".
     store.update(id, |j| {
         j.step = "claiming".to_owned();
         j.words = "Claiming…".to_owned();
     });
-    let holding = match wallet::new_public_account(&store.data_dir, cfg, helper_override, None) {
-        Ok(h) => h,
-        Err(e) => {
-            fail_job(store, id, e.message().to_owned(), Value::Null);
-            return;
-        }
+    let holding = match reuse_holding {
+        Some(h) => h,
+        None => match wallet::new_public_account(&store.data_dir, cfg, helper_override, None) {
+            Ok(h) => h,
+            Err(e) => {
+                fail_job(store, id, e.message().to_owned(), Value::Null);
+                return;
+            }
+        },
     };
     store.update(id, |j| {
         j.result = json!({
@@ -2586,9 +2962,54 @@ fn run_collection_claim_job(
             });
         }
         Err(e) => {
-            fail_job(store, id, e.message().to_owned(), Value::Null);
+            // The helper stops on any failed read, also after its claim landed: look at the
+            // holding before calling it a failure.
+            let landed = matches!(
+                collections::check_claim_holding_with(
+                    &cfg.nft_program,
+                    &holding,
+                    &verified.definition,
+                    view
+                ),
+                Ok(collections::HoldingCheck::OwnsCopy)
+            );
+            match store
+                .get(id)
+                .filter(|_| landed)
+                .and_then(|attempt| store.record_found_copy(&attempt, view))
+            {
+                Some(copy) => finish_found_claim(store, id, &copy),
+                None => fail_job(store, id, e.message().to_owned(), Value::Null),
+            }
         }
     }
+}
+
+/// Ends claim job `id` as done with the copy an earlier attempt (or this one, after the helper
+/// failed a read) put in its holding.
+fn finish_found_claim(store: &JobStore, id: &str, copy: &HeldCopyRecord) {
+    let words = held_copy_words(copy);
+    store.update(id, |j| {
+        j.state = "done".to_owned();
+        j.step = "done".to_owned();
+        j.tx = (!copy.tx.is_empty()).then(|| copy.tx.clone());
+        j.block = (copy.block > 0).then_some(copy.block);
+        j.words = words;
+        j.result = json!({
+            "config": copy.config,
+            "definition": copy.definition,
+            "name": copy.name,
+            "uri": copy.uri,
+            "holding": copy.holding,
+            "copy_number": copy.copy_number,
+            "tx": copy.tx,
+            "block": copy.block,
+            "mint_program": copy.mint_program,
+            "records_copies": copy.records_copies,
+            "found_on_chain": true
+        });
+        j.error = None;
+    });
 }
 
 pub fn new_job_id(prefix: &str) -> String {

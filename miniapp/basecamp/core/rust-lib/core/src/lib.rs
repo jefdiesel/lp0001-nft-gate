@@ -35,6 +35,16 @@ use crate::jobs::JobStore;
 use crate::prover::inspect_prover;
 use crate::sdk::{Caller, SdkProvider};
 
+/// The answer to another app that calls one of the owner-only methods below.
+pub const OWNER_ONLY_MESSAGE: &str = "Only the Logos Pioneers app can do this.";
+
+/// `start`, `set_faucet_url`, `clear_pending_create` and `mark_post_copied` act for the wallet
+/// (they send, spend, install the helper the wallet runs, or change settings), so only the
+/// owner app (`logos_pioneers`) or the host may call them, as with `approve_request`.
+fn refuse_unless_owner(caller: &Caller) -> Option<String> {
+    (!caller.is_owner()).then(|| json!({ "ok": false, "error": OWNER_ONLY_MESSAGE }).to_string())
+}
+
 pub struct PioneersCore {
     data_dir: PathBuf,
     cfg: NetworkConfig,
@@ -324,11 +334,10 @@ impl PioneersCore {
         });
         let now = jobs::now_ms();
 
-        let active_job = self.jobs.active_job().map(|j| {
-            self.jobs
-                .reconcile_not_seen(&j.id, &self.cfg.rpc)
-                .unwrap_or(j)
-        });
+        let active_job = self
+            .jobs
+            .active_job()
+            .map(|j| self.jobs.reconcile_not_seen(&j.id, &self.cfg).unwrap_or(j));
 
         let active_faucet = self.active_faucet_url();
         json!({
@@ -525,7 +534,10 @@ impl PioneersCore {
         .to_string()
     }
 
-    pub fn start(&mut self, op: &str, args_json: &str) -> String {
+    pub fn start(&mut self, caller: &Caller, op: &str, args_json: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
         let mut cfg = self.cfg.clone();
         cfg.faucet_url = self.active_faucet_url();
         self.jobs
@@ -537,7 +549,7 @@ impl PioneersCore {
         let trimmed = id.trim();
         let rec = self
             .jobs
-            .reconcile_not_seen(trimmed, &self.cfg.rpc)
+            .reconcile_not_seen(trimmed, &self.cfg)
             .or_else(|| self.jobs.get(trimmed));
         match rec {
             Some(j) => json!({
@@ -565,7 +577,10 @@ impl PioneersCore {
 
     /// Remembers that the "Share on X" post was copied for `account` (step 4 done; it stays done
     /// after a restart). `status` lists these accounts as `post_copied`.
-    pub fn mark_post_copied(&mut self, account: &str) -> String {
+    pub fn mark_post_copied(&mut self, caller: &Caller, account: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
         let acct = account.trim();
         let valid = !acct.is_empty()
             && acct.len() <= 200
@@ -590,7 +605,10 @@ impl PioneersCore {
         json!({ "ok": true, "account": acct, "post_copied": true }).to_string()
     }
 
-    pub fn set_faucet_url(&mut self, url: &str) -> String {
+    pub fn set_faucet_url(&mut self, caller: &Caller, url: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
         let trimmed = url.trim();
         if trimmed.is_empty() {
             self.settings.custom_faucet_url.clear();
@@ -641,11 +659,22 @@ impl PioneersCore {
     /// Returns this wallet's held copies (each re-checked on chain via `getAccountView`) and any
     /// resumable `pending_create` state.
     pub fn collections_state(&mut self) -> String {
+        // A claim that landed after the app stopped following it shows here too (0.7.1).
+        let rpc_url = self.cfg.rpc.trim().to_owned();
+        if !rpc_url.is_empty() {
+            self.jobs
+                .recover_landed_claims_with(&self.cfg.nft_program, |a, p| {
+                    collections::read_actor_state(&rpc_url, a, p)
+                });
+        }
         collections::load_verified_local_state(&self.data_dir, &self.cfg).to_string()
     }
 
     /// Discards an unfinished `pending_create` state so the user can start fresh.
-    pub fn clear_pending_create(&mut self) -> String {
+    pub fn clear_pending_create(&mut self, caller: &Caller) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
         // Never while its job runs: the job would save it back, half done.
         if let Some(job) = self.jobs.running_collection_job() {
             if job.op == "collection_create" {
@@ -654,7 +683,12 @@ impl PioneersCore {
             }
         }
         match collections::CollectionsLocalState::set_pending_create(&self.data_dir, None) {
-            Ok(()) => json!({ "ok": true }).to_string(),
+            Ok(()) => {
+                // Its unseen send, if any, no longer waits for anything (0.7.1).
+                self.jobs
+                    .close_not_seen("collection_create", jobs::CREATE_TAKEN_OVER_WORDS);
+                json!({ "ok": true }).to_string()
+            }
             Err(e) => json!({ "ok": false, "error": e }).to_string(),
         }
     }
