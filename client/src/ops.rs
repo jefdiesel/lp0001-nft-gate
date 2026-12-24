@@ -441,6 +441,16 @@ pub async fn public_actor_state(
     Ok(view.map_or_else(Vec::new, |a| a.data.actor_state(program).to_vec()))
 }
 
+/// What a failed read says: the caller then keeps the last status it could read.
+const STATUS_UNREACHABLE: &str = "Could not reach the network to check your account.";
+
+fn status_unreachable(cause: anyhow::Error) -> anyhow::Error {
+    eprintln!("{cause:#}");
+    anyhow!(STATUS_UNREACHABLE)
+}
+
+/// The app wallet's balances, holding and room entry. A read that fails is an error, never a
+/// zero or "not entered": the app keeps this answer, and would offer a second paid proof.
 pub async fn read_app_status(
     wallet: &mut GuardedWallet,
     nft_program: Option<AccountId>,
@@ -451,13 +461,15 @@ pub async fn read_app_status(
     let _ = wallet.sync_to_latest_block().await;
     let _ = wallet.store_persistent_data();
 
-    let public_balance = read_balance(wallet, pub_id).await.unwrap_or(0);
-    let private_balance = read_balance(wallet, priv_id).await.unwrap_or(0);
+    let public_balance = read_balance(wallet, pub_id)
+        .await
+        .map_err(status_unreachable)?;
+    let private_balance = read_balance(wallet, priv_id).await?;
 
     let pending_private_native: u128 = wallet
         .owned_pending_messages()
         .await
-        .unwrap_or_default()
+        .map_err(status_unreachable)?
         .iter()
         .filter(|m| m.recipient.account_id() == priv_id)
         .filter_map(|m| m.native_credit())
@@ -484,68 +496,14 @@ pub async fn read_app_status(
         _ => (false, false),
     };
 
-    let room = if let Some(rp) = room_program {
-        let state_pda = room_state_pda(&rp);
-        let raw = public_actor_state(wallet, state_pda, rp)
-            .await
-            .unwrap_or_default();
-        if let Some(s) = RoomState::decode(&raw) {
-            let marker = public_actor_state(wallet, actor_marker_pda(&rp, &pub_id), rp)
-                .await
-                .unwrap_or_default();
-            let entered = !marker.is_empty();
-            let mut entry_number = None;
-            let mut entry_message = String::new();
-            let mut entry_username = String::new();
-            let mut entry_block_time_ms = 0;
-            let mut entry_block_id = 0;
-            if entered {
-                for n in 1..=s.total {
-                    let eraw = public_actor_state(wallet, entry_pda(&rp, n), rp)
-                        .await
-                        .unwrap_or_default();
-                    if let Some(entry) = EntryRecord::decode(&eraw) {
-                        if entry.actor == pub_id {
-                            entry_number = Some(entry.number);
-                            entry_message = entry.message;
-                            entry_username = entry.username;
-                            entry_block_time_ms = entry.block_time_ms;
-                            entry_block_id = entry.block_id;
-                            break;
-                        }
-                    }
-                }
-            }
-            Some(AppRoomSummary {
-                initialized: true,
-                total: s.total,
-                cap: s.cap,
-                first_line: s.first_line,
-                full: s.total >= s.cap,
-                entered,
-                entry_number,
-                entry_message,
-                entry_username,
-                entry_block_time_ms,
-                entry_block_id,
-            })
-        } else {
-            Some(AppRoomSummary {
-                initialized: false,
-                total: 0,
-                cap: room_core::DEFAULT_ROOM_CAP,
-                first_line: room_core::DEFAULT_FIRST_LINE,
-                full: false,
-                entered: false,
-                entry_number: None,
-                entry_message: String::new(),
-                entry_username: String::new(),
-                entry_block_time_ms: 0,
-                entry_block_id: 0,
-            })
+    let room = match room_program {
+        Some(rp) => {
+            let wallet = &*wallet;
+            let read = async |pda| public_actor_state(wallet, pda, rp).await;
+            let room = read_room_summary(read, rp, pub_id).await;
+            Some(room.map_err(status_unreachable)?)
         }
-    } else {
-        None
+        None => None,
     };
 
     let public_initial_key = wallet
@@ -600,6 +558,62 @@ where
         hash,
         last_rpc_error: Some(last),
     }))
+}
+
+/// The room and `actor`'s entry in it, from its accounts' states as `read` gives them (empty:
+/// no such account).
+async fn read_room_summary(
+    read: impl AsyncFn(AccountId) -> Result<Vec<u8>>,
+    room_program: AccountId,
+    actor: AccountId,
+) -> Result<AppRoomSummary> {
+    let mut room = AppRoomSummary {
+        initialized: false,
+        total: 0,
+        cap: room_core::DEFAULT_ROOM_CAP,
+        first_line: room_core::DEFAULT_FIRST_LINE,
+        full: false,
+        entered: false,
+        entry_number: None,
+        entry_message: String::new(),
+        entry_username: String::new(),
+        entry_block_time_ms: 0,
+        entry_block_id: 0,
+    };
+    let Some(state) = RoomState::decode(&read(room_state_pda(&room_program)).await?) else {
+        return Ok(room);
+    };
+    room.initialized = true;
+    room.total = state.total;
+    room.cap = state.cap;
+    room.first_line = state.first_line;
+    room.full = state.total >= state.cap;
+    room.entered = !read(actor_marker_pda(&room_program, &actor))
+        .await?
+        .is_empty();
+    if !room.entered {
+        return Ok(room);
+    }
+    // Another entry's failed read matters only if this account's entry isn't found.
+    let mut failed = None;
+    for n in 1..=state.total {
+        let raw = match read(entry_pda(&room_program, n)).await {
+            Ok(raw) => raw,
+            Err(e) => {
+                failed = Some(e);
+                continue;
+            }
+        };
+        if let Some(entry) = EntryRecord::decode(&raw).filter(|e| e.actor == actor) {
+            room.entry_number = Some(entry.number);
+            room.entry_message = entry.message;
+            room.entry_username = entry.username;
+            room.entry_block_time_ms = entry.block_time_ms;
+            room.entry_block_id = entry.block_id;
+            return Ok(room);
+        }
+    }
+    failed.map_or(Ok(room), Err)
 }
 
 pub async fn finish_guarded(
@@ -1536,8 +1550,15 @@ pub async fn enter_room(
         .await
         .map_err(|e| anyhow!("{e}"))?;
     let block = finish_guarded(wallet, client, hash).await?;
-    let payer_after = read_balance(wallet, params.payer).await?;
-    let fee_paid = payer_before.saturating_sub(payer_after);
+    // The entry landed (not reverted): a failed read from here on must not turn it into an error
+    // the app would retry with a second paid proof. The fee is then unknown ("") (0.7.1).
+    let fee_paid = match read_balance(wallet, params.payer).await {
+        Ok(payer_after) => payer_before.saturating_sub(payer_after).to_string(),
+        Err(e) => {
+            eprintln!("warning: balance not readable after room entry {hash}: {e}");
+            String::new()
+        }
+    };
 
     let entry = read_own_entry(wallet, &params, numbers).await;
     let block_time_ms = entry.as_ref().map_or(0, |e| e.block_time_ms);
@@ -1554,7 +1575,7 @@ pub async fn enter_room(
         block_id,
         message: params.message,
         username: params.username,
-        fee_paid: fee_paid.to_string(),
+        fee_paid,
     })
 }
 
@@ -2954,6 +2975,85 @@ mod tests {
         assert_eq!(numbers(1108, 1111), 1109..=1111);
         assert_eq!(numbers(1111, 1111), 1112..=1112);
         assert!(possible_entry_numbers(u64::MAX, 1111).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_room_read_is_an_error_never_not_entered() {
+        let (room, me, other) = (
+            AccountId::new([9; 32]),
+            AccountId::new([1; 32]),
+            AccountId::new([2; 32]),
+        );
+        let entry = |number, actor| EntryRecord {
+            version: 1,
+            number,
+            actor,
+            slot: [7; 32],
+            block_time_ms: 5,
+            block_id: 6,
+            message: "hi".to_owned(),
+            username: String::new(),
+        };
+        let state = RoomState {
+            version: 1,
+            total: 3,
+            cap: 1111,
+            first_line: 100,
+            gate: other,
+            gate_image_id: [0; 32],
+            nft_program: other,
+            collection: other,
+            submission_id: [0; 32],
+            zone_id: [0; 32],
+        };
+        let (state_pda, marker_pda) = (room_state_pda(&room), actor_marker_pda(&room, &me));
+        let chain = std::collections::HashMap::from([
+            (state_pda, borsh::to_vec(&state).unwrap()),
+            (marker_pda, vec![1]),
+            (
+                entry_pda(&room, 1),
+                borsh::to_vec(&entry(1, other)).unwrap(),
+            ),
+            (entry_pda(&room, 2), borsh::to_vec(&entry(2, me)).unwrap()),
+            (
+                entry_pda(&room, 3),
+                borsh::to_vec(&entry(3, other)).unwrap(),
+            ),
+        ]);
+        let summary = async |actor, down: Option<AccountId>| {
+            let read = async |pda| match down {
+                Some(d) if d == pda => bail!("connection refused"),
+                _ => Ok(chain.get(&pda).cloned().unwrap_or_default()),
+            };
+            read_room_summary(read, room, actor).await
+        };
+
+        let ok = summary(me, None).await.unwrap();
+        assert_eq!((ok.entered, ok.entry_number, ok.total), (true, Some(2), 3));
+        for down in [state_pda, marker_pda, entry_pda(&room, 2)] {
+            assert!(summary(me, Some(down)).await.is_err(), "{down}");
+        }
+        // Someone else's entry can't be read: mine is still found.
+        let ok = summary(me, Some(entry_pda(&room, 1))).await.unwrap();
+        assert_eq!(ok.entry_number, Some(2));
+        // Read and really absent: not entered.
+        let newcomer = summary(AccountId::new([3; 32]), None).await.unwrap();
+        assert!(newcomer.initialized && !newcomer.entered);
+    }
+
+    #[tokio::test]
+    async fn a_status_without_the_network_is_an_error_never_zeros() {
+        let dir = std::env::temp_dir().join(format!("pioneers-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Nothing listens on port 9.
+        let sequencer = "http://127.0.0.1:9";
+        ensure_app_wallet(sequencer, &dir, "test").await.unwrap();
+        let (mut wallet, _, _) = open_guarded_wallet(sequencer, &dir, "test", false).unwrap();
+        let err = read_app_status(&mut wallet, None, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(format!("{err:#}"), STATUS_UNREACHABLE);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
