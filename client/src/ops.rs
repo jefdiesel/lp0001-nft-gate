@@ -1391,6 +1391,47 @@ pub async fn prove_onchain_room(
     })
 }
 
+/// How many entry records a room entry declares. The room numbers entries as they land, so when
+/// others enter first the entry takes a later number; one whose record was not declared reverts.
+const ENTRY_RECORDS_DECLARED: u64 = 8;
+
+/// The numbers an entry sent when the room had `total` of `cap` entries may get.
+fn possible_entry_numbers(total: u64, cap: u64) -> Result<std::ops::RangeInclusive<u64>> {
+    let next = total
+        .checked_add(1)
+        .ok_or_else(|| anyhow!("room total overflow"))?;
+    let last = next.saturating_add(ENTRY_RECORDS_DECLARED - 1);
+    // A full room still names one record: the simulation then answers "room: full".
+    Ok(next..=last.min(cap.max(next)))
+}
+
+/// The entry `actor` made with `slot`, among the records of `numbers`. None if it can't be read:
+/// the entry is on chain all the same.
+async fn read_own_entry(
+    wallet: &GuardedWallet,
+    params: &RoomEnterParams,
+    numbers: std::ops::RangeInclusive<u64>,
+) -> Option<EntryRecord> {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        for number in numbers.clone() {
+            let pda = entry_pda(&params.room_program, number);
+            let raw = public_actor_state(wallet, pda, params.room_program).await;
+            let entry = raw.ok().and_then(|raw| EntryRecord::decode(&raw));
+            if let Some(e) = entry.filter(|e| is_entry_of(e, &params.actor, &params.slot)) {
+                return Some(e);
+            }
+        }
+    }
+    None
+}
+
+fn is_entry_of(entry: &EntryRecord, actor: &AccountId, slot: &[u8; 32]) -> bool {
+    entry.actor == *actor && entry.slot == *slot
+}
+
 pub async fn enter_room(
     wallet: &mut GuardedWallet,
     client: &GuardedClient,
@@ -1401,10 +1442,9 @@ pub async fn enter_room(
 
     let state_pda = room_state_pda(&params.room_program);
     let state_raw = public_actor_state(wallet, state_pda, params.room_program).await?;
-    let current_total = RoomState::decode(&state_raw).map_or(0, |s| s.total);
-    let next_number = current_total
-        .checked_add(1)
-        .ok_or_else(|| anyhow!("room total overflow"))?;
+    let (total, cap) = RoomState::decode(&state_raw)
+        .map_or((0, room_core::DEFAULT_ROOM_CAP), |s| (s.total, s.cap));
+    let numbers = possible_entry_numbers(total, cap)?;
 
     let mut accounts = vec![
         AccountIdentity::Public(params.actor).select_program_actor_state(params.room_program),
@@ -1435,13 +1475,15 @@ pub async fn enter_room(
         }
         .select_program_actor_state(params.room_program)
         .without_authorization(),
+    ];
+    accounts.extend(numbers.clone().map(|number| {
         AccountIdentity::PublicPda {
             program: params.room_program,
-            seed: entry_seed(next_number),
+            seed: entry_seed(number),
         }
         .select_program_actor_state(params.room_program)
-        .without_authorization(),
-    ];
+        .without_authorization()
+    }));
     if !params.username.is_empty() {
         accounts.push(
             AccountIdentity::PublicPda {
@@ -1497,20 +1539,15 @@ pub async fn enter_room(
     let payer_after = read_balance(wallet, params.payer).await?;
     let fee_paid = payer_before.saturating_sub(payer_after);
 
-    let entry_raw = public_actor_state(
-        wallet,
-        entry_pda(&params.room_program, next_number),
-        params.room_program,
-    )
-    .await?;
-    let entry = EntryRecord::decode(&entry_raw);
+    let entry = read_own_entry(wallet, &params, numbers).await;
     let block_time_ms = entry.as_ref().map_or(0, |e| e.block_time_ms);
     let block_id = entry.as_ref().map_or(block, |e| e.block_id);
 
     Ok(EnterResult {
         tx: hash.to_string(),
         block,
-        number: next_number,
+        // 0: entered, but the record could not be read back.
+        number: entry.as_ref().map_or(0, |e| e.number),
         actor: params.actor.to_string(),
         slot: gate_verify::hex(&params.slot),
         block_time_ms,
@@ -2908,6 +2945,33 @@ mod tests {
             mint_core::copy_pda(&mint, &cfg, &hold).to_string(),
             "8RdrfSJRAs1gSrExweuqAAZNyiYP96UmDXf1vzomLDBC"
         );
+    }
+
+    #[test]
+    fn an_entry_declares_the_next_eight_numbers_within_the_cap() {
+        let numbers = |total, cap| possible_entry_numbers(total, cap).unwrap();
+        assert_eq!(numbers(14, 1111), 15..=22);
+        assert_eq!(numbers(1108, 1111), 1109..=1111);
+        assert_eq!(numbers(1111, 1111), 1112..=1112);
+        assert!(possible_entry_numbers(u64::MAX, 1111).is_err());
+    }
+
+    #[test]
+    fn only_the_record_with_this_actor_and_slot_is_ours() {
+        let (me, other) = (AccountId::new([1; 32]), AccountId::new([2; 32]));
+        let entry = EntryRecord {
+            version: 1,
+            number: 15,
+            actor: other,
+            slot: [7; 32],
+            block_time_ms: 0,
+            block_id: 0,
+            message: String::new(),
+            username: String::new(),
+        };
+        assert!(is_entry_of(&entry, &other, &[7; 32]));
+        assert!(!is_entry_of(&entry, &me, &[7; 32]));
+        assert!(!is_entry_of(&entry, &other, &[8; 32]));
     }
 
     #[test]

@@ -340,8 +340,21 @@ impl RoomTestChain {
         signed: bool,
         username_marker: Option<&str>,
     ) -> Result<(), String> {
+        let numbers = expected_number..=expected_number;
+        self.enter_declaring(actor, slot, raw_message, numbers, signed, username_marker)
+    }
+
+    /// Enters with the entry records of `numbers` declared.
+    fn enter_declaring(
+        &mut self,
+        actor: AccountId,
+        slot: [u8; 32],
+        raw_message: Vec<u8>,
+        numbers: std::ops::RangeInclusive<u64>,
+        signed: bool,
+        username_marker: Option<&str>,
+    ) -> Result<(), String> {
         let state_pda = room_state_pda(&ROOM_PROGRAM);
-        let entry = entry_pda(&ROOM_PROGRAM, expected_number);
         let slot_m = slot_marker_pda(&ROOM_PROGRAM, &slot);
         let actor_m = actor_marker_pda(&ROOM_PROGRAM, &actor);
         let gate_slot = slot_actor(&slot);
@@ -358,8 +371,11 @@ impl RoomTestChain {
             (Actor::new(slot_m, ROOM_PROGRAM), Authority::None),
             (Actor::new(actor_m, ROOM_PROGRAM), Authority::None),
             (Actor::new(state_pda, ROOM_PROGRAM), Authority::None),
-            (Actor::new(entry, ROOM_PROGRAM), Authority::None),
         ];
+        actors.extend(numbers.map(|number| {
+            let entry = entry_pda(&ROOM_PROGRAM, number);
+            (Actor::new(entry, ROOM_PROGRAM), Authority::None)
+        }));
         if let Some(u) = username_marker {
             let user_m = username_marker_pda(&ROOM_PROGRAM, u);
             actors.push((Actor::new(user_m, ROOM_PROGRAM), Authority::None));
@@ -1010,4 +1026,45 @@ fn room_usernames_on_chain_none_valid_invalid_uppercase_taken_and_second_entry()
     .unwrap();
     assert_eq!(marker3.number, 3);
     assert_eq!(marker3.actor, ACTOR3);
+}
+
+#[test]
+fn two_entries_sent_from_the_same_total_both_land_when_later_records_are_declared() {
+    let act = |slot| {
+        borsh::to_vec(&RoomMessage::Act {
+            slot,
+            message: String::new(),
+            username: String::new(),
+        })
+        .unwrap()
+    };
+    // Both read a total of 0. Declaring only record #1, the second entry reverts.
+    let mut chain = RoomTestChain::new(NB + 500);
+    chain.init_room().unwrap();
+    chain.plant_valid_fact(&SLOT1, ACTOR1, 0, NB);
+    chain.plant_valid_fact(&SLOT2, ACTOR2, 0, NB);
+    chain
+        .enter_declaring(ACTOR1, SLOT1, act(SLOT1), 1..=1, true, None)
+        .unwrap();
+    chain
+        .enter_declaring(ACTOR2, SLOT2, act(SLOT2), 1..=1, true, None)
+        .expect_err("record #2 was not declared");
+
+    // Declaring the next eight, as the helper does, it becomes #2. The first entry left seven
+    // declared records untouched, which LEZ accepts.
+    let mut chain = RoomTestChain::new(NB + 500);
+    chain.init_room().unwrap();
+    chain.plant_valid_fact(&SLOT1, ACTOR1, 0, NB);
+    chain.plant_valid_fact(&SLOT2, ACTOR2, 0, NB);
+    for (actor, slot) in [(ACTOR1, SLOT1), (ACTOR2, SLOT2)] {
+        chain
+            .enter_declaring(actor, slot, act(slot), 1..=8, true, None)
+            .unwrap();
+    }
+    let entry = |number| {
+        EntryRecord::decode(&chain.actor_state(entry_pda(&ROOM_PROGRAM, number), ROOM_PROGRAM))
+    };
+    assert_eq!(entry(1).unwrap().actor, ACTOR1);
+    assert_eq!(entry(2).unwrap().actor, ACTOR2);
+    assert_eq!(entry(3), None);
 }
