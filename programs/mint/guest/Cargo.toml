@@ -17,6 +17,11 @@ strip = "symbols"
 name = "lp0001-mint"
 path = "src/bin/mint.rs"
 
+# Mint v3 (a collection may name a minter): a separate program with its own image id.
+[[bin]]
+name = "lp0001-mint-v3"
+path = "src/bin/mint_v3.rs"
+
 [dependencies]
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }

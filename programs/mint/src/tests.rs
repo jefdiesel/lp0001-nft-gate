@@ -8,7 +8,7 @@ use lee_core::{
         TransitionView, WholeExecution,
     },
     native_token::{self, NATIVE_TOKEN_PROGRAM_ID},
-    program::{ReceiveInput, Transition},
+    program::{ReceiveInput, Response, Transition},
     RootCall,
 };
 use mint_core::{
@@ -22,20 +22,31 @@ use room_core::RoomMessage;
 
 use crate::mint;
 
-const MINT_PROGRAM: AccountId = AccountId::new([0x11; 32]);
-const STAGING: AccountId = AccountId::new([0x33; 32]);
-const ATTACKER: AccountId = AccountId::new([0x3A; 32]);
-const TREASURY: AccountId = AccountId::new([0x44; 32]);
-const BUYER: AccountId = AccountId::new([0x55; 32]);
-const SALT: [u8; 32] = [0x77; 32];
+pub(crate) const MINT_PROGRAM: AccountId = AccountId::new([0x11; 32]);
+pub(crate) const STAGING: AccountId = AccountId::new([0x33; 32]);
+pub(crate) const ATTACKER: AccountId = AccountId::new([0x3A; 32]);
+pub(crate) const TREASURY: AccountId = AccountId::new([0x44; 32]);
+pub(crate) const BUYER: AccountId = AccountId::new([0x55; 32]);
+pub(crate) const SALT: [u8; 32] = [0x77; 32];
 
-struct TestChain {
-    accounts: BTreeMap<AccountId, AccountData>,
-    admitted: BTreeSet<AccountId>,
+pub(crate) struct TestChain {
+    pub(crate) accounts: BTreeMap<AccountId, AccountData>,
+    pub(crate) admitted: BTreeSet<AccountId>,
+    /// The mint program's handler: v1/v2 (`mint`) or v3 (`mint_v3`).
+    mint_handler: fn(&ReceiveInput) -> Response,
 }
 
 impl TestChain {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
+        Self::with_handler(mint::handle_message)
+    }
+
+    /// A chain whose `MINT_PROGRAM` runs the mint v3 handler.
+    pub(crate) fn new_v3() -> Self {
+        Self::with_handler(crate::mint_v3::handle_message)
+    }
+
+    fn with_handler(mint_handler: fn(&ReceiveInput) -> Response) -> Self {
         let mut admitted = BTreeSet::new();
         for acct in [STAGING, ATTACKER, TREASURY, BUYER] {
             admitted.insert(acct);
@@ -43,10 +54,11 @@ impl TestChain {
         Self {
             accounts: BTreeMap::new(),
             admitted,
+            mint_handler,
         }
     }
 
-    fn fund(&mut self, account: AccountId, amount: u128) {
+    pub(crate) fn fund(&mut self, account: AccountId, amount: u128) {
         self.accounts.entry(account).or_default().set_actor_state(
             NATIVE_TOKEN_PROGRAM_ID,
             native_token::encode_balance(amount),
@@ -54,21 +66,23 @@ impl TestChain {
         self.admitted.insert(account);
     }
 
-    fn balance(&self, account: AccountId) -> u128 {
+    pub(crate) fn balance(&self, account: AccountId) -> u128 {
         self.accounts
             .get(&account)
             .and_then(|d| d.native_balance().ok())
             .unwrap_or(0)
     }
 
-    fn actor_state(&self, account: AccountId, program: AccountId) -> Vec<u8> {
+    pub(crate) fn actor_state(&self, account: AccountId, program: AccountId) -> Vec<u8> {
         self.accounts
             .get(&account)
             .map(|d| d.actor_state(program).to_vec())
             .unwrap_or_default()
     }
 
-    fn run_public_tx<M: borsh::BorshSerialize>(
+    /// Runs one public transaction. `signers` stands for the accounts whose signatures the
+    /// transaction carries (`authorized_accounts`, which LEZ ties to the verified witnesses).
+    pub(crate) fn run_public_tx<M: borsh::BorshSerialize>(
         &mut self,
         root_to: Actor,
         message: &M,
@@ -85,6 +99,7 @@ impl TestChain {
 
         struct Env<'a> {
             chain: &'a TestChain,
+            mint_handler: fn(&ReceiveInput) -> Response,
         }
         #[derive(Debug)]
         enum EnvErr {
@@ -112,7 +127,7 @@ impl TestChain {
 
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if p == MINT_PROGRAM {
-                        mint::handle_message(input)
+                        (self.mint_handler)(input)
                     } else if p == mint::NFT_PROGRAM {
                         nft_program::handle_message(input)
                     } else {
@@ -148,7 +163,11 @@ impl TestChain {
             }
         }
 
-        let mut env = Env { chain: self };
+        let mint_handler = self.mint_handler;
+        let mut env = Env {
+            chain: self,
+            mint_handler,
+        };
         let outcome = exec.execute(&mut env).map_err(|e| match e {
             EnvErr::Exec(err) => format!("{err}"),
             EnvErr::Program(msg) => msg,
@@ -200,7 +219,7 @@ impl TestChain {
         self.init_mint_as(STAGING, supply, price, TREASURY)
     }
 
-    fn claim_with_options(
+    pub(crate) fn claim_with_options(
         &mut self,
         buyer: AccountId,
         authorize_holding: bool,
