@@ -102,8 +102,13 @@ test('the core answer is relayed as it is, and a missing one falls back plainly'
 test('the 0.7.2 words the stub screens show are the core own sentences', () => {
   const core = ['jobs.rs', 'finisher.rs']
     .map((f) => readFileSync(new URL('../basecamp/core/rust-lib/core/src/' + f, import.meta.url), 'utf8')).join('\n');
-  for (const line of [FinUi.HOLDING_STOPPED_LINE, FinUi.ROOT_FORM_LINE, FinUi.ALREADY_WORKING_LINE, FinUi.TIMED_OUT_LINE]) {
+  for (const line of [FinUi.HOLDING_STOPPED_LINE, FinUi.ROOT_FORM_LINE, FinUi.ALREADY_WORKING_LINE, FinUi.TIMED_OUT_LINE,
+    FinUi.LEFT_PAID_LINE, FinUi.REFEREE_UNREACHABLE_LINE]) {
     assert.ok(core.includes(JSON.stringify(line).replace(/\\u2192/g, '→')), line);
+  }
+  // Said once each (0.7.2c: "nothing is paid twice" came twice in one answer).
+  for (const line of [FinUi.LEFT_PAID_LINE, FinUi.REFEREE_UNREACHABLE_LINE, FinUi.ENDED_LINE, FinUi.SHEET_WAITED_LINE]) {
+    assert.ok((line.match(/twice|paid again/g) || []).length <= 1, line);
   }
   for (const line of [FinUi.HOLDING_STOPPED_LINE, FinUi.ROOT_FORM_LINE, FinUi.ALREADY_WORKING_LINE, FinUi.ALREADY_SHOWING_LINE]) {
     assert.ok(!/helper|status|None|rpc/i.test(line), line);
@@ -303,4 +308,76 @@ test('the 0.7.2 stub screens: a second request, a stopped step and a cid:// root
   assert.ok(JSON.parse(rootP.replay).root.startsWith('cid://'));
   const q = call(Stub.createStubBridge('finisher-root-refused'), 'finisher', ['quote', JSON.stringify(rootP)]);
   assert.deepEqual([q.ok, q.message, q.answer.state], [false, FinUi.ROOT_FORM_LINE, 'refused']);
+});
+
+test('0.7.2c: a saved claim answers by itself while Logos Pioneers is busy', () => {
+  const G = 'fe1ceb2d5b6231c208f69ac7aabaf102';
+  const own = { ok: true, state: 'landed', message: 'You hold it.', replay_cid: 'zabc', number: '2' };
+  assert.deepEqual(FinUi.savedAnswer([{ game_id: G.toUpperCase(), answer: own }], G), own);
+  // The core says nothing was paid for it: no answer of its own.
+  assert.equal(FinUi.savedAnswer([{ game_id: G, state: '', replay_cid: '', answer: null }], G), null);
+  // An older core's row: its state, or "working" once paid for in part.
+  const old = FinUi.savedAnswer([{ game_id: G, state: 'verified', number: 4, message: 'Verified.', replay_cid: 'z' }], G);
+  assert.deepEqual([old.ok, old.state, old.number], [true, 'verified', '4']);
+  const paid = FinUi.savedAnswer([{ game_id: G, state: '', holding_open: true }], G);
+  assert.deepEqual([paid.ok, paid.state, paid.message], [true, 'working', FinUi.LEFT_PAID_LINE]);
+  assert.equal(FinUi.savedAnswer([{ game_id: G, state: '' }], G), null);
+  assert.equal(FinUi.savedAnswer([], G), null);
+  assert.equal(FinUi.savedAnswer(null, G), null);
+  assert.equal(FinUi.savedAnswer([{ game_id: G, answer: own }], ''), null);
+  // A malformed answer from the core is never passed on as it is.
+  assert.equal(FinUi.savedAnswer([{ game_id: G, answer: { ok: 'true', message: 1 } }], G), null);
+});
+
+test('0.7.2c: a claim the referee lost or could not be asked about never reads "on its way" as if all were well', () => {
+  const G = 'fe1ceb2d5b6231c208f69ac7aabaf102';
+  const lost = FinUi.claimRow({ game_id: G, state: 'verified', number: 2, lost: true });
+  assert.match(lost.line, /no longer has your claim/);
+  assert.equal(lost.onItsWay, true);
+  assert.equal(lost.lost, true);
+  const down = FinUi.claimRow({ game_id: G, state: 'sent', number: 2, unreachable: true, lost: true });
+  assert.match(down.line, /couldn't be reached/);
+  assert.match(down.line, /Check now/);
+  assert.equal(down.unreachable, true, 'its Check now shows even while watched');
+  assert.equal(lost.unreachable, false);
+  assert.equal(FinUi.claimRow({ game_id: G, state: 'landed', number: 2, lost: true }).lost, false);
+  // Given up: the core's words, with Try again.
+  const gaveUp = FinUi.claimRow({ game_id: G, state: '', can_retry: true, message: FinUi.REFEREE_UNREACHABLE_LINE });
+  assert.deepEqual([gaveUp.canRetry, gaveUp.onItsWay], [true, false]);
+});
+
+test('0.7.2c: the short-of-LEZ line shows what the account holds now', () => {
+  const quote = { ok: true, title: 'Gauntlet Run', account: ACCOUNT, balance: '1200000', enough: false,
+    costs: { storage: '3890000', holding: '2000000', total: '5890000' }, reuse_replay: false, replay_bytes: 42250 };
+  assert.match(FinUi.sheetModel(quote).shortLine, /holds 1,200,000 LEZ; this needs about 5,890,000 LEZ\. Get test LEZ first/);
+  const later = FinUi.sheetModel(quote, '3000000');
+  assert.match(later.shortLine, /holds 3,000,000 LEZ; this needs about 5,890,000 LEZ\. Get test LEZ first/);
+  assert.match(later.shortLine, /Claim turns on by itself/);
+  assert.equal(later.needsMore, true, 'the quote decides; a new quote turns Claim on');
+  assert.match(FinUi.FAUCET_SENT_LINE, /by itself/);
+});
+
+test('0.7.2c stub screens: an ended sheet, a held copy named by the referee, an unreachable referee', () => {
+  const call = (b, method, args) => {
+    let out = null;
+    b.callModuleAsync('logos_pioneers_core', method, args, (r) => { out = JSON.parse(r); });
+    return out;
+  };
+  for (const m of ['finisher-ended', 'finisher-already', 'finisher-unreachable']) assert.ok(FinUi.isFinisherStubMode(m), m);
+  const ended = Stub.createStubBridge('finisher-ended');
+  const p = Stub.stubFinisherParams('finisher-ended');
+  const started = call(ended, 'start', ['finisher_claim', JSON.stringify(p)]);
+  const job = call(ended, 'job', [started.job_id]);
+  assert.equal(job.state, 'failed');
+  assert.deepEqual([job.result.answer.ok, job.result.answer.state], [false, 'refused']);
+
+  const already = Stub.createStubBridge('finisher-already');
+  const q = call(already, 'finisher', ['quote', JSON.stringify(Stub.stubFinisherParams('finisher-already'))]);
+  assert.deepEqual([q.already, q.title, q.answer.state, q.answer.number], [true, 'Gauntlet Run', 'landed', '2']);
+
+  const down = Stub.createStubBridge('finisher-unreachable');
+  const rows = call(down, 'finisher', ['claims', '{}']).claims.map(FinUi.claimRow);
+  assert.deepEqual([rows[0].canRetry, rows[0].line], [true, FinUi.REFEREE_UNREACHABLE_LINE]);
+  assert.match(rows[1].line, /couldn't be reached/);
+  assert.equal(rows[1].title, 'Sky Run');
 });

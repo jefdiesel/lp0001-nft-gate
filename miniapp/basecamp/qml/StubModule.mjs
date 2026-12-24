@@ -59,10 +59,16 @@ var STUB_GAME_ROOT = "zz3MgqSM55CSwxPKiY3hPB534ZP2cnf5SNqKVtssaFuzPyNJiVv9p"
 var STUB_FIN_DESCRIPTION = "For everyone who finishes Gauntlet Run (lns://gauntletrun) in LNS Browser. Copy number = finish order."
 var FINISHER_MODES = ["finisher-list", "finisher-sheet", "finisher-sheet-short", "finisher-claiming",
     "finisher-accepted", "finisher-landed", "finisher-refused", "finisher-too-long", "finisher-retry",
-    "finisher-duplicate", "finisher-stopped", "finisher-root-refused"]
+    "finisher-duplicate", "finisher-stopped", "finisher-root-refused", "finisher-ended", "finisher-already",
+    "finisher-unreachable"]
 // The core's words for the 0.7.2 states (the same sentences as jobs.rs and finisher.rs).
 var STUB_HOLDING_STOPPED = "The network didn't answer while opening your NFT holding. Nothing was paid for it. Try again."
 var STUB_ROOT_FORM = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen."
+var STUB_GAMES_UNREACHABLE = "Could not reach the referee's list of games. Check your connection and try again."
+var STUB_REFEREE_UNREACHABLE = "The referee couldn't be reached to take your claim back. Press Try again in a few minutes: your run record and NFT holding are already paid for, so nothing is paid again."
+var STUB_ALREADY_HELD = "You already have this game's Finisher NFT (#2)."
+// A second game for the "finisher-unreachable" claims list.
+var STUB_GAME_ID_2 = "00112233445566778899aabbccddeeff"
 
 // A core `answer` object (strings except ok).
 function stubAnswer(ok, state, message, replayCid, number) {
@@ -1010,7 +1016,7 @@ export function createStubBridge(mode) {
         }].concat(initialCollections.slice(0, 2))
     }
     var initialCopies = []
-    if (m === "finisher-landed") {
+    if (m === "finisher-landed" || m === "finisher-already") {
         initialCopies = [{
             config: STUB_FIN_CFG,
             definition: STUB_FIN_DEF,
@@ -1039,9 +1045,19 @@ export function createStubBridge(mode) {
     if (m === "finisher-retry") {
         initialFinClaims = [finClaim({ code: "BUSY", can_retry: true,
             message: "The referee is busy. Press Try again in Logos Pioneers → Collections in a minute." })]
-    } else if (m === "finisher-landed") {
+    } else if (m === "finisher-landed" || m === "finisher-already") {
         initialFinClaims = [finClaim({ state: "landed", number: 2,
             message: "Your Finisher NFT #2 for Gauntlet Run is in Logos Pioneers → Collections." })]
+    } else if (m === "finisher-unreachable") {
+        // Sending a lost claim again gave up (Try again), and another on its way whose last check
+        // got no answer from the referee.
+        initialFinClaims = [
+            finClaim({ code: "", can_retry: true, message: STUB_REFEREE_UNREACHABLE,
+                answer: stubAnswer(true, "working", STUB_REFEREE_UNREACHABLE, STUB_LIST_CID) }),
+            finClaim({ game_id: STUB_GAME_ID_2, title: "Sky Run", name: "skyrun", state: "verified", number: 5,
+                unreachable: true, message: "Verified. Your Finisher NFT #5 is on its way: see Logos Pioneers → Collections.",
+                answer: stubAnswer(true, "verified", "Verified.", STUB_LIST_CID, 5) })
+        ]
     }
     if (m === "collections-list-3" || m === "claiming" || m === "faucet-refused" || m === "add-form" || m === "add-pending" || m === "add-resume" || m === "add-done" || m === "add-form-multi" || m === "collections-claimed-percopy") {
         initialCopies = [{
@@ -1680,6 +1696,17 @@ export function createStubBridge(mode) {
                     finJob.result = { game_id: STUB_GAME_ID, code: "", replay_cid: STUB_LIST_CID, holding: STUB_FIN_HOLD,
                         can_retry: true, answer: stubAnswer(true, "working", STUB_HOLDING_STOPPED + " Go on from Logos Pioneers → Collections: nothing is paid twice.", STUB_LIST_CID) }
                     state.finClaims = [finClaim({ holding_open: false, can_retry: true, message: STUB_HOLDING_STOPPED })]
+                } else if (state.mode === "finisher-ended") {
+                    // The referee's list could not be read before anything was paid: refused, so
+                    // the sheet ends (one answer per request).
+                    finJob.state = "failed"
+                    finJob.step = "failed"
+                    finJob.words = STUB_GAMES_UNREACHABLE
+                    finJob.error = STUB_GAMES_UNREACHABLE
+                    finJob.result = { game_id: STUB_GAME_ID, code: "", replay_cid: "", holding: "", can_retry: true,
+                        answer: stubAnswer(false, "refused", STUB_GAMES_UNREACHABLE) }
+                    state.finClaims = [finClaim({ replay_cid: "", holding: "", holding_open: false, can_retry: true,
+                        message: STUB_GAMES_UNREACHABLE, answer: null })]
                 } else if (state.mode === "finisher-refused") {
                     var nw = "The referee replayed your run and it did not finish the game, so it can't earn a Finisher NFT. Finish the whole game in LNS Browser and claim again."
                     finJob.state = "failed"
@@ -1712,6 +1739,12 @@ export function createStubBridge(mode) {
             if (fop === "quote") {
                 if (state.mode === "finisher-root-refused") {
                     return JSON.stringify({ ok: false, message: STUB_ROOT_FORM, answer: stubAnswer(false, "refused", STUB_ROOT_FORM) })
+                }
+                if (state.mode === "finisher-already") {
+                    // The copy is held already: no price, the game named as the referee lists it.
+                    return JSON.stringify({ ok: true, already: true, game_id: STUB_GAME_ID, title: "Gauntlet Run",
+                        state: "landed", number: 2, replay_cid: STUB_LIST_CID, message: STUB_ALREADY_HELD,
+                        answer: stubAnswer(true, "landed", STUB_ALREADY_HELD, STUB_LIST_CID, 2) })
                 }
                 var flen = String(fargs.replay || "").length
                 var fstorage = 3000000 + 21 * flen

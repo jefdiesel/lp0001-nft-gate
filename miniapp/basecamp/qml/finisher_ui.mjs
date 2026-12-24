@@ -18,6 +18,8 @@ export var POLL_MS = 5000
 // And stops asking after this long (the copy still shows on the next Refresh).
 export var POLL_FOR_MS = 15 * 60 * 1000
 export var QUOTE_TIMEOUT_MS = 45000
+// A sheet short of LEZ reads the main account's balance again this often while it shows (0.7.2).
+export var SHORT_CHECK_MS = 12000
 
 export var FINISHER_STUB_MODES = [
     "finisher-list",
@@ -31,7 +33,10 @@ export var FINISHER_STUB_MODES = [
     "finisher-retry",
     "finisher-duplicate",
     "finisher-stopped",
-    "finisher-root-refused"
+    "finisher-root-refused",
+    "finisher-ended",
+    "finisher-already",
+    "finisher-unreachable"
 ]
 
 export function isFinisherStubMode(mode) {
@@ -46,18 +51,23 @@ export var TIMED_OUT_LINE = "Logos Pioneers is still working on your claim. See 
 export var ALREADY_WORKING_LINE = "Logos Pioneers is already working on this claim. See Logos Pioneers → Collections."
 // A second request while the sheet for the same game waits for Claim or Cancel.
 // The core's words for a sheet left when the claim was paid for in part already.
-export var LEFT_PAID_LINE = "Your claim is waiting in Logos Pioneers: its run record or NFT holding is already paid for. Go on from Logos Pioneers → Collections: nothing is paid twice."
+export var LEFT_PAID_LINE = "Your claim is waiting in Logos Pioneers: part of it is already paid for. Go on from Logos Pioneers → Collections: nothing is paid twice."
 export var ALREADY_SHOWING_LINE = "Logos Pioneers is already showing this claim. Press Claim or Cancel there."
 // What the core says when it stopped opening a holding that the network never answered.
 export var HOLDING_STOPPED_LINE = "The network didn't answer while opening your NFT holding. Nothing was paid for it. Try again."
 // A run record naming its copy of the game as cid://… (the referee takes the listed root only).
 export var ROOT_FORM_LINE = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen."
 export var STILL_ON_WAY_LINE = "Your Finisher NFT is on its way. It shows here once it is in a block."
+// The core's words when sending a lost claim again gave up (0.7.2).
+export var REFEREE_UNREACHABLE_LINE = "The referee couldn't be reached to take your claim back. Press Try again in a few minutes: your run record and NFT holding are already paid for, so nothing is paid again."
 export var SHEET_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game, the referee prints your Finisher NFT at no cost."
 export var CHECKING_LINE = "Checking this run…"
 export var STARTING_LINE = "Starting your claim…"
-export var SHEET_WAITED_LINE = "Logos Pioneers waited 9 minutes for you to press Claim. Your run is still there: press Claim in Logos Pioneers → Collections to go on."
-export var FAUCET_SENT_LINE = "Test LEZ is on its way. Press Check again in a minute."
+export var SHEET_WAITED_LINE = "Logos Pioneers waited 9 minutes for you to press Claim, so nothing was claimed."
+// Under a sheet whose request was answered ok: false (a refusal, Cancel or the 9 minutes):
+// LNS Browser hears one answer per request, so this sheet can't claim any more (0.7.2).
+export var ENDED_LINE = "Nothing was paid, and this request has ended. To claim, press claim again on the game's finish screen in LNS Browser."
+export var FAUCET_SENT_LINE = "Test LEZ is on its way. Claim turns on by itself once it arrives."
 export var SHEET_WHERE_LINE = "Your NFT goes to a new account in this Pioneers wallet and shows under Your copies."
 
 // Right-to-left and other direction controls (U+061C, U+200E/F, U+202A-E, U+2066-9): a title
@@ -218,8 +228,9 @@ export function sheetModel(quote, liveBalance) {
         + (known || live ? " · holds " + lez(shownBal) : "")
     var shortLine = ""
     if (tooLittle) {
-        shortLine = "Your Pioneers account holds " + lez(bal) + "; this needs about " + lez(total)
-            + ". Get test LEZ first, then press Check again."
+        // What it holds now (read again while the sheet shows, 0.7.2).
+        shortLine = "Your Pioneers account holds " + lez(shownBal) + "; this needs about " + lez(total)
+            + ". Get test LEZ first: Claim turns on by itself once it arrives."
     } else if (!known) {
         shortLine = "Could not read your balance just now. If the claim stops for lack of LEZ, get test LEZ and press Try again: nothing is paid twice."
     }
@@ -262,6 +273,13 @@ export function claimRow(c) {
     if (state === "landed") {
         line = n > 0 ? "You hold Finisher NFT #" + n + "." : "You hold its Finisher NFT."
         tone = "good"
+    } else if ((state === "verified" || state === "sent") && x.unreachable === true) {
+        // Its last check got no answer: never "on its way" as if all were well (0.7.2).
+        line = "Verified, but the referee couldn't be reached just now to say where your Finisher NFT is. Press Check now in a few minutes."
+        tone = "pending"
+    } else if ((state === "verified" || state === "sent") && x.lost === true) {
+        line = "Verified, but the referee no longer has your claim. Logos Pioneers is sending it again: nothing is paid again."
+        tone = "pending"
     } else if (state === "verified" || state === "sent") {
         line = n > 0 ? "Verified. Finisher NFT #" + n + " is on its way." : "Verified. Your Finisher NFT is on its way."
         tone = "pending"
@@ -279,6 +297,37 @@ export function claimRow(c) {
         note: note,
         tone: tone,
         canRetry: x.can_retry === true && !acceptedState(state),
-        onItsWay: state === "verified" || state === "sent"
+        onItsWay: state === "verified" || state === "sent",
+        lost: x.lost === true && (state === "verified" || state === "sent"),
+        // Its last check got no answer: Check now shows even while it is watched (0.7.2).
+        unreachable: x.unreachable === true && (state === "verified" || state === "sent")
     }
+}
+
+// What a game's saved claim answers while Logos Pioneers is busy with another sheet or claim
+// (0.7.2), from the core's claims list: its own state once accepted, "working" once anything was
+// paid for it; null when nothing was (it may be told to wait).
+export function savedAnswer(claims, gameId) {
+    var list = Array.isArray(claims) ? claims : []
+    var g = String(gameId || "").trim().toLowerCase()
+    if (g === "") return null
+    for (var i = 0; i < list.length; i++) {
+        var c = list[i] || {}
+        if (String(c.game_id || "").toLowerCase() !== g) continue
+        // The core's own answer for it (null: nothing was paid for it).
+        if (c.answer !== undefined) {
+            var a = c.answer
+            if (a && typeof a === "object" && a.ok === true && typeof a.message === "string") {
+                return answer(true, a.message, a.replay_cid, a.state, a.number)
+            }
+            return null
+        }
+        // An older core's row (no answer of its own): what it shows is enough to tell.
+        if (acceptedState(c.state)) return answer(true, c.message, c.replay_cid, c.state, c.number)
+        if (c.holding_open === true || String(c.replay_cid || "") !== "") {
+            return answer(true, LEFT_PAID_LINE, c.replay_cid, STATE_WORKING, 0)
+        }
+        return null
+    }
+    return null
 }

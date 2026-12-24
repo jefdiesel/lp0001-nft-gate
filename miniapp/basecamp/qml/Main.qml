@@ -307,9 +307,15 @@ Item {
     property var finLastAnswer: null
     // The main account's balance read since the quote (after a payment), "" until then.
     property string finLiveBalance: ""
+    // A balance read for the sheet is out (never stacked: the core answers one call at a time).
+    property bool finBalanceAsking: false
+    // Games whose watch was renewed once because the referee had lost their claim (0.7.2).
+    property var finWatchRenewed: ({})
     // The claim job's last step (a new step reads the balance again).
     property string finJobStep: ""
     readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote, finLiveBalance) : null
+    // The sheet waits for Claim short of LEZ: its balance is read again by itself (0.7.2).
+    readonly property bool finShortWaiting: finIntent !== null && finSheet !== null && finSheet.needsMore === true && !finClaimBusy && finIntent.done !== true && String(finIntent.problem || "") === ""
     readonly property var addNameCheck: ColUi.validateCollectionName(addName)
     readonly property var addCopiesCheck: ColUi.validateCopies(addCopies)
     readonly property var addFormCheck: ColUi.validateAddForm(addFormOptions())
@@ -678,6 +684,16 @@ Item {
         onTriggered: root.watchFinisherCopy()
     }
 
+    // Short of LEZ on the sheet: read what the account holds now and then, so test LEZ that
+    // arrives turns Claim on without a press (0.7.2).
+    Timer {
+        id: finShortTimer
+        interval: FinUi.SHORT_CHECK_MS
+        repeat: true
+        running: root.stubMode === "" && root.finShortWaiting
+        onTriggered: root.checkFinisherShort()
+    }
+
     // Basecamp gives up on an answer after 10 minutes: answer by 9.
     Timer {
         id: finAnswerByTimer
@@ -696,6 +712,11 @@ Item {
         var ownClaim = finClaimBusy && finJobGame !== "" && finJobGame === String(it.params.game_id || "").toLowerCase()
         if (ownClaim) answerFinisher(true, FinUi.TIMED_OUT_LINE, "", FinUi.STATE_WORKING)
         else answerFinisherLeft(FinUi.SHEET_WAITED_LINE)
+        // Answered "cancelled": the sheet ends and says why (one answer per request).
+        if (finIntent && finIntent.answeredOk === false) {
+            finLine = FinUi.SHEET_WAITED_LINE
+            finLineTone = "bad"
+        }
     }
 
     // The core's answer for leaving this sheet when its claim was paid for in part already
@@ -738,9 +759,13 @@ Item {
     }
 
     // Answers the open request once with a ready answer (the core's, made plain by FinUi).
+    // Basecamp takes one answer per request, so after an ok: false answer the sheet ends: a
+    // later Claim or Try again on it could pay and land unheard (0.7.2).
     function answerFinisherWith(data) {
         if (!finIntent || finIntent.answered === true) return
-        finPatch({ answered: true })
+        var patch = { answered: true, answeredOk: data.ok === true }
+        if (data.ok !== true) patch.done = true
+        finPatch(patch)
         respondIntent(finIntent.id, data)
     }
 
@@ -752,6 +777,24 @@ Item {
             var y = finSheetCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
             flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
         })
+    }
+
+    // Short of LEZ on the sheet (every SHORT_CHECK_MS): what the account holds now, and once it
+    // is enough, the sheet is checked again (a refresh: a failed one leaves it as it is).
+    function checkFinisherShort() {
+        if (!finShortWaiting || finBalanceAsking || finQuoting) return
+        var askedFor = finIntent.id
+        var account = String(finIntent.quote.account || "")
+        var need = finSheet.total
+        finBalanceAsking = true
+        callModule(Ui.CORE_MODULE, "finisher", ["balance", "{}"], function(raw) {
+            finBalanceAsking = false
+            var res = parseJson(raw)
+            if (!res || res.ok !== true || !finIntent || finIntent.id !== askedFor || !finShortWaiting) return
+            if (String(res.account || "") !== account || !isFinite(Number(res.balance))) return
+            finLiveBalance = String(res.balance)
+            if (Number(res.balance) >= need) quoteFinisher(0, true)
+        }, 20000)
     }
 
     // Reads what the main account holds now, for the sheet's "holds N LEZ" after a payment.
@@ -778,27 +821,28 @@ Item {
             showFinisherSheet()
             return
         }
-        if (finClaimBusy) {
-            respondIntent(requestId, FinUi.answer(false, FinUi.BUSY_LINE, "", FinUi.STATE_REFUSED))
-            return
-        }
-        if (finIntent !== null && finIntent.answered !== true) {
-            var same = asked !== "" && asked === String(finIntent.params.game_id || "").toLowerCase()
+        var sheetOpen = finIntent !== null && finIntent.answered !== true
+        if (finClaimBusy || sheetOpen) {
+            var same = sheetOpen && asked !== "" && asked === String(finIntent.params.game_id || "").toLowerCase()
             // Paid for in part already: "working" (the sheet goes on with it), never "refused".
             if (same && finLeftAnswer() !== null)
                 respondIntent(requestId, FinUi.answer(true, FinUi.ALREADY_SHOWING_LINE, "", FinUi.STATE_WORKING))
             else
-                respondIntent(requestId, FinUi.answer(false, same ? FinUi.ALREADY_SHOWING_LINE : FinUi.BUSY_LINE, "", FinUi.STATE_REFUSED))
-            activeTab = ColUi.TAB_COLLECTIONS
-            showFinisherSheet()
+                answerFinisherBusy(requestId, asked, same ? FinUi.ALREADY_SHOWING_LINE : FinUi.BUSY_LINE)
+            if (sheetOpen) {
+                activeTab = ColUi.TAB_COLLECTIONS
+                showFinisherSheet()
+            }
             return
         }
         finFaucetLine = ""
         finLine = ""
         finLineTone = ""
         finLiveBalance = ""
+        // `title`: the referee's name for the game, from the core's reply only (never the asking
+        // app's words).
         finIntent = { id: requestId, params: p, requester: String(requesterName || ""), received: Date.now(),
-            quote: null, problem: "", done: false, answered: false }
+            quote: null, problem: "", done: false, answered: false, title: "" }
         // No list refresh first: the core answers one call at a time, and the sheet comes first.
         activeTab = ColUi.TAB_COLLECTIONS
         showFinisherSheet()
@@ -809,6 +853,18 @@ Item {
             return
         }
         quoteFinisher()
+    }
+
+    // Busy with another sheet or claim (0.7.2): a game already landed, or paid for in part, still
+    // gets its own answer, read from the saved claims (no network); only a game with nothing paid
+    // is told to wait. With no reply, the claims last read decide.
+    function answerFinisherBusy(requestId, gameId, line) {
+        callModule(Ui.CORE_MODULE, "finisher", ["claims", "{}"], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && Array.isArray(res.claims)) takeFinisherClaims(res.claims)
+            var saved = FinUi.savedAnswer(finClaims, gameId)
+            respondIntent(requestId, saved !== null ? saved : FinUi.answer(false, line, "", FinUi.STATE_REFUSED))
+        }, 60000)
     }
 
     // `refresh`: the sheet is shown already (after a failed claim, for Try again); a quote that
@@ -829,6 +885,8 @@ Item {
                 return
             }
             var res = parseJson(raw)
+            // The game's name as the referee lists it, for the headline of a sheet with no price.
+            if (res && typeof res.title === "string" && res.title !== "") finPatch({ title: res.title })
             // Just opened: the helper or the wallet is still being set up. Ask again shortly.
             if (res && res.ok !== true && res.retry_soon === true && n < 6) {
                 finQuoting = true
@@ -840,7 +898,10 @@ Item {
                 var why = ColUi.noAnswer(res) ? FinUi.NO_CORE_LINE
                     : String((res && (res.message || res.error)) || FinUi.NO_CORE_LINE)
                 finPatch({ problem: why, quote: null })
-                answerFinisherWith(FinUi.fromCore(res && res.answer, { ok: false, message: why }))
+                // No answer from the core (it timed out): a game paid for in part, as the claims
+                // last read say, is still "working" (0.7.2).
+                var saved = res && res.answer ? null : FinUi.savedAnswer(finClaims, String(finIntent.params.game_id || ""))
+                answerFinisherWith(saved !== null ? saved : FinUi.fromCore(res && res.answer, { ok: false, message: why }))
                 return
             }
             if (res.already === true) {
@@ -970,8 +1031,10 @@ Item {
                 }
                 refreshFinisherClaims()
                 checkBalanceNow()
-                // The sheet stays for Try again: its costs and balance as they are now.
-                if (forSheet && result.can_retry === true && stubMode === "") quoteFinisher(0, true)
+                // The sheet stays for Try again (unless it ended on an ok: false answer): its costs
+                // and balance as they are now.
+                if (forSheet && result.can_retry === true && finIntent && finIntent.done !== true && stubMode === "")
+                    quoteFinisher(0, true)
                 return
             }
             var step = String(job.step || "")
@@ -1018,10 +1081,19 @@ Item {
         if (finWatchAsking) return
         var now = Date.now()
         var live = []
+        var ended = false
         var k = Object.keys(finWatchUntil)
         for (var i = 0; i < k.length; i++) {
-            if (now > finWatchUntil[k[i]]) stopWatchingFinisher(k[i])
-            else live.push(k[i])
+            if (now > finWatchUntil[k[i]]) {
+                stopWatchingFinisher(k[i])
+                ended = true
+            } else live.push(k[i])
+        }
+        // A watch that ended: the list shows how each claim stands now (0.7.2). One call at a
+        // time: the others are asked on the next turn.
+        if (ended) {
+            refreshFinisherClaims()
+            return
         }
         if (live.length === 0) return
         var game = live[finWatchTurn % live.length]
@@ -1048,7 +1120,17 @@ Item {
                     finLine = String(c.message || "") + " " + String(c.note)
                     finLineTone = "pending"
                 }
-                if (String(c.note || "") !== "") refreshFinisherClaims()
+                // The referee lost it and it is being sent again: watched long enough, once, for
+                // the core to give up (GIVE_UP_AFTER) and offer Try again (0.7.2).
+                if (c.lost === true && finWatchRenewed[game] !== true) {
+                    var renewed = {}
+                    var r = Object.keys(finWatchRenewed)
+                    for (var j = 0; j < r.length; j++) renewed[r[j]] = true
+                    renewed[game] = true
+                    finWatchRenewed = renewed
+                    watchFinisherGame(game)
+                }
+                if (String(c.note || "") !== "" || c.lost === true || c.unreachable === true) refreshFinisherClaims()
             } else {
                 // The referee gave up on printing it, or no longer has it: the claims card says
                 // why and offers Try again.
@@ -1074,14 +1156,18 @@ Item {
         callModule(Ui.CORE_MODULE, "finisher", ["claims", "{}"], function(raw) {
             var res = parseJson(raw)
             if (!res || res.ok !== true || !Array.isArray(res.claims)) return
-            finClaims = res.claims
-            // Copies still on its way (Pioneers was closed meanwhile): each is asked until it
-            // lands, once a session, all at once.
-            for (var i = 0; i < res.claims.length; i++) {
-                var row = FinUi.claimRow(res.claims[i])
-                if (row.onItsWay && row.gameId !== "" && finWatchedOnce[row.gameId] !== true) watchFinisherGame(row.gameId)
-            }
+            takeFinisherClaims(res.claims)
         }, 15000)
+    }
+
+    function takeFinisherClaims(claims) {
+        finClaims = claims
+        // Copies still on its way (Pioneers was closed meanwhile): each is asked until it
+        // lands, once a session, all at once.
+        for (var i = 0; i < claims.length; i++) {
+            var row = FinUi.claimRow(claims[i])
+            if (row.onItsWay && row.gameId !== "" && finWatchedOnce[row.gameId] !== true) watchFinisherGame(row.gameId)
+        }
     }
 
     // Short of LEZ on the sheet: the same faucet as the first steps, to the main account.
@@ -1307,10 +1393,10 @@ Item {
                 activeTab = ColUi.TAB_COLLECTIONS
                 refreshCollections(function() {
                     var m = stubMode
-                    if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry") return
+                    if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry" || m === "finisher-unreachable") return
                     finisherIntentArrived("stub-request-1", Stub.stubFinisherParams(m), "LNS Browser")
                     if (m === "finisher-claiming" || m === "finisher-accepted" || m === "finisher-refused"
-                        || m === "finisher-duplicate" || m === "finisher-stopped") approveFinisher()
+                        || m === "finisher-duplicate" || m === "finisher-stopped" || m === "finisher-ended") approveFinisher()
                     // LNS Browser asks again while the claim runs: answered "working", nothing new starts.
                     if (m === "finisher-duplicate") finisherIntentArrived("stub-request-2", Stub.stubFinisherParams(m), "LNS Browser")
                 })
@@ -3237,8 +3323,8 @@ Item {
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
-                            // The referee's name for the game (from the quote), never the asking app's words.
-                            text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle("")
+                            // The referee's name for the game (from the core's reply), never the asking app's words.
+                            text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle(root.finIntent !== null ? root.finIntent.title : "")
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(18)
@@ -3424,6 +3510,19 @@ Item {
                             font.family: look.sans
                             font.pixelSize: look.px(15)
                             font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        // Answered ok: false after it showed a price: this request can't claim any more.
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.done && root.finIntent !== null && root.finIntent.answeredOk === false
+                                && root.finIntent.quote !== null && root.finIntent.quote !== undefined
+                            Layout.fillWidth: true
+                            text: FinUi.ENDED_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
                             wrapMode: Text.Wrap
                         }
 
@@ -3743,7 +3842,7 @@ Item {
 
                                 Link {
                                     look: root.look
-                                    visible: finClaimRow.row.onItsWay && !root.finWatching(finClaimRow.row.gameId)
+                                    visible: finClaimRow.row.onItsWay && (!root.finWatching(finClaimRow.row.gameId) || finClaimRow.row.unreachable)
                                     text: root.finCheckingGame === finClaimRow.row.gameId ? "Checking…" : "Check now"
                                     onPressed: root.checkFinisherNow(finClaimRow.row.gameId)
                                 }
