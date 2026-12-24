@@ -1,6 +1,6 @@
 # Logos Pioneers 0.8.0: release notes (draft)
 
-App 0.8.0, core `logos_pioneers_core` 0.6.0, helper `pioneers-cli` 0.3.1 (unchanged from 0.7.2).
+App 0.8.0, core `logos_pioneers_core` 0.6.0, helper `pioneers-cli` 0.3.1 (the same file as 0.7.2).
 Built on 0.7.2: everything in its notes still applies.
 
 ## Portraits tab
@@ -34,13 +34,6 @@ and the full rarity table.
 
 The top tabs now wrap onto a second line in a narrow window.
 
-## Finisher claim sheet
-
-The claim sheet's cost line is lower and closer to what a claim reserves. It still covers the
-fee each transaction reserves before it is sent (its max_fee), not only what it pays: on testnet
-0.4.1 a claim with a 15,633-byte run record and a new holding reserved about 1.0M LEZ and paid
-about 0.5M, and the sheet now says about 2.1M for it (0.7.2 said about 5.3M).
-
 ## Core
 
 Three new owner-only methods: `portraits_generate`, `portraits_replace` and `portraits_save`
@@ -52,6 +45,3 @@ folder stays while an unfinished collection still reads from it; older ones go o
 - The trait-count list is not on chain: mint v2 (one picture per copy) has no description field.
 - A set of more than 100 portraits isn't offered, because the faucet pays for up to 100 pictures.
 - The seed and each portrait's traits are not on chain either; only the pictures are.
-- If opening a Finisher holding needs the fallback (a fresh holding account funded with 3M LEZ),
-  the sheet's estimate doesn't include that 3M. A claim short of it stops after the run record is
-  stored; Try again after a top-up reuses the record.
