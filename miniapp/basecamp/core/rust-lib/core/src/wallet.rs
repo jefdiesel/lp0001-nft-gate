@@ -498,8 +498,8 @@ pub fn enter_room(
         cfg.gate.trim().to_owned(),
         "--slot".to_owned(),
         slot_hex.trim().to_owned(),
-        "--message".to_owned(),
-        message.to_owned(),
+        // One argument: a note may start with '-', which would read as another option.
+        format!("--message={message}"),
     ];
     if !username.is_empty() {
         args.push("--username".to_owned());
@@ -588,8 +588,8 @@ pub fn collection_init(
         mint_program.trim().to_owned(),
         "--nft-program".to_owned(),
         cfg.nft_program.trim().to_owned(),
-        "--name".to_owned(),
-        name.to_owned(),
+        // One argument: a name may start with '-', which would read as another option.
+        format!("--name={name}"),
         "--copies".to_owned(),
         copies.to_string(),
         "--uri".to_owned(),

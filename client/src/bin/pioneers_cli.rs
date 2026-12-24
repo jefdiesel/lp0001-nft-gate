@@ -163,7 +163,7 @@ enum AppCommand {
         gate: String,
         #[arg(long)]
         slot: String,
-        #[arg(long, default_value = "")]
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
         message: String,
         #[arg(long, default_value = "")]
         username: String,
@@ -227,7 +227,7 @@ enum AppCommand {
         mint_program: String,
         #[arg(long)]
         nft_program: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         name: String,
         /// Number of claimable copies (1..=11111; supply = copies + 1).
         #[arg(long)]
@@ -2075,6 +2075,65 @@ fn random32() -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_and_names_may_start_with_a_hyphen() {
+        let program = "11111111111111111111111111111111";
+        let slot = "51".repeat(32);
+        let enter = [
+            "pioneers-cli",
+            "app",
+            "enter",
+            "--wallet-dir",
+            "/w",
+            "--room-program",
+            program,
+            "--gate",
+            program,
+            "--slot",
+            &slot,
+        ];
+        for text in ["- gm from Lisbon", "-1 day", "-hello", "--help", ""] {
+            let joined = format!("--message={text}");
+            for tail in [vec!["--message", text], vec![joined.as_str()]] {
+                let cli = Cli::try_parse_from(enter.iter().copied().chain(tail)).unwrap();
+                let Command::App {
+                    cmd: AppCommand::Enter { message, .. },
+                    ..
+                } = cli.command
+                else {
+                    panic!("not app enter");
+                };
+                assert_eq!(message, text);
+            }
+        }
+        let init = [
+            "pioneers-cli",
+            "app",
+            "collection-init",
+            "--wallet-dir",
+            "/w",
+            "--mint-program",
+            program,
+            "--nft-program",
+            program,
+            "--copies",
+            "3",
+            "--uri",
+            "cid://x",
+        ];
+        for tail in [vec!["--name", "-Zero-"], vec!["--name=-Zero-"]] {
+            let cli = Cli::try_parse_from(init.iter().copied().chain(tail)).unwrap();
+            let Command::App {
+                cmd: AppCommand::CollectionInit { name, .. },
+                ..
+            } = cli.command
+            else {
+                panic!("not app collection-init");
+            };
+            assert_eq!(name, "-Zero-");
+        }
+    }
 
     #[test]
     fn pioneers_cli_parses_all_mint_and_room_subcommands() {

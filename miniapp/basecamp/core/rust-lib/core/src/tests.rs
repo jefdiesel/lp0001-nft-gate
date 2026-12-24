@@ -5738,3 +5738,52 @@ fn a_bad_local_picture_is_not_called_an_on_chain_file() {
         .contains("on-chain file"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_note_or_name_starting_with_a_hyphen_reaches_the_helper_as_one_argument() {
+    let dir = temp_dir("hyphen-args");
+    let seen = dir.join("args.txt");
+    let helper = dir.join("fake-bin").join("pioneers");
+    write_exec(
+        &helper,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pioneers-cli 0.3.0'; exit 0; fi\n\
+             printf '%s\\n' \"$@\" > '{}'\necho '{{}}'\n",
+            seen.display()
+        ),
+    );
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let last_args = || std::fs::read_to_string(&seen).unwrap();
+
+    wallet::enter_room(
+        &dir,
+        &cfg,
+        Some(&helper),
+        TEST_ROOM,
+        TEST_SLOT,
+        "- gm from Lisbon",
+        "",
+    )
+    .unwrap();
+    let args = last_args();
+    assert!(
+        args.lines().any(|a| a == "--message=- gm from Lisbon"),
+        "{args}"
+    );
+
+    wallet::collection_init(
+        &dir,
+        &cfg,
+        Some(&helper),
+        TEST_MINT,
+        "-Zero-",
+        3,
+        "cid://x",
+        None,
+        None,
+    )
+    .unwrap();
+    let args = last_args();
+    assert!(args.lines().any(|a| a == "--name=-Zero-"), "{args}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
