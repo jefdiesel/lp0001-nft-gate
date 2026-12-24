@@ -941,7 +941,10 @@ Item {
                     entered: !!(st.room && st.room.entered === true),
                     fresh: view.known && view.fresh
                 })
+                // The address field follows the address in use, but never drops one being typed.
+                var draftUntouched = faucetSettingDraft === faucetUrl
                 faucetUrl = String(st.faucet_url || "")
+                if (draftUntouched) faucetSettingDraft = faucetUrl
                 faucetDefaultUrl = String(st.faucet_default_url || "")
                 faucetCustom = st.faucet_custom === true
                 if (st.post_copied && st.post_copied.length > 0) {
@@ -957,7 +960,6 @@ Item {
                         faucetClaimedAmount = Ui.normalizeDigits(st.faucet_claimed_amount)
                     }
                 }
-                if (faucetSettingDraft === "" || !faucetCustom) faucetSettingDraft = faucetUrl
                 if (st.prover) installBundledHelperQuietly()
                 if (st.prover) {
                     proverReady = st.prover.ready === true
