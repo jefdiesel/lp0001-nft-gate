@@ -849,10 +849,23 @@ Item {
         var why = FinUi.checkParams(p)
         if (why !== "") {
             finPatch({ problem: why })
-            answerFinisher(false, why, "")
+            answerFinisherUnlessPaid(why, asked)
             return
         }
         quoteFinisher()
+    }
+
+    // A request refused before its quote (its run can't be read): a game paid for in part, or
+    // landed, still gets its own answer from the saved claims (0.7.2).
+    function answerFinisherUnlessPaid(why, gameId) {
+        var askedFor = finIntent.id
+        callModule(Ui.CORE_MODULE, "finisher", ["claims", "{}"], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && Array.isArray(res.claims)) takeFinisherClaims(res.claims)
+            if (!finIntent || finIntent.id !== askedFor) return
+            var saved = FinUi.savedAnswer(finClaims, gameId)
+            answerFinisherWith(saved !== null ? saved : FinUi.answer(false, why, "", FinUi.STATE_REFUSED))
+        }, 60000)
     }
 
     // Busy with another sheet or claim (0.7.2): a game already landed, or paid for in part, still
@@ -944,6 +957,14 @@ Item {
     // Try again from "Your Finisher claims": the core reuses the stored run and the open holding.
     function retryFinisherClaim(gameId) {
         if (finClaimBusy || !gameId) return
+        // A sheet for this game that has ended (answered, nothing more to claim on it) goes: its
+        // "request has ended" would sit beside this claim's progress (0.7.2).
+        if (finIntent && finIntent.done === true && finIntent.answered === true
+            && String(finIntent.params.game_id || "").toLowerCase() === String(gameId).toLowerCase()) {
+            finIntent = null
+            finLine = ""
+            finFaucetLine = ""
+        }
         startFinisherJob({ game_id: String(gameId), resume: "true" }, String(gameId), false)
     }
 

@@ -4292,7 +4292,13 @@ pub fn finisher_quote(
     }
     let req = match finisher::check_finish_params(params) {
         Ok(r) => r,
-        Err(e) => return refuse(&e),
+        // A run that can't be read, of a game paid for in part: still "working" (0.7.2).
+        Err(e) => {
+            let mut refused = refuse(&e);
+            let asked = refuse_start_for(data_dir, &normal_game_id(&params["game_id"]), &e);
+            refused["answer"] = asked["answer"].clone();
+            return refused;
+        }
     };
     // The same game while its claim runs (a second request, or the same run again): nothing new
     // starts (0.7.2).

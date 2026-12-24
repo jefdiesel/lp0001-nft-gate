@@ -1531,6 +1531,16 @@ fn a_different_run_of_a_partly_paid_game_is_never_answered_refused() {
     });
     // A different run of the same game: the stored record is reused, and leaving the sheet is
     // "working" (it was "cancelled, nothing was sent or paid").
+    // A run B that can't be read: refused, but still "working" for LNS Browser.
+    let mut bad = params(&run_b);
+    bad["replay"] = json!("not a run record");
+    let q = call(&mut core, "quote", &bad);
+    assert_eq!(q["ok"], false, "{q}");
+    assert_eq!(
+        ok_state(&q["answer"]),
+        (json!(true), json!("working")),
+        "{q}"
+    );
     let q = call(&mut core, "quote", &params(&run_b));
     assert_eq!(q["reuse_replay"], true, "{q}");
     assert_eq!(

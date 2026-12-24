@@ -1094,6 +1094,11 @@ test('0.7.2c: a sheet answered ok: false ends, so a later Claim can never pay un
   f.m.approveFinisher();
   assert.equal(f.h.waiting('start'), 0, 'Claim does nothing on it');
   assert.ok(MAIN_QML.includes('text: FinUi.ENDED_LINE'));
+  // Try again from its row: the ended sheet goes (it was answered), and the claim runs there.
+  f.m.retryFinisherClaim(FIN_QUOTE.game_id);
+  assert.equal(f.m.finIntent, null);
+  assert.equal(JSON.parse(f.h.take('start').args[1]).resume, 'true');
+  assert.equal(f.answers.length, 1, 'answered once');
   // The start itself refused: the same.
   const g = finMain();
   openSheet(g);
@@ -1128,6 +1133,22 @@ test('0.7.2c: a quote the core never answered still says working for a game paid
   g.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
   g.h.take('finisher', 'quote').reply(null);
   assert.deepEqual([g.answers[0].data.ok, g.answers[0].data.state], [false, 'refused']);
+});
+
+test('0.7.2c: a run that cannot be read, of a game paid for in part, still answers working', () => {
+  const p = Stub.stubFinisherParams('finisher-too-long');
+  const f = finMain();
+  f.m.finisherIntentArrived('req-1', p, 'LNS Browser');
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [{ game_id: p.game_id, state: '', replay_cid: 'zrun',
+    answer: { ok: true, state: 'working', message: FinUi.LEFT_PAID_LINE, replay_cid: 'zrun', number: '' } }] });
+  assert.deepEqual([f.answers[0].data.ok, f.answers[0].data.state], [true, 'working']);
+  assert.match(f.m.finIntent.problem, /over the 65,536/);
+  // Nothing paid: refused with its reason.
+  const g = finMain();
+  g.m.finisherIntentArrived('req-1', p, 'LNS Browser');
+  g.h.take('finisher', 'claims').reply({ ok: true, claims: [] });
+  assert.deepEqual([g.answers[0].data.ok, g.answers[0].data.state], [false, 'refused']);
+  assert.match(g.answers[0].data.message, /over the 65,536/);
 });
 
 test('0.7.2c: a sheet with no price is named by the core, never the asking app', () => {
