@@ -183,6 +183,8 @@ Item {
     // ── Top tab & Collections tab state ──────────────────────────────────────
     property string activeTab: ColUi.TAB_PIONEER
     property bool collectionsLoading: false
+    // What to call after the next load (null: nothing), one per refresh asked for during this one.
+    property var collectionsWaiting: []
     property bool collectionsLoaded: false
     property string collectionsError: ""
     // Some listed collections could not be read; the ones already shown stay.
@@ -1738,7 +1740,8 @@ Item {
 
     function switchTab(nextTab) {
         activeTab = nextTab === ColUi.TAB_COLLECTIONS ? ColUi.TAB_COLLECTIONS : ColUi.TAB_PIONEER
-        if (activeTab === ColUi.TAB_COLLECTIONS) {
+        // A list that is still loading is new enough.
+        if (activeTab === ColUi.TAB_COLLECTIONS && !collectionsLoading) {
             refreshCollections(null)
         }
     }
@@ -1824,7 +1827,13 @@ Item {
         }, 25000)
     }
 
+    // One at a time: the core answers one call at a time, so a second list would wait behind the
+    // first and run out of time. A call while one loads gets a new read once that is in.
     function refreshCollections(onDone) {
+        if (collectionsLoading) {
+            collectionsWaiting = collectionsWaiting.concat([onDone || null])
+            return
+        }
         collectionsLoading = true
         collectionsError = ""
         callModule(Ui.CORE_MODULE, "collections_list", [], function(rawList) {
@@ -1852,7 +1861,8 @@ Item {
                 }
                 // The add form's cost line depends on the balance. Asked last: the core answers one
                 // call at a time, and a slow status would use up the time the list has.
-                checkBalanceNow()
+                var waiting = collectionsWaiting
+                if (waiting.length === 0) checkBalanceNow()
                 var items = mergedCollections
                 for (var i = 0; i < items.length; i++) {
                     ensureCidThumb(items[i].uri)
@@ -1869,6 +1879,12 @@ Item {
                     ensureCidThumb(ColUi.heldCopyUri(heldCopies[j].uri, heldCopies[j].copy_number, heldCopies[j].records_copies))
                 }
                 if (onDone) onDone()
+                if (waiting.length > 0) {
+                    collectionsWaiting = collectionsWaiting.slice(waiting.length)
+                    refreshCollections(function() {
+                        for (var k = 0; k < waiting.length; k++) if (waiting[k]) waiting[k]()
+                    })
+                }
             }, 20000)
         }, 25000)
     }

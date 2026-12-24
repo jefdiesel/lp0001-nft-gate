@@ -581,3 +581,31 @@ test('review #39: a failed account check is tried again by itself, and Refresh w
   m.usingNamesWallet = true;
   assert.equal(m.walletPollMs, 0);
 });
+
+test('review #43: switching tabs while collections load does not start a second load', () => {
+  const { list, state } = listed();
+  const h = loadMain();
+  const m = h.main;
+  for (const tab of ['collections', 'pioneer', 'collections', 'pioneer', 'collections']) m.switchTab(tab);
+  assert.equal(h.waiting('collections_list'), 1);
+  answerRefresh(h, list, state);
+  assert.equal(h.waiting('collections_list'), 0);
+  assert.equal(m.collectionsLoading, false);
+  m.switchTab('pioneer');
+  m.switchTab('collections');
+  assert.equal(h.waiting('collections_list'), 1, 'a later visit reads again');
+
+  // A finished claim or add still gets a read of its own, after the one that runs.
+  const done = [];
+  m.refreshCollections(() => done.push('a'));
+  m.refreshCollections(null);
+  m.refreshCollections(() => done.push('b'));
+  assert.equal(h.waiting('collections_list'), 1);
+  answerRefresh(h, list, state);
+  assert.deepEqual(done, []);
+  assert.equal(h.waiting('collections_list'), 1);
+  answerRefresh(h, list, state);
+  assert.deepEqual(done, ['a', 'b']);
+  assert.equal(h.waiting('collections_list'), 0);
+  assert.equal(m.collectionsLoading, false);
+});
