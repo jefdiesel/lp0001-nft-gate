@@ -159,10 +159,21 @@ fn run_wallet_tx(
     helper_override: Option<&Path>,
     args: &[String],
 ) -> Result<Value, CliError> {
+    run_wallet_tx_output(data_dir, cfg, helper_override, args, &mut String::new())
+}
+
+/// [`run_wallet_tx`], also putting what the helper printed into `stdout`.
+fn run_wallet_tx_output(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    args: &[String],
+    stdout: &mut String,
+) -> Result<Value, CliError> {
     ensure_helper_up_to_date(data_dir, helper_override)?;
     let lock = wallet_lock(data_dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let res = run_helper_unlocked(data_dir, cfg, helper_override, args);
+    let res = run_helper_output(data_dir, cfg, helper_override, args, stdout);
     sync::mark_changed(data_dir);
     res
 }
@@ -175,6 +186,17 @@ fn run_helper_unlocked(
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
     args: &[String],
+) -> Result<Value, CliError> {
+    run_helper_output(data_dir, cfg, helper_override, args, &mut String::new())
+}
+
+/// [`run_helper_unlocked`], also putting what the helper printed into `stdout`.
+fn run_helper_output(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    args: &[String],
+    stdout: &mut String,
 ) -> Result<Value, CliError> {
     let helper = find_helper(data_dir, helper_override).ok_or_else(|| {
         CliError::Failed(
@@ -221,12 +243,12 @@ fn run_helper_unlocked(
         .output()
         .map_err(|e| CliError::Failed(format!("could not start helper binary: {e}")))?;
 
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    *stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let code = out.status.code();
 
     if code == Some(EXIT_NOT_SEEN_YET) || stdout.contains("NOT_SEEN_YET ") {
-        let hash = extract_not_seen_hash(&stdout)
+        let hash = extract_not_seen_hash(stdout)
             .or_else(|| extract_not_seen_hash(&stderr))
             .unwrap_or_default();
         return Err(CliError::NotSeenYet {
@@ -249,13 +271,13 @@ fn run_helper_unlocked(
 
     if !out.status.success() {
         let raw_err = last_nonempty_line(&stderr)
-            .or_else(|| last_nonempty_line(&stdout))
+            .or_else(|| last_nonempty_line(stdout))
             .unwrap_or_else(|| format!("helper exited with status {:?}", code));
         let cleaned = sanitize_error(&raw_err, &password);
         return Err(CliError::Failed(cleaned));
     }
 
-    let line = last_nonempty_line(&stdout).ok_or_else(|| {
+    let line = last_nonempty_line(stdout).ok_or_else(|| {
         CliError::Failed("helper succeeded but produced no JSON output".to_owned())
     })?;
     serde_json::from_str::<Value>(&line).map_err(|e| {
@@ -451,6 +473,27 @@ pub fn prove_onchain(
     submission_id: &str,
     ttl_ms: u64,
 ) -> Result<Value, CliError> {
+    prove_onchain_sent(
+        data_dir,
+        cfg,
+        helper_override,
+        room_program,
+        submission_id,
+        ttl_ms,
+    )
+    .0
+}
+
+/// [`prove_onchain`], also returning the slot and time window of a proof that was sent but not
+/// seen in a block yet (None from a helper that doesn't print them).
+pub fn prove_onchain_sent(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    room_program: &str,
+    submission_id: &str,
+    ttl_ms: u64,
+) -> (Result<Value, CliError>, Option<Value>) {
     let wdir = wallet_dir(data_dir);
     let args = vec![
         "app".to_owned(),
@@ -474,7 +517,13 @@ pub fn prove_onchain(
         "--ttl-ms".to_owned(),
         ttl_ms.to_string(),
     ];
-    run_wallet_tx(data_dir, cfg, helper_override, &args)
+    let mut stdout = String::new();
+    let res = run_wallet_tx_output(data_dir, cfg, helper_override, &args, &mut stdout);
+    let sent = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("SENT_PROOF "))
+        .and_then(|json| serde_json::from_str(json).ok());
+    (res, sent)
 }
 
 pub fn enter_room(

@@ -164,6 +164,28 @@ pub struct ProveResult {
     pub dry_run_reserve: String,
 }
 
+/// A proof that was sent but not seen in a block within the wait: what the app needs to use it
+/// once it lands. Attached to the `NotSeenYet` error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentProof {
+    pub slot: String,
+    pub slot_pda: String,
+    pub not_before: u64,
+    pub expires_at: u64,
+}
+
+impl std::fmt::Display for SentProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "proof for slot {} sent", self.slot)
+    }
+}
+
+/// The helper's extra output line for a [`SentProof`] in `err`: `SENT_PROOF {json}`.
+pub fn sent_proof_line(err: &anyhow::Error) -> Option<String> {
+    let json = serde_json::to_string(err.downcast_ref::<SentProof>()?).ok()?;
+    Some(format!("SENT_PROOF {json}"))
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomEnterParams {
     pub room_program: AccountId,
@@ -1321,7 +1343,18 @@ pub async fn prove_onchain_room(
         .await;
     client.set_guard(None);
     let (hash, _) = sent.map_err(|e| anyhow!("{e}"))?;
-    let block = finish_guarded(wallet, client, hash).await?;
+    let block = match finish_guarded(wallet, client, hash).await {
+        Ok(block) => block,
+        Err(e) if wait::find_not_seen_yet(&e).is_some() => {
+            return Err(e.context(SentProof {
+                slot: gate_verify::hex(&slot),
+                slot_pda: pda.to_string(),
+                not_before,
+                expires_at,
+            }))
+        }
+        Err(e) => return Err(e),
+    };
 
     let pay_after = read_balance(wallet, params.payer).await?;
     let pending_after = wallet.owned_pending_messages().await.unwrap_or_default();
@@ -2875,6 +2908,26 @@ mod tests {
             mint_core::copy_pda(&mint, &cfg, &hold).to_string(),
             "8RdrfSJRAs1gSrExweuqAAZNyiYP96UmDXf1vzomLDBC"
         );
+    }
+
+    #[test]
+    fn a_proof_not_seen_yet_still_tells_its_slot() {
+        let proof = SentProof {
+            slot: "51".repeat(32),
+            slot_pda: "Slot".to_owned(),
+            not_before: 1_000,
+            expires_at: 3_601_000,
+        };
+        let not_seen = wait::NotSeenYet {
+            hash: HashType([0xab; 32]),
+            last_rpc_error: None,
+        };
+        let err = anyhow::Error::from(not_seen.clone()).context(proof.clone());
+        assert!(wait::find_not_seen_yet(&err).is_some());
+        let line = sent_proof_line(&err).unwrap();
+        let json = line.strip_prefix("SENT_PROOF ").unwrap();
+        assert_eq!(serde_json::from_str::<SentProof>(json).unwrap(), proof);
+        assert_eq!(sent_proof_line(&anyhow::Error::from(not_seen)), None);
     }
 
     #[test]

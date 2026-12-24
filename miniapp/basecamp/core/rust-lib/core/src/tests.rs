@@ -193,6 +193,10 @@ case "$sub" in
     echo "{{\"public\":\"{TEST_PUB}\",\"private\":\"{TEST_PRIV}\",\"public_balance\":\"$pub_bal\",\"private_balance\":\"$priv_bal\",\"pending_private_native\":\"0\",\"holds_nft\":$holds,\"holding_checked\":true,\"room\":{{\"initialized\":true,\"total\":1,\"cap\":1111,\"first_line\":111,\"full\":false,\"entered\":$entered,\"entry_number\":$num,\"entry_message\":\"\",\"entry_block_time_ms\":0,\"entry_block_id\":0}}}}"
     ;;
   shield)
+    if [ "$mode" = "shield_not_seen" ]; then
+      echo "NOT_SEEN_YET {TEST_TX}: sent, not in a block yet. Do not resend."
+      exit 3
+    fi
     touch "$wdir/shielded"
     echo '{{"tx":"{TEST_TX}","block":10,"amount":"25000000","public_fee_paid":"1200000","private_before":"0","private_after":"25000000","dry_run_reserve":"1500000"}}'
     ;;
@@ -214,6 +218,11 @@ case "$sub" in
     echo '{{"tx":"{TEST_TX}","block":15,"price":"0","treasury_delta":"0","pay_net_debit":"6340488","refund_pending":"3962805","new_nft_pending":0,"holds_nft":true,"dry_run_fee":"6340488","dry_run_reserve":"10303293"}}'
     ;;
   prove)
+    if [ "$mode" = "prove_not_seen" ] || [ -f "$wdir/sent-proof" ]; then
+      echo "NOT_SEEN_YET {TEST_TX}: sent, not in a block yet. Do not resend."
+      if [ -f "$wdir/sent-proof" ]; then cat "$wdir/sent-proof"; fi
+      exit 3
+    fi
     echo '{{"tx":"{TEST_TX}","block":20,"slot":"{TEST_SLOT}","slot_pda":"{TEST_GATE}","actor":"{TEST_PUB}","nonce":0,"not_before":1000,"expires_at":4600000,"pay_net_debit":"6100000","refund_pending":"3900000","dry_run_fee":"6100000","dry_run_reserve":"10000000"}}'
     ;;
   enter)
@@ -6054,5 +6063,112 @@ fn a_silent_sequencer_cannot_hold_the_list_past_its_time_budget() {
     assert_eq!(list["ok"], false, "{list}");
     assert_eq!(list["unreachable"], 20);
     assert_eq!(state["copies"][0]["unchecked"], true, "{state}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sequencer that has every transaction, in block 77.
+fn spawn_landed_chain() -> FakeServer {
+    spawn_http_server(|_, _| (200, json!({ "result": [{}, 77] }).to_string()))
+}
+
+fn approved_proof(core: &mut PioneersCore) -> Value {
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let ask = json!({
+        "program": TEST_NFT,
+        "collection": TEST_COL,
+        "purpose": "Enter Logos Pioneers room",
+        "onchain": { "consumer": TEST_ROOM, "actor": TEST_PUB }
+    });
+    let asked: Value =
+        serde_json::from_str(&core.request_membership_proof(&owner, &ask.to_string())).unwrap();
+    let id = asked["value"]["request"].as_str().unwrap().to_owned();
+    let ok: Value = serde_json::from_str(&core.approve_request(&owner, &id, "")).unwrap();
+    assert_eq!(ok["success"], true, "{ok}");
+    let ended = wait_for_proof_request(core, &owner, &id);
+    if ended["value"]["state"] != "sent" {
+        return ended["value"].clone();
+    }
+    // The status call after "sent" settles it.
+    wait_for_proof_request(core, &owner, &id)["value"].clone()
+}
+
+#[test]
+fn a_late_move_of_lez_is_not_a_claim_or_a_proof() {
+    let dir = temp_dir("late-shield");
+    let helper = write_fake_helper(&dir, true, "shield_not_seen");
+    let chain = spawn_landed_chain();
+    let mut core = PioneersCore::with_config(dir.clone(), test_cfg(&chain.url, ""), Some(helper));
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let access: Value = serde_json::from_str(&core.request_access(&owner, "Claim")).unwrap();
+    let _ = core.approve_request(&owner, access["value"]["request"].as_str().unwrap(), "");
+
+    let call = json!({ "programs": [TEST_MINT, TEST_NFT, TEST_ROOM], "action": "pioneers_claim" });
+    let claim: Value = serde_json::from_str(&core.propose_private_call(
+        &owner,
+        &format!("Private/{TEST_PRIV}"),
+        &call.to_string(),
+        "Claim",
+    ))
+    .unwrap();
+    let id = claim["value"]["request"].as_str().unwrap().to_owned();
+    let _ = core.approve_request(&owner, &id, "");
+    let ended = wait_for_sdk_request(&mut core, &owner, &id)["value"].clone();
+    // The status call after "sent" settles it.
+    let ended = if ended["state"] == "sent" {
+        serde_json::from_str::<Value>(&core.request_status(&owner, &id)).unwrap()["value"].clone()
+    } else {
+        ended
+    };
+    assert_eq!(ended["state"], "failed", "{ended}");
+    assert_eq!(ended["phase"], "prove");
+    assert!(ended["error"].as_str().unwrap().contains("Try again"));
+    assert!(!dir.join("claim-invocations.txt").exists());
+
+    std::fs::write(dir.join("wallet/holds"), "").unwrap();
+    let proof = approved_proof(&mut core);
+    assert_eq!(proof["state"], "failed", "{proof}");
+    assert_eq!(proof["status"]["state"], "failed");
+    let words = proof["status"]["plain_message"].as_str().unwrap();
+    assert!(words.contains("proving hasn't started"), "{words}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_proof_that_lands_late_keeps_its_slot() {
+    let dir = temp_dir("late-proof");
+    let helper = write_fake_helper(&dir, true, "prove_not_seen");
+    let chain = spawn_landed_chain();
+    let mut core = PioneersCore::with_config(dir.clone(), test_cfg(&chain.url, ""), Some(helper));
+    let _ = status_synced(&mut core);
+    let wdir = dir.join("wallet");
+    std::fs::write(wdir.join("holds"), "").unwrap();
+    std::fs::write(wdir.join("shielded"), "").unwrap();
+    let sent = |expires_at: u64| {
+        let line = json!({
+            "slot": TEST_SLOT, "slot_pda": TEST_GATE, "not_before": 1000, "expires_at": expires_at
+        });
+        std::fs::write(wdir.join("sent-proof"), format!("SENT_PROOF {line}\n")).unwrap();
+    };
+
+    // A helper that doesn't tell the slot: never "ready" without one, which the app can't use.
+    let proof = approved_proof(&mut core);
+    assert_eq!(proof["status"]["state"], "failed", "{proof}");
+    assert_eq!(proof["status"]["code"], "NOT_KEPT");
+
+    let later = crate::jobs::now_ms() + 3_600_000;
+    sent(later);
+    let proof = approved_proof(&mut core);
+    assert_eq!(proof["state"], "done", "{proof}");
+    assert_eq!(proof["status"]["state"], "ready");
+    assert_eq!(proof["status"]["proof"]["slot"], TEST_SLOT);
+    assert_eq!(proof["status"]["proof"]["tx_hash"], TEST_TX);
+    assert_eq!(proof["status"]["proof"]["expires_at"], later);
+    assert_eq!(proof["status"]["proof"]["block"], 77);
+
+    // Landed after it expired.
+    sent(2000);
+    let proof = approved_proof(&mut core);
+    assert_eq!(proof["status"]["state"], "failed", "{proof}");
+    assert_eq!(proof["status"]["code"], "OUT_OF_WINDOW");
     let _ = std::fs::remove_dir_all(&dir);
 }

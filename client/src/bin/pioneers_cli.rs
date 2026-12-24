@@ -447,6 +447,9 @@ async fn main() {
     if let Err(e) = real_main().await {
         if let Some(not_seen) = wait::find_not_seen_yet(&e) {
             println!("{not_seen}");
+            if let Some(line) = ops::sent_proof_line(&e) {
+                println!("{line}");
+            }
             std::process::exit(wait::EXIT_NOT_SEEN_YET);
         }
         // Another run still has the wallet (0.7.1): a plain line and its own exit code.

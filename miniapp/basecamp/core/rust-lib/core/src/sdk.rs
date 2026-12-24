@@ -776,31 +776,32 @@ impl SdkProvider {
         let rid = request_id.trim();
         let now = now_ms();
 
-        // Check if it's in `sent` state with a tx hash and reconcile against the chain.
-        let maybe_sent_tx: Option<String> = {
-            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            data.requests
-                .iter()
-                .find(|r| r.id == rid && r.app == app && r.state == "sent")
-                .and_then(|r| r.tx.clone())
-        };
-        if let Some(tx) = maybe_sent_tx {
-            if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, &tx) {
-                let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(r) = data.requests.iter_mut().find(|r| r.id == rid) {
-                    r.state = "done".to_owned();
-                    r.block = Some(block_id);
-                    r.phase = Some("done".to_owned());
-                    self.persist_locked(&data);
-                }
-            }
-        }
+        self.settle_sent(cfg, &app, rid);
 
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::sweep_locked(&mut data, now);
         match data.requests.iter().find(|r| r.id == rid && r.app == app) {
             Some(req) => ok_env(Self::app_request_view(req, now)),
             None => err_env("No such request for this app."),
+        }
+    }
+
+    /// Settles a `sent` request of `app` once its transaction is on chain.
+    fn settle_sent(&self, cfg: &NetworkConfig, app: &str, rid: &str) {
+        let sent_tx = {
+            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            data.requests
+                .iter()
+                .find(|r| r.id == rid && r.app == app && r.state == "sent")
+                .and_then(|r| r.tx.clone())
+        };
+        let Some(tx) = sent_tx else { return };
+        if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, &tx) {
+            self.update_req(rid, |r| {
+                if r.state == "sent" {
+                    settle_landed(r, block_id, now_ms());
+                }
+            });
         }
     }
 
@@ -1244,25 +1245,7 @@ impl SdkProvider {
         let rid = request_id.trim();
         let now = now_ms();
 
-        // Reconcile `sent` (NOT_SEEN_YET) proof tx on chain if present.
-        let maybe_sent_tx: Option<String> = {
-            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            data.requests
-                .iter()
-                .find(|r| {
-                    r.id == rid && r.app == app && r.kind == "membership_proof" && r.state == "sent"
-                })
-                .and_then(|r| r.tx.clone())
-        };
-        if let Some(tx) = maybe_sent_tx {
-            if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, &tx) {
-                let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(r) = data.requests.iter_mut().find(|r| r.id == rid) {
-                    land_sent_proof(r, block_id);
-                    self.persist_locked(&data);
-                }
-            }
-        }
+        self.settle_sent(cfg, &app, rid);
 
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::sweep_locked(&mut data, now);
@@ -1803,14 +1786,15 @@ impl SdkProvider {
             r.proof_status = json!({ "state": "proving", "elapsed_seconds": 0 });
         });
 
-        match wallet::prove_onchain(
+        let (proved, sent_proof) = wallet::prove_onchain_sent(
             &self.data_dir,
             cfg,
             helper_override,
             consumer,
             submission_id,
             ttl_ms,
-        ) {
+        );
+        match proved {
             Ok(v) => {
                 let proof = json!({
                     "gate": cfg.gate,
@@ -1835,6 +1819,17 @@ impl SdkProvider {
                 self.update_req(id, |r| {
                     r.state = "sent".to_owned();
                     r.tx = (!hash.is_empty()).then_some(hash.clone());
+                    // Kept for `settle_landed`, which makes the pass from it.
+                    if let Some(sent) = sent_proof {
+                        r.payload["sent_proof"] = json!({
+                            "gate": cfg.gate,
+                            "slot": sent["slot"],
+                            "slot_account": sent["slot_pda"],
+                            "not_before": sent["not_before"],
+                            "expires_at": sent["expires_at"],
+                            "tx_hash": hash
+                        });
+                    }
                     r.proof_status = json!({
                         "state": "waiting-for-block",
                         "sent": "proof",
@@ -1903,6 +1898,52 @@ impl SdkProvider {
     }
 }
 
+const MOVED_NOT_CLAIMED: &str =
+    "Your LEZ has moved to your private account, but the claim hasn't started. Try again to claim.";
+const MOVED_NOT_PROVED: &str =
+    "Your LEZ has moved to your private account, but proving hasn't started. Try again to prove and enter.";
+const PROOF_NOT_KEPT: &str =
+    "Your proof landed, but its details weren't kept, so it can't be used. Try again to make a new one.";
+const PROOF_TOO_LATE: &str = "Your proof landed too late to be used. Try again to make a new one.";
+
+/// Settles a `sent` request whose transaction landed in `block_id`. That transaction may only be
+/// the move of LEZ to the private account made before the claim or the proof: then the claim or
+/// proof never started, and the request ends saying so.
+fn settle_landed(req: &mut SdkRequest, block_id: u64, now: u64) {
+    req.block = Some(block_id);
+    if req.kind != "membership_proof" {
+        if req.phase.as_deref() == Some("shield") {
+            req.state = "failed".to_owned();
+            req.phase = Some("prove".to_owned());
+            req.error_code = Some("not_started".to_owned());
+            req.error = Some(MOVED_NOT_CLAIMED.to_owned());
+        } else {
+            req.state = "done".to_owned();
+            req.phase = Some("done".to_owned());
+        }
+        return;
+    }
+    // Only a sent proof (not the move before it) has its hash in `proof_status`.
+    let proof_sent = req.proof_status["tx_hash"].is_string();
+    let mut proof = req.payload["sent_proof"].take();
+    let has_slot = proof["slot"].as_str().is_some_and(|s| !s.is_empty());
+    let in_time = proof["expires_at"].as_u64().is_some_and(|t| t > now);
+    if proof_sent && has_slot && in_time {
+        proof["block"] = json!(block_id);
+        req.state = "done".to_owned();
+        req.proof_status = json!({ "state": "ready", "proof": proof });
+        return;
+    }
+    let (code, message) = match (proof_sent, has_slot) {
+        (false, _) => ("NOT_STARTED", MOVED_NOT_PROVED),
+        // A helper before this version doesn't print a late proof's slot.
+        (true, false) => ("NOT_KEPT", PROOF_NOT_KEPT),
+        (true, true) => ("OUT_OF_WINDOW", PROOF_TOO_LATE),
+    };
+    req.state = "failed".to_owned();
+    req.proof_status = json!({ "state": "failed", "code": code, "plain_message": message });
+}
+
 fn classify_proof_error(msg: &str) -> &'static str {
     for code in [
         "NOT_A_MEMBER",
@@ -1932,37 +1973,6 @@ fn clean_text(raw: &str, max_chars: usize) -> String {
     } else {
         trimmed.chars().take(max_chars).collect()
     }
-}
-
-/// A shield that landed after the proof request stopped waiting: no proof was made (0.7.1).
-pub const SHIELD_LANDED_WORDS: &str = "The test LEZ reached your private account, but no proof was made yet. Press Enter the room again to make it.";
-/// A proof that landed after the request stopped waiting: its slot was not kept (0.7.1).
-pub const PROOF_LANDED_NO_SLOT_WORDS: &str = "Your proof landed late and the app did not keep its details. Press Enter the room again to make a new one.";
-
-/// A `sent` membership proof request whose tx is now in block `block_id`. Only a proof with its
-/// slot is `ready`: the app enters the room with that slot. A landed shield, or a proof whose
-/// details were not kept, ends `failed` with a plain line, so the app stops waiting (0.7.1:
-/// before, both became `ready` with no slot and the app waited for good).
-fn land_sent_proof(r: &mut SdkRequest, block_id: u64) {
-    r.block = Some(block_id);
-    let has_slot = r.proof_status["proof"]["slot"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty());
-    if has_slot {
-        r.state = "done".to_owned();
-        r.proof_status["proof"]["block"] = json!(block_id);
-        r.proof_status["state"] = json!("ready");
-        return;
-    }
-    let (code, words) = if r.proof_status["sent"] == "shield" {
-        ("SHIELD_LANDED", SHIELD_LANDED_WORDS)
-    } else {
-        ("PROOF_LANDED_NO_SLOT", PROOF_LANDED_NO_SLOT_WORDS)
-    };
-    r.state = "failed".to_owned();
-    r.error = Some(words.to_owned());
-    r.error_code = Some(code.to_owned());
-    r.proof_status = json!({ "state": "failed", "code": code, "plain_message": words });
 }
 
 fn random_hex(nbytes: usize) -> String {
@@ -2034,43 +2044,28 @@ mod panic_guard_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Finding 6: a late shield or a late proof without its slot is not "ready".
+    /// Finding 6: a late shield, or a late proof whose slot was not kept, is not "ready".
     #[test]
     fn a_late_shield_or_slotless_proof_ends_failed_not_ready() {
-        let mut shield: SdkRequest = serde_json::from_value(json!({
-            "id": "s", "app": "logos_pioneers", "kind": "membership_proof", "state": "sent",
-            "created": 1, "expires": u64::MAX, "decided": 1, "tx": "aa",
-            "proof_status": { "state": "waiting-for-block", "sent": "shield" }
-        }))
-        .unwrap();
-        land_sent_proof(&mut shield, 7);
+        let sent = |proof_status: Value| -> SdkRequest {
+            serde_json::from_value(json!({
+                "id": "s", "app": "logos_pioneers", "kind": "membership_proof", "state": "sent",
+                "created": 1, "expires": u64::MAX, "decided": 1, "tx": "aa",
+                "proof_status": proof_status
+            }))
+            .unwrap()
+        };
+        let mut shield = sent(json!({ "state": "waiting-for-block", "sent": "shield" }));
+        settle_landed(&mut shield, 7, 1);
         assert_eq!(shield.state, "failed");
         assert_eq!(shield.proof_status["state"], "failed");
-        assert_eq!(shield.proof_status["code"], "SHIELD_LANDED");
-        assert_eq!(shield.proof_status["plain_message"], SHIELD_LANDED_WORDS);
+        assert_eq!(shield.proof_status["code"], "NOT_STARTED");
+        assert_eq!(shield.proof_status["plain_message"], MOVED_NOT_PROVED);
 
-        // A record from 0.7.0 (no "sent") whose proof was not kept.
-        let mut old: SdkRequest = serde_json::from_value(json!({
-            "id": "o", "app": "logos_pioneers", "kind": "membership_proof", "state": "sent",
-            "created": 1, "expires": u64::MAX, "decided": 1, "tx": "bb",
-            "proof_status": { "state": "waiting-for-block", "tx_hash": "bb" }
-        }))
-        .unwrap();
-        land_sent_proof(&mut old, 8);
+        // A record from 0.7.0 (no "sent", no kept slot).
+        let mut old = sent(json!({ "state": "waiting-for-block", "tx_hash": "bb" }));
+        settle_landed(&mut old, 8, 1);
         assert_eq!(old.state, "failed");
-        assert_eq!(old.proof_status["code"], "PROOF_LANDED_NO_SLOT");
-
-        // A proof with its slot is ready, with the block filled in.
-        let mut good: SdkRequest = serde_json::from_value(json!({
-            "id": "g", "app": "logos_pioneers", "kind": "membership_proof", "state": "sent",
-            "created": 1, "expires": u64::MAX, "decided": 1, "tx": "cc",
-            "proof_status": { "state": "waiting-for-block", "proof": { "slot": "ab12" } }
-        }))
-        .unwrap();
-        land_sent_proof(&mut good, 9);
-        assert_eq!(good.state, "done");
-        assert_eq!(good.proof_status["state"], "ready");
-        assert_eq!(good.proof_status["proof"]["block"], 9);
-        assert_eq!(good.block, Some(9));
+        assert_eq!(old.proof_status["code"], "NOT_KEPT");
     }
 }
