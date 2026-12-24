@@ -546,6 +546,10 @@ pub struct ListCheck {
 pub const LIST_UNREACHABLE_MESSAGE: &str =
     "Could not reach the network. Your list may be out of date.";
 
+/// The answer when the faucet, which keeps the list, took too long.
+pub const LIST_FAUCET_SLOW_MESSAGE: &str =
+    "The faucet did not answer in time. Your list may be out of date.";
+
 /// Verifies up to [`MAX_LISTED_COLLECTIONS`] (200) raw faucet entries on chain via `view`,
 /// newest first (the faucet appends new collections at the end), dropping duplicates and any
 /// entry that fails on-chain verification. An entry with a failed read is counted apart.
@@ -685,7 +689,8 @@ pub fn fetch_and_verify_collections_for(
 }
 
 /// [`fetch_and_verify_collections_for`] within `budget`, which starts now (the faucet's answer
-/// counts too): entries it has no time for are `unreachable`.
+/// counts too, and may take two thirds of it, so there is time left to check the list): entries it
+/// has no time for are `unreachable`.
 pub fn fetch_and_verify_collections_within(
     cfg: &NetworkConfig,
     faucet_url: &str,
@@ -693,7 +698,10 @@ pub fn fetch_and_verify_collections_within(
     budget: Duration,
 ) -> Value {
     let reader = BudgetReader::new(cfg, budget);
-    let raw = faucet::get_collections(faucet_url);
+    let url = faucet_url.to_owned();
+    let Some(raw) = rpc::run_within(budget * 2 / 3, move || faucet::get_collections(&url)) else {
+        return json!({ "ok": false, "error": LIST_FAUCET_SLOW_MESSAGE });
+    };
     if raw["ok"].as_bool() != Some(true) {
         return raw;
     }

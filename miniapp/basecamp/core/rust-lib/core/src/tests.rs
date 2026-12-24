@@ -6066,6 +6066,25 @@ fn a_silent_sequencer_cannot_hold_the_list_past_its_time_budget() {
 }
 
 #[test]
+fn a_silent_faucet_cannot_hold_the_list_past_its_time_budget() {
+    use crate::collections;
+    // Accepts connections (the OS does) but never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let faucet = format!("http://{}", silent.local_addr().unwrap());
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let budget = Duration::from_millis(600);
+    let started = std::time::Instant::now();
+    let list = collections::fetch_and_verify_collections_within(&cfg, &faucet, false, budget);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(list["ok"], false, "{list}");
+    assert_eq!(list["error"], collections::LIST_FAUCET_SLOW_MESSAGE);
+}
+
+#[test]
 fn a_silent_dns_server_cannot_hold_a_read_past_its_time() {
     let started = std::time::Instant::now();
     let read = crate::rpc::rpc_call_within(
