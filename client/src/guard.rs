@@ -29,11 +29,17 @@ use wallet::{ExecutionFailureKind, WalletSequencerClient};
 /// A check of the proven transaction; `Err` stops it.
 pub type GuardFn = Box<dyn Fn(&LeeTransaction) -> Result<(), String> + Send + Sync>;
 
+/// Told a transaction's hash just before it is forwarded to the sequencer (0.7.1), so a caller
+/// can save it first: when the reply is lost, the transaction may still land, and a resumed run
+/// must check that hash on chain before it sends (and pays) again.
+pub type OnSendFn = Box<dyn Fn(&HashType) + Send + Sync>;
+
 /// The real sequencer client, with an optional guard on `send_transaction`.
 #[derive(Clone)]
 pub struct GuardedClient {
     pub inner: SequencerClient,
     guard: Arc<Mutex<Option<GuardFn>>>,
+    on_send: Arc<Mutex<Option<OnSendFn>>>,
     /// Every transaction the guard let through, by the order sent.
     pub passed: Arc<Mutex<Vec<String>>>,
 }
@@ -43,7 +49,27 @@ impl GuardedClient {
         Self {
             inner,
             guard: Arc::new(Mutex::new(None)),
+            on_send: Arc::new(Mutex::new(None)),
             passed: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Sets (or clears) the hook told each transaction's hash before it is forwarded.
+    pub fn set_on_send(&self, hook: Option<OnSendFn>) {
+        *self
+            .on_send
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
+    }
+
+    /// Tells the hook, if any, that `hash` is about to be sent.
+    pub fn note_sending(&self, hash: &HashType) {
+        let hook = self
+            .on_send
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(f) = hook.as_ref() {
+            f(hash);
         }
     }
 
@@ -99,6 +125,8 @@ impl WalletSequencerClient for GuardedClient {
         if let Some(Err(why)) = verdict {
             return Err(GuardError::Refused(why));
         }
+        // Saved before it goes out: a lost reply must not make a resumed run pay again.
+        self.note_sending(&tx.hash());
         let hash = WalletSequencerClient::send_transaction(&self.inner, tx)
             .await
             .map_err(GuardError::Client)?;
@@ -213,5 +241,30 @@ impl WalletSequencerClient for GuardedClient {
         WalletSequencerClient::get_recovery_binding(&self.inner, address)
             .await
             .map_err(GuardError::Client)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sequencer_service_rpc::SequencerClientBuilder;
+
+    #[test]
+    fn the_send_hook_hears_each_hash_and_can_be_cleared() {
+        let inner = SequencerClientBuilder::default()
+            .build("http://127.0.0.1:9")
+            .unwrap();
+        let client = GuardedClient::new(inner);
+        client.note_sending(&HashType([1; 32])); // no hook: nothing happens
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = seen.clone();
+        client.set_on_send(Some(Box::new(move |h: &HashType| {
+            seen_bg.lock().unwrap().push(h.to_string())
+        })));
+        // A clone (the wallet holds one) shares the hook.
+        client.clone().note_sending(&HashType([2; 32]));
+        client.set_on_send(None);
+        client.note_sending(&HashType([3; 32]));
+        assert_eq!(*seen.lock().unwrap(), vec![HashType([2; 32]).to_string()]);
     }
 }

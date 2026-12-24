@@ -50,7 +50,7 @@ use wallet::{
     WalletSequencerClient as _,
 };
 
-use crate::guard::{GuardFn, GuardedClient};
+use crate::guard::{GuardFn, GuardedClient, OnSendFn};
 use crate::wait;
 
 pub type GuardedWallet = WalletCore<GuardedClient>;
@@ -211,6 +211,73 @@ pub fn wallet_paths(home_dir: &Path) -> (PathBuf, PathBuf) {
     )
 }
 
+/// The lock file in a wallet folder: one helper run at a time per wallet, across processes.
+pub const WALLET_LOCK_FILE: &str = ".pioneers-helper.lock";
+/// How long a run waits for an earlier one (for example one left running when the app closed).
+pub const WALLET_LOCK_WAIT: Duration = Duration::from_secs(20);
+/// The exit code when another run still holds the wallet folder ([`WalletBusy`]).
+pub const EXIT_WALLET_BUSY: i32 = 4;
+
+/// Another helper run still has this wallet folder (0.7.1). The helper prints it on stderr and
+/// exits with [`EXIT_WALLET_BUSY`]; the app shows "the last step is still finishing".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalletBusy;
+
+impl std::fmt::Display for WalletBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "WALLET_BUSY: another pioneers run still has this wallet (the last step is still finishing). Try again shortly.",
+        )
+    }
+}
+
+impl std::error::Error for WalletBusy {}
+
+/// Takes the wallet folder's lock for the rest of this process (0.7.1): an exclusive OS lock,
+/// so a helper left running from before the app closed and a new one never both send from, or
+/// save, the same wallet. Everything the run reads (the wallet, an upload's progress file) is
+/// read after this. Waits up to `wait`; a second call in the same process is a no-op.
+pub fn lock_wallet_dir(home_dir: &Path, wait: Duration) -> Result<()> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static HELD: OnceLock<Mutex<HashMap<PathBuf, std::fs::File>>> = OnceLock::new();
+    let key = home_dir
+        .canonicalize()
+        .unwrap_or_else(|_| home_dir.to_path_buf());
+    let mut held = HELD
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if held.contains_key(&key) {
+        return Ok(());
+    }
+    let path = key.join(WALLET_LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if started.elapsed() >= wait {
+                    return Err(anyhow::Error::new(WalletBusy));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {}", path.display()));
+            }
+        }
+    }
+    held.insert(key, file);
+    Ok(())
+}
+
 pub fn open_guarded_wallet(
     sequencer: &str,
     home_dir: &Path,
@@ -219,6 +286,7 @@ pub fn open_guarded_wallet(
 ) -> Result<(GuardedWallet, GuardedClient, bool)> {
     std::fs::create_dir_all(home_dir)
         .with_context(|| format!("creating wallet dir {}", home_dir.display()))?;
+    lock_wallet_dir(home_dir, WALLET_LOCK_WAIT)?;
     let (config_path, storage_path) = wallet_paths(home_dir);
     let url: url::Url = sequencer
         .parse()
@@ -476,6 +544,42 @@ pub async fn read_app_status(
     })
 }
 
+/// How many times the block of a landed transaction is read, and the wait between reads.
+const BLOCK_READ_TRIES: u32 = 5;
+const BLOCK_READ_DELAY: Duration = Duration::from_secs(3);
+
+/// The block a landed transaction is in. Its inclusion is known by now, so a read that keeps
+/// failing ends as NOT_SEEN_YET with the hash (the app checks that hash later and never sends
+/// again), not a plain error that a retry would act on by sending a second time (0.7.1).
+async fn read_landed_block<T, E, F, Fut>(
+    mut read: F,
+    hash: HashType,
+    block_id: u64,
+    tries: u32,
+    delay: Duration,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<Option<T>, E>>,
+    E: std::fmt::Display,
+{
+    let mut last = String::new();
+    for attempt in 0..tries.max(1) {
+        match read().await {
+            Ok(Some(block)) => return Ok(block),
+            Ok(None) => last = format!("block {block_id} missing"),
+            Err(e) => last = e.to_string(),
+        }
+        if attempt + 1 < tries {
+            tokio::time::sleep(delay).await;
+        }
+    }
+    Err(anyhow::Error::new(wait::NotSeenYet {
+        hash,
+        last_rpc_error: Some(last),
+    }))
+}
+
 pub async fn finish_guarded(
     wallet: &mut GuardedWallet,
     client: &GuardedClient,
@@ -495,10 +599,14 @@ pub async fn finish_guarded(
         interval,
     )
     .await?;
-    let block = wallet
-        .get_block(block_id)
-        .await?
-        .ok_or_else(|| anyhow!("block {block_id} missing"))?;
+    let block = read_landed_block(
+        || wallet.get_block(block_id),
+        hash,
+        block_id,
+        BLOCK_READ_TRIES,
+        BLOCK_READ_DELAY,
+    )
+    .await?;
     let reverted = block
         .body
         .transactions
@@ -1584,6 +1692,35 @@ impl ChunkUploadProgress {
     }
 }
 
+/// Which upload step a send is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentMark {
+    Piece(u32),
+    Manifest,
+}
+
+/// Saves `hash` in the progress file as sent but not seen yet, just before the send goes out
+/// (0.7.1): when the sequencer's reply is lost, Resume finds the hash and checks it on chain
+/// instead of sending (and paying for) the same piece or manifest again.
+pub fn mark_sending(path: &Path, root_hex: &str, mark: SentMark, hash: &HashType) -> Result<()> {
+    let mut p = ChunkUploadProgress::load(path, root_hex);
+    match mark {
+        SentMark::Piece(i) => p.sent_piece = Some((i, hash.to_string())),
+        SentMark::Manifest => p.manifest_tx = Some(hash.to_string()),
+    }
+    p.save(path)
+}
+
+fn sending_hook(path: &Path, root_hex: &str, mark: SentMark) -> OnSendFn {
+    let path = path.to_path_buf();
+    let root_hex = root_hex.to_owned();
+    Box::new(move |h: &HashType| {
+        if let Err(e) = mark_sending(&path, &root_hex, mark, h) {
+            eprintln!("warning: could not save the upload progress before sending: {e}");
+        }
+    })
+}
+
 /// How long a resumed upload keeps checking a saved, not yet seen transaction before it sends
 /// again (the app may have been closed seconds after sending it).
 const RESUME_RECHECK: Duration = Duration::from_secs(120);
@@ -1988,6 +2125,60 @@ pub async fn ensure_fresh_public_account(
 
 /// Transfers native LEZ between two public accounts. If `to` belongs to this wallet, passes
 /// `AccountIdentity::Public(to)` so LEZ admits a brand-new destination account automatically.
+/// What a dry run's error means for the fallback that funds a fresh account first (0.7.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DryRunRefusal {
+    /// The chain could not be read or reached during the simulation: nothing was sent, and a
+    /// fresh account's funding has nothing to do with it.
+    Transport(String),
+    /// Anything else: the fresh account may need funds of its own first.
+    MayNeedFunding,
+}
+
+/// Sorts a dry run's error. On LEZ 0.4.1 a fresh, unfunded account in a two-signer
+/// transaction comes back as a revert reason inside the dry-run report, which is handled before
+/// this; what reaches here is a read failure or a build refusal. Only the latter may still mean
+/// "fund it first" (as on older networks), so a brief RPC failure no longer moves 3,000,000.
+pub fn classify_dry_run_error(e: &ExecutionFailureKind) -> DryRunRefusal {
+    match e {
+        ExecutionFailureKind::SequencerError(_)
+        | ExecutionFailureKind::SequencerClientError(_)
+        | ExecutionFailureKind::PrivateFeeBelowHead(_)
+        | ExecutionFailureKind::MultiSequencerTransactionSendError
+        | ExecutionFailureKind::JoinError(_)
+        | ExecutionFailureKind::StorageError(_) => DryRunRefusal::Transport(e.to_string()),
+        _ => DryRunRefusal::MayNeedFunding,
+    }
+}
+
+fn nothing_sent_words(why: &str) -> String {
+    format!("Nothing was sent: the chain could not be read ({why}). Try again in a minute.")
+}
+
+/// How much the fallback moves to a fresh account that holds `have`: up to
+/// FALLBACK_NEW_ACCOUNT_FUNDING, so an account funded by an earlier try is not paid again.
+pub fn fallback_top_up(have: u128) -> u128 {
+    FALLBACK_NEW_ACCOUNT_FUNDING.saturating_sub(have)
+}
+
+/// Funds a fresh account for the fallback (only what it lacks) and returns the move's fee.
+async fn fund_fallback_account(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    from: AccountId,
+    to: AccountId,
+) -> Result<u128> {
+    let have = read_balance(wallet, to)
+        .await
+        .map_err(|e| anyhow!("{}", nothing_sent_words(&e.to_string())))?;
+    let amount = fallback_top_up(have);
+    if amount == 0 {
+        return Ok(0);
+    }
+    let moved = move_public_funds(wallet, client, from, to, amount).await?;
+    Ok(moved.fee_paid.parse::<u128>().unwrap_or(0))
+}
+
 pub async fn move_public_funds(
     wallet: &mut GuardedWallet,
     client: &GuardedClient,
@@ -2010,9 +2201,16 @@ pub async fn move_public_funds(
         .await
         .map_err(|e| anyhow!("public transfer failed: {e}"))?;
     let block = finish_guarded(wallet, client, hash).await?;
-    let from_after = read_balance(wallet, from).await?;
-    let spent = from_before.saturating_sub(from_after);
-    let fee_paid = spent.saturating_sub(amount);
+    // The transfer landed: a failed read now only leaves its fee unknown (0.7.1).
+    let fee_paid = match read_balance(wallet, from).await {
+        Ok(from_after) => from_before
+            .saturating_sub(from_after)
+            .saturating_sub(amount),
+        Err(e) => {
+            eprintln!("warning: balance not readable after transfer {hash}: {e}");
+            0
+        }
+    };
     Ok(MoveFundsResult {
         tx: hash.to_string(),
         block,
@@ -2107,10 +2305,14 @@ pub async fn upload_chunk_picture(
         };
         let bytes = borsh::to_vec(&inst)?;
         let before = read_balance(wallet, params.payer).await?;
-        let hash = wallet
+        if let Some(path) = progress_path.as_deref() {
+            client.set_on_send(Some(sending_hook(path, &root_hex, SentMark::Piece(index))));
+        }
+        let sent = wallet
             .send_pub_tx_paid_by(mentions.clone(), 0, bytes, Some(params.payer))
-            .await
-            .map_err(|e| anyhow!("ChunkTech piece {index} send failed: {e}"))?;
+            .await;
+        client.set_on_send(None);
+        let hash = sent.map_err(|e| anyhow!("ChunkTech piece {index} send failed: {e}"))?;
         if let (Some(prog), Some(path)) = (progress.as_mut(), progress_path.as_deref()) {
             prog.sent_piece = Some((index, hash.to_string()));
             prog.save(path)?;
@@ -2136,10 +2338,14 @@ pub async fn upload_chunk_picture(
     let manifest = manifest.map_err(|e| anyhow!("building ChunkTech manifest: {e}"))?;
     let manifest_bytes = borsh::to_vec(&lez_chunk_core::Instruction::Manifest(manifest))?;
     let before_manifest = read_balance(wallet, params.payer).await?;
-    let manifest_hash = wallet
+    if let Some(path) = progress_path.as_deref() {
+        client.set_on_send(Some(sending_hook(path, &root_hex, SentMark::Manifest)));
+    }
+    let sent = wallet
         .send_pub_tx_paid_by(mentions, 0, manifest_bytes, Some(params.payer))
-        .await
-        .map_err(|e| anyhow!("ChunkTech manifest send failed: {e}"))?;
+        .await;
+    client.set_on_send(None);
+    let manifest_hash = sent.map_err(|e| anyhow!("ChunkTech manifest send failed: {e}"))?;
     if let (Some(prog), Some(path)) = (progress.as_mut(), progress_path.as_deref()) {
         prog.manifest_tx = Some(manifest_hash.to_string());
         prog.save(path)?;
@@ -2271,17 +2477,13 @@ pub async fn init_collection(
                 bail!("Collection creation refused in simulation: {text}");
             }
         }
-        Err(_) if staging != params.payer => {
-            // Fall back to funding the fresh staging account first, then paying from staging.
-            let moved = move_public_funds(
-                wallet,
-                client,
-                params.payer,
-                staging,
-                FALLBACK_NEW_ACCOUNT_FUNDING,
-            )
-            .await?;
-            move_fee_paid = moved.fee_paid.parse::<u128>().unwrap_or(0);
+        Err(e) if staging != params.payer => {
+            // Fall back to funding the fresh staging account first, then paying from staging,
+            // but never because the chain couldn't be read (0.7.1).
+            if let DryRunRefusal::Transport(why) = classify_dry_run_error(&e) {
+                bail!("{}", nothing_sent_words(&why));
+            }
+            move_fee_paid = fund_fallback_account(wallet, client, params.payer, staging).await?;
             effective_payer = staging;
             two_signer = false;
         }
@@ -2404,15 +2606,7 @@ pub async fn claim_collection_copy(
     let mut effective_payer = params.payer;
 
     if params.force_fallback && holding != params.payer && state.price == 0 {
-        let moved = move_public_funds(
-            wallet,
-            client,
-            params.payer,
-            holding,
-            FALLBACK_NEW_ACCOUNT_FUNDING,
-        )
-        .await?;
-        move_fee_paid = moved.fee_paid.parse::<u128>().unwrap_or(0);
+        move_fee_paid = fund_fallback_account(wallet, client, params.payer, holding).await?;
         effective_payer = holding;
         two_signer = false;
     } else {
@@ -2435,16 +2629,12 @@ pub async fn claim_collection_copy(
                     bail!("Claim refused in simulation: {text}");
                 }
             }
-            Err(_) if holding != params.payer && state.price == 0 => {
-                let moved = move_public_funds(
-                    wallet,
-                    client,
-                    params.payer,
-                    holding,
-                    FALLBACK_NEW_ACCOUNT_FUNDING,
-                )
-                .await?;
-                move_fee_paid = moved.fee_paid.parse::<u128>().unwrap_or(0);
+            Err(e) if holding != params.payer && state.price == 0 => {
+                if let DryRunRefusal::Transport(why) = classify_dry_run_error(&e) {
+                    bail!("{}", nothing_sent_words(&why));
+                }
+                move_fee_paid =
+                    fund_fallback_account(wallet, client, params.payer, holding).await?;
                 effective_payer = holding;
                 two_signer = false;
             }
@@ -2459,25 +2649,39 @@ pub async fn claim_collection_copy(
         .await
         .map_err(|e| anyhow!("Claim send failed: {e}"))?;
     let block = finish_guarded(wallet, client, hash).await?;
-    let payer_after = read_balance(wallet, effective_payer).await?;
+    // The claim landed (not reverted): from here a failed read must not turn it into an error
+    // the app would retry with a second claim. The fee is then unknown ("") (0.7.1).
     let price_paid = if effective_payer == params.payer {
         state.price
     } else {
         0
     };
-    let fee_paid = payer_before
-        .saturating_sub(payer_after)
-        .saturating_sub(price_paid);
+    let fee_paid = match read_balance(wallet, effective_payer).await {
+        Ok(payer_after) => payer_before
+            .saturating_sub(payer_after)
+            .saturating_sub(price_paid)
+            .to_string(),
+        Err(e) => {
+            eprintln!("warning: balance not readable after claim {hash}: {e}");
+            String::new()
+        }
+    };
 
-    let hold_raw = public_actor_state(wallet, holding, params.nft_program).await?;
-    let owns_copy = (!hold_raw.is_empty())
-        .then(|| borsh::from_slice::<NftState>(&hold_raw).ok())
-        .flatten()
-        .is_some_and(
-            |st| matches!(st, NftState::Copy(c) if c.definition_id == state.definition && c.owned),
-        );
-    if !owns_copy {
-        bail!("Claim confirmed in block {block} but holding {holding} does not show the copy.");
+    match public_actor_state(wallet, holding, params.nft_program).await {
+        Ok(hold_raw) => {
+            let owns_copy = (!hold_raw.is_empty())
+                .then(|| borsh::from_slice::<NftState>(&hold_raw).ok())
+                .flatten()
+                .is_some_and(|st| {
+                    matches!(st, NftState::Copy(c) if c.definition_id == state.definition && c.owned)
+                });
+            if !owns_copy {
+                bail!(
+                    "Claim confirmed in block {block} but holding {holding} does not show the copy."
+                );
+            }
+        }
+        Err(e) => eprintln!("warning: holding {holding} not readable after claim {hash}: {e}"),
     }
 
     let copy_number = if params.record_copy {
@@ -2493,11 +2697,15 @@ pub async fn claim_collection_copy(
             }
         }
     } else {
-        let cfg_after_raw =
-            public_actor_state(wallet, params.mint_config, params.mint_program).await?;
-        MintState::decode(&cfg_after_raw)
-            .map(|s| s.minted)
-            .unwrap_or_else(|| state.minted.saturating_add(1))
+        match public_actor_state(wallet, params.mint_config, params.mint_program).await {
+            Ok(raw) => MintState::decode(&raw)
+                .map(|s| s.minted)
+                .unwrap_or_else(|| state.minted.saturating_add(1)),
+            Err(e) => {
+                eprintln!("warning: config {cfg} not readable after claim {hash}: {e}");
+                0
+            }
+        }
     };
 
     Ok(CollectionClaimResult {
@@ -2507,7 +2715,7 @@ pub async fn claim_collection_copy(
         definition: state.definition.to_string(),
         holding: holding.to_string(),
         copy_number,
-        fee_paid: fee_paid.to_string(),
+        fee_paid,
         move_fee_paid: move_fee_paid.to_string(),
         two_signer,
     })
@@ -2522,6 +2730,139 @@ pub fn copy_number_from_record(raw: &[u8], config: &AccountId, holding: &Account
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp(label: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "pio-client-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Finding 27: one run per wallet folder across processes. A lock held elsewhere (another
+    /// process; here a second open of the file) makes the run give up with WalletBusy.
+    #[test]
+    fn a_wallet_folder_held_by_another_run_is_refused_as_busy() {
+        let dir = temp("lock");
+        let other = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(WALLET_LOCK_FILE))
+            .unwrap();
+        other.lock().unwrap();
+        let err = lock_wallet_dir(&dir, Duration::from_millis(300)).unwrap_err();
+        assert!(err.downcast_ref::<WalletBusy>().is_some(), "{err:#}");
+        assert!(err.to_string().starts_with("WALLET_BUSY"), "{err}");
+        drop(other);
+        lock_wallet_dir(&dir, Duration::from_millis(300)).unwrap();
+        // A second open in the same run is fine; another run now finds it held.
+        lock_wallet_dir(&dir, Duration::ZERO).unwrap();
+        let probe = std::fs::File::open(dir.join(WALLET_LOCK_FILE)).unwrap();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    }
+
+    /// Finding 29: the hash is in the progress file before the send goes out, so a lost reply
+    /// leaves something for Resume to check on chain.
+    #[test]
+    fn a_send_is_saved_in_the_progress_file_before_it_goes_out() {
+        let dir = temp("progress");
+        let path = dir.join("p.json");
+        let mut p = ChunkUploadProgress::load(&path, "root1");
+        p.piece_txs.insert(0, "aa".repeat(32));
+        p.save(&path).unwrap();
+        let h = HashType([7; 32]);
+        mark_sending(&path, "root1", SentMark::Piece(1), &h).unwrap();
+        let got = ChunkUploadProgress::load(&path, "root1");
+        assert_eq!(got.sent_piece, Some((1, h.to_string())));
+        assert_eq!(
+            got.piece_txs.get(&0),
+            Some(&"aa".repeat(32)),
+            "earlier pieces kept"
+        );
+        let m = HashType([8; 32]);
+        sending_hook(&path, "root1", SentMark::Manifest)(&m);
+        assert_eq!(
+            ChunkUploadProgress::load(&path, "root1").manifest_tx,
+            Some(m.to_string())
+        );
+    }
+
+    /// Finding 24: a landed transaction whose block can't be read ends as NOT_SEEN_YET with its
+    /// hash, never a plain error; a read that recovers returns the block.
+    #[tokio::test]
+    async fn a_landed_tx_whose_block_cant_be_read_is_not_seen_yet_not_failed() {
+        let hash = HashType([9; 32]);
+        let mut n = 0;
+        let err = read_landed_block::<u8, String, _, _>(
+            || {
+                n += 1;
+                std::future::ready(Err("502 Bad Gateway".to_owned()))
+            },
+            hash,
+            12,
+            3,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(n, 3);
+        let ns = wait::find_not_seen_yet(&err).expect("NOT_SEEN_YET");
+        assert_eq!(ns.hash.to_string(), hash.to_string());
+        let mut m = 0;
+        let ok = read_landed_block::<u8, String, _, _>(
+            || {
+                m += 1;
+                std::future::ready(if m < 2 { Ok(None) } else { Ok(Some(5u8)) })
+            },
+            hash,
+            12,
+            3,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok, 5);
+    }
+
+    /// Finding 26: a read failure in the dry run is "nothing was sent", never a reason to move
+    /// 3,000,000 to a fresh account; and a funded account is only topped up.
+    #[test]
+    fn only_a_build_refusal_may_fund_a_fresh_account_and_only_by_what_it_lacks() {
+        let rpc = ExecutionFailureKind::SequencerError(anyhow!("timeout"));
+        assert!(matches!(
+            classify_dry_run_error(&rpc),
+            DryRunRefusal::Transport(_)
+        ));
+        let client = ExecutionFailureKind::SequencerClientError("502".to_owned());
+        assert!(matches!(
+            classify_dry_run_error(&client),
+            DryRunRefusal::Transport(_)
+        ));
+        assert_eq!(
+            classify_dry_run_error(&ExecutionFailureKind::InsufficientFundsError),
+            DryRunRefusal::MayNeedFunding
+        );
+        let build = ExecutionFailureKind::TransactionBuildError(
+            lee::error::LeeError::InvalidInput("Signer X fails authentication".to_owned()),
+        );
+        assert_eq!(
+            classify_dry_run_error(&build),
+            DryRunRefusal::MayNeedFunding
+        );
+        assert!(nothing_sent_words("timeout").starts_with("Nothing was sent"));
+        assert_eq!(fallback_top_up(0), FALLBACK_NEW_ACCOUNT_FUNDING);
+        assert_eq!(fallback_top_up(2_000_000), 1_000_000);
+        assert_eq!(fallback_top_up(FALLBACK_NEW_ACCOUNT_FUNDING), 0);
+        assert_eq!(fallback_top_up(u128::MAX), 0);
+    }
 
     #[test]
     fn copy_pda_matches_the_app_core_vector() {

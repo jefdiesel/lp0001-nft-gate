@@ -449,6 +449,11 @@ async fn main() {
             println!("{not_seen}");
             std::process::exit(wait::EXIT_NOT_SEEN_YET);
         }
+        // Another run still has the wallet (0.7.1): a plain line and its own exit code.
+        if let Some(busy) = e.chain().find_map(|c| c.downcast_ref::<ops::WalletBusy>()) {
+            eprintln!("{busy}");
+            std::process::exit(ops::EXIT_WALLET_BUSY);
+        }
         eprintln!("FAILED: {e:#}");
         std::process::exit(1);
     }
