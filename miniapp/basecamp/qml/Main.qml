@@ -143,6 +143,10 @@ Item {
     property string roomMessage: ""
     property bool enterBusy: false
     property var activeProofReq: null
+    // 0.7.1: one proof status call at a time (0 = none in flight), and the proof request whose
+    // room entry was already sent, so a late or doubled reply never sends a second entry.
+    property double proofPollInFlightSinceMs: 0
+    property string proofEntrySentFor: ""
     property var activeEnterReq: null
     property string enterLine: ""
     property bool enterIsProblem: false
@@ -864,6 +868,7 @@ Item {
             var st = parseJson(raw)
             if (st && st.ok === true) {
                 coreStatus = st
+                adoptCollectionJob(st.collection_job || st.active_job)
                 // Core 0.3.2 answers at once: balances, holding and room are as of its last sync.
                 var view = Ui.coreSyncView(st)
                 coreAnswered = true
@@ -1527,20 +1532,38 @@ Item {
 
     function pollMembershipProof() {
         if (!activeProofReq || !activeProofReq.request) return
-        ensureSdk().call("membership_proof_status", [activeProofReq.request], function(val) {
+        // One status call at a time; one that never answered is given up after 30 s (0.7.1).
+        if (proofPollInFlightSinceMs > 0 && Date.now() - proofPollInFlightSinceMs < 30000) return
+        var reqId = String(activeProofReq.request)
+        proofPollInFlightSinceMs = Date.now()
+        ensureSdk().call("membership_proof_status", [reqId], function(val) {
+            proofPollInFlightSinceMs = 0
+            // A reply for a proof no longer followed, or whose entry was already sent: ignored.
+            if (!activeProofReq || String(activeProofReq.request || "") !== reqId) return
+            if (proofEntrySentFor === reqId) return
             activeProofReq = val
             syncEnterPartTimer(val, activeEnterReq)
             enterLine = Ui.enterStatusLine(val, activeEnterReq, usingNamesWallet)
             var st = val && val.status ? String(val.status.state || "") : ""
             if (st === "ready" && val.status.proof && val.status.proof.slot) {
                 var slotHex = String(val.status.proof.slot)
+                proofEntrySentFor = reqId
                 activeProofReq = null
                 submitRoomEnterCall(slotHex, pendingProofMessage || roomMessage)
+            } else if (st === "ready") {
+                // Ready with no slot (a proof that landed late, from an older core): it can't
+                // enter the room, so stop waiting and say what to do (0.7.1).
+                activeProofReq = null
+                enterBusy = false
+                enterIsProblem = true
+                enterLine = "Your proof landed late and the app did not keep its details. Press Enter the room again to make a new one."
             } else if (st === "failed" || st === "rejected" || st === "cancelled" || st === "expired") {
                 enterBusy = false
                 enterIsProblem = st === "failed"
             }
         }, function(err) {
+            proofPollInFlightSinceMs = 0
+            if (!activeProofReq || String(activeProofReq.request || "") !== reqId) return
             enterLine = String((err && err.error) || "Waiting for proof status…")
         })
     }
@@ -1994,6 +2017,42 @@ Item {
         }, 25000)
     }
 
+    // 0.7.1: a create or claim still running in the core (the app was reopened, or its start
+    // reply came too late) shows its progress and result, not "Unfinished" or "Could not start".
+    function adoptCollectionJob(job) {
+        if (!job || !job.id || String(job.state || "") !== "running") return
+        var op = String(job.op || "")
+        if (op === "collection_create") {
+            if (addBusy && addJobId !== "") return
+            addBusy = true
+            addJobId = String(job.id)
+            addError = ""
+            addNotSeenSinceMs = 0
+            addLine = String(job.words || ColUi.addStatusLine(job.step, addName, ""))
+            if (stubMode !== "") pollCollectionCreateJob()
+        } else if (op === "collection_claim") {
+            if (colClaimBusy && colClaimJobId !== "") return
+            colClaimBusy = true
+            colClaimJobId = String(job.id)
+            colClaimError = ""
+            colClaimRefused = false
+            colClaimNotSeenSinceMs = 0
+            if (job.result && job.result.config) colClaimConfig = String(job.result.config)
+            if (job.result && job.result.name) colClaimName = String(job.result.name)
+            colClaimLine = String(job.words || ColUi.claimStatusLine(job.step, colClaimName, 0, ""))
+            if (stubMode !== "") pollCollectionClaimJob()
+        }
+    }
+
+    // A start refused because another collection step runs (`busy_job`): follow that step.
+    function adoptBusyJob(res) {
+        if (!res || !res.busy_job) return
+        callModule(Ui.CORE_MODULE, "job", [String(res.busy_job)], function(raw) {
+            var job = parseJson(raw)
+            if (job && job.ok === true) adoptCollectionJob(job)
+        }, 15000)
+    }
+
     function startCollectionClaim(item) {
         if (!item || !item.config || colClaimBusy || addBusy) return
         colClaimBusy = true
@@ -2016,6 +2075,7 @@ Item {
                 colClaimLine = ""
                 colClaimRefused = true
                 colClaimError = String((res && res.error) || "Could not start the claim.")
+                adoptBusyJob(res)
             }
         }, 20000)
     }
@@ -2107,6 +2167,7 @@ Item {
                 addBusy = false
                 addLine = ""
                 addError = String((res && res.error) || "Could not start adding the collection.")
+                adoptBusyJob(res)
                 // An unfinished collection the screen didn't know about: load it, so its
                 // Resume and Discard show.
                 if (res && res.pending_create === true) refreshCollections(null)
@@ -2132,6 +2193,7 @@ Item {
                 addBusy = false
                 addLine = ""
                 addError = String((res && res.error) || "Could not resume adding the collection.")
+                adoptBusyJob(res)
             }
         }, 20000)
     }
