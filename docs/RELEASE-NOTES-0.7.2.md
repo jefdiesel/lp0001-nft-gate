@@ -69,3 +69,13 @@ except `ok` is a string, and `number` is the copy number or "".
 - The sheet's buttons wrap on a narrow window, so Cancel stays on screen at 390 px.
 - The sheet names the game as the referee lists it. The asking app's name appears only in the
   "Asked by" line, without right-to-left or other direction characters.
+
+## Room entry
+
+- An entry is followed from the moment it goes out. If you close Logos Pioneers while your entry
+  waits for its block, it knows the entry when you open it again: the page shows that the entry
+  is on its way, turns the Enter button off, and updates itself when the entry lands. Nothing is
+  paid for a second proof.
+- A new proof is held for 60 minutes after an entry was sent (it was 15 minutes from approval),
+  so a slow network can't lead to paying twice. A helper that stops, times out or loses its
+  connection after sending counts the entry as sent, not failed.
