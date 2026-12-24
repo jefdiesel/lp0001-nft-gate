@@ -879,3 +879,51 @@ test('0.7.2: the sheet model shows a live balance only in the account line', () 
   assert.match(FinUi.sheetModel(FIN_QUOTE, 'nonsense').accountLine, /holds 25,000,000 LEZ/);
   assert.match(FinUi.sheetModel({ ...FIN_QUOTE, balance: '' }, '7').accountLine, /holds 7 LEZ/);
 });
+
+test('0.7.2: every claim on its way is watched, and one landing does not stop the others', () => {
+  const f = finMain();
+  const A = 'fe1ceb2d5b6231c208f69ac7aabaf102';
+  const B = '00112233445566778899aabbccddeeff';
+  f.m.refreshFinisherClaims();
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [
+    { game_id: A, title: 'Gauntlet Run', state: 'sent', number: 2 },
+    { game_id: B, title: 'Sky Run', state: 'verified', number: 5 },
+  ] });
+  assert.equal(f.m.finWatchCount, 2);
+  assert.ok(f.m.finWatching(A) && f.m.finWatching(B));
+  // Asked in turn, one call at a time.
+  f.m.watchFinisherCopy();
+  const first = f.h.take('finisher', 'status');
+  f.m.watchFinisherCopy();
+  assert.equal(f.h.waiting('finisher'), 0, 'never two status calls at once');
+  first.reply({ ok: true, claim: { game_id: JSON.parse(first.args[1]).game_id, state: 'landed', number: 2 } });
+  const landed = JSON.parse(first.args[1]).game_id;
+  assert.equal(f.m.finWatching(landed), false);
+  const other = landed === A ? B : A;
+  assert.equal(f.m.finWatching(other), true, 'the other claim is still watched');
+  while (f.h.waiting('finisher') > 0) f.h.take('finisher').reply({ ok: true, claims: [] });
+  f.m.watchFinisherCopy();
+  const second = f.h.take('finisher', 'status');
+  assert.equal(JSON.parse(second.args[1]).game_id, other);
+  // The referee no longer has it and it was refused when sent again: watching stops, Try again shows.
+  second.reply({ ok: true, claim: { game_id: other, state: '', code: 'BUSY', can_retry: true } });
+  assert.equal(f.m.finWatchCount, 0);
+  // A claim that finishes later starts its own watch beside any other.
+  f.m.watchFinisherGame(A);
+  f.m.watchFinisherGame(B);
+  assert.equal(f.m.finWatchCount, 2);
+  f.h.clock.now += FinUi.POLL_FOR_MS + 1;
+  f.m.watchFinisherCopy();
+  assert.equal(f.m.finWatchCount, 0, 'given up after POLL_FOR_MS');
+});
+
+test('0.7.2: the sheet names the game as the referee does, and the asking app without direction controls', () => {
+  assert.equal(FinUi.sheetTitle('Gauntlet‮nur‬ Run'), 'Claim your Finisher NFT for Gauntletnur Run');
+  assert.equal(FinUi.askedByLine('‏LNS⁦ Browser⁩'), 'Asked by LNS Browser in Basecamp');
+  assert.equal(FinUi.claimRow({ title: '‮evil' }).title, 'evil');
+  assert.equal(FinUi.sheetTitle(''), 'Claim your Finisher NFT for this game');
+  // Before the quote, the headline never shows the asking app's title.
+  assert.ok(MAIN_QML.includes('text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle("")'));
+  // The sheet's buttons wrap on a narrow window.
+  assert.ok(/Wraps on narrow windows \(390 px[^\n]*\n\s*Flow \{\n\s*visible: finSheetCard\.showsCost/.test(MAIN_QML));
+});

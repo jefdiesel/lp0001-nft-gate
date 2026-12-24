@@ -1718,7 +1718,8 @@ export function createStubBridge(mode) {
                 var ftotal = fstorage + 2000000
                 var fbal = Number(state.pubBal || 0)
                 return JSON.stringify({
-                    ok: true, already: false, game_id: STUB_GAME_ID, title: String(fargs.title || "Gauntlet Run"),
+                    // The referee's name for the game (the core never uses the asking app's title).
+                    ok: true, already: false, game_id: STUB_GAME_ID, title: "Gauntlet Run",
                     name: "gauntletrun", root: String(fargs.game_root || ""), account: STUB_PUB,
                     balance: String(state.pubBal || "0"), enough: fbal >= ftotal,
                     costs: { storage: String(fstorage), holding: "2000000", total: String(ftotal) },

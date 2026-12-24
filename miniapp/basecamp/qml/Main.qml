@@ -288,9 +288,13 @@ Item {
     property bool finFaucetBusy: false
     property string finFaucetLine: ""
     property var finClaims: []
-    // After the referee accepted: ask until the copy is in a block (or POLL_FOR_MS passed).
+    // After the referee accepted: ask until the copy is in a block (or POLL_FOR_MS passed), for
+    // every claim on its way at once (0.7.2): {game_id: until ms}, asked in turn.
+    property var finWatchUntil: ({})
+    property int finWatchTurn: 0
+    // The game whose watch status call is out ("" when none).
     property string finWatchGame: ""
-    property double finWatchUntilMs: 0
+    readonly property int finWatchCount: Object.keys(finWatchUntil).length
     // Games already watched this session (a claim still on its way after a restart is watched once).
     property var finWatchedOnce: ({})
     // The game whose "Check now" runs.
@@ -658,7 +662,7 @@ Item {
         id: finWatchTimer
         interval: FinUi.POLL_MS
         repeat: true
-        running: root.stubMode === "" && root.finWatchGame !== ""
+        running: root.stubMode === "" && root.finWatchCount > 0
         onTriggered: root.watchFinisherCopy()
     }
 
@@ -905,15 +909,7 @@ Item {
                     answerFinisherWith(FinUi.fromCore(result.answer, { ok: true, message: finLine,
                         replayCid: result.replay_cid, state: result.state, number: result.number }))
                 }
-                if (String(result.state || "") !== "landed") {
-                    var watched = {}
-                    var wk = Object.keys(finWatchedOnce)
-                    for (var w = 0; w < wk.length; w++) watched[wk[w]] = true
-                    watched[finJobGame] = true
-                    finWatchedOnce = watched
-                    finWatchGame = finJobGame
-                    finWatchUntilMs = Date.now() + FinUi.POLL_FOR_MS
-                }
+                if (String(result.state || "") !== "landed") watchFinisherGame(finJobGame)
                 refreshFinisherClaims()
                 refreshCollections(null)
                 return
@@ -948,20 +944,57 @@ Item {
         }, 15000)
     }
 
-    // The referee accepted: its copy shows under Your copies once it is in a block.
+    // Starts (or renews) the watch of one claim on its way; the others keep theirs.
+    function watchFinisherGame(game) {
+        var g = String(game || "")
+        if (g === "") return
+        var next = {}
+        var k = Object.keys(finWatchUntil)
+        for (var i = 0; i < k.length; i++) next[k[i]] = finWatchUntil[k[i]]
+        next[g] = Date.now() + FinUi.POLL_FOR_MS
+        finWatchUntil = next
+        var seen = {}
+        var w = Object.keys(finWatchedOnce)
+        for (var j = 0; j < w.length; j++) seen[w[j]] = true
+        seen[g] = true
+        finWatchedOnce = seen
+    }
+
+    function stopWatchingFinisher(game) {
+        var next = {}
+        var k = Object.keys(finWatchUntil)
+        for (var i = 0; i < k.length; i++) if (k[i] !== game) next[k[i]] = finWatchUntil[k[i]]
+        finWatchUntil = next
+    }
+
+    function finWatching(game) {
+        return finWatchUntil[String(game || "")] !== undefined
+    }
+
+    // The referee accepted: its copy shows under Your copies once it is in a block. Every claim
+    // on its way is asked in turn, one call at a time.
     function watchFinisherCopy() {
-        if (finWatchGame === "") return
-        if (Date.now() > finWatchUntilMs) { finWatchGame = ""; return }
         if (finWatchAsking) return
+        var now = Date.now()
+        var live = []
+        var k = Object.keys(finWatchUntil)
+        for (var i = 0; i < k.length; i++) {
+            if (now > finWatchUntil[k[i]]) stopWatchingFinisher(k[i])
+            else live.push(k[i])
+        }
+        if (live.length === 0) return
+        var game = live[finWatchTurn % live.length]
+        finWatchTurn = finWatchTurn + 1
         finWatchAsking = true
-        var game = finWatchGame
+        finWatchGame = game
         callModule(Ui.CORE_MODULE, "finisher", ["status", JSON.stringify({ game_id: game })], function(raw) {
             finWatchAsking = false
+            finWatchGame = ""
             var res = parseJson(raw)
-            if (!res || res.ok !== true || !res.claim || game !== finWatchGame) return
+            if (!res || res.ok !== true || !res.claim || !finWatching(game)) return
             var c = res.claim
             if (String(c.state || "") === "landed") {
-                finWatchGame = ""
+                stopWatchingFinisher(game)
                 if (finIntent && String(finIntent.params.game_id || "").toLowerCase() === game) {
                     finLine = String(c.message || "")
                     finLineTone = "good"
@@ -975,9 +1008,10 @@ Item {
                     finLineTone = "pending"
                 }
                 if (String(c.note || "") !== "") refreshFinisherClaims()
-            } else if (String(c.code || "") !== "") {
-                // The referee gave up on printing it: the claims card says why and offers Try again.
-                finWatchGame = ""
+            } else {
+                // The referee gave up on printing it, or no longer has it: the claims card says
+                // why and offers Try again.
+                stopWatchingFinisher(game)
                 refreshFinisherClaims()
             }
         }, 20000)
@@ -1000,20 +1034,11 @@ Item {
             var res = parseJson(raw)
             if (!res || res.ok !== true || !Array.isArray(res.claims)) return
             finClaims = res.claims
-            // A copy still on its way (Pioneers was closed meanwhile): ask until it lands, once a session.
-            if (finWatchGame !== "" || finClaimBusy) return
+            // Copies still on its way (Pioneers was closed meanwhile): each is asked until it
+            // lands, once a session, all at once.
             for (var i = 0; i < res.claims.length; i++) {
                 var row = FinUi.claimRow(res.claims[i])
-                if (row.onItsWay && row.gameId !== "" && finWatchedOnce[row.gameId] !== true) {
-                    var seen = {}
-                    var k = Object.keys(finWatchedOnce)
-                    for (var j = 0; j < k.length; j++) seen[k[j]] = true
-                    seen[row.gameId] = true
-                    finWatchedOnce = seen
-                    finWatchGame = row.gameId
-                    finWatchUntilMs = Date.now() + FinUi.POLL_FOR_MS
-                    return
-                }
+                if (row.onItsWay && row.gameId !== "" && finWatchedOnce[row.gameId] !== true) watchFinisherGame(row.gameId)
             }
         }, 15000)
     }
@@ -3155,7 +3180,8 @@ Item {
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
-                            text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle(root.finIntent !== null ? root.finIntent.params.title : "")
+                            // The referee's name for the game (from the quote), never the asking app's words.
+                            text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle("")
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(18)
@@ -3277,8 +3303,10 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
-                        RowLayout {
+                        // Wraps on narrow windows (390 px with Get test LEZ and Check again).
+                        Flow {
                             visible: finSheetCard.showsCost
+                            Layout.fillWidth: true
                             spacing: 10
 
                             Action {
@@ -3311,6 +3339,8 @@ Item {
                             Link {
                                 look: root.look
                                 visible: !root.finClaimBusy
+                                height: 38
+                                verticalAlignment: Text.AlignVCenter
                                 text: "Cancel"
                                 onPressed: root.cancelFinisher()
                             }
@@ -3656,7 +3686,7 @@ Item {
 
                                 Link {
                                     look: root.look
-                                    visible: finClaimRow.row.onItsWay && !(root.finWatchGame === finClaimRow.row.gameId)
+                                    visible: finClaimRow.row.onItsWay && !root.finWatching(finClaimRow.row.gameId)
                                     text: root.finCheckingGame === finClaimRow.row.gameId ? "Checking…" : "Check now"
                                     onPressed: root.checkFinisherNow(finClaimRow.row.gameId)
                                 }

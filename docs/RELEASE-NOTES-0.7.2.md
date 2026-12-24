@@ -60,3 +60,10 @@ except `ok` is a string, and `number` is the copy number or "".
   is paid.
 - The claim sheet scrolls into view when a request arrives. Its "holds N LEZ" line is read again
   after each paid step.
+- A claim the referee accepted and then lost no longer shows "on its way" for ever. The same
+  stored run record and the same NFT holding are sent again, and nothing new is paid. If the
+  referee refuses it then, the claim says why, with Try again.
+- Every claim on its way is checked until it lands, not only the latest one.
+- The sheet's buttons wrap on a narrow window, so Cancel stays on screen at 390 px.
+- The sheet names the game as the referee lists it. The asking app's name appears only in the
+  "Asked by" line, without right-to-left or other direction characters.

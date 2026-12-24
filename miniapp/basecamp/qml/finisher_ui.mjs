@@ -58,9 +58,26 @@ export var SHEET_WAITED_LINE = "Logos Pioneers waited 9 minutes for you to press
 export var FAUCET_SENT_LINE = "Test LEZ is on its way. Press Check again in a minute."
 export var SHEET_WHERE_LINE = "Your NFT goes to a new account in this Pioneers wallet and shows under Your copies."
 
+// Right-to-left and other direction controls (U+061C, U+200E/F, U+202A-E, U+2066-9): a title
+// or app name with them could show reversed or run into the words around it (0.7.2).
+export function stripBidi(text) {
+    var s = String(text || "")
+    var out = ""
+    for (var i = 0; i < s.length; i++) {
+        var c = s.charCodeAt(i)
+        if (c === 0x061C || c === 0x200E || c === 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)) continue
+        out += s.charAt(i)
+    }
+    return out
+}
+
+function shownText(text, maxLen) {
+    return cleanText(stripBidi(text), maxLen)
+}
+
 // The words on a Finisher collection instead of a Claim button.
 export function finishToEarnLine(title) {
-    var t = cleanText(title, 64)
+    var t = shownText(title, 64)
     return "Finish " + (t !== "" ? t : "this game") + " in LNS Browser to earn one"
 }
 
@@ -69,12 +86,12 @@ export var MINTER_ONLY_LINE = "Copies are printed by its minter, so it can't be 
 
 // Who asked, as Basecamp names the app (shown on the sheet; never acted on).
 export function askedByLine(requester) {
-    var r = cleanText(requester, 64)
+    var r = shownText(requester, 64)
     return "Asked by " + (r !== "" ? r : "another app") + " in Basecamp"
 }
 
 export function sheetTitle(title) {
-    var t = cleanText(title, 64)
+    var t = shownText(title, 64)
     return "Claim your Finisher NFT for " + (t !== "" ? t : "this game")
 }
 
@@ -235,7 +252,7 @@ export function acceptedState(state) {
 // One saved claim as a row in "Your Finisher claims".
 export function claimRow(c) {
     var x = c || {}
-    var title = cleanText(x.title, 64) || "this game"
+    var title = shownText(x.title, 64) || "this game"
     var state = String(x.state || "")
     var n = Math.max(0, Math.floor(Number(x.number) || 0))
     var line = ""
