@@ -572,6 +572,10 @@ pub struct FinisherClaim {
     /// then on LEZ may have been spent, so LNS Browser is never told the claim was refused.
     #[serde(default)]
     pub upload_started: bool,
+    /// When a claim the referee lost was last sent again (ms; 0 = never), so it is sent at most
+    /// once every few minutes (0.7.2).
+    #[serde(default)]
+    pub resubmitted_ms: u64,
     /// The public account the copy goes to, chosen and saved before anything is sent.
     #[serde(default)]
     pub holding: String,

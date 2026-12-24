@@ -4216,7 +4216,8 @@ pub fn finisher_quote(
         .as_ref()
         .is_some_and(|c| c.accepted() && c.state != finisher::STATE_LANDED)
     {
-        let _ = finisher_poll(data_dir, cfg, &req.game_id);
+        // Only asked: a lost claim is marked, and sent again by the zero-cost claim that follows.
+        let _ = finisher_poll(data_dir, cfg, &req.game_id, false);
         saved = load_claim(data_dir, &req.game_id);
     }
     // Accepted already (landed, or on its way): whatever this run is, nothing is paid, and the
@@ -4351,7 +4352,14 @@ pub fn finisher_balance(data_dir: &Path, cfg: &NetworkConfig) -> Value {
 /// `finisher("status", {game_id})`: asks the referee how this game's accepted claim stands and,
 /// once printed, checks the copy on chain and adds it to "Your copies". Light: the app calls it
 /// every 5 s while a copy is on its way.
-pub fn finisher_poll(data_dir: &Path, cfg: &NetworkConfig, game_id: &str) -> Value {
+/// `may_resubmit`: a claim the referee lost is sent again (in the background, at most once every
+/// [`RESUBMIT_EVERY`]); otherwise it is only marked lost, with Try again.
+pub fn finisher_poll(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    game_id: &str,
+    may_resubmit: bool,
+) -> Value {
     let game_id = game_id.trim().to_ascii_lowercase();
     let Some(c) = load_claim(data_dir, &game_id) else {
         return json!({ "ok": false, "error": "No Finisher claim is saved for this game." });
@@ -4379,9 +4387,28 @@ pub fn finisher_poll(data_dir: &Path, cfg: &NetworkConfig, game_id: &str) -> Val
                         c.message = words.clone();
                     });
                 }
-                // Accepted, then lost by the referee (0.7.2): sent again as it was.
+                // Accepted, then lost by the referee (0.7.2): sent again as it was, off this call
+                // (the referee may take 45 s), at most once every few minutes.
+                RefereeReply::NotFound if c.accepted() && may_resubmit => {
+                    let now = now_ms();
+                    if now.saturating_sub(c.resubmitted_ms) >= RESUBMIT_EVERY.as_millis() as u64 {
+                        save_claim(data_dir, &game_id, |c| c.resubmitted_ms = now);
+                        let (dir, cfg, game, claim) = (
+                            data_dir.to_path_buf(),
+                            cfg.clone(),
+                            game_id.clone(),
+                            c.clone(),
+                        );
+                        std::thread::spawn(move || resubmit_lost_claim(&dir, &cfg, &game, &claim));
+                    }
+                }
                 RefereeReply::NotFound if c.accepted() => {
-                    resubmit_lost_claim(data_dir, cfg, &game_id, &c);
+                    mark_claim_lost(
+                        data_dir,
+                        &game_id,
+                        "",
+                        finisher::CLAIM_LOST_WORDS.to_owned(),
+                    );
                 }
                 _ => {}
             }
@@ -4389,6 +4416,20 @@ pub fn finisher_poll(data_dir: &Path, cfg: &NetworkConfig, game_id: &str) -> Val
     }
     let c = load_claim(data_dir, &game_id).unwrap_or(c);
     json!({ "ok": true, "claim": finisher::claim_view(&c) })
+}
+
+/// How often a claim the referee lost is sent again by the status checks.
+pub const RESUBMIT_EVERY: Duration = Duration::from_secs(180);
+
+/// The claim is no longer accepted: its words say why, with Try again where it can work.
+fn mark_claim_lost(data_dir: &Path, game_id: &str, code: &str, words: String) {
+    save_claim(data_dir, game_id, |c| {
+        c.state = String::new();
+        c.number = 0;
+        c.note = String::new();
+        c.last_code = code.to_owned();
+        c.message = words.clone();
+    });
 }
 
 /// The referee answers "not found" for a claim it accepted (0.7.2): the same stored run record
@@ -4400,15 +4441,7 @@ fn resubmit_lost_claim(data_dir: &Path, cfg: &NetworkConfig, game_id: &str, c: &
         .filter(|r| !r.trim().is_empty() && !r.starts_with("cid://"))
         .unwrap_or_else(|| finisher::root_key(&c.root));
     let replay_cid = finisher::root_key(&c.replay_cid);
-    let lost = |code: &str, words: String| {
-        save_claim(data_dir, game_id, |c| {
-            c.state = String::new();
-            c.number = 0;
-            c.note = String::new();
-            c.last_code = code.to_owned();
-            c.message = words.clone();
-        });
-    };
+    let lost = |code: &str, words: String| mark_claim_lost(data_dir, game_id, code, words);
     if root.is_empty() || replay_cid.is_empty() || !c.holding_open {
         return lost("", finisher::CLAIM_LOST_WORDS.to_owned());
     }

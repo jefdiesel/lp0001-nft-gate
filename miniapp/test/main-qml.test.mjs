@@ -805,6 +805,27 @@ test('0.7.2: a claim that stops after paying answers ok: true working, re-reads 
   assert.match(f.m.finSheet.accountLine, /holds 21,800,000 LEZ/);
   assert.equal(f.m.finSheet.lines[0].value, 'already stored: nothing to pay');
 
+  // The network is still silent, so the refresh fails: the sheet keeps its costs and Try again.
+  const s2 = finMain();
+  openSheet(s2);
+  startClaim(s2);
+  s2.m.pollFinisherJob();
+  s2.h.take('job').reply({ ok: true, state: 'failed', error: words, result: { can_retry: true, answer: { ok: true, state: 'working', message: words, replay_cid: 'zrun', number: '' } } });
+  s2.h.take('finisher', 'quote').reply({ ok: false, message: 'Logos Pioneers could not check the referee just now.', answer: { ok: false, state: 'refused', message: 'x', replay_cid: '', number: '' } });
+  assert.ok(s2.m.finSheet, 'the sheet still shows its costs');
+  assert.equal(s2.m.finIntent.problem, '');
+  assert.equal(s2.answers.length, 1, 'answered once, working');
+  // A reply for a request that has gone since is dropped.
+  const s3 = finMain();
+  openSheet(s3);
+  s3.m.quoteFinisher(0, true);
+  const late = s3.h.take('finisher', 'quote');
+  s3.m.closeFinisherSheet();
+  s3.m.finisherIntentArrived('req-9', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  late.reply({ ok: false, message: 'old' });
+  assert.equal(s3.m.finIntent.id, 'req-9');
+  assert.equal(s3.m.finIntent.problem, '');
+
   // An older core with no answer object: a failure after Claim is still working, not refused.
   const g = finMain();
   openSheet(g);

@@ -779,22 +779,26 @@ Item {
         quoteFinisher()
     }
 
-    function quoteFinisher(tries) {
+    // `refresh`: the sheet is shown already (after a failed claim, for Try again); a quote that
+    // fails then leaves it as it is.
+    function quoteFinisher(tries, refresh) {
         if (!finIntent || finQuoting) return
         var n = Number(tries) || 0
+        var askedFor = finIntent.id
         finQuoting = true
         finFaucetLine = ""
         callModule(Ui.CORE_MODULE, "finisher", ["quote", JSON.stringify(finIntent.params)], function(raw) {
             finQuoting = false
             if (!collectionsLoaded && !collectionsLoading) refreshCollections(null)
-            if (!finIntent) return
+            if (!finIntent || finIntent.id !== askedFor) return
             var res = parseJson(raw)
             // Just opened: the helper or the wallet is still being set up. Ask again shortly.
             if (res && res.ok !== true && res.retry_soon === true && n < 6) {
                 finQuoting = true
-                runLater(function() { finQuoting = false; quoteFinisher(n + 1) }, 5000)
+                runLater(function() { finQuoting = false; quoteFinisher(n + 1, refresh) }, 5000)
                 return
             }
+            if ((!res || res.ok !== true) && refresh === true && finIntent.quote) return
             if (!res || res.ok !== true) {
                 var why = ColUi.noAnswer(res) ? FinUi.NO_CORE_LINE
                     : String((res && (res.message || res.error)) || FinUi.NO_CORE_LINE)
@@ -930,7 +934,7 @@ Item {
                 refreshFinisherClaims()
                 checkBalanceNow()
                 // The sheet stays for Try again: its costs and balance as they are now.
-                if (forSheet && result.can_retry === true && stubMode === "") quoteFinisher()
+                if (forSheet && result.can_retry === true && stubMode === "") quoteFinisher(0, true)
                 return
             }
             var step = String(job.step || "")

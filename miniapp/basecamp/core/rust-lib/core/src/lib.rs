@@ -728,7 +728,7 @@ impl PioneersCore {
             }
             "balance" => jobs::finisher_balance(&self.data_dir, &cfg),
             "status" => {
-                jobs::finisher_poll(&self.data_dir, &cfg, args["game_id"].as_str().unwrap_or(""))
+                jobs::finisher_poll(&self.data_dir, &cfg, args["game_id"].as_str().unwrap_or(""), true)
             }
             "claims" => jobs::finisher_claims(&self.data_dir),
             other => json!({

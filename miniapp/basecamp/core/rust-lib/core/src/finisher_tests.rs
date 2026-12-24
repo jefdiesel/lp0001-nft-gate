@@ -1346,16 +1346,71 @@ fn a_claim_the_referee_lost_is_sent_again_and_never_on_its_way_for_ever() {
         })
     })
     .unwrap();
-    // A check sends the same run record and holding again; the referee is busy: Try again.
-    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
-    assert_eq!(fx.posts.load(Ordering::Relaxed), 1, "sent again once: {st}");
-    assert_eq!(st["claim"]["state"], "", "no longer on its way: {st}");
-    assert_eq!(st["claim"]["code"], "BUSY", "{st}");
-    assert_eq!(st["claim"]["can_retry"], true, "{st}");
-    // A repeated request is no longer "on its way": it is "working" with Try again.
+    let set_verified = |resubmitted_ms: u64| {
+        crate::finisher::FinisherLocalState::update_claim(&fx.dir, GAME, |slot| {
+            let c = slot.as_mut().unwrap();
+            c.state = "verified".to_owned();
+            c.number = 2;
+            c.last_code = String::new();
+            c.resubmitted_ms = resubmitted_ms;
+        })
+        .unwrap();
+    };
+    // A repeated request only asks: the claim is marked lost (no POST from the quote), and the
+    // sheet offers it again at no cost (the run record and the holding are paid for).
     let q = call(&mut core, "quote", &params(&run));
-    assert_eq!(q["already"], false, "{q}");
+    assert_eq!(
+        fx.posts.load(Ordering::Relaxed),
+        0,
+        "the quote never sends: {q}"
+    );
+    assert_eq!(q["already"], false, "no longer on its way: {q}");
     assert_eq!(q["costs"]["total"], "0", "both already paid for: {q}");
+    let claims = call(&mut core, "claims", &json!({}));
+    assert_eq!(
+        claims["claims"][0]["message"],
+        finisher::CLAIM_LOST_WORDS,
+        "{claims}"
+    );
+    assert_eq!(claims["claims"][0]["can_retry"], true, "{claims}");
+
+    // A status check sends the same run record and holding again, in the background; the
+    // referee is busy: Try again.
+    set_verified(0);
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["ok"], true, "{st}");
+    let mut c = Value::Null;
+    for _ in 0..200 {
+        c = call(&mut core, "claims", &json!({}))["claims"][0].clone();
+        if c["code"] == "BUSY" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(fx.posts.load(Ordering::Relaxed), 1, "sent again once: {c}");
+    assert_eq!(c["state"], "", "no longer on its way: {c}");
+    assert_eq!(c["can_retry"], true, "{c}");
+    // Sent again only once every few minutes.
+    let recent = crate::finisher::FinisherLocalState::load(&fx.dir)
+        .get(GAME)
+        .unwrap()
+        .resubmitted_ms;
+    assert!(recent > 0);
+    set_verified(recent);
+    let _ = call(&mut core, "status", &json!({ "game_id": GAME }));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        fx.posts.load(Ordering::Relaxed),
+        1,
+        "not sent again so soon"
+    );
+    // Lost again with no recent resend: marked, then Try again.
+    crate::finisher::FinisherLocalState::update_claim(&fx.dir, GAME, |slot| {
+        let c = slot.as_mut().unwrap();
+        c.state = String::new();
+        c.last_code = "BUSY".to_owned();
+    })
+    .unwrap();
     // Try again: nothing stored or opened again; the referee accepts.
     let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
     let job = wait_job(&mut core, &started);
