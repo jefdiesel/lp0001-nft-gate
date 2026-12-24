@@ -807,7 +807,28 @@ impl SdkProvider {
         };
         let Some(sent) = sent else { return };
         let Some(tx) = sent.tx.as_deref() else { return };
+        // Read before the transaction: an entry that lands in between is then seen below.
+        let passed = nonce_passed(cfg, &sent);
         let seen = rpc::check_tx_on_chain(&cfg.rpc, tx);
+        if matches!(seen, Ok(None)) && passed {
+            // Another transaction took this entry's place in the account's order, so it can never
+            // land (0.7.2). Said only when a check a minute later still doesn't find it.
+            self.update_req(rid, |r| {
+                if r.state != "sent" {
+                    return;
+                }
+                match r.payload["nonce_passed_ms"].as_u64() {
+                    None => r.payload["nonce_passed_ms"] = json!(now_ms()),
+                    Some(t) if now_ms().saturating_sub(t) >= NONCE_PASSED_WAIT_MS => {
+                        r.state = "failed".to_owned();
+                        r.error_code = Some("NOT_LANDED".to_owned());
+                        r.error = Some(ENTRY_NOT_LANDED.to_owned());
+                    }
+                    Some(_) => {}
+                }
+            });
+            return;
+        }
         // The chain answered and doesn't have it, long after it was sent (0.7.2).
         if matches!(seen, Ok(None)) && is_entry(&sent) && entry_hold_over(&sent) {
             self.update_req(rid, |r| {
@@ -815,6 +836,20 @@ impl SdkProvider {
                     r.state = "failed".to_owned();
                     r.error_code = Some("NOT_LANDED".to_owned());
                     r.error = Some(ENTRY_NOT_LANDED.to_owned());
+                }
+            });
+            return;
+        }
+        // A proof that expired before it reached a block is no use even if it lands now.
+        if matches!(seen, Ok(None)) && proof_wait_over(&sent) {
+            self.update_req(rid, |r| {
+                if r.state == "sent" {
+                    r.state = "failed".to_owned();
+                    r.proof_status = json!({
+                        "state": "failed",
+                        "code": "NOT_LANDED",
+                        "plain_message": PROOF_NOT_LANDED
+                    });
                 }
             });
             return;
@@ -1163,6 +1198,8 @@ impl SdkProvider {
                     "actor": actor,
                     "submission_id": sub,
                     "message_preview": message_preview,
+                    // As written, for a page opened again while the proof is made (0.7.2).
+                    "message": oc["message"].as_str().unwrap_or_default().chars().take(280).collect::<String>(),
                     "username_preview": username_preview
                 }),
                 String::new(),
@@ -1650,9 +1687,32 @@ impl SdkProvider {
             }
         }
         if self.entry_on_its_way() {
-            return json!({ "on_its_way": true, "error": Value::Null });
+            return json!({ "on_its_way": true, "error": Value::Null, "proof": Value::Null });
         }
         let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // A proof for the room still being made, or made and not used: a page opened again goes
+        // on with it, so it is not paid for twice.
+        let now = now_ms();
+        let proof = data
+            .requests
+            .iter()
+            .filter(|r| r.app == OWNER_APP && is_room_proof(r, cfg))
+            .filter(|r| match r.state.as_str() {
+                "running" => true,
+                "sent" => !proof_wait_over(r),
+                _ => proof_unused(&data, r, now),
+            })
+            .max_by_key(|r| r.created)
+            .map(|r| {
+                let mut v = Self::app_request_view(r, now);
+                let asked = &r.payload["onchain"];
+                // Asked by a version before 0.7.2: only the preview was kept.
+                let note = asked["message"]
+                    .as_str()
+                    .or(asked["message_preview"].as_str());
+                v["message"] = json!(note.unwrap_or_default());
+                v
+            });
         let newest = data
             .requests
             .iter()
@@ -1665,7 +1725,7 @@ impl SdkProvider {
                     && matches!(r.error_code.as_deref(), Some("REVERTED" | "NOT_LANDED"))
             })
             .and_then(|r| r.error.clone());
-        json!({ "on_its_way": landed_unread, "error": error })
+        json!({ "on_its_way": landed_unread, "error": error, "proof": proof })
     }
 
     /// Whether a request of `kind` other than `rid` is running now.
@@ -1673,6 +1733,12 @@ impl SdkProvider {
         data.requests
             .iter()
             .any(|r| r.id != rid && r.kind == kind && r.state == "running")
+    }
+
+    fn request_account(&self, id: &str) -> Option<String> {
+        let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let req = data.requests.iter().find(|r| r.id == id)?;
+        req.account.clone()
     }
 
     fn update_req<F: FnOnce(&mut SdkRequest)>(&self, id: &str, f: F) {
@@ -1787,6 +1853,42 @@ impl SdkProvider {
         }
     }
 
+    /// Answers room proof request `id` with an earlier proof for the same account and room that
+    /// was never used. False when there is none.
+    fn reuse_room_proof(&self, id: &str, cfg: &NetworkConfig) -> bool {
+        let now = now_ms();
+        let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(asked) = data.requests.iter().find(|r| r.id == id) else {
+            return false;
+        };
+        let (app, onchain) = (asked.app.clone(), asked.payload["onchain"].clone());
+        let earlier = data
+            .requests
+            .iter()
+            .filter(|r| r.id != id && r.app == app && is_room_proof(r, cfg))
+            .filter(|r| {
+                ["actor", "submission_id"]
+                    .iter()
+                    .all(|k| r.payload["onchain"][*k] == onchain[*k])
+            })
+            .filter(|r| r.proof_status["proof"]["gate"] == cfg.gate.as_str())
+            .filter(|r| proof_unused(&data, r, now))
+            .max_by_key(|r| r.created)
+            .map(|r| (r.tx.clone(), r.block, r.proof_status.clone()));
+        let Some((tx, block, proof_status)) = earlier else {
+            return false;
+        };
+        let Some(req) = data.requests.iter_mut().find(|r| r.id == id) else {
+            return false;
+        };
+        req.state = "done".to_owned();
+        req.tx = tx;
+        req.block = block;
+        req.proof_status = proof_status;
+        self.persist_locked(&data);
+        true
+    }
+
     fn exec_membership_proof(
         &self,
         id: &str,
@@ -1850,6 +1952,10 @@ impl SdkProvider {
                     "plain_message": words
                 });
             });
+            return;
+        }
+        // Already paid for and not used (the page was closed, or the entry never went out).
+        if for_room && self.reuse_room_proof(id, cfg) {
             return;
         }
         let pub_bal: u128 = status["public_balance"]
@@ -2006,6 +2112,16 @@ impl SdkProvider {
                 r.phase = Some("confirm".to_owned());
                 r.sent_ms = Some(now_ms());
             });
+            // Read once it is out, so never below the entry's own: past this, it can't land. On
+            // its own thread: the helper is still talking.
+            let (provider, cfg, rid) = (self.clone(), cfg.clone(), id.to_owned());
+            std::thread::spawn(move || {
+                let account = provider.request_account(&rid);
+                let Some(n) = account.and_then(|a| read_nonce(&cfg, &a)) else {
+                    return;
+                };
+                provider.update_req(&rid, |r| r.payload["nonce_after_send"] = json!(n));
+            });
         };
         match wallet::enter_room(
             &self.data_dir,
@@ -2044,6 +2160,8 @@ impl SdkProvider {
                         r.error_code = Some("REVERTED".to_owned());
                         ENTRY_REVERTED.to_owned()
                     } else {
+                        // Never taken: the page must not tick "Post your entry" as done.
+                        r.phase = Some("post".to_owned());
                         e
                     });
                 });
@@ -2080,6 +2198,89 @@ fn is_entry(r: &SdkRequest) -> bool {
 fn entry_hold_over(r: &SdkRequest) -> bool {
     let sent = r.sent_ms.or(r.decided).unwrap_or(r.created);
     now_ms().saturating_sub(sent) >= ENTRY_HOLD.as_millis() as u64
+}
+
+const PROOF_NOT_LANDED: &str =
+    "Your proof was sent but never arrived, so it can't be used. Try again to make a new one.";
+
+/// How long after another transaction took an entry's place the entry is given up.
+const NONCE_PASSED_WAIT_MS: u64 = 60_000;
+/// A proof with less time left than this is not used for a new entry.
+const PROOF_TIME_LEFT_MS: u64 = 3 * 60_000;
+/// A sent proof whose expiry is not known is given up after this.
+const PROOF_WAIT_MS: u64 = 2 * 60 * 60_000;
+
+/// A public account's nonce on chain (None: not readable).
+fn read_nonce(cfg: &NetworkConfig, account: &str) -> Option<u64> {
+    let id = account.strip_prefix("Public/").unwrap_or(account);
+    let within = std::time::Duration::from_secs(5);
+    let v = rpc::raw_rpc_call_within(&cfg.rpc, "getAccount", json!([id]), within).ok()?;
+    let n = &v["nonce"];
+    n.as_u64()
+        .or_else(|| n.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// Whether the account of a sent entry has moved past the nonce it had once the entry was out.
+fn nonce_passed(cfg: &NetworkConfig, r: &SdkRequest) -> bool {
+    let Some(after_send) = r.payload["nonce_after_send"].as_u64() else {
+        return false;
+    };
+    is_entry(r)
+        && r.account
+            .as_deref()
+            .and_then(|a| read_nonce(cfg, a))
+            .is_some_and(|n| n > after_send)
+}
+
+/// Whether `r` is a proof for this app's room.
+fn is_room_proof(r: &SdkRequest, cfg: &NetworkConfig) -> bool {
+    r.kind == "membership_proof"
+        && r.payload["onchain"]["consumer"].as_str() == Some(cfg.room_program.trim())
+}
+
+/// Whether a sent proof can no longer be used, landed or not.
+fn proof_wait_over(r: &SdkRequest) -> bool {
+    if r.kind != "membership_proof" {
+        return false;
+    }
+    match r.payload["sent_proof"]["expires_at"].as_u64() {
+        Some(t) => now_ms() >= t,
+        None => {
+            let from = r.proving_started_ms.or(r.decided).unwrap_or(r.created);
+            now_ms().saturating_sub(from) >= PROOF_WAIT_MS
+        }
+    }
+}
+
+/// Whether a landed proof is still good and no entry went out with its slot. An entry that
+/// failed twice before it was sent gives the slot up: the slot may be the reason.
+fn proof_unused(data: &ProviderData, r: &SdkRequest, now: u64) -> bool {
+    let proof = &r.proof_status["proof"];
+    let Some(slot) = proof["slot"].as_str().filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let in_time = proof["expires_at"]
+        .as_u64()
+        .is_some_and(|t| t > now.saturating_add(PROOF_TIME_LEFT_MS));
+    if r.state != "done" || !in_time {
+        return false;
+    }
+    let mut failed = 0;
+    for e in data.requests.iter().filter(|e| is_entry(e)) {
+        let same = e.payload["room_slot"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(slot));
+        if !same {
+            continue;
+        }
+        if e.tx.as_deref().is_some_and(|t| !t.is_empty())
+            || matches!(e.state.as_str(), "running" | "sent" | "done")
+        {
+            return false;
+        }
+        failed += u8::from(e.state == "failed");
+    }
+    failed < 2
 }
 
 const ENTRY_ON_ITS_WAY: &str =
