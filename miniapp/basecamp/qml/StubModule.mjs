@@ -1124,7 +1124,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.5.1",
+                module_version: "0.5.2",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -1133,7 +1133,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.5.1",
+                version: "0.5.2",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
