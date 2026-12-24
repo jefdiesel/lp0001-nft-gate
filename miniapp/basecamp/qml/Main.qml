@@ -62,6 +62,8 @@ Item {
     property var txWatch: null
     // "Refresh balance" was pressed: the button says "Checking…" until a sync that started after the press is in.
     property double balanceCheckAskedMs: 0
+    // When the poll timer last asked the core for its status (ms; 0: answered).
+    property double walletPollSentMs: 0
     property string txWatchLine: ""
     property bool proverReady: false
     property bool helperOutdated: false
@@ -1065,9 +1067,15 @@ Item {
             txWatchLine = Ui.TX_WATCH_GAVE_UP_LINE
             return
         }
+        // Never ahead of a collections refresh, nor a second status behind a slow one.
+        if (collectionsLoading || Date.now() - walletPollSentMs < 30000) return
         if (txWatch && txWatch.kind === "enter" && !roomLoading) refreshRoomList()
-        if (usingNamesWallet) refreshActiveWalletBalances()
-        else refreshCoreStatus(null)
+        if (usingNamesWallet) {
+            refreshActiveWalletBalances()
+            return
+        }
+        walletPollSentMs = Date.now()
+        refreshCoreStatus(function() { walletPollSentMs = 0 })
     }
 
     // ── Collection art via logos_pioneers_core.art_pixels (Canvas from RGBA) ─
@@ -1815,8 +1823,6 @@ Item {
     function refreshCollections(onDone) {
         collectionsLoading = true
         collectionsError = ""
-        // The add form's cost line depends on the balance.
-        checkBalanceNow()
         callModule(Ui.CORE_MODULE, "collections_list", [], function(rawList) {
             var listRes = parseJson(rawList)
             if (listRes && listRes.ok === true && Array.isArray(listRes.collections)) {
@@ -1840,6 +1846,9 @@ Item {
                 } else if (collectionsError === "") {
                     collectionsError = "Could not check your copies right now. Press Refresh to try again."
                 }
+                // The add form's cost line depends on the balance. Asked last: the core answers one
+                // call at a time, and a slow status would use up the time the list has.
+                checkBalanceNow()
                 var items = mergedCollections
                 for (var i = 0; i < items.length; i++) {
                     ensureCidThumb(items[i].uri)

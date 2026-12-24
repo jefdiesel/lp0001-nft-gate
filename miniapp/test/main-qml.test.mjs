@@ -334,7 +334,7 @@ test('review #1: the 101+ picture form can check the balance again', () => {
   assert.equal(m.addBalanceShort, true);
 
   // Refresh asks for the balance too, and keeps asking until a newer sync answers.
-  m.refreshCollections(null);
+  answerCollections(h);
   assert.ok(m.balanceCheckAskedMs > 0);
   h.take('status').reply(status('1000', h.clock.now - 60000));
   assert.ok(m.balanceCheckAskedMs > 0);
@@ -358,6 +358,38 @@ test('review #1: the 101+ picture form can check the balance again', () => {
   // And the button beside the cost line.
   const cost = MAIN_QML.slice(MAIN_QML.indexOf('text: root.addCostLine'));
   assert.match(cost.slice(0, 1600), /visible: root\.addBalanceShort[\s\S]*label: "Refresh balance"[\s\S]*onPressed: root\.checkBalanceNow\(\)/);
+});
+
+// One whole Refresh, answered.
+function answerCollections(h) {
+  const { list, state } = listed();
+  h.main.refreshCollections(null);
+  h.take('collections_list').reply({ ...list, per_copy: OFFER });
+  h.take('collections_state').reply(state);
+}
+
+test('review #44: a refresh asks for the list and the copies before any status', () => {
+  const { list, state } = listed();
+  // An earlier balance check is still being polled for.
+  const h = loadMain({ balanceCheckAskedMs: 1 });
+  const m = h.main;
+  m.refreshCollections(null);
+  m.pollWallet();
+  assert.deepEqual(h.calls.map((c) => c.method), ['collections_list']);
+  h.take('collections_list').reply(list);
+  m.pollWallet();
+  assert.deepEqual(h.calls.map((c) => c.method), ['collections_state']);
+  h.take('collections_state').reply(state);
+  assert.equal(h.waiting('status'), 1);
+
+  // Polls never pile up behind a slow status.
+  h.take('status').reply('{"error":"timeout"}');
+  m.pollWallet();
+  m.pollWallet();
+  assert.equal(h.waiting('status'), 1);
+  h.take('status').reply('{"error":"timeout"}');
+  m.pollWallet();
+  assert.equal(h.waiting('status'), 1);
 });
 
 const TIMEOUT = '{"error":"timeout"}';
