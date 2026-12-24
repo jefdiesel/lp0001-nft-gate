@@ -3612,6 +3612,8 @@ fn accept_claim(
         }
         c.submitted = true;
         c.last_code = String::new();
+        c.lost_ms = 0;
+        c.unreachable_ms = 0;
         c.message = finisher::accepted_words(&title, &c.state, Some(c.number));
         c.note = if state == "landed" {
             String::new()
@@ -3677,6 +3679,20 @@ fn refuse_start(words: &str) -> Value {
     json!({ "ok": false, "error": words, "answer": finisher::refused_answer(words) })
 }
 
+/// A start refused for `game_id`: the answer is still "working" (or the game's own state) when
+/// anything was paid for that game's claim before (0.7.2).
+fn refuse_start_for(data_dir: &Path, game_id: &str, words: &str) -> Value {
+    let mut refused = refuse_start(words);
+    if let Some(c) = load_claim(data_dir, game_id) {
+        if c.accepted() {
+            refused["answer"] = finisher::saved_answer(&c).unwrap_or(Value::Null);
+        } else if finisher::anything_started(&c) {
+            refused["answer"] = finisher::claim_answer(&c, words);
+        }
+    }
+    refused
+}
+
 /// A saved claim the referee already accepted: `{ok: true, already, answer}`.
 fn already_start(c: &FinisherClaim) -> Value {
     let view = finisher::claim_view(c);
@@ -3718,12 +3734,13 @@ fn start_finisher_claim(
                 )
             });
         }
-        let mut busy = refuse_start(finisher::ANOTHER_CLAIM_WORDS);
+        let mut busy =
+            refuse_start_for(&store.data_dir, &asked_game, finisher::ANOTHER_CLAIM_WORDS);
         busy["busy_job"] = json!(running.id);
         return busy;
     }
     if !helper_supports_finisher(&store.data_dir, helper_override.as_deref()) {
-        let mut missing = refuse_start(FINISHER_HELPER_MESSAGE);
+        let mut missing = refuse_start_for(&store.data_dir, &asked_game, FINISHER_HELPER_MESSAGE);
         missing["prover_missing"] = json!(true);
         return missing;
     }
@@ -3747,7 +3764,7 @@ fn start_finisher_claim(
     } else {
         let req = match finisher::check_finish_params(args) {
             Ok(r) => r,
-            Err(e) => return refuse_start(&e),
+            Err(e) => return refuse_start_for(&store.data_dir, &asked_game, &e),
         };
         let saved = load_claim(&store.data_dir, &req.game_id);
         match finisher::plan_claim(saved.as_ref(), &req) {
@@ -3771,9 +3788,11 @@ fn start_finisher_claim(
                     });
                     let path = finisher::replay_path(&store.data_dir, &req.game_id);
                     if let Err(e) = write_private_atomic(&path, req.replay.as_bytes()) {
-                        return refuse_start(&format!(
-                            "Logos Pioneers could not save your run record ({e})."
-                        ));
+                        return refuse_start_for(
+                            &store.data_dir,
+                            &req.game_id,
+                            &format!("Logos Pioneers could not save your run record ({e})."),
+                        );
                     }
                     if !same_run {
                         let _ = std::fs::remove_file(finisher::upload_progress_path(
@@ -3782,15 +3801,29 @@ fn start_finisher_claim(
                         ));
                     }
                 }
-                let claim = finisher::claim_for(saved.as_ref(), &req, reuse_replay);
+                let mut claim = finisher::claim_for(saved.as_ref(), &req, reuse_replay);
+                // Named as the referee lists the game (the list the quote just read), never by
+                // the asking app (0.7.2).
+                if let Some((name, title)) =
+                    finisher::remembered_game_name(&store.data_dir, &req.game_id)
+                {
+                    if !name.is_empty() {
+                        claim.name = name;
+                    }
+                    if !title.is_empty() {
+                        claim.title = title;
+                    }
+                }
                 if let Err(e) =
                     FinisherLocalState::update_claim(&store.data_dir, &req.game_id, |slot| {
                         *slot = Some(claim)
                     })
                 {
-                    return refuse_start(&format!(
-                        "Logos Pioneers could not save your claim ({e})."
-                    ));
+                    return refuse_start_for(
+                        &store.data_dir,
+                        &req.game_id,
+                        &format!("Logos Pioneers could not save your claim ({e})."),
+                    );
                 }
             }
         }
@@ -3826,14 +3859,49 @@ fn set_step(store: &JobStore, id: &str, step: &str, words: &str) {
 
 /// A public account's nonce on chain, read within [`AFTER_STEP_READ`] (None: not readable).
 fn read_nonce(rpc_url: &str, account: &str) -> Option<u64> {
-    if rpc_url.trim().is_empty() || account.is_empty() {
+    read_nonce_within(rpc_url, account, AFTER_STEP_READ)
+}
+
+/// [`read_nonce`] within `within`.
+fn read_nonce_within(rpc_url: &str, account: &str, within: Duration) -> Option<u64> {
+    if rpc_url.trim().is_empty() || account.is_empty() || within.is_zero() {
         return None;
     }
-    let v =
-        rpc::raw_rpc_call_within(rpc_url, "getAccount", json!([account]), AFTER_STEP_READ).ok()?;
+    let v = rpc::raw_rpc_call_within(rpc_url, "getAccount", json!([account]), within).ok()?;
     let n = &v["nonce"];
     n.as_u64()
         .or_else(|| n.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// The time the holding step has (0.7.2): one deadline for the new account, the wait for the
+/// wallet, the send and the reads after it, with a little kept back for those reads.
+struct HoldingStep {
+    end: std::time::Instant,
+    reserve: Duration,
+}
+
+impl HoldingStep {
+    fn new(limits: StepLimits) -> Self {
+        Self {
+            end: std::time::Instant::now() + limits.holding_open,
+            reserve: (limits.holding_open / 5).min(AFTER_STEP_READ),
+        }
+    }
+
+    fn left(&self) -> Duration {
+        self.end
+            .saturating_duration_since(std::time::Instant::now())
+    }
+
+    /// For a helper run: what is left but the reads' share (zero: no time to start one).
+    fn for_helper(&self) -> Duration {
+        self.left().saturating_sub(self.reserve)
+    }
+
+    /// For one read before the send.
+    fn for_read(&self) -> Duration {
+        AFTER_STEP_READ.min(self.reserve).min(self.left())
+    }
 }
 
 /// What the chain says after opening a holding did not end cleanly.
@@ -3951,6 +4019,7 @@ fn run_finisher_claim_job(
         Ok(g) => g,
         Err(_) => return fail("", finisher::GAMES_UNREACHABLE_WORDS.to_owned()),
     };
+    finisher::remember_game_names(&dir, &games);
     let Some(game) = games.into_iter().find(|g| g.game_id == game_id) else {
         return fail("NOT_ALLOWED_GAME", finisher::NOT_A_GAME_WORDS.to_owned());
     };
@@ -4046,10 +4115,18 @@ fn run_finisher_claim_job(
 
     // 4. The holding the copy goes to: a fresh public account of this wallet, saved before any
     //    send, then opened for this collection (the referee prints only into an open holding).
+    //    The whole step keeps within `limits.holding_open` (0.7.2: on a silent network the new
+    //    account, a wait for the wallet and the reads after the send once took 6.5 minutes).
+    let holding_step = HoldingStep::new(limits);
     let mut holding = claim.holding.clone();
     if holding.is_empty() {
         set_step(store, id, "holding", "Opening your NFT holding…");
-        holding = match wallet::new_public_account(&dir, cfg, helper_override, None) {
+        holding = match wallet::new_public_account_within(
+            &dir,
+            cfg,
+            helper_override,
+            holding_step.for_helper(),
+        ) {
             Ok(h) => h,
             Err(e) if e.message() == wallet::HELPER_BUSY_WORDS => {
                 return fail("", wallet::HELPER_BUSY_WORDS.to_owned())
@@ -4065,30 +4142,46 @@ fn run_finisher_claim_job(
         let payer = wallet::accounts_now(&dir, cfg, helper_override)
             .map(|a| a.public)
             .unwrap_or_default();
-        let nonce_before = read_nonce(&cfg.rpc, &payer);
+        let nonce_before = read_nonce_within(&cfg.rpc, &payer, holding_step.for_read());
+        // No time left to send in: nothing went out.
+        if holding_step.for_helper().is_zero() {
+            return fail("", HOLDING_NO_ANSWER_UNPAID_WORDS.to_owned());
+        }
+        let send_limit = holding_step.for_helper();
         let out = wallet::holding_open(
             &dir,
             cfg,
             helper_override,
             &col.definition,
             &holding,
-            limits.holding_open,
-            limits.tx_wait,
+            send_limit,
+            // The helper reports a slow block with its hash itself, before it is stopped.
+            limits.tx_wait.min(send_limit * 2 / 3),
         );
         let may_have_sent = out.may_have_sent();
         let opened_tx = match out.result {
             Ok(res) => Some(res["tx"].as_str().unwrap_or_default().to_owned()),
             Err(CliError::NotSeenYet { .. }) => return fail("", HOLDING_NOT_SEEN_WORDS.to_owned()),
             Err(e) => {
-                // The chain decides the words (0.7.2): an open holding means it worked.
-                let after = holding_after_failure(
-                    cfg,
-                    &col.definition,
-                    &holding,
-                    &payer,
-                    nonce_before,
-                    may_have_sent,
+                // The chain decides the words (0.7.2): an open holding means it worked. Read
+                // within what is left of the step; unread is "may have gone out".
+                let (cfg_r, def_r, hold_r, payer_r) = (
+                    cfg.clone(),
+                    col.definition.clone(),
+                    holding.clone(),
+                    payer.clone(),
                 );
+                let after = rpc::run_within(holding_step.left(), move || {
+                    holding_after_failure(
+                        &cfg_r,
+                        &def_r,
+                        &hold_r,
+                        &payer_r,
+                        nonce_before,
+                        may_have_sent,
+                    )
+                })
+                .unwrap_or(HoldingAfter::Unknown);
                 if after != HoldingAfter::Open {
                     return fail("", holding_failure_words(&e, out.stopped, after));
                 }
@@ -4227,22 +4320,47 @@ pub fn finisher_quote(
     if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
         return already_quote(c, &c.shown_title());
     }
-    // The same run handed over again after its claim spent LEZ: never answered as refused.
-    let refuse = |words: &str| match saved.as_ref() {
-        Some(c) if c.replay_sha256 == req.replay_sha256 && finisher::anything_started(c) => {
-            json!({ "ok": false, "message": words, "answer": finisher::claim_answer(c, words) })
+    // The game's name as the referee last listed it, for a refusal before its list is read
+    // (0.7.2: the sheet's headline names the game when it is known).
+    let known_title = saved
+        .as_ref()
+        .map(|c| c.title.clone())
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            finisher::remembered_game_name(data_dir, &req.game_id)
+                .map(|(_, title)| title)
+                .filter(|t| !t.is_empty())
+        });
+    // Anything paid for this game's claim before (this run's record, an earlier run's, or the
+    // holding): never answered as refused, whatever run is handed over now (0.7.2).
+    let refuse = |words: &str| {
+        let mut r = match saved.as_ref() {
+            Some(c) if finisher::anything_started(c) => {
+                json!({ "ok": false, "message": words, "answer": finisher::claim_answer(c, words) })
+            }
+            _ => refuse(words),
+        };
+        if let Some(t) = known_title.as_ref() {
+            r["title"] = json!(t);
         }
-        _ => refuse(words),
+        r
     };
     let games = match finisher::get_games(&cfg.faucet_url) {
         Ok(g) => g,
         Err(_) => return refuse(finisher::GAMES_UNREACHABLE_WORDS),
     };
+    finisher::remember_game_names(data_dir, &games);
     let Some(game) = games.iter().find(|g| g.game_id == req.game_id) else {
         return refuse(finisher::NOT_A_GAME_WORDS);
     };
     // The game's name as the referee lists it, never the asking app's words (0.7.2).
     let title = game.shown_title();
+    // A refusal once the game is known names it too (the sheet's headline, 0.7.2).
+    let refuse = |words: &str| {
+        let mut r = refuse(words);
+        r["title"] = json!(title);
+        r
+    };
     if let Some(words) = game.replay_root_refusal(&req.replay_root) {
         return refuse(words);
     }
@@ -4307,14 +4425,11 @@ pub fn finisher_quote(
     let (storage, holding_fee) =
         finisher::estimate_costs(req.replay.len() as u64, reuse_replay, holding_open);
     let total = storage + holding_fee;
-    // Paid for in part already (this run's record, or the game's holding): leaving the sheet
-    // answers "working" too, so LNS Browser never pays twice (0.7.2).
+    // Paid for in part already (any run's record of this game, or its holding): leaving the
+    // sheet answers "working" too, so LNS Browser never pays twice (0.7.2: judged per game).
     let left_answer = saved
         .as_ref()
-        .filter(|c| {
-            finisher::anything_started(c)
-                && (c.replay_sha256 == req.replay_sha256 || c.holding_open)
-        })
+        .filter(|c| finisher::anything_started(c))
         .map(|c| finisher::claim_answer(c, finisher::LEFT_PAID_WORDS));
     json!({
         "ok": true,
@@ -4398,12 +4513,32 @@ pub fn finisher_poll(
                         c.message = words.clone();
                     });
                 }
+                // Lost and sent again for GIVE_UP_AFTER with no referee taking it back (0.7.2):
+                // no longer "on its way"; Try again sends the stored run record again.
+                RefereeReply::NotFound | RefereeReply::NoAnswer(_) if gave_up(&c, now_ms()) => {
+                    mark_claim_lost(
+                        data_dir,
+                        &game_id,
+                        "",
+                        finisher::REFEREE_UNREACHABLE_WORDS.to_owned(),
+                    );
+                }
                 // Accepted, then lost by the referee (0.7.2): sent again as it was, off this call
                 // (the referee may take 45 s), at most once every few minutes.
                 RefereeReply::NotFound if c.accepted() && may_resubmit => {
                     let now = now_ms();
-                    if now.saturating_sub(c.resubmitted_ms) >= RESUBMIT_EVERY.as_millis() as u64 {
-                        save_claim(data_dir, &game_id, |c| c.resubmitted_ms = now);
+                    let due =
+                        now.saturating_sub(c.resubmitted_ms) >= RESUBMIT_EVERY.as_millis() as u64;
+                    save_claim(data_dir, &game_id, |c| {
+                        if c.lost_ms == 0 {
+                            c.lost_ms = now;
+                        }
+                        c.unreachable_ms = 0;
+                        if due {
+                            c.resubmitted_ms = now;
+                        }
+                    });
+                    if due {
                         let (dir, cfg, game, claim) = (
                             data_dir.to_path_buf(),
                             cfg.clone(),
@@ -4421,6 +4556,16 @@ pub fn finisher_poll(
                         finisher::CLAIM_LOST_WORDS.to_owned(),
                     );
                 }
+                // No answer about a claim on its way: it stays on its way, and the app says the
+                // referee couldn't be reached (0.7.2).
+                RefereeReply::NoAnswer(_) if c.accepted() => {
+                    let now = now_ms();
+                    save_claim(data_dir, &game_id, |c| {
+                        if c.unreachable_ms == 0 {
+                            c.unreachable_ms = now;
+                        }
+                    });
+                }
                 _ => {}
             }
         }
@@ -4432,12 +4577,21 @@ pub fn finisher_poll(
 /// How often a claim the referee lost is sent again by the status checks.
 pub const RESUBMIT_EVERY: Duration = Duration::from_secs(180);
 
+/// Whether an accepted claim the referee lost has been sent again long enough (0.7.2).
+fn gave_up(c: &FinisherClaim, now: u64) -> bool {
+    c.accepted()
+        && c.lost_ms > 0
+        && now.saturating_sub(c.lost_ms) >= finisher::GIVE_UP_AFTER.as_millis() as u64
+}
+
 /// The claim is no longer accepted: its words say why, with Try again where it can work.
 fn mark_claim_lost(data_dir: &Path, game_id: &str, code: &str, words: String) {
     save_claim(data_dir, game_id, |c| {
         c.state = String::new();
         c.number = 0;
         c.note = String::new();
+        c.lost_ms = 0;
+        c.unreachable_ms = 0;
         c.last_code = code.to_owned();
         c.message = words.clone();
     });

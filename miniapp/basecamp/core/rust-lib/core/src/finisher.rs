@@ -70,9 +70,16 @@ pub const ALREADY_WORKING_WORDS: &str =
     "Logos Pioneers is already working on this claim. See Logos Pioneers → Collections.";
 /// The answer LNS Browser gets when the claim is still running at the answer deadline.
 /// A sheet left (Cancel, Close, unanswered) for a claim already paid for in part (0.7.2).
-pub const LEFT_PAID_WORDS: &str = "Your claim is waiting in Logos Pioneers: its run record or NFT holding is already paid for. Go on from Logos Pioneers → Collections: nothing is paid twice.";
+/// Judged per game (0.7.2): an earlier run's stored run record counts too.
+pub const LEFT_PAID_WORDS: &str = "Your claim is waiting in Logos Pioneers: part of it is already paid for. Go on from Logos Pioneers → Collections: nothing is paid twice.";
 /// The referee no longer has an accepted claim, and it can't be sent again by itself (0.7.2).
 pub const CLAIM_LOST_WORDS: &str = "The referee no longer has your claim. Press Try again: your run record and NFT holding are already paid for, so nothing is paid again.";
+/// A claim the referee lost, sent again for [`GIVE_UP_AFTER`] without the referee taking it back
+/// (0.7.2): no longer "on its way".
+pub const REFEREE_UNREACHABLE_WORDS: &str = "The referee couldn't be reached to take your claim back. Press Try again in a few minutes: your run record and NFT holding are already paid for, so nothing is paid again.";
+/// How long a claim the referee lost is sent again before Logos Pioneers stops and offers Try
+/// again (0.7.2). Under the app's 15 minutes of watching.
+pub const GIVE_UP_AFTER: Duration = Duration::from_secs(9 * 60);
 pub const STILL_WORKING_WORDS: &str =
     "Logos Pioneers is still working on your claim. See Logos Pioneers → Collections for how it ends.";
 /// The run record names its game copy as `cid://…` (or with spaces): the referee compares the
@@ -127,7 +134,7 @@ pub fn refusal_words(code: &str, message: &str, number: Option<u64>) -> String {
         "NO_HOLDING" => "The referee can't see your new NFT holding yet. Press Try again in Logos Pioneers → Collections in a minute.".to_owned(),
         "RATE_LIMITED" => "The referee has had many claims just now. Press Try again in Logos Pioneers → Collections in a few minutes.".to_owned(),
         "BUSY" => "The referee is busy. Press Try again in Logos Pioneers → Collections in a minute.".to_owned(),
-        "BAD_REQUEST" => "The referee could not read what Logos Pioneers sent. Update Logos Pioneers and try again.".to_owned(),
+        "BAD_REQUEST" => "The referee could not read what Logos Pioneers sent. Update Logos Pioneers, then press Try again in Logos Pioneers → Collections: nothing is paid twice.".to_owned(),
         "UNAVAILABLE" => "The referee isn't running on this faucet yet. Try again later: your run is kept in Logos Pioneers → Collections.".to_owned(),
         _ => {
             let clean = clean_text(message, MAX_MESSAGE_CHARS);
@@ -152,7 +159,13 @@ pub fn replay_is_spent(code: &str) -> bool {
 pub fn retry_may_work(code: &str) -> bool {
     matches!(
         code,
-        "REPLAY_FETCH" | "NO_HOLDING" | "RATE_LIMITED" | "BUSY" | "UNAVAILABLE" | ""
+        "REPLAY_FETCH"
+            | "NO_HOLDING"
+            | "RATE_LIMITED"
+            | "BUSY"
+            | "UNAVAILABLE"
+            | "BAD_REQUEST"
+            | ""
     )
 }
 
@@ -579,10 +592,22 @@ pub struct FinisherClaim {
     /// then on LEZ may have been spent, so LNS Browser is never told the claim was refused.
     #[serde(default)]
     pub upload_started: bool,
+    /// Something was paid for an earlier run of this game (its run record, or storing it was
+    /// started), kept when a new run takes its place: what was paid is judged per game (0.7.2).
+    #[serde(default)]
+    pub paid_earlier: bool,
     /// When a claim the referee lost was last sent again (ms; 0 = never), so it is sent at most
     /// once every few minutes (0.7.2).
     #[serde(default)]
     pub resubmitted_ms: u64,
+    /// When the referee was first seen without this accepted claim (ms; 0 = it has it), so
+    /// sending it again stops after [`GIVE_UP_AFTER`] (0.7.2).
+    #[serde(default)]
+    pub lost_ms: u64,
+    /// When a check of this accepted claim last got no answer from the referee (ms; 0 = it
+    /// answered since), so the app says so instead of "on its way" (0.7.2).
+    #[serde(default)]
+    pub unreachable_ms: u64,
     /// The public account the copy goes to, chosen and saved before anything is sent.
     #[serde(default)]
     pub holding: String,
@@ -686,6 +711,40 @@ impl FinisherLocalState {
     }
 }
 
+/// The referee's names for its games, as last read from its list (`finisher/games.json`), so a
+/// claim saved before the job reads the list again is named by the referee too (0.7.2).
+const GAME_NAMES_FILE: &str = "games.json";
+
+/// Keeps the referee's name and title of each listed game.
+pub fn remember_game_names(data_dir: &Path, games: &[FinisherGame]) {
+    let names: serde_json::Map<String, Value> = games
+        .iter()
+        .map(|g| {
+            (
+                g.game_id.clone(),
+                json!({ "name": g.name, "title": g.title }),
+            )
+        })
+        .collect();
+    let path = data_dir.join(FINISHER_DIR).join(GAME_NAMES_FILE);
+    if let Ok(bytes) = serde_json::to_vec_pretty(&Value::Object(names)) {
+        // The quote and a claim job may both write it: one at a time.
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = write_private_atomic(&path, &bytes);
+    }
+}
+
+/// The referee's `(name, title)` for a game, from the list it last gave.
+pub fn remembered_game_name(data_dir: &Path, game_id: &str) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(data_dir.join(FINISHER_DIR).join(GAME_NAMES_FILE)).ok()?;
+    let all: Value = serde_json::from_str(&text).ok()?;
+    let g = all.get(game_id)?;
+    Some((
+        clean_text(param_str(g, "name"), MAX_TEXT_CHARS),
+        clean_text(param_str(g, "title"), MAX_TEXT_CHARS),
+    ))
+}
+
 pub fn game_dir(data_dir: &Path, game_id: &str) -> PathBuf {
     data_dir.join(FINISHER_DIR).join(game_id)
 }
@@ -744,13 +803,13 @@ pub fn claim_for(
     reuse_replay: bool,
 ) -> FinisherClaim {
     let mut c = saved.cloned().unwrap_or_default();
+    // Whatever was paid for this game stays paid for, whichever run goes on (0.7.2).
+    c.paid_earlier = anything_started(&c);
     c.game_id = req.game_id.clone();
-    if !req.name.is_empty() {
-        c.name = req.name.clone();
-    }
-    if !req.title.is_empty() {
-        c.title = req.title.clone();
-    }
+    // The game's name is the referee's (set by the job from its list, or from the list the quote
+    // read), never the asking app's words (0.7.2).
+    c.lost_ms = 0;
+    c.unreachable_ms = 0;
     if !reuse_replay {
         // The same run handed over again keeps what its upload already sent (0.7.2).
         let same_run =
@@ -819,7 +878,31 @@ pub fn refused_answer(message: &str) -> Value {
 
 /// Whether anything was spent or sent for this claim: from then on it is `ok: true`.
 pub fn anything_started(c: &FinisherClaim) -> bool {
-    c.upload_started || !c.replay_cid.is_empty() || c.holding_open || c.submitted || c.accepted()
+    c.upload_started
+        || c.paid_earlier
+        || !c.replay_cid.is_empty()
+        || c.holding_open
+        || c.submitted
+        || c.accepted()
+}
+
+/// Whether pressing Try again on this claim can work.
+pub fn can_retry(c: &FinisherClaim) -> bool {
+    !c.accepted()
+        && !(replay_is_spent(&c.last_code))
+        && c.last_code != "ALREADY_CLAIMED"
+        && (c.replay_cid.is_empty() || retry_may_work(&c.last_code) || !c.submitted)
+}
+
+/// What a saved claim answers by itself, with no network (0.7.2): its own state and copy number
+/// once the referee accepted it, "working" once anything was paid for this game, else None (a
+/// game with nothing paid, which may be told to wait).
+pub fn saved_answer(c: &FinisherClaim) -> Option<Value> {
+    if c.accepted() {
+        let words = accepted_words(&c.shown_title(), &c.state, Some(c.number));
+        return Some(claim_answer(c, &words));
+    }
+    anything_started(c).then(|| claim_answer(c, LEFT_PAID_WORDS))
 }
 
 /// The answer for a saved claim, with `message` as its words: its own state once the referee
@@ -831,23 +914,27 @@ pub fn claim_answer(c: &FinisherClaim, message: &str) -> Value {
         return answer(true, &c.state, message, &c.replay_cid, number);
     }
     if anything_started(c) {
-        let can_retry = claim_view(c)["can_retry"].as_bool() == Some(true);
-        let words = if can_retry && !message.contains("Logos Pioneers → Collections") {
-            format!("{message} Go on from Logos Pioneers → Collections: nothing is paid twice.")
-        } else {
+        let words = if !can_retry(c) || message.contains("Logos Pioneers → Collections") {
             message.to_owned()
+        } else if says_nothing_paid_twice(message) {
+            // Said once (0.7.2).
+            format!("{message} Go on from Logos Pioneers → Collections.")
+        } else {
+            format!("{message} Go on from Logos Pioneers → Collections: nothing is paid twice.")
         };
         return answer(true, STATE_WORKING, words.trim(), &c.replay_cid, number);
     }
     refused_answer(message)
 }
 
-/// A saved claim as the app shows it.
+/// Whether words already say that nothing is paid twice (or again).
+fn says_nothing_paid_twice(words: &str) -> bool {
+    words.contains("paid twice") || words.contains("paid for twice") || words.contains("paid again")
+}
+
+/// A saved claim as the app shows it. `answer` is what LNS Browser is told about this game while
+/// Logos Pioneers is busy with another (null: nothing was paid for it).
 pub fn claim_view(c: &FinisherClaim) -> Value {
-    let retry = !c.accepted()
-        && !(replay_is_spent(&c.last_code))
-        && c.last_code != "ALREADY_CLAIMED"
-        && (c.replay_cid.is_empty() || retry_may_work(&c.last_code) || !c.submitted);
     json!({
         "game_id": c.game_id,
         "title": c.shown_title(),
@@ -864,7 +951,12 @@ pub fn claim_view(c: &FinisherClaim) -> Value {
         "code": c.last_code,
         "message": c.message,
         "note": if c.state == "landed" { "" } else { c.note.as_str() },
-        "can_retry": retry,
+        "can_retry": can_retry(c),
+        // On its way, but the referee no longer has it (sent again) or didn't answer the last
+        // check (0.7.2).
+        "lost": c.accepted() && c.lost_ms > 0,
+        "unreachable": c.accepted() && c.unreachable_ms > 0,
+        "answer": saved_answer(c),
         "updated_ms": c.updated_ms
     })
 }

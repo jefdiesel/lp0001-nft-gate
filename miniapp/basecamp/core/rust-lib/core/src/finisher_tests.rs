@@ -567,11 +567,17 @@ done
 mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
 echo "$sub $replay" >> "{log}"
 mode=$(cat "{dir}/holding-mode" 2>/dev/null)
+acct_mode=$(cat "{dir}/new-account-mode" 2>/dev/null)
 # A helper that announces its sends (0.7.2); "hang-old" plays one from before.
 [ "$mode" = "hang-old" ] || echo "SENDS_MARKED 1" >&2
 case "$sub" in
   ensure-wallet) echo '{{"public":"{PUB}","private":"{PRIV}","created":false}}' ;;
-  new-public-account) echo '{{"account":"Public/{HOLD}"}}' ;;
+  new-public-account)
+    case "$acct_mode" in
+      slow) sleep 1.5 ;;
+      hang) exec sleep 30 ;;
+    esac
+    echo '{{"account":"Public/{HOLD}"}}' ;;
   chunk-upload) echo '{{"cid":"cid://{REPLAY_CID}","stored_size":300,"pieces":1}}' ;;
   holding-open)
     case "$mode" in
@@ -619,6 +625,20 @@ impl Fixture {
     /// How the fake helper's `holding-open` behaves next ("" = it opens the holding).
     fn holding_mode(&self, mode: &str) {
         std::fs::write(self.dir.join("holding-mode"), mode).unwrap();
+    }
+
+    /// How the fake helper's `new-public-account` behaves next ("" = at once, "slow", "hang").
+    fn new_account_mode(&self, mode: &str) {
+        std::fs::write(self.dir.join("new-account-mode"), mode).unwrap();
+    }
+
+    /// The same data folder with the referee unreachable (nothing listens there).
+    fn core_referee_down(&self) -> PioneersCore {
+        PioneersCore::with_config(
+            self.dir.clone(),
+            v3_cfg(&self.rpc.url, "http://127.0.0.1:9/faucet/pioneers"),
+            Some(self.helper.clone()),
+        )
     }
 
     /// The holding is open (empty) for the Finisher collection on chain.
@@ -949,8 +969,10 @@ fn start(core: &mut PioneersCore, args: &Value) -> Value {
 
 /// Short Finisher step limits, so a hung step is stopped within the test's wait.
 fn quick_limits(core: &mut PioneersCore) {
+    // The holding's limit covers the new account and the reads too (0.7.2): room for a loaded
+    // machine running every test at once.
     core.jobs.set_step_limits(crate::jobs::StepLimits {
-        holding_open: Duration::from_millis(1500),
+        holding_open: Duration::from_millis(3000),
         upload_base: Duration::from_millis(1500),
         upload_per_piece: Duration::from_millis(500),
         tx_wait: Duration::from_millis(500),
@@ -1235,6 +1257,7 @@ fn a_game_already_held_answers_landed_with_its_number_and_pays_nothing() {
     });
     let q = call(&mut core, "quote", &params(&run));
     assert_eq!(q["already"], true, "{q}");
+    assert_eq!(q["title"], "Gauntlet Run", "named by the referee: {q}");
     assert_eq!(
         q["message"],
         "You already have this game's Finisher NFT (#2)."
@@ -1446,4 +1469,449 @@ fn titles_lose_direction_controls() {
     p["title"] = json!("\u{200F}Evil\u{202E}title");
     let req = finisher::check_finish_params(&p).unwrap();
     assert_eq!(req.title, "Eviltitle");
+}
+
+// ── After the second headless test (0.7.2c) ─────────────────────────────────
+
+const OTHER_GAME: &str = "00112233445566778899aabbccddeeff";
+const THIRD_GAME: &str = "aabbccddeeff00112233445566778899";
+
+/// A saved claim for `game`, changed by `change`.
+fn save(dir: &Path, game: &str, change: impl FnOnce(&mut FinisherClaim)) {
+    crate::finisher::FinisherLocalState::update_claim(dir, game, |slot| {
+        let c = slot.get_or_insert_with(|| FinisherClaim {
+            game_id: game.to_owned(),
+            ..Default::default()
+        });
+        change(c);
+    })
+    .unwrap();
+}
+
+fn saved(dir: &Path, game: &str) -> FinisherClaim {
+    crate::finisher::FinisherLocalState::load(dir)
+        .get(game)
+        .cloned()
+        .unwrap()
+}
+
+/// The claims list row for `game`.
+fn row(core: &mut PioneersCore, game: &str) -> Value {
+    let claims = call(core, "claims", &json!({}));
+    claims["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["game_id"] == game)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn ok_state(a: &Value) -> (Value, Value) {
+    (a["ok"].clone(), a["state"].clone())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_different_run_of_a_partly_paid_game_is_never_answered_refused() {
+    let fx = fixture("other-run");
+    let mut core = fx.core();
+    let run_a = replay_text(GAME, ROOT, "WON");
+    let run_b = run_a.replace("120", "121");
+    let a = finisher::check_finish_params(&params(&run_a)).unwrap();
+    // Run A's record is stored and paid for; opening the holding failed before anything was sent.
+    save(&fx.dir, GAME, |c| {
+        c.root = format!("cid://{ROOT}");
+        c.replay_root = ROOT.to_owned();
+        c.replay_sha256 = a.replay_sha256.clone();
+        c.replay_cid = REPLAY_CID.to_owned();
+        c.upload_started = true;
+        c.holding = HOLD.to_owned();
+        c.message = crate::jobs::HOLDING_NO_ANSWER_UNPAID_WORDS.to_owned();
+    });
+    // A different run of the same game: the stored record is reused, and leaving the sheet is
+    // "working" (it was "cancelled, nothing was sent or paid").
+    let q = call(&mut core, "quote", &params(&run_b));
+    assert_eq!(q["reuse_replay"], true, "{q}");
+    assert_eq!(
+        ok_state(&q["left_answer"]),
+        (json!(true), json!("working")),
+        "{q}"
+    );
+    assert_eq!(q["left_answer"]["message"], finisher::LEFT_PAID_WORDS);
+    assert!(!q["left_answer"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Nothing was"));
+    // The referee down: the quote's refusal is still "working".
+    let mut down = fx.core_referee_down();
+    let q = call(&mut down, "quote", &params(&run_b));
+    assert_eq!(q["ok"], false, "{q}");
+    assert_eq!(
+        ok_state(&q["answer"]),
+        (json!(true), json!("working")),
+        "{q}"
+    );
+    // Claimed with the referee down: it stops before paying anything new, still "working".
+    let started = start(&mut down, &params(&run_b));
+    let job = wait_job(&mut down, &started);
+    assert_eq!(job["error"], finisher::GAMES_UNREACHABLE_WORDS, "{job}");
+    assert_eq!(
+        ok_state(&job["result"]["answer"]),
+        (json!(true), json!("working")),
+        "{job}"
+    );
+
+    // Run A's upload was only started (its record never stored), and run B replaced it: what A
+    // paid for still counts, so B failing before paying is "working" too.
+    let _ = std::fs::remove_file(fx.dir.join(finisher::STATE_FILE));
+    save(&fx.dir, GAME, |c| {
+        c.root = format!("cid://{ROOT}");
+        c.replay_root = ROOT.to_owned();
+        c.replay_sha256 = a.replay_sha256.clone();
+        c.upload_started = true;
+    });
+    let q = call(&mut core, "quote", &params(&run_b));
+    assert_eq!(q["reuse_replay"], false, "{q}");
+    assert_eq!(q["left_answer"]["state"], "working", "{q}");
+    let started = start(&mut down, &params(&run_b));
+    let job = wait_job(&mut down, &started);
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(
+        ok_state(&job["result"]["answer"]),
+        (json!(true), json!("working")),
+        "{job}"
+    );
+    let c = saved(&fx.dir, GAME);
+    assert!(c.paid_earlier && !c.upload_started, "{c:?}");
+    assert_eq!(row(&mut core, GAME)["answer"]["state"], "working");
+    assert_eq!(
+        fx.runs("chunk-upload") + fx.runs("holding-open"),
+        0,
+        "nothing sent"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn while_busy_a_landed_or_paid_game_still_gets_its_own_answer() {
+    let fx = fixture("busy-answers");
+    let mut core = fx.core();
+    quick_limits(&mut core);
+    save(&fx.dir, OTHER_GAME, |c| {
+        c.title = "Sky Run".to_owned();
+        c.state = "landed".to_owned();
+        c.number = 3;
+        c.replay_cid = REPLAY_CID.to_owned();
+        c.holding_open = true;
+        c.submitted = true;
+    });
+    save(&fx.dir, THIRD_GAME, |c| {
+        c.replay_cid = REPLAY_CID.to_owned();
+        c.upload_started = true;
+        c.last_code = "BUSY".to_owned();
+    });
+    // The claims list carries each game's own answer (read with no network).
+    let landed = row(&mut core, OTHER_GAME)["answer"].clone();
+    assert_eq!(
+        (
+            landed["ok"].clone(),
+            landed["state"].clone(),
+            landed["number"].clone()
+        ),
+        (json!(true), json!("landed"), json!("3")),
+        "{landed}"
+    );
+    let paid = row(&mut core, THIRD_GAME)["answer"].clone();
+    assert_eq!(ok_state(&paid), (json!(true), json!("working")), "{paid}");
+    // Another game's claim runs (its holding hangs): a start for these is not "refused".
+    fx.holding_mode("hang");
+    let running = start(&mut core, &params(&replay_text(GAME, ROOT, "WON")));
+    assert_eq!(running["ok"], true, "{running}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(core.jobs.running_finisher_job().is_some(), "the claim runs");
+    let ask = |core: &mut PioneersCore, game: &str| {
+        let mut p = params(&replay_text(game, ROOT, "WON"));
+        p["game_id"] = json!(game);
+        start(core, &p)
+    };
+    let l = ask(&mut core, OTHER_GAME);
+    assert!(l["busy_job"].is_string(), "{l}");
+    assert_eq!(
+        (l["answer"]["state"].clone(), l["answer"]["number"].clone()),
+        (json!("landed"), json!("3")),
+        "{l}"
+    );
+    let p = ask(&mut core, THIRD_GAME);
+    assert_eq!(
+        ok_state(&p["answer"]),
+        (json!(true), json!("working")),
+        "{p}"
+    );
+    // Nothing paid for this one: told to wait.
+    let n = ask(&mut core, "0123456789abcdef0123456789abcdef");
+    assert_eq!(
+        ok_state(&n["answer"]),
+        (json!(false), json!("refused")),
+        "{n}"
+    );
+    assert_eq!(n["error"], finisher::ANOTHER_CLAIM_WORDS);
+    let _ = wait_job(&mut core, &running);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// A referee that lost every claim: its status says "not found", and a claim sent again gets
+/// no clear answer. `posts` counts the claims sent to it.
+fn losing_referee(posts: Arc<AtomicUsize>) -> crate::tests::FakeServer {
+    spawn_http_server(move |path, _| {
+        if path.ends_with("/finisher/games") {
+            return (
+                200,
+                json!({ "games": [{
+                    "game_id": GAME, "name": "gauntletrun", "title": "Gauntlet Run",
+                    "roots": [ROOT], "collection": FIN_DEF, "config": FIN_CONFIG, "minted": 1
+                }]})
+                .to_string(),
+            );
+        }
+        if path.contains("/finisher/status") {
+            return (404, json!({ "ok": false, "code": "NOT_FOUND" }).to_string());
+        }
+        if path.ends_with("/finisher") {
+            posts.fetch_add(1, Ordering::Relaxed);
+            return (500, "Internal Server Error".to_owned());
+        }
+        (404, json!({ "ok": false }).to_string())
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lost_claim_the_referee_never_takes_back_ends_with_try_again() {
+    let fx = fixture("lost-unreachable");
+    let run = replay_text(GAME, ROOT, "WON");
+    let req = finisher::check_finish_params(&params(&run)).unwrap();
+    std::fs::create_dir_all(finisher::replay_path(&fx.dir, GAME).parent().unwrap()).unwrap();
+    std::fs::write(finisher::replay_path(&fx.dir, GAME), &run).unwrap();
+    let verified = |c: &mut FinisherClaim| {
+        c.title = "Gauntlet Run".to_owned();
+        c.root = format!("cid://{ROOT}");
+        c.replay_root = ROOT.to_owned();
+        c.replay_sha256 = req.replay_sha256.clone();
+        c.replay_cid = REPLAY_CID.to_owned();
+        c.upload_started = true;
+        c.holding = HOLD.to_owned();
+        c.holding_open = true;
+        c.submitted = true;
+        c.state = "verified".to_owned();
+        c.number = 2;
+        c.last_code = String::new();
+        c.config = FIN_CONFIG.to_owned();
+        c.definition = FIN_DEF.to_owned();
+    };
+    save(&fx.dir, GAME, verified);
+    let lost_posts = Arc::new(AtomicUsize::new(0));
+    let referee = losing_referee(lost_posts.clone());
+    let mut core = PioneersCore::with_config(
+        fx.dir.clone(),
+        v3_cfg(&fx.rpc.url, &format!("{}/faucet/pioneers", referee.url)),
+        Some(fx.helper.clone()),
+    );
+    // Lost: sent again (no clear answer), and shown as being sent again, not "on its way".
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["claim"]["state"], "verified", "{st}");
+    assert_eq!(st["claim"]["lost"], true, "{st}");
+    for _ in 0..200 {
+        if lost_posts.load(Ordering::Relaxed) > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(lost_posts.load(Ordering::Relaxed), 1, "sent again once");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(saved(&fx.dir, GAME).state, "verified");
+    // Sent again for GIVE_UP_AFTER with no referee taking it: it stops, says so, offers Try again.
+    let back = crate::jobs::now_ms() - finisher::GIVE_UP_AFTER.as_millis() as u64 - 1000;
+    save(&fx.dir, GAME, |c| c.lost_ms = back);
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    let c = &st["claim"];
+    assert_eq!(c["state"], "", "{st}");
+    assert_eq!(c["message"], finisher::REFEREE_UNREACHABLE_WORDS, "{st}");
+    assert_eq!(c["can_retry"], true, "{st}");
+    assert_eq!(
+        ok_state(&c["answer"]),
+        (json!(true), json!("working")),
+        "{st}"
+    );
+    assert_plain(finisher::REFEREE_UNREACHABLE_WORDS);
+
+    // Check now with the referee down, on a claim still on its way: it says the referee couldn't
+    // be reached (it stays accepted: the referee may still print it).
+    save(&fx.dir, GAME, verified);
+    let mut down = fx.core_referee_down();
+    let st = call(&mut down, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["claim"]["state"], "verified", "{st}");
+    assert_eq!(st["claim"]["unreachable"], true, "{st}");
+    // Lost long ago and the referee down now: given up the same way.
+    save(&fx.dir, GAME, |c| c.lost_ms = back);
+    let st = call(&mut down, "status", &json!({ "game_id": GAME }));
+    assert_eq!(
+        st["claim"]["message"],
+        finisher::REFEREE_UNREACHABLE_WORDS,
+        "{st}"
+    );
+    assert_eq!(st["claim"]["can_retry"], true, "{st}");
+
+    // Try again with the referee back: the stored record and the open holding are sent again,
+    // and nothing is stored, opened or paid again.
+    fx.posts.store(1, Ordering::Relaxed);
+    let mut up = fx.core();
+    let started = start(&mut up, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut up, &started);
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["result"]["answer"]["state"], "verified", "{job}");
+    let c = saved(&fx.dir, GAME);
+    assert_eq!((c.lost_ms, c.unreachable_ms), (0, 0), "{c:?}");
+    assert_eq!(
+        fx.runs("chunk-upload") + fx.runs("holding-open") + fx.runs("new-public-account"),
+        0,
+        "nothing paid again"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// [`wait_job`], also giving how long the job took from its holding step on.
+fn wait_job_timing_holding(core: &mut PioneersCore, started: &Value) -> (Value, Duration) {
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["job_id"].as_str().unwrap().to_owned();
+    let mut holding_at: Option<std::time::Instant> = None;
+    for _ in 0..800 {
+        let v: Value = serde_json::from_str(&core.job(&id)).unwrap();
+        if holding_at.is_none() && v["step"] == "holding" {
+            holding_at = Some(std::time::Instant::now());
+        }
+        if v["state"].as_str() != Some("running") {
+            let at = holding_at.expect("the job reached its holding step");
+            return (v, at.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("job {id} did not finish");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_whole_holding_step_keeps_within_its_limit() {
+    let fx = fixture("holding-total");
+    let mut core = fx.core();
+    core.jobs.set_step_limits(crate::jobs::StepLimits {
+        holding_open: Duration::from_millis(3000),
+        upload_base: Duration::from_millis(1500),
+        upload_per_piece: Duration::from_millis(500),
+        tx_wait: Duration::from_millis(500),
+    });
+    let run = replay_text(GAME, ROOT, "WON");
+    // A slow new account (1.5 s of the 3), then a send that never answers: one limit for the whole
+    // step (it was one for the send alone: 1.5 s + 3 s + the reads).
+    fx.new_account_mode("slow");
+    fx.holding_mode("hang");
+    let started = start(&mut core, &params(&run));
+    let (job, took) = wait_job_timing_holding(&mut core, &started);
+    assert!(took < Duration::from_millis(3900), "{took:?}");
+    assert_eq!(
+        job["error"],
+        crate::jobs::HOLDING_NO_ANSWER_UNPAID_WORDS,
+        "{job}"
+    );
+    assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
+    // A new account that never comes: stopped at the limit, nothing sent.
+    let _ = std::fs::remove_file(fx.dir.join(finisher::STATE_FILE));
+    fx.new_account_mode("hang");
+    let started = start(&mut core, &params(&run));
+    let (job, took) = wait_job_timing_holding(&mut core, &started);
+    assert!(took < Duration::from_millis(3900), "{took:?}");
+    assert_eq!(job["error"], crate::jobs::NEW_ACCOUNT_FAILED_WORDS, "{job}");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claim_is_named_by_the_referee_even_after_an_early_failure() {
+    let fx = fixture("named");
+    let mut core = fx.core();
+    let mut p = params(&replay_text(GAME, ROOT, "WON"));
+    p["title"] = json!("<b>Bold</b><img src='x'>evil");
+    p["name"] = json!("evilname");
+    let q = call(&mut core, "quote", &p);
+    assert_eq!(q["title"], "Gauntlet Run", "{q}");
+    // Claimed, and the referee is down before anything is paid.
+    let mut down = fx.core_referee_down();
+    let started = start(&mut down, &p);
+    let job = wait_job(&mut down, &started);
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(
+        ok_state(&job["result"]["answer"]),
+        (json!(false), json!("refused"))
+    );
+    let r = row(&mut core, GAME);
+    assert_eq!(r["title"], "Gauntlet Run", "{r}");
+    assert_eq!(r["name"], "gauntletrun", "{r}");
+    // A refusal once the game is known names it too (the sheet's headline).
+    let mut cid = params(&replay_text(GAME, &format!("cid://{ROOT}"), "WON"));
+    cid["title"] = json!("evil");
+    let q = call(&mut core, "quote", &cid);
+    assert_eq!(
+        (q["ok"].clone(), q["title"].clone()),
+        (json!(false), json!("Gauntlet Run"))
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn failure_words_say_nothing_is_paid_twice_once_and_bad_request_has_try_again() {
+    let paid = FinisherClaim {
+        game_id: GAME.to_owned(),
+        replay_cid: REPLAY_CID.to_owned(),
+        upload_started: true,
+        holding: HOLD.to_owned(),
+        ..Default::default()
+    };
+    for words in [
+        crate::jobs::UPLOAD_NO_ANSWER_WORDS,
+        crate::jobs::UPLOAD_NOT_SEEN_WORDS,
+        crate::jobs::UPLOAD_SHORT_WORDS,
+        crate::jobs::UPLOAD_FAILED_WORDS,
+        crate::jobs::UPLOAD_NO_ADDRESS_WORDS,
+        crate::jobs::HOLDING_NO_ANSWER_UNPAID_WORDS,
+        crate::jobs::HOLDING_NO_ANSWER_MAYBE_WORDS,
+        crate::jobs::HOLDING_NOT_SEEN_WORDS,
+        crate::jobs::HOLDING_SHORT_WORDS,
+        crate::jobs::HOLDING_SHORT_MAYBE_WORDS,
+        crate::jobs::HOLDING_FAILED_WORDS,
+        crate::jobs::HOLDING_FAILED_MAYBE_WORDS,
+        crate::jobs::NEW_ACCOUNT_FAILED_WORDS,
+        finisher::NO_ANSWER_WORDS,
+        finisher::CLAIM_LOST_WORDS,
+        finisher::REFEREE_UNREACHABLE_WORDS,
+    ] {
+        let a = finisher::claim_answer(&paid, words);
+        let m = a["message"].as_str().unwrap();
+        let said = m.matches("paid twice").count()
+            + m.matches("paid for twice").count()
+            + m.matches("paid again").count();
+        assert_eq!(said, 1, "{m}");
+        assert!(m.contains("Logos Pioneers → Collections"), "{m}");
+        assert_eq!(a["state"], "working");
+    }
+    // BAD_REQUEST after paying: its words say Try again, and the row has it.
+    let mut bad = paid.clone();
+    bad.holding_open = true;
+    bad.submitted = true;
+    bad.last_code = "BAD_REQUEST".to_owned();
+    let words = finisher::refusal_words("BAD_REQUEST", "", None);
+    assert!(words.contains("Try again"), "{words}");
+    assert_eq!(finisher::claim_view(&bad)["can_retry"], true);
+    let m = finisher::claim_answer(&bad, &words)["message"].clone();
+    assert_eq!(m.as_str().unwrap().matches("twice").count(), 1, "{m}");
 }

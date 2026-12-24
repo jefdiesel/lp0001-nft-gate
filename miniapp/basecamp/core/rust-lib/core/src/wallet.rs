@@ -491,8 +491,28 @@ impl StepOutcome {
     }
 }
 
-/// Runs a helper command that sends transactions, stopped at `limit`, with the helper's own
-/// inclusion wait set to `tx_wait` (so a slow block is reported with its hash first).
+/// This wallet's lock, waited for until `deadline` at most (None: another run still has it).
+fn lock_until(lock: &Mutex<()>, deadline: Instant) -> Option<std::sync::MutexGuard<'_, ()>> {
+    loop {
+        match lock.try_lock() {
+            Ok(held) => return Some(held),
+            Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+/// What is left until `deadline`, never zero (a helper run is then stopped at once).
+fn left_until(deadline: Instant) -> Duration {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(1))
+}
+
+/// Runs a helper command that sends transactions, stopped at `limit` (the wait for the wallet
+/// included, 0.7.2), with the helper's own inclusion wait set to `tx_wait` (so a slow block is
+/// reported with its hash first).
 fn run_wallet_step(
     data_dir: &Path,
     cfg: &NetworkConfig,
@@ -509,10 +529,20 @@ fn run_wallet_step(
             marks_sends: true,
         };
     }
+    let deadline = Instant::now() + limit;
     let lock = wallet_lock(data_dir);
-    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    // Another run (a status read on a silent network, say) still has the wallet at the limit:
+    // nothing was started, so nothing was sent.
+    let Some(_held) = lock_until(&lock, deadline) else {
+        return StepOutcome {
+            result: Err(CliError::Failed(HELPER_BUSY_WORDS.to_owned())),
+            stopped: false,
+            sent: false,
+            marks_sends: true,
+        };
+    };
     let opts = RunOpts {
-        limit: Some(limit),
+        limit: Some(left_until(deadline)),
         env: vec![(WAIT_MS_ENV, tx_wait.as_millis().to_string())],
     };
     let out = match spawn_helper(data_dir, cfg, helper_override, args, &opts, None) {
@@ -979,6 +1009,13 @@ pub fn new_public_account(
     helper_override: Option<&Path>,
     for_mint: Option<&str>,
 ) -> Result<String, CliError> {
+    let args = new_account_args(data_dir, cfg, for_mint);
+    let val = run_helper_json(data_dir, cfg, helper_override, &args)?;
+    new_account_from(&val)
+}
+
+/// The helper's arguments for a new public account (one list for both callers).
+fn new_account_args(data_dir: &Path, cfg: &NetworkConfig, for_mint: Option<&str>) -> Vec<String> {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
         "app".to_owned(),
@@ -992,12 +1029,39 @@ pub fn new_public_account(
         args.push("--mint-program".to_owned());
         args.push(mint.to_owned());
     }
-    let val = run_helper_json(data_dir, cfg, helper_override, &args)?;
+    args
+}
+
+/// The new account in the helper's answer.
+fn new_account_from(val: &Value) -> Result<String, CliError> {
     val["account"]
         .as_str()
         .map(|a| a.trim().trim_start_matches("Public/").to_owned())
         .filter(|a| !a.is_empty())
         .ok_or_else(|| CliError::Failed("The helper did not return a new account.".to_owned()))
+}
+
+/// [`new_public_account`] within `limit` in all, the wait for the wallet included (a Finisher
+/// holding, 0.7.2): the helper is stopped then. It sends nothing.
+pub fn new_public_account_within(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    limit: Duration,
+) -> Result<String, CliError> {
+    ensure_helper_up_to_date(data_dir, helper_override)?;
+    let deadline = Instant::now() + limit;
+    let args = new_account_args(data_dir, cfg, None);
+    let lock = wallet_lock(data_dir);
+    let Some(_held) = lock_until(&lock, deadline) else {
+        return Err(CliError::Failed(HELPER_BUSY_WORDS.to_owned()));
+    };
+    let opts = RunOpts {
+        limit: Some(left_until(deadline)),
+        env: Vec::new(),
+    };
+    let (ran, password) = spawn_helper(data_dir, cfg, helper_override, &args, &opts, None)?;
+    new_account_from(&read_helper_answer(&ran, &password)?)
 }
 
 /// Claims one copy of `mint_config` under `mint_program`. `record_copy` is set for a mint v2
