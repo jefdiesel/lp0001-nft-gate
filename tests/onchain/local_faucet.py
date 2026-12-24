@@ -6,7 +6,7 @@ Collections routes backed by `tools/faucet/pioneers_collections.py`:
   GET  /faucet/pioneers             -> {"amount": "25000000", "per_account": "once"}
   POST /faucet/pioneers             {"account": "<base58 public account id or initial key>"}
   GET  /faucet/pioneers/collections -> {"collections": [...], "create_amount": "...", ...}
-  POST /faucet/pioneers/create      {"actor": "<room account>"}
+  POST /faucet/pioneers/create      {"actor": "<room account>", "stored_bytes": "<n>", "pictures": "<n>"}
   POST /faucet/pioneers/collections {"config": "<mint config id>"}
   POST /faucet/pioneers/claim       {"actor": "<room account>", "config": "<mint config id>"}
 
@@ -211,7 +211,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.log_message("returning simulated 503 busy on /create (%d left)", busy_remaining)
                 return self.reply(503, BUSY_BODY)
             try:
-                res = pc.check_create(actor, COL_CFG, COL_STATE, rpc_get_account_view)
+                res = pc.check_create(
+                    actor,
+                    COL_CFG,
+                    COL_STATE,
+                    rpc_get_account_view,
+                    stored_raw=payload.get("stored_bytes"),
+                    pictures_raw=payload.get("pictures"),
+                )
             except Exception as exc:
                 self.log_message("create check RPC error: %s", exc)
                 return self.reply(502, {"error": "Could not check room entry on chain right now."})
@@ -219,14 +226,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(res.status, res.body)
 
             dest = res.body["account"]
-            ok, out = send_transfer(dest, COL_CFG.create_amount, is_init_key=False)
+            amount = int(res.body["amount"])
+            ok, out = send_transfer(dest, amount, is_init_key=False)
             if not ok:
                 self.log_message("create transfer failed: %s", out)
                 return self.reply(422, {"error": "the transfer could not be sent; try again shortly"})
             COL_STATE.record_create_payout(dest)
             return self.reply(
                 200,
-                {"account": dest, "amount": str(COL_CFG.create_amount), "tx": out},
+                {"account": dest, "amount": str(amount), "tx": out},
             )
 
     def _handle_col_list(self):
