@@ -1640,14 +1640,18 @@ Item {
     function applyRoomEntry(entry) {
         var was = entryOnItsWay
         entryOnItsWay = !usingNamesWallet && !roomEntered && !!entry && entry.on_its_way === true
-        if (!was || entryOnItsWay || enterBusy) return
+        if (usingNamesWallet || entryOnItsWay || enterBusy) return
         if (roomEntered) {
+            if (!was) return
             enterIsProblem = false
             enterLine = ""
             refreshRoomList()
-        } else if (entry && entry.error) {
+        } else if (entry && entry.error && (was || (!activeProofReq && !activeEnterReq))) {
+            // Also when it ended while the app was closed: Try again needs its reason.
             enterIsProblem = true
             enterLine = String(entry.error)
+            activeProofReq = null
+            activeEnterReq = { state: "failed", phase: "post", error: enterLine }
         }
     }
 

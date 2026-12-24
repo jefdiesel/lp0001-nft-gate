@@ -49,6 +49,8 @@ pub const SENDING_MARK: &str = "SENDING_TX ";
 /// The line a helper that writes [`SENDING_MARK`] before every send writes when it starts
 /// (0.7.2). Without it (an older helper), a stopped run may have sent something.
 pub const SENDS_MARKED_LINE: &str = "SENDS_MARKED 1";
+/// Before the hash of a send the sequencer answered with an error: it was not taken.
+const SEND_REFUSED_MARK: &str = "SEND_REFUSED ";
 /// The helper's own wait for one sent transaction to show in a block, in milliseconds.
 pub const WAIT_MS_ENV: &str = "GATE_CLI_WAIT_MS";
 
@@ -836,10 +838,37 @@ pub fn enter_room(
     let lock = wallet_lock(data_dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let opts = RunOpts::default();
-    let res = spawn_helper(data_dir, cfg, helper_override, &args, &opts, Some(on_send))
-        .and_then(|(ran, password)| read_helper_answer(&ran, &password));
+    let res = spawn_helper(data_dir, cfg, helper_override, &args, &opts, Some(on_send)).and_then(
+        |(ran, password)| read_helper_answer(&ran, &password).map_err(|e| lost_after_send(&ran, e)),
+    );
     sync::mark_changed(data_dir);
     res
+}
+
+/// A one-send helper's failure, once it had announced that send: only the sequencer's own refusal
+/// or a revert is a failure. After anything else (stopped, connection lost, no answer) the
+/// transaction may still land, so it is "sent" and must not be paid for again.
+fn lost_after_send(ran: &Ran, err: CliError) -> CliError {
+    let CliError::Failed(words) = &err else {
+        return err;
+    };
+    let after = |mark: &str| {
+        ran.stderr
+            .lines()
+            .rev()
+            .find_map(|l| l.trim().strip_prefix(mark))
+            .map(|h| h.trim().to_owned())
+    };
+    let Some(hash) = after(SENDING_MARK).filter(|h| !h.is_empty()) else {
+        return err;
+    };
+    if words.contains("but REVERTED") || after(SEND_REFUSED_MARK).as_ref() == Some(&hash) {
+        return err;
+    }
+    CliError::NotSeenYet {
+        message: format!("Sent ({hash}), but no answer came back. It may still land."),
+        hash,
+    }
 }
 
 pub fn prepare_picture_helper(
@@ -1272,7 +1301,10 @@ fn last_nonempty_line_but_marks(text: &str) -> Option<String> {
         .rev()
         .map(str::trim)
         .find(|l| {
-            !l.is_empty() && !l.starts_with(SENDING_MARK.trim_end()) && *l != SENDS_MARKED_LINE
+            !l.is_empty()
+                && !l.starts_with(SENDING_MARK.trim_end())
+                && !l.starts_with(SEND_REFUSED_MARK.trim_end())
+                && *l != SENDS_MARKED_LINE
         })
         .map(str::to_owned)
 }
