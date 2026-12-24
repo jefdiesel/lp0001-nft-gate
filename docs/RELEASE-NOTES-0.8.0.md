@@ -45,3 +45,6 @@ folder stays while an unfinished collection still reads from it; older ones go o
 - The trait-count list is not on chain: mint v2 (one picture per copy) has no description field.
 - A set of more than 100 portraits isn't offered, because the faucet pays for up to 100 pictures.
 - The seed and each portrait's traits are not on chain either; only the pictures are.
+- Storing the pictures takes a while: each is stored on its own. A set of 100 took 6 hours on
+  testnet 0.4.1 (2026-12-24, about 3.5 minutes a picture), then a few minutes to create and list
+  the collection. Keep Basecamp open until it says the collection is listed.
