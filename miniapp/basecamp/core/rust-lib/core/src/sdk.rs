@@ -1580,6 +1580,25 @@ impl SdkProvider {
         }
     }
 
+    /// Room entries sent in the last [`crate::jobs::NOT_SEEN_CLAIM_HOLD`] and not settled, as
+    /// (request, app). An older one is taken as lost, so it can't keep anyone out for good.
+    fn entries_on_their_way(&self) -> Vec<(String, String)> {
+        let hold = crate::jobs::NOT_SEEN_CLAIM_HOLD.as_millis() as u64;
+        let now = now_ms();
+        let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        data.requests
+            .iter()
+            .filter(|r| {
+                r.kind == "call"
+                    && r.state == "sent"
+                    && r.payload["room_slot"].is_string()
+                    && r.tx.as_deref().is_some_and(|t| !t.is_empty())
+                    && now.saturating_sub(r.decided.unwrap_or(r.created)) < hold
+            })
+            .map(|r| (r.id.clone(), r.app.clone()))
+            .collect()
+    }
+
     /// Whether a request of `kind` other than `rid` is running now.
     fn another_running(data: &ProviderData, rid: &str, kind: &str) -> bool {
         data.requests
@@ -1708,6 +1727,14 @@ impl SdkProvider {
         submission_id: &str,
         ttl_ms: u64,
     ) {
+        // An entry sent earlier (also before the app was closed) may have landed by now: settle it
+        // first, so that the status below counts it.
+        let for_room = consumer == cfg.room_program.trim();
+        if for_room {
+            for (rid, app) in self.entries_on_their_way() {
+                self.settle_sent(cfg, &app, &rid);
+            }
+        }
         let status = match wallet::read_wallet_status(&self.data_dir, cfg, helper_override) {
             Ok(s) => s,
             Err(e) => {
@@ -1740,6 +1767,17 @@ impl SdkProvider {
                     "state": "failed",
                     "code": code,
                     "plain_message": words
+                });
+            });
+            return;
+        }
+        if for_room && !self.entries_on_their_way().is_empty() {
+            self.update_req(id, |r| {
+                r.state = "failed".to_owned();
+                r.proof_status = json!({
+                    "state": "failed",
+                    "code": "ENTRY_ON_ITS_WAY",
+                    "plain_message": ENTRY_ON_ITS_WAY
                 });
             });
             return;
@@ -1942,6 +1980,9 @@ const PROOF_TOO_LATE: &str = "Your proof landed too late to be used. Try again t
 
 const ENTRY_REVERTED: &str =
     "Your room entry didn't go through: the username or the last place may have been taken first. Refresh, then try again.";
+
+const ENTRY_ON_ITS_WAY: &str =
+    "Your earlier room entry was sent and may still arrive, so nothing new was sent. Try again in a few minutes: it checks that entry first.";
 
 /// Why a proof for this app's room would be paid for nothing: the account is already in it, or it
 /// is full. None for another program's proof. `room` is the helper's status, read just now.

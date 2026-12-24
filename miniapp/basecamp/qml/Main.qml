@@ -1602,6 +1602,12 @@ Item {
             } else if (st === "failed" || st === "rejected" || st === "cancelled" || st === "expired") {
                 enterBusy = false
                 enterIsProblem = st === "failed"
+                // Refused as already in, or full: the page was behind, so read both again (0.7.2).
+                var code = String((val.status && val.status.code) || "")
+                if (code === "ALREADY_ENTERED" || code === "ROOM_FULL") {
+                    refreshCoreStatus(null)
+                    refreshRoomList()
+                }
             }
         }, function(err) {
             proofPollInFlightSinceMs = 0

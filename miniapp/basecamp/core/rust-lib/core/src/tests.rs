@@ -6196,6 +6196,38 @@ fn no_proof_is_paid_for_when_already_in_the_room_or_it_is_full() {
     }
 }
 
+/// Reopened while a room entry is still on its way: no second proof, until it landed or is lost.
+#[test]
+fn no_proof_is_paid_for_while_an_entry_is_on_its_way() {
+    // (minutes since the entry was sent, the new proof's code)
+    for (age, code) in [(1, json!("ENTRY_ON_ITS_WAY")), (20, Value::Null)] {
+        let dir = temp_dir(&format!("entry-on-its-way-{age}"));
+        let helper = write_fake_helper(&dir, true, "ok");
+        // Not in a block yet.
+        let chain = spawn_http_server(|_, _| (200, json!({ "result": null }).to_string()));
+        std::fs::create_dir_all(dir.join("wallet")).unwrap();
+        std::fs::write(dir.join("wallet/holds"), "").unwrap();
+        let sent_at = crate::jobs::now_ms() - age * 60_000;
+        let saved = json!({ "requests": [{
+            "id": "e1", "app": OWNER_APP, "kind": "call", "state": "sent",
+            "created": sent_at, "expires": u64::MAX, "decided": sent_at, "tx": TEST_TX,
+            "account": format!("Public/{TEST_PUB}"), "program": TEST_ROOM,
+            "payload": { "room_slot": "aa" }
+        }] });
+        std::fs::write(dir.join("provider.json"), saved.to_string()).unwrap();
+        let cfg = test_cfg(&chain.url, "");
+        let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+        let owner = Caller::App(OWNER_APP.to_owned());
+        let entry: Value = serde_json::from_str(&core.request_status(&owner, "e1")).unwrap();
+        assert_eq!(entry["value"]["state"], "sent", "{entry}");
+        let proof = approved_proof(&mut core);
+        assert_eq!(proof["status"]["code"], code, "{proof}");
+        let paid = dir.join("wallet/shielded").exists();
+        assert_eq!(paid, code.is_null(), "{proof}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_late_move_of_lez_is_not_a_claim_or_a_proof() {
     let dir = temp_dir("late-shield");
