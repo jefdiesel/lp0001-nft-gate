@@ -211,3 +211,78 @@ test('review #2: the cost line says this account pays when its balance covers th
   h.main.addPictures = Array(104).fill({ stored: 30000 });
   assert.match(h.main.addCostLine, /^Your Pioneers account pays/);
 });
+
+// Three listed collections and a held copy, as the core replies.
+function listed() {
+  const bridge = Stub.createStubBridge('collections-list-3');
+  const list = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_list', []));
+  const state = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_state', []));
+  return { list, state };
+}
+const configs = (m) => m.mergedCollections.map((c) => c.config);
+
+test('review #39/#43: an unreachable network keeps the list on screen and says so', () => {
+  const { list, state } = listed();
+  const h = loadMain();
+  const m = h.main;
+  const refresh = (l, s) => {
+    let done = 0;
+    m.refreshCollections(() => { done += 1; });
+    h.take('collections_list').reply(l);
+    h.take('collections_state').reply(s);
+    assert.equal(done, 1);
+    assert.equal(m.collectionsLoading, false);
+  };
+  refresh({ ...list, unreachable: 0 }, state);
+  const all = configs(m);
+  assert.equal(all.length, 3);
+  assert.equal(m.collectionsNotice, '');
+
+  // Nothing could be read: the list stays, with the core's words.
+  refresh({ ok: false, error: 'Could not reach the network. Your list may be out of date.' }, state);
+  assert.deepEqual(configs(m), all);
+  assert.equal(m.collectionsError, 'Could not reach the network. Your list may be out of date.');
+
+  // Some could not be read: the shown ones stay, in place, with the count.
+  refresh({ ...list, collections: [list.collections[2]], unreachable: 2 }, state);
+  assert.deepEqual(configs(m), all);
+  assert.equal(m.collectionsError, '');
+  assert.equal(m.collectionsNotice, '2 collections could not be checked. Press Refresh to try again.');
+
+  // All read: an entry that is really gone goes.
+  refresh({ ...list, collections: [list.collections[2]], unreachable: 0 }, state);
+  assert.deepEqual(configs(m), [all[2]]);
+  assert.equal(m.collectionsNotice, '');
+
+  // A slow core never shows the raw word "timeout".
+  refresh('{"error":"timeout"}', state);
+  assert.ok(!/timeout/i.test(m.collectionsError));
+  assert.match(m.collectionsError, /Press Refresh to try again\.$/);
+  assert.ok(MAIN_QML.includes('root.collectionsError === "" && root.collectionsNotice === "" && root.mergedCollections.length === 0'));
+});
+
+test('review #39/#43: a held or unchecked copy never shows Claim', () => {
+  const { list, state } = listed();
+  const h = loadMain();
+  const m = h.main;
+  const heldConfig = state.copies[0].config;
+  const unchecked = { ...state, copies: [{ ...state.copies[0], unchecked: true, verified_on_chain: false }] };
+  m.refreshCollections(null);
+  h.take('collections_list').reply(list);
+  const row = () => m.mergedCollections.find((c) => c.config === heldConfig);
+  // Until the copies were read once, nothing says this one isn't held.
+  assert.equal(ColUi.showsClaim(row(), m.heldCopiesKnown), false);
+  h.take('collections_state').reply('{"error":"timeout"}');
+  assert.equal(ColUi.showsClaim(row(), m.heldCopiesKnown), false);
+  assert.equal(m.collectionsError, 'Could not check your copies right now. Press Refresh to try again.');
+
+  m.refreshCollections(null);
+  h.take('collections_list').reply(list);
+  h.take('collections_state').reply(unchecked);
+  assert.equal(ColUi.showsClaim(row(), m.heldCopiesKnown), false);
+  assert.match(ColUi.heldLine(row()), /^You hold copy #1 \(not checked just now\)$/);
+  const other = m.mergedCollections.find((c) => c.heldCopy === null && !c.soldOut);
+  assert.equal(ColUi.showsClaim(other, m.heldCopiesKnown), true);
+  assert.equal(ColUi.showsClaim({ ...other, soldOut: true }, true), false);
+  assert.ok(MAIN_QML.includes('visible: ColUi.showsClaim(modelData, root.heldCopiesKnown)'));
+});

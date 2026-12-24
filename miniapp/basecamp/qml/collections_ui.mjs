@@ -492,6 +492,64 @@ export function mergeCollectionsList(rawList, heldCopies, ownActor) {
     return { items: out, dropped: dropped }
 }
 
+// No answer from the core: Basecamp's own time limit passed (or the reply was empty). The call may
+// still run. Anything else with an error is a refusal.
+export function noAnswer(res) {
+    if (!res || typeof res !== "object") return true
+    return res.ok !== true && /^\s*(timeout|timed out)\.?\s*$/i.test(String(res.error || ""))
+}
+
+// The core's own words for a failed call, or `fallback` when it gave none.
+export function replyError(res, fallback) {
+    if (noAnswer(res) || !res.error) return fallback
+    return cleanText(String(res.error), 220)
+}
+
+export function listErrorLine(res) {
+    return replyError(res, "Could not load collections right now. Press Refresh to try again.")
+}
+
+// The collections to show when `unreachable` of the listed ones could not be read this time: the
+// ones already on screen stay, in their place. With none unreachable the new list stands.
+export function keepUnreachable(shown, list, unreachable) {
+    var next = Array.isArray(list) ? list : []
+    var old = Array.isArray(shown) ? shown : []
+    if (!(Number(unreachable) > 0) || old.length === 0) return next
+    var byConfig = {}
+    for (var i = 0; i < next.length; i++) {
+        if (next[i] && next[i].config) byConfig[stripPrefix(next[i].config)] = next[i]
+    }
+    var out = []
+    var used = {}
+    for (var j = 0; j < old.length; j++) {
+        var cfg = old[j] ? stripPrefix(old[j].config) : ""
+        if (cfg === "" || used[cfg]) continue
+        used[cfg] = true
+        out.push(byConfig[cfg] || old[j])
+    }
+    for (var k = 0; k < next.length; k++) {
+        if (next[k] && !used[stripPrefix(next[k].config)]) out.push(next[k])
+    }
+    return out
+}
+
+export function unreachableLine(count) {
+    var n = Math.max(0, Math.floor(Number(count) || 0))
+    if (n === 0) return ""
+    return formatNumber(n) + (n === 1 ? " collection" : " collections") + " could not be checked. Press Refresh to try again."
+}
+
+// Claim shows only on a collection known not to be held: never before the copies were read once.
+export function showsClaim(item, copiesKnown) {
+    return !!item && copiesKnown === true && item.heldCopy === null && !item.soldOut
+}
+
+export function heldLine(item) {
+    if (!item || !item.heldCopy) return ""
+    return (item.heldCopyNumber > 0 ? "You hold copy #" + String(item.heldCopyNumber) : "You hold a copy")
+        + (item.heldCopy.unchecked === true ? " (not checked just now)" : "")
+}
+
 export function claimStatusLine(step, name, copyNumber, errText) {
     var st = String(step || "")
     var cleanName = cleanText(name, MAX_NAME_BYTES) || "this collection"

@@ -179,6 +179,10 @@ Item {
     property bool collectionsLoading: false
     property bool collectionsLoaded: false
     property string collectionsError: ""
+    // Some listed collections could not be read; the ones already shown stay.
+    property string collectionsNotice: ""
+    // The held copies were read at least once (until then no Claim button shows).
+    property bool heldCopiesKnown: false
     property var collectionsRaw: []
     property var heldCopies: []
     property var pendingCreate: null
@@ -1809,13 +1813,14 @@ Item {
         callModule(Ui.CORE_MODULE, "collections_list", [], function(rawList) {
             var listRes = parseJson(rawList)
             if (listRes && listRes.ok === true && Array.isArray(listRes.collections)) {
-                collectionsRaw = listRes.collections
+                collectionsRaw = ColUi.keepUnreachable(collectionsRaw, listRes.collections, listRes.unreachable)
+                collectionsNotice = ColUi.unreachableLine(listRes.unreachable)
                 perCopyOffer = listRes.per_copy || null
                 if (!perCopyAvailable && addPictureMode === "files" && !addBusy) addPictureMode = "file"
             } else {
                 // Keep the list already shown; say the refresh failed.
-                collectionsError = "Could not load collections right now"
-                    + ((listRes && listRes.error) ? " (" + ColUi.cleanText(String(listRes.error), 160) + ")" : "") + "."
+                collectionsNotice = ""
+                collectionsError = ColUi.listErrorLine(listRes)
             }
             callModule(Ui.CORE_MODULE, "collections_state", [], function(rawSt) {
                 collectionsLoading = false
@@ -1823,7 +1828,10 @@ Item {
                 var stRes = parseJson(rawSt)
                 if (stRes && stRes.ok === true) {
                     heldCopies = Array.isArray(stRes.copies) ? stRes.copies : []
+                    heldCopiesKnown = true
                     pendingCreate = stRes.pending_create || null
+                } else if (collectionsError === "") {
+                    collectionsError = "Could not check your copies right now. Press Refresh to try again."
                 }
                 var items = mergedCollections
                 for (var i = 0; i < items.length; i++) {
@@ -2713,6 +2721,17 @@ Item {
 
                                         Text {
                                             textFormat: Text.PlainText
+                                            visible: modelData.unchecked === true
+                                            Layout.fillWidth: true
+                                            text: "Could not be checked just now. Press Refresh to try again."
+                                            color: look.brass
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(13)
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
                                             visible: Number(modelData.copy_number || 0) > 0 && !!root.cidArtCache[heldCard.picUri] && root.cidArtCache[heldCard.picUri].isList === true
                                             Layout.fillWidth: true
                                             text: "This copy's own picture · click it to see it bigger"
@@ -3268,6 +3287,17 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
+                            visible: root.collectionsNotice !== ""
+                            Layout.fillWidth: true
+                            text: root.collectionsNotice
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
                             visible: root.collectionsError !== ""
                             Layout.fillWidth: true
                             text: root.collectionsError
@@ -3279,7 +3309,7 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
-                            visible: !root.collectionsLoading && root.collectionsError === "" && root.mergedCollections.length === 0
+                            visible: !root.collectionsLoading && root.collectionsError === "" && root.collectionsNotice === "" && root.mergedCollections.length === 0
                             Layout.fillWidth: true
                             text: ColUi.EMPTY_COLLECTIONS_LINE
                             color: look.dim
@@ -3388,7 +3418,7 @@ Item {
                                         Text {
                                             textFormat: Text.PlainText
                                             visible: modelData.heldCopy !== null
-                                            text: modelData.heldCopyNumber > 0 ? "You hold copy #" + String(modelData.heldCopyNumber) : "You hold a copy"
+                                            text: ColUi.heldLine(modelData)
                                             color: look.good
                                             font.family: look.sans
                                             font.pixelSize: look.px(13)
@@ -3397,7 +3427,7 @@ Item {
 
                                         Action {
                                             look: root.look
-                                            visible: modelData.heldCopy === null && !modelData.soldOut
+                                            visible: ColUi.showsClaim(modelData, root.heldCopiesKnown)
                                             label: "Claim"
                                             busyLabel: root.colClaimLine !== "" ? root.colClaimLine : "Claiming…"
                                             working: root.colClaimBusy && root.colClaimConfig === modelData.config
