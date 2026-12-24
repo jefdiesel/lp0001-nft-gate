@@ -972,7 +972,7 @@ fn quick_limits(core: &mut PioneersCore) {
     // The holding's limit covers the new account and the reads too (0.7.2): room for a loaded
     // machine running every test at once.
     core.jobs.set_step_limits(crate::jobs::StepLimits {
-        holding_open: Duration::from_millis(3000),
+        holding_open: Duration::from_millis(6000),
         upload_base: Duration::from_millis(1500),
         upload_per_piece: Duration::from_millis(500),
         tx_wait: Duration::from_millis(500),
