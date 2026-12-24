@@ -217,6 +217,9 @@ Item {
     property bool addCidVerified: false
     property var addCidPreview: null
     property string addCidError: ""
+    // Raised by every edit and every new check or choice: a reply to an older one is ignored.
+    property int addCidRun: 0
+    property int addPictureRun: 0
     property bool addBusy: false
     // Discard of an unfinished collection: the first press arms it, the second discards.
     property bool discardArmed: false
@@ -1964,12 +1967,15 @@ Item {
 
     function loadLocalPicturePreview(pathStr) {
         var cleanPath = ColUi.dialogPath(pathStr)
+        addPictureRun = addPictureRun + 1
+        var run = addPictureRun
         addPicturePath = cleanPath
         addPictureError = ""
         addPictureInfo = null
         addPicturePreview = null
         if (cleanPath === "") return
         callModule(Ui.CORE_MODULE, "prepare_picture", [cleanPath], function(raw) {
+            if (run !== addPictureRun) return
             var res = parseJson(raw)
             if (!res || res.ok !== true) {
                 addPictureError = String((res && res.error) || "Could not read that picture.")
@@ -1985,7 +1991,19 @@ Item {
         }, 20000)
     }
 
+    // The address field changed: what was checked, or is being checked, is no longer in it.
+    function cidTextEdited(text) {
+        addCidRun = addCidRun + 1
+        addCidInput = text
+        addCidChecking = false
+        addCidVerified = false
+        addCidPreview = null
+        addCidError = ""
+        addCidFromName = ""
+    }
+
     function verifyPastedCid() {
+        if (addCidChecking) return
         if (typeof addCidField !== "undefined" && addCidField) {
             addCidInput = String(addCidField.text || "")
         }
@@ -1999,7 +2017,10 @@ Item {
             return
         }
         addCidChecking = true
+        addCidRun = addCidRun + 1
+        var run = addCidRun
         callModule(Ui.CORE_MODULE, "verify_cid", [chk.name ? chk.name : chk.uri], function(raw) {
+            if (run !== addCidRun) return
             addCidChecking = false
             var res = parseJson(raw)
             if (!res || res.ok !== true) {
@@ -2271,6 +2292,7 @@ Item {
                 addFormOpen = false
                 addName = ""
                 addCopies = "10"
+                addPictureRun = addPictureRun + 1
                 addPicturePath = ""
                 addPictureInfo = null
                 addPicturePreview = null
@@ -3077,13 +3099,7 @@ Item {
                                         code: true
                                         hint: "a cid:// or an LNS name"
                                         text: root.addCidInput
-                                        onTextChanged: {
-                                            root.addCidInput = text
-                                            root.addCidVerified = false
-                                            root.addCidPreview = null
-                                            root.addCidError = ""
-                                            root.addCidFromName = ""
-                                        }
+                                        onTextChanged: root.cidTextEdited(text)
                                         onAccepted: root.verifyPastedCid()
                                     }
                                     Action {

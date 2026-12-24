@@ -27,3 +27,52 @@ test('review #41: a status refresh keeps a faucet address being typed', () => {
   refresh('https://saved.example/f', true);
   assert.equal(h.main.faucetSettingDraft, 'https://saved.example/f');
 });
+
+test('review #40: a late picture check never touches an address typed since', () => {
+  const h = loadMain();
+  const m = h.main;
+  m.cidTextEdited('jimoneer');
+  m.verifyPastedCid();
+  assert.equal(m.addCidChecking, true);
+  // Enter while it checks asks nothing more.
+  m.verifyPastedCid();
+  assert.equal(h.waiting('verify_cid'), 1);
+  const late = h.take('verify_cid', 'jimoneer');
+  m.cidTextEdited('wokenbeasts');
+  assert.equal(m.addCidChecking, false, 'the new text can be checked at once');
+  late.reply({ ok: true, uri: 'cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9', name: 'jimoneer', ...PIXEL });
+  assert.equal(m.addCidInput, 'wokenbeasts');
+  assert.equal(m.addCidVerified, false);
+  assert.equal(m.addCidFromName, '');
+  assert.equal(m.addCidPreview, null);
+
+  // A late refusal of the old name isn't shown under the new one either.
+  m.verifyPastedCid();
+  const lateError = h.take('verify_cid', 'wokenbeasts');
+  m.cidTextEdited('jimoneer');
+  lateError.reply({ ok: false, error: 'There is no LNS name wokenbeasts.' });
+  assert.equal(m.addCidError, '');
+
+  // The check of what the field still holds counts.
+  m.verifyPastedCid();
+  h.take('verify_cid', 'jimoneer').reply({ ok: true, uri: 'cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9', name: 'jimoneer', ...PIXEL });
+  assert.equal(m.addCidVerified, true);
+  assert.equal(m.addCidChecking, false);
+  assert.ok(MAIN_QML.includes('onTextChanged: root.cidTextEdited(text)'));
+});
+
+test('review #40: a late local picture reply never replaces a newer choice', () => {
+  const h = loadMain();
+  const m = h.main;
+  m.loadLocalPicturePreview('/p/old.png');
+  const old = h.take('prepare_picture', '/p/old.png');
+  m.loadLocalPicturePreview('/p/new.png');
+  h.take('prepare_picture', '/p/new.png').reply({ ok: true, filename: 'new.png', ...PIXEL });
+  old.reply({ ok: true, filename: 'old.png', ...PIXEL });
+  assert.equal(m.addPictureInfo.filename, 'new.png');
+  m.loadLocalPicturePreview('/p/bad.png');
+  const bad = h.take('prepare_picture', '/p/bad.png');
+  m.loadLocalPicturePreview('/p/new.png');
+  bad.reply({ ok: false, error: 'not a picture' });
+  assert.equal(m.addPictureError, '');
+});
