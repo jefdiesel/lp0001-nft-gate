@@ -82,7 +82,7 @@ let claimIsProblem,claimOfferBuiltin,enterOfferBuiltin,claimStartedNeedsShield,c
 let enterIsProblem,enterLine="",enterBusy=false,roomOpen=true,messageCheck={ok:true},roomMessage="gm",activeProofReq,activeEnterReq,enterLastPartId,enterPartStartedMs,enterElapsedSeconds,pendingProofMessage;const syncEnterPartTimer=()=>{};
 let nftProgram="1",gateProgram="1",mintProgram="1",roomProgram="1",roomState="1",collectionId="1",submissionId="00",artCid="";
 const __anyBusy=()=>claimBusy||enterBusy;
-const root={callModule:(...a)=>callModule(...a),applyGrantedAccounts(){},set walletStatus(v){walletStatus=v},set walletProblem(v){walletProblem=v},set walletConnected(v){walletConnected=v},set activeWalletModule(v){activeWalletModule=v},set usingNamesWallet(v){usingNamesWallet=v}};
+const root={callModule:(...a)=>callModule(...a),applyGrantedAccounts(){},runLater:(f,ms)=>at(ms,f),set walletStatus(v){walletStatus=v},set walletProblem(v){walletProblem=v},set walletConnected(v){walletConnected=v},set activeWalletModule(v){activeWalletModule=v},set usingNamesWallet(v){usingNamesWallet=v}};
 const oneShotTimer={createObject:(r,o)=>({start(){at(o.interval,()=>this.thenFn())}})};
 const resolveBridge=()=>null,refreshActiveWalletBalances=()=>{},refreshCoreStatus=()=>{},setFaucetFieldAddress=()=>{},syncOwnRoomEntry=()=>{},refreshOwnLnsName=()=>{},resolveRoomEntryNames=()=>{},syncClaimPartTimer=()=>{},watchTx=()=>{};
 function callModule(mod,m,a,cb,ms){ if(mod==="names"){at(ms||30000,()=>cb(""));return true;} at(0,()=>{const w=Math.max(clock(),busyTill)+150;busyTill=w;at(w-clock(),()=>cb&&cb(core(m,a)));});return true;}`;

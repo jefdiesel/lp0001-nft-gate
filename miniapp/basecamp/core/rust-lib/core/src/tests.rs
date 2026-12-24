@@ -5750,7 +5750,6 @@ esac
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 #[test]
 fn a_bad_local_picture_is_not_called_an_on_chain_file() {
     let dir = temp_dir("bad-local-picture");

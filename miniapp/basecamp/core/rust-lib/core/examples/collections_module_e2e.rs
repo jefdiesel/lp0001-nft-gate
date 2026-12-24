@@ -352,9 +352,9 @@ fn main() {
 
     // The faucet pays what it lists: by size for one big picture, by picture for one per copy.
     println!("\n=== Faucet create payouts by size and by picture (D) ===");
-    let big = faucet::post_create(&faucet_url, &acct_d, 900_000, 0);
+    let big = faucet::post_create(&faucet_url, &acct_d, 900_000, 0, "");
     assert_eq!(big["amount"], "24900000", "{big}"); // 6M + 21 x 900,000
-    let per_copy = faucet::post_create(&faucet_url, &acct_d, 100_000, 20);
+    let per_copy = faucet::post_create(&faucet_url, &acct_d, 100_000, 20, "");
     assert_eq!(per_copy["amount"], "28100000", "{per_copy}"); // 6M + 20 x 1M + 21 x 100,000
 
     // 10. Local-chain fee measurements (852 B, 32 KiB, 256 KiB uploads, Init alone, 2-signer & fallback Claim).

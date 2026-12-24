@@ -8,6 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+import * as PioUi from '../basecamp/qml/pioneers_ui.mjs';
+
 const src = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
 
 function cut(name) {
@@ -34,7 +36,7 @@ let enterBusy = true, enterIsProblem = false, enterLine = '', usingNamesWallet =
 let activeEnterReq = null, pendingProofMessage = 'gm', roomMessage = 'gm';
 let proofPollInFlightSinceMs = 0, proofEntrySentFor = '';
 const Date = { now: () => clock() };
-const Ui = { enterStatusLine: () => 'line' };
+const Ui = { enterStatusLine: () => 'line', PROOF_WITHOUT_SLOT_LINE };
 const syncEnterPartTimer = () => {};
 const submitRoomEnterCall = (slot, msg) => submits.push(slot);
 const ensureSdk = () => ({ call(m, a, ok, err) {
@@ -45,7 +47,7 @@ const ensureSdk = () => ({ call(m, a, ok, err) {
 ${cut('pollMembershipProof')}
 return { poll: pollMembershipProof, ui: () => ({ enterBusy, enterIsProblem, enterLine, activeProofReq }),
   setReq(v) { activeProofReq = v } };`;
-  const app = new Function('at', 'clock', 'calls', 'submits', 'replies', 'moduleDelayMs', body)(at, () => now, calls, submits, replies, moduleDelayMs);
+  const app = new Function('at', 'clock', 'calls', 'submits', 'replies', 'moduleDelayMs', 'PROOF_WITHOUT_SLOT_LINE', body)(at, () => now, calls, submits, replies, moduleDelayMs, PioUi.PROOF_WITHOUT_SLOT_LINE);
   return {
     app, calls, submits,
     run(untilMs, timerMs) {
@@ -87,7 +89,7 @@ test('finding 6: "ready" with no slot ends the busy state with a plain line', ()
   assert.equal(sim.submits.length, 0);
   assert.equal(ui.enterBusy, false);
   assert.equal(ui.enterIsProblem, true);
-  assert.match(ui.enterLine, /Press Enter the room again/);
+  assert.equal(ui.enterLine, PioUi.PROOF_WITHOUT_SLOT_LINE);
 });
 
 test('finding 7: a status call that never answers is given up after 30 s', () => {
