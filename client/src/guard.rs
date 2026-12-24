@@ -52,6 +52,9 @@ pub struct GuardedClient {
     on_send: Arc<Mutex<Option<OnSendFn>>>,
     /// Every transaction the guard let through, by the order sent.
     pub passed: Arc<Mutex<Vec<String>>>,
+    /// Every hash this run has tried to send: a refusal of a second send of the same hash can
+    /// mean the first one went out ("already known", nonce used), so it never marks a refusal.
+    attempted: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl GuardedClient {
@@ -61,7 +64,16 @@ impl GuardedClient {
             guard: Arc::new(Mutex::new(None)),
             on_send: Arc::new(Mutex::new(None)),
             passed: Arc::new(Mutex::new(Vec::new())),
+            attempted: Arc::new(Mutex::new(std::collections::BTreeSet::new())),
         }
+    }
+
+    /// Records a send of `hash`; true when this run has not tried to send it before.
+    fn first_send(&self, hash: &str) -> bool {
+        self.attempted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(hash.to_owned())
     }
 
     /// Sets (or clears) the hook told each transaction's hash before it is forwarded.
@@ -139,12 +151,15 @@ impl WalletSequencerClient for GuardedClient {
         self.note_sending(&tx.hash());
         // Told to the app too (0.7.2): a step it has to stop without this line sent nothing.
         let sending = tx.hash();
+        let first = self.first_send(&sending.to_string());
         eprintln!("{SENDING_MARK} {sending}");
         let hash = WalletSequencerClient::send_transaction(&self.inner, tx)
             .await
             .map_err(|e| {
-                if matches!(e, sequencer_service_rpc::ClientError::Call(_)) {
-                    eprintln!("{SEND_REFUSED_MARK} {sending}");
+                if let sequencer_service_rpc::ClientError::Call(obj) = &e {
+                    if is_refusal(obj.code(), first) {
+                        eprintln!("{SEND_REFUSED_MARK} {sending}");
+                    }
                 }
                 GuardError::Client(e)
             })?;
@@ -262,6 +277,23 @@ impl WalletSequencerClient for GuardedClient {
     }
 }
 
+/// Whether a sequencer error answer to a send proves the transaction was not taken (0.7.2):
+/// only on the run's first send of that hash, and only for the errors the sequencer returns
+/// before the mempool push succeeds (invalid params, mempool full, private fee below head,
+/// sequencer not online). Anything else (an internal error from a stopped actor, a full
+/// mailbox, a timeout) can come after the push, so it stays unknown and counts as sent.
+pub fn is_refusal(code: i32, first_send: bool) -> bool {
+    const INVALID_PARAMS: i32 = -32602;
+    first_send
+        && matches!(
+            code,
+            INVALID_PARAMS
+                | sequencer_service_rpc::MEMPOOL_IS_FULL_ERROR_CODE
+                | sequencer_service_rpc::PRIVATE_FEE_BELOW_HEAD_ERROR_CODE
+                | sequencer_service_rpc::SEQUENCER_IS_NOT_ONLINE_ERROR_CODE
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,5 +316,32 @@ mod tests {
         client.set_on_send(None);
         client.note_sending(&HashType([3; 32]));
         assert_eq!(*seen.lock().unwrap(), vec![HashType([2; 32]).to_string()]);
+    }
+
+    #[test]
+    fn only_a_first_send_answered_before_the_mempool_counts_as_refused() {
+        for code in [
+            -32602,
+            sequencer_service_rpc::MEMPOOL_IS_FULL_ERROR_CODE,
+            sequencer_service_rpc::PRIVATE_FEE_BELOW_HEAD_ERROR_CODE,
+            sequencer_service_rpc::SEQUENCER_IS_NOT_ONLINE_ERROR_CODE,
+        ] {
+            assert!(is_refusal(code, true), "{code}");
+            assert!(!is_refusal(code, false), "second send {code}");
+        }
+        // Internal error (a stopped actor, a full mailbox, a timeout): it may have gone out.
+        assert!(!is_refusal(-32603, true));
+        assert!(!is_refusal(-32000, true));
+    }
+
+    #[test]
+    fn a_hash_is_a_first_send_once_per_run_and_clones_share_it() {
+        let inner = SequencerClientBuilder::default()
+            .build("http://127.0.0.1:9")
+            .unwrap();
+        let client = GuardedClient::new(inner);
+        assert!(client.first_send("aa"));
+        assert!(!client.clone().first_send("aa"));
+        assert!(client.first_send("bb"));
     }
 }
