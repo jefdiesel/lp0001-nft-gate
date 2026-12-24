@@ -1550,7 +1550,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.5.0");
+    assert_eq!(MODULE_VERSION, "0.5.1");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
