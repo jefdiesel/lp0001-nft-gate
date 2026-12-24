@@ -10,6 +10,7 @@ import * as Ui from '../basecamp/qml/pioneers_ui.mjs';
 import * as SDK from '../basecamp/qml/NamesWalletSDK.mjs';
 import * as Verify from '../basecamp/qml/verify.mjs';
 import * as Networks from '../basecamp/qml/networks.mjs';
+import * as FinUi from '../basecamp/qml/finisher_ui.mjs';
 
 export function loadMain(props = {}) {
   const lines = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8').split('\n');
@@ -20,7 +21,7 @@ export function loadMain(props = {}) {
     static now() { return clock.now; }
   }
   const ctx = {
-    ColUi, Ui, SDK, Verify, Networks, console, Date: FakeDate,
+    ColUi, Ui, SDK, Verify, Networks, FinUi, console, Date: FakeDate,
     Qt: { callLater: (fn) => fn(), resolvedUrl: (u) => u },
     oneShotTimer: {
       createObject: (parent, o) => ({ thenFn: null, start() { timers.push({ ms: o.interval, fire: () => this.thenFn() }); } }),

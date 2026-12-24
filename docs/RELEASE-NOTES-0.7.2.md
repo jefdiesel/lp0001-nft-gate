@@ -1,0 +1,62 @@
+# Logos Pioneers 0.7.2: release notes (draft)
+
+App 0.7.2, core `logos_pioneers_core` 0.5.2, helper `pioneers-cli` 0.3.1.
+
+## Finisher NFTs
+
+Finish a game in LNS Browser, and its finish screen can claim the game's Finisher NFT through
+Logos Pioneers. The referee replays your run with its own copy of the game. If you finished it,
+the referee prints your copy at no cost. Copy numbers follow finishing order.
+
+- **First claim: Basecamp asks which app to use.** The first time LNS Browser asks for a
+  Finisher NFT, Basecamp shows its own "Use this app?" chooser: *LNS Browser wants
+  lez.game.finish*. Pick **Logos Pioneers** and press **Open**. Logos Pioneers then opens its
+  claim sheet on the Collections tab.
+- The sheet shows the main Pioneers account, what it holds, and what the claim costs. That cost
+  covers storing the run record and opening the account the NFT goes to. Nothing is paid until
+  you press Claim.
+- Your copy shows under Logos Pioneers → Collections → Your copies once it is in a block.
+
+## What LNS Browser is told (answer contract)
+
+Every answer to `lez.game.finish` has `{ok, state, message, replay_cid, number}`. Every field
+except `ok` is a string, and `number` is the copy number or "".
+
+- `ok: true` once anything has been paid or sent: the run record's upload started, the NFT
+  holding opened, or the referee was asked. `state` is then one of these:
+  - `working`: the claim is still running, or it stopped and can go on from Logos Pioneers →
+    Collections with Try again. This includes a referee refusal after paying. Nothing is paid
+    twice.
+  - `verified` or `sent`: the referee accepted, and the copy is on its way.
+  - `landed`: the copy is in a block. A request for a game whose copy you already hold answers
+    `landed` with its number, and pays nothing.
+- `ok: false` only when nothing was started. `state` is then:
+  - `refused`: a refusal before paying, such as too little LEZ, a run record that is too long,
+    a game without Finisher NFTs, or a run record whose game root is not one the referee lists
+    exactly (for example a `cid://…` form).
+  - `cancelled`: you pressed Cancel or Close, or nobody pressed Claim within 9 minutes.
+- A second request for a claim that is already running starts nothing new. It answers
+  `ok: true`, `working`: "Logos Pioneers is already working on this claim. See Logos Pioneers →
+  Collections."
+
+## Fixes after the first live claim
+
+- A claim that runs past 9 minutes now answers `working` (`ok: true`), no longer a refusal, so
+  LNS Browser never offers to pay a second time.
+- A second request for the same game, or the same run, while a claim runs joins that claim
+  instead of starting another.
+- A network that stops answering no longer holds a claim step for 15 minutes:
+  - every call the helper makes to the sequencer has a time limit (10 s to connect, 60 s per
+    request);
+  - the wait for a transaction to land has a fixed total;
+  - Logos Pioneers stops a paid step that runs too long (5 minutes for opening the holding,
+    scaled by size for the run record).
+- When a step stops, the chain is checked first. "Nothing was paid" is said only when no
+  transaction went out and the account's nonce did not move. A holding that opened anyway is
+  used.
+- Messages are plain words. For example: "The network didn't answer while opening your NFT
+  holding. Nothing was paid for it. Try again."
+- A run record whose game root is not exactly one the referee lists is refused before anything
+  is paid.
+- The claim sheet scrolls into view when a request arrives. Its "holds N LEZ" line is read again
+  after each paid step.

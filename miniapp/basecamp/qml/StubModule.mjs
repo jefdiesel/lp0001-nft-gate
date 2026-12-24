@@ -58,10 +58,20 @@ var STUB_GAME_ID = "fe1ceb2d5b6231c208f69ac7aabaf102"
 var STUB_GAME_ROOT = "zz3MgqSM55CSwxPKiY3hPB534ZP2cnf5SNqKVtssaFuzPyNJiVv9p"
 var STUB_FIN_DESCRIPTION = "For everyone who finishes Gauntlet Run (lns://gauntletrun) in LNS Browser. Copy number = finish order."
 var FINISHER_MODES = ["finisher-list", "finisher-sheet", "finisher-sheet-short", "finisher-claiming",
-    "finisher-accepted", "finisher-landed", "finisher-refused", "finisher-too-long", "finisher-retry"]
+    "finisher-accepted", "finisher-landed", "finisher-refused", "finisher-too-long", "finisher-retry",
+    "finisher-duplicate", "finisher-stopped", "finisher-root-refused"]
+// The core's words for the 0.7.2 states (the same sentences as jobs.rs and finisher.rs).
+var STUB_HOLDING_STOPPED = "The network didn't answer while opening your NFT holding. Nothing was paid for it. Try again."
+var STUB_ROOT_FORM = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen."
+
+// A core `answer` object (strings except ok).
+function stubAnswer(ok, state, message, replayCid, number) {
+    return { ok: ok, state: state, message: message, replay_cid: replayCid || "", number: number ? String(number) : "" }
+}
 
 // The params LNS Browser sends for `lez.game.finish` in a Finisher stub mode (the app fires a
-// fake intent with them). "finisher-too-long": a run record over 65,536 characters.
+// fake intent with them). "finisher-too-long": a run record over 65,536 characters;
+// "finisher-root-refused": a run record naming its game copy as cid://… (refused before paying).
 export function stubFinisherParams(mode) {
     var run = {
         format: "lns-game-replay/1",
@@ -78,6 +88,7 @@ export function stubFinisherParams(mode) {
         runs: [[2, 40], [6, 12], [0, 3]],
         end: { status: "WON", key: "goal", score: 1120, coins: 87, lives: 4, hash: "9f2c" }
     }
+    if (String(mode) === "finisher-root-refused") run.root = "cid://" + STUB_GAME_ROOT
     if (String(mode) === "finisher-too-long") {
         var pad = []
         for (var i = 0; i < 12000; i++) pad.push([2, 1 + (i % 9)])
@@ -1654,18 +1665,29 @@ export function createStubBridge(mode) {
             if (op === "finisher_claim") {
                 var jidFin = nextId("finisher")
                 var finJob = { ok: true, id: jidFin, op: "finisher_claim", tx: null, block: null, error: null }
-                if (state.mode === "finisher-claiming") {
+                if (state.mode === "finisher-claiming" || state.mode === "finisher-duplicate") {
                     finJob.state = "running"
-                    finJob.step = "asking"
-                    finJob.words = "The referee is replaying your run…"
+                    finJob.step = state.mode === "finisher-duplicate" ? "holding" : "asking"
+                    finJob.words = state.mode === "finisher-duplicate" ? "Opening your NFT holding…" : "The referee is replaying your run…"
                     finJob.result = { game_id: STUB_GAME_ID }
+                } else if (state.mode === "finisher-stopped") {
+                    // The network never answered while the holding was opened: stopped, nothing
+                    // paid for the holding, the run record already stored, so the answer is "working".
+                    finJob.state = "failed"
+                    finJob.step = "failed"
+                    finJob.words = STUB_HOLDING_STOPPED
+                    finJob.error = STUB_HOLDING_STOPPED
+                    finJob.result = { game_id: STUB_GAME_ID, code: "", replay_cid: STUB_LIST_CID, holding: STUB_FIN_HOLD,
+                        can_retry: true, answer: stubAnswer(true, "working", STUB_HOLDING_STOPPED + " Go on from Logos Pioneers → Collections: nothing is paid twice.", STUB_LIST_CID) }
+                    state.finClaims = [finClaim({ holding_open: false, can_retry: true, message: STUB_HOLDING_STOPPED })]
                 } else if (state.mode === "finisher-refused") {
                     var nw = "The referee replayed your run and it did not finish the game, so it can't earn a Finisher NFT. Finish the whole game in LNS Browser and claim again."
                     finJob.state = "failed"
                     finJob.step = "failed"
                     finJob.words = nw
                     finJob.error = nw
-                    finJob.result = { game_id: STUB_GAME_ID, code: "NOT_WON", replay_cid: STUB_LIST_CID, can_retry: false }
+                    finJob.result = { game_id: STUB_GAME_ID, code: "NOT_WON", replay_cid: STUB_LIST_CID, can_retry: false,
+                        answer: stubAnswer(true, "working", nw, STUB_LIST_CID) }
                     state.finClaims = [finClaim({ code: "NOT_WON", message: nw })]
                 } else {
                     var vw = "Verified. Your Finisher NFT #2 is on its way: see Logos Pioneers → Collections."
@@ -1673,7 +1695,8 @@ export function createStubBridge(mode) {
                     finJob.step = "done"
                     finJob.words = vw
                     finJob.result = { game_id: STUB_GAME_ID, state: "verified", number: 2, replay_cid: STUB_LIST_CID,
-                        holding: STUB_FIN_HOLD, config: STUB_FIN_CFG, message: vw }
+                        holding: STUB_FIN_HOLD, config: STUB_FIN_CFG, message: vw,
+                        answer: stubAnswer(true, "verified", vw, STUB_LIST_CID, 2) }
                     state.finClaims = [finClaim({ state: "sent", number: 2, message: vw,
                         note: "You finished Gauntlet Run: your Finisher NFT is being printed on chain." })]
                 }
@@ -1687,6 +1710,9 @@ export function createStubBridge(mode) {
             var fargs = {}
             try { fargs = JSON.parse(String(a[1] || "{}")) } catch (eFa) { fargs = {} }
             if (fop === "quote") {
+                if (state.mode === "finisher-root-refused") {
+                    return JSON.stringify({ ok: false, message: STUB_ROOT_FORM, answer: stubAnswer(false, "refused", STUB_ROOT_FORM) })
+                }
                 var flen = String(fargs.replay || "").length
                 var fstorage = 3000000 + 21 * flen
                 var ftotal = fstorage + 2000000
@@ -1703,6 +1729,9 @@ export function createStubBridge(mode) {
             }
             if (fop === "claims") {
                 return JSON.stringify({ ok: true, claims: state.finClaims })
+            }
+            if (fop === "balance") {
+                return JSON.stringify({ ok: true, account: STUB_PUB, balance: String(state.pubBal || "0") })
             }
             if (fop === "status") {
                 var fc = state.finClaims.length > 0 ? state.finClaims[0] : null

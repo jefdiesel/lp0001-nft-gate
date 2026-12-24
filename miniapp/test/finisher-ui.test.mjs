@@ -66,15 +66,48 @@ test('the params are copied as the six strings only', () => {
   assert.ok(Object.values(p).every((v) => typeof v === 'string'));
 });
 
-test('every answer LNS Browser reads has ok, message and replay_cid', () => {
-  assert.deepEqual(FinUi.answer(true, 'Verified. Your Finisher NFT #2 is on its way: see Logos Pioneers → Collections.', 'cid://abc'), {
+test('every answer LNS Browser reads has ok, state, message, replay_cid and number', () => {
+  assert.deepEqual(FinUi.answer(true, 'Verified. Your Finisher NFT #2 is on its way: see Logos Pioneers → Collections.', 'cid://abc', 'verified', 2), {
     ok: true,
+    state: 'verified',
     message: 'Verified. Your Finisher NFT #2 is on its way: see Logos Pioneers → Collections.',
     replay_cid: 'cid://abc',
+    number: '2',
   });
-  assert.deepEqual(FinUi.answer(false, FinUi.CANCELLED_LINE), { ok: false, message: FinUi.CANCELLED_LINE, replay_cid: '' });
+  assert.deepEqual(FinUi.answer(false, FinUi.CANCELLED_LINE, '', FinUi.STATE_CANCELLED),
+    { ok: false, state: 'cancelled', message: FinUi.CANCELLED_LINE, replay_cid: '', number: '' });
   assert.equal(FinUi.answer(false, '').message, 'Could not claim.');
   assert.equal(FinUi.answer('yes', 'x').ok, false);
+  // A state that doesn't fit ok is never sent: ok: true is working at least, ok: false refused.
+  assert.equal(FinUi.answer(true, 'x').state, 'working');
+  assert.equal(FinUi.answer(true, 'x', '', 'refused').state, 'working');
+  assert.equal(FinUi.answer(false, 'x', '', 'landed').state, 'refused');
+  for (const st of ['working', 'verified', 'sent', 'landed']) assert.equal(FinUi.answer(true, 'x', '', st).state, st);
+  for (const a of [FinUi.answer(true, 'x', '', 'landed', 7), FinUi.answer(false, 'y')]) {
+    for (const k of ['state', 'message', 'replay_cid', 'number']) assert.equal(typeof a[k], 'string', k);
+  }
+});
+
+test('the core answer is relayed as it is, and a missing one falls back plainly', () => {
+  const core = { ok: true, state: 'working', message: 'The network did not answer. Press Try again.', replay_cid: 'zabc', number: '' };
+  assert.deepEqual(FinUi.fromCore(core, { ok: false, message: 'no' }), core);
+  assert.deepEqual(FinUi.fromCore({ ok: true, state: 'landed', message: 'You hold it.', replay_cid: '', number: '2' }).number, '2');
+  // An older core (no answer object): the fallback, with its state.
+  const fb = FinUi.fromCore(undefined, { ok: true, message: 'Verified.', replayCid: 'zabc', state: 'verified', number: 3 });
+  assert.deepEqual(fb, { ok: true, state: 'verified', message: 'Verified.', replay_cid: 'zabc', number: '3' });
+  assert.equal(FinUi.fromCore(null, { ok: false, message: 'Refused.' }).state, 'refused');
+  assert.equal(FinUi.fromCore({ ok: 'true', message: 1 }, { ok: false, message: 'x' }).ok, false);
+});
+
+test('the 0.7.2 words the stub screens show are the core own sentences', () => {
+  const core = ['jobs.rs', 'finisher.rs']
+    .map((f) => readFileSync(new URL('../basecamp/core/rust-lib/core/src/' + f, import.meta.url), 'utf8')).join('\n');
+  for (const line of [FinUi.HOLDING_STOPPED_LINE, FinUi.ROOT_FORM_LINE, FinUi.ALREADY_WORKING_LINE, FinUi.TIMED_OUT_LINE]) {
+    assert.ok(core.includes(JSON.stringify(line).replace(/\\u2192/g, '→')), line);
+  }
+  for (const line of [FinUi.HOLDING_STOPPED_LINE, FinUi.ROOT_FORM_LINE, FinUi.ALREADY_WORKING_LINE, FinUi.ALREADY_SHOWING_LINE]) {
+    assert.ok(!/helper|status|None|rpc/i.test(line), line);
+  }
 });
 
 test('the sheet shows the account, both fees and the total, and says when LEZ is short', () => {
@@ -240,4 +273,34 @@ test('Main.qml serves the intent once, answers by 9 minutes, and never in a stub
   assert.ok(main.includes('"finisher", ["quote", JSON.stringify(finIntent.params)]'));
   assert.ok(main.includes('label: root.finLineTone === "bad" ? "Try again" : "Claim"'));
   assert.ok(main.includes('busyLabel: "Claiming…"'));
+});
+
+test('the 0.7.2 stub screens: a second request, a stopped step and a cid:// root', () => {
+  const call = (b, method, args) => {
+    let out = null;
+    b.callModuleAsync('logos_pioneers_core', method, args, (r) => { out = JSON.parse(r); });
+    return out;
+  };
+  for (const mode of ['finisher-duplicate', 'finisher-stopped', 'finisher-root-refused']) {
+    assert.ok(FinUi.isFinisherStubMode(mode), mode);
+  }
+  const p = Stub.stubFinisherParams('finisher-duplicate');
+  const dup = Stub.createStubBridge('finisher-duplicate');
+  const running = call(dup, 'job', [call(dup, 'start', ['finisher_claim', JSON.stringify(p)]).job_id]);
+  assert.equal(running.state, 'running');
+  assert.equal(running.step, 'holding');
+
+  const stopped = Stub.createStubBridge('finisher-stopped');
+  const job = call(stopped, 'job', [call(stopped, 'start', ['finisher_claim', JSON.stringify(p)]).job_id]);
+  assert.equal(job.state, 'failed');
+  assert.equal(job.error, FinUi.HOLDING_STOPPED_LINE);
+  assert.deepEqual([job.result.answer.ok, job.result.answer.state], [true, 'working']);
+  assert.equal(FinUi.claimRow(call(stopped, 'finisher', ['claims', '{}']).claims[0]).canRetry, true);
+  assert.equal(call(stopped, 'finisher', ['balance', '{}']).balance, '25000000');
+
+  const rootP = Stub.stubFinisherParams('finisher-root-refused');
+  assert.equal(FinUi.checkParams(rootP), '', 'the app check lets it through; the core refuses it');
+  assert.ok(JSON.parse(rootP.replay).root.startsWith('cid://'));
+  const q = call(Stub.createStubBridge('finisher-root-refused'), 'finisher', ['quote', JSON.stringify(rootP)]);
+  assert.deepEqual([q.ok, q.message, q.answer.state], [false, FinUi.ROOT_FORM_LINE, 'refused']);
 });

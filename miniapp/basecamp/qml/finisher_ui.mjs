@@ -28,7 +28,10 @@ export var FINISHER_STUB_MODES = [
     "finisher-landed",
     "finisher-refused",
     "finisher-too-long",
-    "finisher-retry"
+    "finisher-retry",
+    "finisher-duplicate",
+    "finisher-stopped",
+    "finisher-root-refused"
 ]
 
 export function isFinisherStubMode(mode) {
@@ -39,6 +42,14 @@ export var CANCELLED_LINE = "You cancelled in Logos Pioneers. Nothing was sent o
 export var BUSY_LINE = "Logos Pioneers is already busy with a Finisher claim. Let it finish, then try again."
 export var NO_CORE_LINE = "Logos Pioneers could not check this run just now. Try again from the finish screen."
 export var TIMED_OUT_LINE = "Logos Pioneers is still working on your claim. See Logos Pioneers → Collections for how it ends."
+// A second request for the claim that runs now: nothing new starts (0.7.2).
+export var ALREADY_WORKING_LINE = "Logos Pioneers is already working on this claim. See Logos Pioneers → Collections."
+// A second request while the sheet for the same game waits for Claim or Cancel.
+export var ALREADY_SHOWING_LINE = "Logos Pioneers is already showing this claim. Press Claim or Cancel there."
+// What the core says when it stopped opening a holding that the network never answered.
+export var HOLDING_STOPPED_LINE = "The network didn't answer while opening your NFT holding. Nothing was paid for it. Try again."
+// A run record naming its copy of the game as cid://… (the referee takes the listed root only).
+export var ROOT_FORM_LINE = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen."
 export var STILL_ON_WAY_LINE = "Your Finisher NFT is on its way. It shows here once it is in a block."
 export var SHEET_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game, the referee prints your Finisher NFT at no cost."
 export var CHECKING_LINE = "Checking this run…"
@@ -112,13 +123,44 @@ export function plainParams(params) {
     return out
 }
 
-// The answer object LNS Browser reads (`res.data`), always with all three fields.
-export function answer(ok, message, replayCid) {
+// Answer states (0.7.2, agreed with LNS Browser). `ok: true` is one of the first four: once
+// anything was spent or sent (the run record's upload, the holding, the referee asked), the
+// claim is never answered as refused. `ok: false` only when nothing was started.
+export var STATE_WORKING = "working"
+export var STATE_VERIFIED = "verified"
+export var STATE_SENT = "sent"
+export var STATE_LANDED = "landed"
+export var STATE_REFUSED = "refused"
+export var STATE_CANCELLED = "cancelled"
+var OK_STATES = [STATE_WORKING, STATE_VERIFIED, STATE_SENT, STATE_LANDED]
+var NOT_OK_STATES = [STATE_REFUSED, STATE_CANCELLED]
+
+// The answer object LNS Browser reads (`res.data`): {ok, state, message, replay_cid, number},
+// every field but `ok` a string. A state that doesn't fit `ok` is replaced by the plain one.
+export function answer(ok, message, replayCid, state, number) {
+    var good = ok === true
+    var st = String(state || "")
+    if (good && OK_STATES.indexOf(st) < 0) st = STATE_WORKING
+    if (!good && NOT_OK_STATES.indexOf(st) < 0) st = STATE_REFUSED
+    var n = Math.max(0, Math.floor(Number(number) || 0))
     return {
-        ok: ok === true,
-        message: cleanText(message, 400) || (ok === true ? "Done." : "Could not claim."),
-        replay_cid: String(replayCid || "")
+        ok: good,
+        state: st,
+        message: cleanText(message, 400) || (good ? "Done." : "Could not claim."),
+        replay_cid: String(replayCid || ""),
+        number: n > 0 ? String(n) : ""
     }
+}
+
+// The core's own `answer` object, checked and made plain; `fallback` ({ok, message, replayCid,
+// state}) when the core sent none (an older core, or no answer at all).
+export function fromCore(coreAnswer, fallback) {
+    var a = coreAnswer
+    if (a && typeof a === "object" && typeof a.ok === "boolean" && typeof a.message === "string") {
+        return answer(a.ok, a.message, a.replay_cid, a.state, a.number)
+    }
+    var f = fallback || {}
+    return answer(f.ok === true, f.message, f.replayCid, f.state, f.number)
 }
 
 function lez(raw) {
@@ -126,8 +168,10 @@ function lez(raw) {
 }
 
 // The approval sheet's contents from a core quote. `quote` is {ok, title, account, balance,
-// enough, costs: {storage, holding, total}, reuse_replay, replay_bytes, ...}.
-export function sheetModel(quote) {
+// enough, costs: {storage, holding, total}, reuse_replay, replay_bytes, ...}. `liveBalance`
+// (the main account's balance read since, as a string) shows what it holds now: after a
+// payment the quote's own balance is old. Whether it holds enough stays the quote's.
+export function sheetModel(quote, liveBalance) {
     var q = quote || {}
     var costs = q.costs || {}
     var storage = Math.max(0, Number(costs.storage) || 0)
@@ -148,8 +192,11 @@ export function sheetModel(quote) {
     var known = q.balance !== undefined && q.balance !== null && String(q.balance) !== ""
     var bal = known ? Math.max(0, Number(q.balance) || 0) : 0
     var tooLittle = known && bal < total
+    var live = liveBalance !== undefined && liveBalance !== null && String(liveBalance) !== ""
+        && isFinite(Number(liveBalance))
+    var shownBal = live ? Math.max(0, Number(liveBalance) || 0) : bal
     var accountLine = "Main Pioneers account " + shortAccount(q.account)
-        + (known ? " · holds " + lez(bal) : "")
+        + (known || live ? " · holds " + lez(shownBal) : "")
     var shortLine = ""
     if (tooLittle) {
         shortLine = "Your Pioneers account holds " + lez(bal) + "; this needs about " + lez(total)

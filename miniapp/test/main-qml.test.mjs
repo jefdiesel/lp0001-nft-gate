@@ -708,3 +708,174 @@ test('review #39: on a narrow window the add button stays short and its card tit
   const title = MAIN_QML.slice(MAIN_QML.indexOf('text: "Add a collection"'));
   assert.match(title.slice(0, title.indexOf('Action {')), /Layout\.fillWidth: true\s+wrapMode: Text\.Wrap/);
 });
+
+// ── Finisher NFTs (0.7.2 fixes after the first live claim) ─────────────────
+
+import * as FinUi from '../basecamp/qml/finisher_ui.mjs';
+
+function finMain(props = {}) {
+  const h = loadMain({ stubMode: '', collectionsLoaded: true, ...props });
+  const answers = [];
+  h.main.respondIntent = (id, data) => { answers.push({ id, data }); h.main.finLastAnswer = data; };
+  return { h, m: h.main, answers };
+}
+
+const FIN_QUOTE = {
+  ok: true, already: false, game_id: Stub.stubFinisherParams('finisher-sheet').game_id, title: 'Gauntlet Run',
+  account: 'BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH', balance: '25000000', enough: true,
+  costs: { storage: '3100000', holding: '2000000', total: '5100000' }, reuse_replay: false, replay_bytes: 4000,
+};
+
+function openSheet(f) {
+  f.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  f.h.take('finisher', 'quote').reply(FIN_QUOTE);
+  assert.ok(f.m.finSheet, 'the sheet shows');
+}
+
+function startClaim(f) {
+  f.m.approveFinisher();
+  f.h.take('start').reply({ ok: true, job_id: 'job-1' });
+  assert.equal(f.m.finClaimBusy, true);
+}
+
+test('0.7.2: a second request for the claim that runs answers working at once and starts nothing', () => {
+  const f = finMain();
+  openSheet(f);
+  // The same game again while the sheet waits for Claim: nothing started, so ok: false.
+  f.m.finisherIntentArrived('req-2', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  assert.deepEqual([f.answers[0].id, f.answers[0].data.ok, f.answers[0].data.state, f.answers[0].data.message],
+    ['req-2', false, 'refused', FinUi.ALREADY_SHOWING_LINE]);
+  startClaim(f);
+  f.m.finisherIntentArrived('req-3', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  const third = f.answers[1];
+  assert.equal(third.id, 'req-3');
+  assert.deepEqual([third.data.ok, third.data.state, third.data.message], [true, 'working', FinUi.ALREADY_WORKING_LINE]);
+  assert.equal(f.h.waiting('start') + f.h.waiting('finisher'), 0, 'no second quote or claim');
+  assert.equal(f.m.finIntent.id, 'req-1', 'the first request keeps its sheet');
+  assert.equal(f.m.finIntent.answered, false);
+  // Another game while it runs: refused, nothing started.
+  const other = { ...Stub.stubFinisherParams('finisher-sheet'), game_id: '00112233445566778899aabbccddeeff' };
+  f.m.finisherIntentArrived('req-4', other, 'LNS Browser');
+  assert.deepEqual([f.answers[2].data.ok, f.answers[2].data.message], [false, FinUi.BUSY_LINE]);
+});
+
+test('0.7.2: at 9 minutes a running claim answers ok: true working, and a sheet never pressed answers cancelled', () => {
+  const f = finMain();
+  openSheet(f);
+  startClaim(f);
+  f.h.clock.now += FinUi.ANSWER_BY_MS + 1000;
+  f.m.finisherAnswerDeadline();
+  assert.deepEqual([f.answers[0].data.ok, f.answers[0].data.state, f.answers[0].data.message], [true, 'working', FinUi.TIMED_OUT_LINE]);
+  // The job ends later: the request was answered once, never twice.
+  f.m.pollFinisherJob();
+  f.h.take('job').reply({ ok: true, state: 'failed', error: 'x', result: { can_retry: true, answer: { ok: true, state: 'working', message: 'x', replay_cid: '', number: '' } } });
+  assert.equal(f.answers.length, 1);
+
+  const g = finMain();
+  openSheet(g);
+  g.h.clock.now += FinUi.ANSWER_BY_MS + 1000;
+  g.m.finisherAnswerDeadline();
+  assert.deepEqual([g.answers[0].data.ok, g.answers[0].data.state, g.answers[0].data.message], [false, 'cancelled', FinUi.SHEET_WAITED_LINE]);
+
+  // A Try again of another game runs meanwhile: this sheet started nothing, so it is not "working".
+  const o = finMain();
+  openSheet(o);
+  o.m.retryFinisherClaim('00112233445566778899aabbccddeeff');
+  o.h.take('start').reply({ ok: true, job_id: 'job-other' });
+  o.h.clock.now += FinUi.ANSWER_BY_MS + 1000;
+  o.m.finisherAnswerDeadline();
+  assert.deepEqual([o.answers[0].data.ok, o.answers[0].data.state], [false, 'cancelled']);
+});
+
+test('0.7.2: a claim that stops after paying answers ok: true working, re-reads the sheet, and never refused', () => {
+  const f = finMain();
+  openSheet(f);
+  startClaim(f);
+  const words = FinUi.HOLDING_STOPPED_LINE;
+  f.m.pollFinisherJob();
+  f.h.take('job').reply({ ok: true, state: 'failed', error: words, result: { game_id: FIN_QUOTE.game_id, can_retry: true, replay_cid: 'zrun',
+    answer: { ok: true, state: 'working', message: words + ' Go on from Logos Pioneers → Collections: nothing is paid twice.', replay_cid: 'zrun', number: '' } } });
+  const a = f.answers[0].data;
+  assert.deepEqual([a.ok, a.state, a.replay_cid], [true, 'working', 'zrun']);
+  assert.ok(a.message.startsWith(words));
+  assert.equal(f.m.finLine, words);
+  assert.ok(!/helper|status None/.test(f.m.finLine));
+  // The sheet stays for Try again, with what it costs now and what the account holds now.
+  f.h.take('finisher', 'quote').reply({ ...FIN_QUOTE, balance: '21800000', reuse_replay: true, costs: { storage: '0', holding: '2000000', total: '2000000' } });
+  assert.match(f.m.finSheet.accountLine, /holds 21,800,000 LEZ/);
+  assert.equal(f.m.finSheet.lines[0].value, 'already stored: nothing to pay');
+
+  // An older core with no answer object: a failure after Claim is still working, not refused.
+  const g = finMain();
+  openSheet(g);
+  startClaim(g);
+  g.m.pollFinisherJob();
+  g.h.take('job').reply({ ok: true, state: 'failed', error: 'Could not store your run record.', result: { can_retry: true } });
+  assert.deepEqual([g.answers[0].data.ok, g.answers[0].data.state], [true, 'working']);
+});
+
+test('0.7.2: refusals before paying are ok: false refused, Cancel is cancelled, and accepted ones carry their state', () => {
+  const f = finMain();
+  f.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-root-refused'), 'LNS Browser');
+  const words = FinUi.ROOT_FORM_LINE;
+  f.h.take('finisher', 'quote').reply({ ok: false, message: words, answer: { ok: false, state: 'refused', message: words, replay_cid: '', number: '' } });
+  assert.deepEqual([f.answers[0].data.ok, f.answers[0].data.state, f.answers[0].data.message], [false, 'refused', words]);
+  assert.equal(f.m.finIntent.problem, words);
+
+  const g = finMain();
+  openSheet(g);
+  g.m.cancelFinisher();
+  assert.deepEqual([g.answers[0].data.ok, g.answers[0].data.state], [false, 'cancelled']);
+
+  const l = finMain();
+  l.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  l.h.take('finisher', 'quote').reply({ ok: true, already: true, state: 'landed', number: 2, replay_cid: '', message: "You already have this game's Finisher NFT (#2).",
+    answer: { ok: true, state: 'landed', message: "You already have this game's Finisher NFT (#2).", replay_cid: '', number: '2' } });
+  assert.deepEqual([l.answers[0].data.ok, l.answers[0].data.state, l.answers[0].data.number], [true, 'landed', '2']);
+  assert.equal(l.h.waiting('start'), 0, 'nothing to pay');
+
+  const d = finMain();
+  openSheet(d);
+  startClaim(d);
+  d.m.pollFinisherJob();
+  d.h.take('job').reply({ ok: true, state: 'done', words: 'Verified.', result: { state: 'verified', number: 2, replay_cid: 'zrun',
+    answer: { ok: true, state: 'verified', message: 'Verified.', replay_cid: 'zrun', number: '2' } } });
+  assert.deepEqual([d.answers[0].data.ok, d.answers[0].data.state, d.answers[0].data.number], [true, 'verified', '2']);
+});
+
+test('0.7.2: the sheet balance is read again after each paid step, and the sheet is scrolled into view', () => {
+  let scrolledTo = null;
+  const card = { mapToItem: () => ({ y: 900 }) };
+  const flick = { contentHeight: 3000, height: 800, set contentY(v) { scrolledTo = v; }, get contentY() { return scrolledTo; } };
+  const f = finMain({ finSheetCard: card, flick, mainCol: { y: 20 }, look: { edge: 24 } });
+  f.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  assert.equal(scrolledTo, 900 + 20 - 24, 'the sheet is in view');
+  f.h.take('finisher', 'quote').reply(FIN_QUOTE);
+  startClaim(f);
+  f.m.pollFinisherJob();
+  f.h.take('job').reply({ ok: true, state: 'running', step: 'storing' });
+  assert.equal(f.h.waiting('finisher'), 0, 'no read before anything was paid');
+  f.m.pollFinisherJob();
+  f.h.take('job').reply({ ok: true, state: 'running', step: 'holding' });
+  f.h.take('finisher', 'balance').reply({ ok: true, account: FIN_QUOTE.account, balance: '24828000' });
+  assert.match(f.m.finSheet.accountLine, /holds 24,828,000 LEZ/);
+  assert.equal(f.m.finSheet.needsMore, false, 'whether it holds enough stays the quote own');
+  // A balance for another account is never shown.
+  f.m.pollFinisherJob();
+  f.h.take('job').reply({ ok: true, state: 'running', step: 'asking' });
+  f.h.take('finisher', 'balance').reply({ ok: true, account: 'someone-else', balance: '1' });
+  assert.match(f.m.finSheet.accountLine, /holds 24,828,000 LEZ/);
+  // Without the window's items (node, or before the page is built) nothing breaks.
+  const bare = finMain();
+  bare.m.showFinisherSheet();
+});
+
+test('0.7.2: the sheet model shows a live balance only in the account line', () => {
+  const sheet = FinUi.sheetModel(FIN_QUOTE, '24828000');
+  assert.match(sheet.accountLine, /holds 24,828,000 LEZ/);
+  assert.equal(sheet.needsMore, false);
+  assert.match(FinUi.sheetModel(FIN_QUOTE).accountLine, /holds 25,000,000 LEZ/);
+  assert.match(FinUi.sheetModel(FIN_QUOTE, '').accountLine, /holds 25,000,000 LEZ/);
+  assert.match(FinUi.sheetModel(FIN_QUOTE, 'nonsense').accountLine, /holds 25,000,000 LEZ/);
+  assert.match(FinUi.sheetModel({ ...FIN_QUOTE, balance: '' }, '7').accountLine, /holds 7 LEZ/);
+});

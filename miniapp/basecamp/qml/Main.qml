@@ -299,7 +299,11 @@ Item {
     property bool finWatchAsking: false
     // The last answer handed to Basecamp (shown by the stub screens and read by the copy tests).
     property var finLastAnswer: null
-    readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote) : null
+    // The main account's balance read since the quote (after a payment), "" until then.
+    property string finLiveBalance: ""
+    // The claim job's last step (a new step reads the balance again).
+    property string finJobStep: ""
+    readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote, finLiveBalance) : null
     readonly property var addNameCheck: ColUi.validateCollectionName(addName)
     readonly property var addCopiesCheck: ColUi.validateCopies(addCopies)
     readonly property var addFormCheck: ColUi.validateAddForm(addFormOptions())
@@ -628,9 +632,11 @@ Item {
     //
     // LNS Browser asks with {version, game_root, game_id, name, title, replay} (strings only).
     // Pioneers shows ONE sheet (the account and the cost), and on Claim the core stores the run
-    // record, opens the NFT holding and asks the referee. The answer {ok, message, replay_cid}
-    // goes back as soon as the referee accepted (or refused); Pioneers keeps asking until the
-    // copy is in a block. Every handled answer is transport ok: LNS Browser reads `data.ok`.
+    // record, opens the NFT holding and asks the referee. The answer {ok, state, message,
+    // replay_cid, number} goes back as soon as the referee accepted (or refused); Pioneers keeps
+    // asking until the copy is in a block. Every handled answer is transport ok: LNS Browser
+    // reads `data.ok` and `data.state`. Once anything was paid or sent the answer is ok: true
+    // ("working" until the referee accepted), so LNS Browser never offers to pay again.
     Connections {
         target: root.stubMode === "" && typeof logos !== "undefined" && logos ? logos : null
         ignoreUnknownSignals: true
@@ -662,11 +668,18 @@ Item {
         interval: 5000
         repeat: true
         running: root.finIntent !== null && root.finIntent.answered !== true
-        onTriggered: {
-            var it = root.finIntent
-            if (!it || it.answered === true || Date.now() - it.received < FinUi.ANSWER_BY_MS) return
-            root.answerFinisher(false, root.finClaimBusy ? FinUi.TIMED_OUT_LINE : FinUi.SHEET_WAITED_LINE, "")
-        }
+        onTriggered: root.finisherAnswerDeadline()
+    }
+
+    // At the answer deadline: a claim that runs is "working" (ok: true, it may have paid); a
+    // sheet nobody pressed Claim on started nothing.
+    function finisherAnswerDeadline() {
+        var it = finIntent
+        if (!it || it.answered === true || Date.now() - it.received < FinUi.ANSWER_BY_MS) return
+        // Only this request's own claim counts (a Try again of another game may run meanwhile).
+        var ownClaim = finClaimBusy && finJobGame !== "" && finJobGame === String(it.params.game_id || "").toLowerCase()
+        if (ownClaim) answerFinisher(true, FinUi.TIMED_OUT_LINE, "", FinUi.STATE_WORKING)
+        else answerFinisher(false, FinUi.SHEET_WAITED_LINE, "", FinUi.STATE_CANCELLED)
     }
 
     function finPatch(change) {
@@ -681,35 +694,78 @@ Item {
 
     function respondIntent(requestId, data) {
         finLastAnswer = data
-        console.log("logos_pioneers: " + FinUi.INTENT + " answered ok=" + data.ok + ": " + data.message)
+        console.log("logos_pioneers: " + FinUi.INTENT + " answered ok=" + data.ok + " state=" + data.state + ": " + data.message)
         if (stubMode !== "" || typeof logos === "undefined" || !logos || !logos.respond) return
         logos.respond(requestId, true, data, "")
     }
 
     // Answers the open request once; the sheet stays to show how it ended.
-    function answerFinisher(ok, message, replayCid) {
+    function answerFinisher(ok, message, replayCid, state, number) {
         if (!finIntent || finIntent.answered === true) return
-        var data = FinUi.answer(ok, message, replayCid)
+        answerFinisherWith(FinUi.answer(ok, message, replayCid, state, number))
+    }
+
+    // Answers the open request once with a ready answer (the core's, made plain by FinUi).
+    function answerFinisherWith(data) {
+        if (!finIntent || finIntent.answered === true) return
         finPatch({ answered: true })
         respondIntent(finIntent.id, data)
+    }
+
+    // Scrolls the Collections tab so the sheet is in view (a request may arrive while the page
+    // is scrolled down).
+    function showFinisherSheet() {
+        Qt.callLater(function() {
+            if (typeof finSheetCard === "undefined" || !finSheetCard || typeof flick === "undefined" || !flick) return
+            var y = finSheetCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+        })
+    }
+
+    // Reads what the main account holds now, for the sheet's "holds N LEZ" after a payment.
+    function refreshFinisherBalance() {
+        if (!finIntent || !finIntent.quote) return
+        var account = String(finIntent.quote.account || "")
+        callModule(Ui.CORE_MODULE, "finisher", ["balance", "{}"], function(raw) {
+            var res = parseJson(raw)
+            if (!res || res.ok !== true || !finIntent || !finIntent.quote) return
+            if (String(res.account || "") !== account || String(finIntent.quote.account || "") !== account) return
+            finLiveBalance = String(res.balance || "")
+        }, 20000)
     }
 
     function finisherIntentArrived(requestId, params, requesterName) {
         // A plain copy: what Basecamp hands over may be a host object, not a JS one.
         var plain = null
         try { plain = JSON.parse(JSON.stringify(params)) } catch (e) { plain = null }
-        if ((finIntent !== null && finIntent.answered !== true) || finClaimBusy) {
-            respondIntent(requestId, FinUi.answer(false, FinUi.BUSY_LINE, ""))
+        var p = FinUi.plainParams(plain)
+        var asked = String(p.game_id || "").trim().toLowerCase()
+        // The claim for this game runs now (asked twice, or the same run again): nothing new.
+        if (finClaimBusy && asked !== "" && asked === finJobGame) {
+            respondIntent(requestId, FinUi.answer(true, FinUi.ALREADY_WORKING_LINE, "", FinUi.STATE_WORKING))
+            showFinisherSheet()
             return
         }
-        var p = FinUi.plainParams(plain)
+        if (finClaimBusy) {
+            respondIntent(requestId, FinUi.answer(false, FinUi.BUSY_LINE, "", FinUi.STATE_REFUSED))
+            return
+        }
+        if (finIntent !== null && finIntent.answered !== true) {
+            var same = asked !== "" && asked === String(finIntent.params.game_id || "").toLowerCase()
+            respondIntent(requestId, FinUi.answer(false, same ? FinUi.ALREADY_SHOWING_LINE : FinUi.BUSY_LINE, "", FinUi.STATE_REFUSED))
+            activeTab = ColUi.TAB_COLLECTIONS
+            showFinisherSheet()
+            return
+        }
         finFaucetLine = ""
         finLine = ""
         finLineTone = ""
+        finLiveBalance = ""
         finIntent = { id: requestId, params: p, requester: String(requesterName || ""), received: Date.now(),
             quote: null, problem: "", done: false, answered: false }
         // No list refresh first: the core answers one call at a time, and the sheet comes first.
         activeTab = ColUi.TAB_COLLECTIONS
+        showFinisherSheet()
         var why = FinUi.checkParams(p)
         if (why !== "") {
             finPatch({ problem: why })
@@ -739,18 +795,22 @@ Item {
                 var why = ColUi.noAnswer(res) ? FinUi.NO_CORE_LINE
                     : String((res && (res.message || res.error)) || FinUi.NO_CORE_LINE)
                 finPatch({ problem: why, quote: null })
-                answerFinisher(false, why, "")
+                answerFinisherWith(FinUi.fromCore(res && res.answer, { ok: false, message: why }))
                 return
             }
             if (res.already === true) {
                 finPatch({ done: true, quote: null })
                 finLine = String(res.message || "")
                 finLineTone = String(res.state || "") === "landed" ? "good" : "pending"
-                answerFinisher(true, finLine, res.replay_cid)
+                answerFinisherWith(FinUi.fromCore(res.answer, { ok: true, message: finLine, replayCid: res.replay_cid,
+                    state: res.state, number: res.number }))
                 refreshFinisherClaims()
                 return
             }
+            finLiveBalance = ""
+            var first = !finIntent.quote
             finPatch({ quote: res, problem: "" })
+            if (first) showFinisherSheet()
         }, FinUi.QUOTE_TIMEOUT_MS)
     }
 
@@ -761,7 +821,7 @@ Item {
 
     function cancelFinisher() {
         if (!finIntent || finClaimBusy) return
-        answerFinisher(false, FinUi.CANCELLED_LINE, "")
+        answerFinisher(false, FinUi.CANCELLED_LINE, "", FinUi.STATE_CANCELLED)
         finIntent = null
         finLine = ""
         finFaucetLine = ""
@@ -769,7 +829,7 @@ Item {
 
     function closeFinisherSheet() {
         if (finClaimBusy) return
-        if (finIntent && finIntent.answered !== true) answerFinisher(false, FinUi.CANCELLED_LINE, "")
+        if (finIntent && finIntent.answered !== true) answerFinisher(false, FinUi.CANCELLED_LINE, "", FinUi.STATE_CANCELLED)
         finIntent = null
         finLine = ""
         finFaucetLine = ""
@@ -796,13 +856,15 @@ Item {
                 finLineTone = view.onItsWay ? "pending" : "good"
                 if (fromSheet) {
                     finPatch({ done: true })
-                    answerFinisher(true, finLine, res.already.replay_cid)
+                    answerFinisherWith(FinUi.fromCore(res.answer, { ok: true, message: finLine,
+                        replayCid: res.already.replay_cid, state: res.already.state, number: res.already.number }))
                 }
                 refreshFinisherClaims()
                 return
             }
             if (res && res.ok === true && res.job_id) {
                 finJobId = String(res.job_id)
+                finJobStep = ""
                 if (stubMode !== "") pollFinisherJob()
                 return
             }
@@ -815,7 +877,12 @@ Item {
             var why = ColUi.noAnswer(res) ? FinUi.NO_CORE_LINE : String((res && res.error) || FinUi.NO_CORE_LINE)
             finLine = why
             finLineTone = "bad"
-            if (fromSheet) answerFinisher(false, why, "")
+            // A start that never answered may still have run: then it is working, not refused.
+            if (fromSheet) {
+                answerFinisherWith(ColUi.noAnswer(res)
+                    ? FinUi.answer(true, FinUi.TIMED_OUT_LINE, "", FinUi.STATE_WORKING)
+                    : FinUi.fromCore(res && res.answer, { ok: false, message: why }))
+            }
             refreshFinisherClaims()
         }, 20000)
     }
@@ -835,7 +902,8 @@ Item {
                 finLineTone = String(result.state || "") === "landed" ? "good" : "pending"
                 if (finIntent && String(finIntent.params.game_id || "").toLowerCase() === finJobGame) {
                     finPatch({ done: true })
-                    answerFinisher(true, finLine, result.replay_cid)
+                    answerFinisherWith(FinUi.fromCore(result.answer, { ok: true, message: finLine,
+                        replayCid: result.replay_cid, state: result.state, number: result.number }))
                 }
                 if (String(result.state || "") !== "landed") {
                     var watched = {}
@@ -855,14 +923,25 @@ Item {
                 finJobId = ""
                 finLine = String(job.error || job.words || "Could not claim.")
                 finLineTone = "bad"
-                if (finIntent && String(finIntent.params.game_id || "").toLowerCase() === finJobGame) {
+                var forSheet = finIntent && String(finIntent.params.game_id || "").toLowerCase() === finJobGame
+                if (forSheet) {
                     // A run the referee turned down can't be tried again: the sheet only closes.
                     if (result.can_retry !== true) finPatch({ done: true })
-                    answerFinisher(false, finLine, result.replay_cid)
+                    // Paid for already (the core says): "working", so LNS Browser never pays twice.
+                    answerFinisherWith(FinUi.fromCore(result.answer, { ok: true, message: finLine,
+                        replayCid: result.replay_cid, state: FinUi.STATE_WORKING }))
                 }
                 refreshFinisherClaims()
                 checkBalanceNow()
+                // The sheet stays for Try again: its costs and balance as they are now.
+                if (forSheet && result.can_retry === true && stubMode === "") quoteFinisher()
                 return
+            }
+            var step = String(job.step || "")
+            if (step !== finJobStep) {
+                // Each step may have paid: the sheet's balance is read again.
+                if (finJobStep !== "" && stubMode === "") refreshFinisherBalance()
+                finJobStep = step
             }
             finLine = FinUi.stepLine(job.step, job.words)
             finLineTone = "pending"
@@ -1164,7 +1243,10 @@ Item {
                     var m = stubMode
                     if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry") return
                     finisherIntentArrived("stub-request-1", Stub.stubFinisherParams(m), "LNS Browser")
-                    if (m === "finisher-claiming" || m === "finisher-accepted" || m === "finisher-refused") approveFinisher()
+                    if (m === "finisher-claiming" || m === "finisher-accepted" || m === "finisher-refused"
+                        || m === "finisher-duplicate" || m === "finisher-stopped") approveFinisher()
+                    // LNS Browser asks again while the claim runs: answered "working", nothing new starts.
+                    if (m === "finisher-duplicate") finisherIntentArrived("stub-request-2", Stub.stubFinisherParams(m), "LNS Browser")
                 })
             } else if (ColUi.isCollectionStubMode(stubMode)) {
                 activeTab = ColUi.TAB_COLLECTIONS
