@@ -1085,6 +1085,11 @@ fn draw_eyes(cv: &mut Canvas, eyes: usize, look: &KindLook) {
             open(cv, true, 10);
             open(cv, false, 10);
             brows(cv, 7);
+            if !look.human {
+                // A taller glow: a skeleton's sockets already fill the row above.
+                cv.set(9, 9, look.ink);
+                cv.set(14, 9, look.ink);
+            }
         }
         // Wink
         3 => {
@@ -1206,10 +1211,10 @@ fn draw_mouth(cv: &mut Canvas, mouth: usize, look: &KindLook) {
 /// Extras drawn over the finished figure (no change to the outline).
 fn draw_extra_detail(cv: &mut Canvas, extra: usize, look: &KindLook) {
     match extra {
-        // Freckles
+        // Freckles (clear of the mouth corners at 9/14, 13, which tell Grin and Smirk from Calm).
         2 => {
             let dot = darken(look.shade);
-            for (x, y) in [(8, 12), (9, 13), (10, 12)] {
+            for (x, y) in [(8, 12), (10, 12), (8, 13)] {
                 cv.pair(x, y, dot);
             }
         }
@@ -2018,5 +2023,50 @@ mod tests {
             one_in(&p),
             1_000_000_000_000_000_000 / (20 * 30 * 15 * 40 * 70 * 40)
         );
+    }
+
+    #[test]
+    fn every_mix_draws_a_different_picture() {
+        // "No two in a set look the same" rests on this: two different mixes never give the
+        // same pixels (no trait hides another completely). All 604,800 mixes are drawn.
+        use std::collections::hash_map::DefaultHasher;
+        use std::collections::HashMap;
+        use std::hash::{Hash, Hasher};
+        let sizes: Vec<usize> = TRAITS.iter().map(|t| t.values.len()).collect();
+        let total: usize = sizes.iter().product();
+        let mut by_hash: HashMap<u64, Picks> = HashMap::with_capacity(total);
+        for n in 0..total {
+            let mut p = [0usize; 6];
+            let mut rest = n;
+            for (i, size) in sizes.iter().enumerate() {
+                p[i] = rest % size;
+                rest /= size;
+            }
+            let grid = render_grid(&p);
+            let mut h = DefaultHasher::new();
+            grid.hash(&mut h);
+            if let Some(other) = by_hash.insert(h.finish(), p) {
+                assert_ne!(
+                    render_grid(&other),
+                    grid,
+                    "{} and {} draw the same picture",
+                    picks_key(&other),
+                    picks_key(&p)
+                );
+            }
+        }
+        assert_eq!(by_hash.len(), total);
+    }
+
+    #[test]
+    fn sets_of_100_have_100_different_files() {
+        for s in 0..40u32 {
+            let seed = format!("set{s}");
+            let (batch, _) = generate(&seed, 100).unwrap();
+            let mut files: Vec<&Vec<u8>> = batch.iter().map(|x| &x.png).collect();
+            files.sort();
+            files.dedup();
+            assert_eq!(files.len(), 100, "{seed}");
+        }
     }
 }

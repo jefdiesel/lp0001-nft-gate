@@ -25,7 +25,7 @@ colours, traits and drawings are ours, made for Logos Pioneers.
   240 × 240 indexed PNG of about **550 bytes** (at most about 700 in tests, always under 4 KB).
   The faucet pays for storing up to 100 pictures, so a set is 1 to 100 portraits.
 
-There are 10 × 10 × 12 × 8 × 7 × 9 = **604,800** different mixes. A portrait's rarity is the
+There are 10 × 10 × 12 × 8 × 7 × 9 = **604,800** different mixes, and every one draws a different picture (a core test draws them all: no trait ever hides another completely). A portrait's rarity is the
 product of its six chances; the large view says "About 1 in N portraits has this exact mix".
 
 ## Rarity table
