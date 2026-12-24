@@ -805,6 +805,8 @@ impl SdkProvider {
                 Ok(v) => v,
                 Err(_) => return,
             };
+            // A status read while this was on its way can't have it: stale before this says done.
+            sync::mark_changed(&self.data_dir);
             self.update_req(rid, |r| {
                 if r.state != "sent" {
                     return;
@@ -1731,6 +1733,17 @@ impl SdkProvider {
             });
             return;
         }
+        if let Some((code, words)) = room_needs_no_proof(cfg, consumer, &status["room"]) {
+            self.update_req(id, |r| {
+                r.state = "failed".to_owned();
+                r.proof_status = json!({
+                    "state": "failed",
+                    "code": code,
+                    "plain_message": words
+                });
+            });
+            return;
+        }
         let pub_bal: u128 = status["public_balance"]
             .as_str()
             .and_then(|s| s.parse().ok())
@@ -1929,6 +1942,31 @@ const PROOF_TOO_LATE: &str = "Your proof landed too late to be used. Try again t
 
 const ENTRY_REVERTED: &str =
     "Your room entry didn't go through: the username or the last place may have been taken first. Refresh, then try again.";
+
+/// Why a proof for this app's room would be paid for nothing: the account is already in it, or it
+/// is full. None for another program's proof. `room` is the helper's status, read just now.
+fn room_needs_no_proof(
+    cfg: &NetworkConfig,
+    consumer: &str,
+    room: &Value,
+) -> Option<(&'static str, String)> {
+    if consumer != cfg.room_program.trim() {
+        return None;
+    }
+    if room["entered"].as_bool() == Some(true) {
+        let words = crate::jobs::room_words(room["entry_number"].as_u64().unwrap_or(0));
+        return Some((
+            "ALREADY_ENTERED",
+            format!("{words} No new proof is needed, and nothing was sent."),
+        ));
+    }
+    (room["full"].as_bool() == Some(true)).then(|| {
+        (
+            "ROOM_FULL",
+            "The room is full, so no proof was made and nothing was sent.".to_owned(),
+        )
+    })
+}
 
 /// Whether the room holds the account of a sent room entry (None: `req` is not a room entry).
 fn entry_in_room(cfg: &NetworkConfig, req: &SdkRequest) -> Result<Option<bool>, String> {
@@ -2155,13 +2193,19 @@ mod panic_guard_tests {
             (r.state.clone(), r.error.clone())
         };
         assert_eq!(state("e1"), ("sent".to_owned(), None));
+        assert_eq!(sync::load(&dir).changed_ms, 0);
         mode.store(1, Ordering::Relaxed);
         assert_eq!(
             state("e1"),
             ("failed".to_owned(), Some(ENTRY_REVERTED.to_owned()))
         );
         mode.store(2, Ordering::Relaxed);
+        // A status read before the entry settled ("not entered") no longer counts as fresh.
+        sync::save_status(&dir, now_ms(), &json!({ "room": { "entered": false } }));
+        assert!(sync::load(&dir).fresh());
+        std::thread::sleep(std::time::Duration::from_millis(5));
         assert_eq!(state("e2"), ("done".to_owned(), None));
+        assert!(!sync::load(&dir).fresh());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

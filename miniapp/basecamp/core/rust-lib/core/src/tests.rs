@@ -191,10 +191,12 @@ case "$sub" in
     entered=false
     num=null
     if [ -f "$wdir/entered" ]; then entered=true; num=1; fi
+    full=false
+    [ -f "$wdir/full" ] && full=true
     pub_bal=40000000
     priv_bal=0
     [ -f "$wdir/shielded" ] && priv_bal=25000000
-    echo "{{\"public\":\"{TEST_PUB}\",\"private\":\"{TEST_PRIV}\",\"public_balance\":\"$pub_bal\",\"private_balance\":\"$priv_bal\",\"pending_private_native\":\"0\",\"holds_nft\":$holds,\"holding_checked\":true,\"room\":{{\"initialized\":true,\"total\":1,\"cap\":1111,\"first_line\":111,\"full\":false,\"entered\":$entered,\"entry_number\":$num,\"entry_message\":\"\",\"entry_block_time_ms\":0,\"entry_block_id\":0}}}}"
+    echo "{{\"public\":\"{TEST_PUB}\",\"private\":\"{TEST_PRIV}\",\"public_balance\":\"$pub_bal\",\"private_balance\":\"$priv_bal\",\"pending_private_native\":\"0\",\"holds_nft\":$holds,\"holding_checked\":true,\"room\":{{\"initialized\":true,\"total\":1,\"cap\":1111,\"first_line\":111,\"full\":$full,\"entered\":$entered,\"entry_number\":$num,\"entry_message\":\"\",\"entry_block_time_ms\":0,\"entry_block_id\":0}}}}"
     ;;
   shield)
     if [ "$mode" = "shield_not_seen" ]; then
@@ -6160,6 +6162,38 @@ fn approved_proof(core: &mut PioneersCore) -> Value {
     }
     // The status call after "sent" settles it.
     wait_for_proof_request(core, &owner, &id)["value"].clone()
+}
+
+/// A room proof that could never be used is refused before any LEZ moves or a proof is paid for.
+#[test]
+fn no_proof_is_paid_for_when_already_in_the_room_or_it_is_full() {
+    for (flag, code, says) in [
+        ("entered", "ALREADY_ENTERED", "You're #1 in the room."),
+        ("full", "ROOM_FULL", "The room is full"),
+    ] {
+        let dir = temp_dir(&format!("no-proof-{flag}"));
+        let helper = write_fake_helper(&dir, true, "ok");
+        let chain = spawn_landed_chain();
+        let cfg = test_cfg(&chain.url, "");
+        let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+        std::fs::create_dir_all(dir.join("wallet")).unwrap();
+        std::fs::write(dir.join("wallet/holds"), "").unwrap();
+        std::fs::write(dir.join("wallet").join(flag), "").unwrap();
+        let proof = approved_proof(&mut core);
+        assert_eq!(proof["state"], "failed", "{proof}");
+        assert_eq!(proof["status"]["code"], code, "{proof}");
+        let words = proof["status"]["plain_message"].as_str().unwrap();
+        assert!(words.starts_with(says), "{words}");
+        // The fake wallet has no private LEZ: going on would have moved some first.
+        assert!(!dir.join("wallet/shielded").exists());
+
+        // Without the flag the same request goes through.
+        std::fs::remove_file(dir.join("wallet").join(flag)).unwrap();
+        let proof = approved_proof(&mut core);
+        assert_eq!(proof["status"]["state"], "ready", "{proof}");
+        assert!(dir.join("wallet/shielded").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
