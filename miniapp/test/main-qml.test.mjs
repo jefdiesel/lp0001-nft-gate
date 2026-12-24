@@ -403,6 +403,13 @@ test('review #44: the Claim button stays short while the banner says the rest', 
   assert.ok(MAIN_QML.includes('text: root.colClaimLine\n'));
 });
 
+test('review #39: on a narrow window the held line wraps under the name', () => {
+  const row = MAIN_QML.slice(MAIN_QML.indexOf('id: colRow'), MAIN_QML.indexOf('id: bigArtCol'));
+  assert.match(row, /columns: narrow \? 2 : 3/);
+  assert.match(row, /Layout\.columnSpan: colRow\.narrow \? 2 : 1/);
+  assert.match(row, /Layout\.fillWidth: true\s+wrapMode: Text\.Wrap\s+text: ColUi\.heldLine\(modelData\)/);
+});
+
 const TIMEOUT = '{"error":"timeout"}';
 // Answers what one refreshCollections asks, with this list and these copies.
 function answerRefresh(h, list, state) {

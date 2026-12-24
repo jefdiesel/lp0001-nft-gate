@@ -3450,10 +3450,14 @@ Item {
                                 border.width: 1
                                 border.color: modelData.isYours ? look.brass : look.line
 
-                                RowLayout {
+                                // Narrow: your copy's line and Claim go under the picture and name.
+                                GridLayout {
                                     id: colRow
+                                    readonly property bool narrow: colCard.width < 560
                                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
-                                    spacing: 12
+                                    columns: narrow ? 2 : 3
+                                    columnSpacing: 12
+                                    rowSpacing: 8
 
                                     ColThumbCanvas {
                                         side: 96
@@ -3531,12 +3535,16 @@ Item {
 
                                     ColumnLayout {
                                         visible: root.roomEntered && (modelData.heldCopy !== null || !modelData.soldOut)
+                                        Layout.columnSpan: colRow.narrow ? 2 : 1
+                                        Layout.fillWidth: colRow.narrow
                                         Layout.alignment: Qt.AlignVCenter
                                         spacing: 4
 
                                         Text {
                                             textFormat: Text.PlainText
                                             visible: modelData.heldCopy !== null
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.Wrap
                                             text: ColUi.heldLine(modelData)
                                             color: look.good
                                             font.family: look.sans
