@@ -1065,6 +1065,15 @@ fn run_claim_job(store: &JobStore, id: &str, cfg: &NetworkConfig, helper_overrid
     }
 }
 
+/// What a finished room entry says. 0: entered, but the entry could not be read back yet.
+pub(crate) fn room_words(number: u64) -> String {
+    if number == 0 {
+        "You're in the room.".to_owned()
+    } else {
+        format!("You're #{number} in the room.")
+    }
+}
+
 fn run_enter_job(
     store: &JobStore,
     id: &str,
@@ -1090,7 +1099,7 @@ fn run_enter_job(
         store.update(id, |j| {
             j.state = "done".to_owned();
             j.step = "done".to_owned();
-            j.words = format!("You're #{num} in the room.");
+            j.words = room_words(num);
             j.result = json!({ "entry_number": num, "already_entered": true });
         });
         return;
@@ -1231,7 +1240,7 @@ fn run_enter_job(
                 j.step = "done".to_owned();
                 j.tx = tx;
                 j.block = block;
-                j.words = format!("You're #{number} in the room.");
+                j.words = room_words(number);
                 j.result = json!({
                     "entry_number": number,
                     "slot": slot_hex,

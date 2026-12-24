@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 
+use crate::collections;
 use crate::config::{
     parse_account_b58, write_private_atomic, NetworkConfig, MODULE_VERSION, OWNER_APP,
     WALLET_SDK_NAME, WALLET_SDK_VERSION,
@@ -788,17 +789,32 @@ impl SdkProvider {
 
     /// Settles a `sent` request of `app` once its transaction is on chain.
     fn settle_sent(&self, cfg: &NetworkConfig, app: &str, rid: &str) {
-        let sent_tx = {
+        let sent = {
             let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
             data.requests
                 .iter()
                 .find(|r| r.id == rid && r.app == app && r.state == "sent")
-                .and_then(|r| r.tx.clone())
+                .cloned()
         };
-        let Some(tx) = sent_tx else { return };
-        if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, &tx) {
+        let Some(sent) = sent else { return };
+        let Some(tx) = sent.tx.as_deref() else { return };
+        if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, tx) {
+            // LEZ puts failed transactions in blocks too: only a room that knows the account
+            // makes a landed entry a real one. If that can't be read, the next check asks again.
+            let entered = match entry_in_room(cfg, &sent) {
+                Ok(v) => v,
+                Err(_) => return,
+            };
             self.update_req(rid, |r| {
-                if r.state == "sent" {
+                if r.state != "sent" {
+                    return;
+                }
+                if entered == Some(false) {
+                    r.block = Some(block_id);
+                    r.state = "failed".to_owned();
+                    r.error_code = Some("REVERTED".to_owned());
+                    r.error = Some(ENTRY_REVERTED.to_owned());
+                } else {
                     settle_landed(r, block_id, now_ms());
                 }
             });
@@ -1891,7 +1907,12 @@ impl SdkProvider {
             Err(CliError::Failed(e)) => {
                 self.update_req(id, |r| {
                     r.state = "failed".to_owned();
-                    r.error = Some(e);
+                    r.error = Some(if e.contains("but REVERTED") {
+                        r.error_code = Some("REVERTED".to_owned());
+                        ENTRY_REVERTED.to_owned()
+                    } else {
+                        e
+                    });
                 });
             }
         }
@@ -1905,6 +1926,25 @@ const MOVED_NOT_PROVED: &str =
 const PROOF_NOT_KEPT: &str =
     "Your proof landed, but its details weren't kept, so it can't be used. Try again to make a new one.";
 const PROOF_TOO_LATE: &str = "Your proof landed too late to be used. Try again to make a new one.";
+
+const ENTRY_REVERTED: &str =
+    "Your room entry didn't go through: the username or the last place may have been taken first. Refresh, then try again.";
+
+/// Whether the room holds the account of a sent room entry (None: `req` is not a room entry).
+fn entry_in_room(cfg: &NetworkConfig, req: &SdkRequest) -> Result<Option<bool>, String> {
+    if req.kind != "call" || !req.payload["room_slot"].is_string() {
+        return Ok(None);
+    }
+    let (Some(program), Some(account)) = (req.program.as_deref(), req.account.as_deref()) else {
+        return Ok(None);
+    };
+    let actor = account.strip_prefix("Public/").unwrap_or(account);
+    let marker = collections::actor_marker_pda(program, actor)?;
+    let raw = collections::read_actor_state(&cfg.rpc, &marker, program)?;
+    Ok(Some(raw.is_some_and(|b| {
+        collections::decode_actor_marker_valid(&b)
+    })))
+}
 
 /// Settles a `sent` request whose transaction landed in `block_id`. That transaction may only be
 /// the move of LEZ to the private account made before the claim or the proof: then the claim or
@@ -2067,5 +2107,61 @@ mod panic_guard_tests {
         settle_landed(&mut old, 8, 1);
         assert_eq!(old.state, "failed");
         assert_eq!(old.proof_status["code"], "NOT_KEPT");
+    }
+
+    /// A sent room entry in a block is "done" only when the room knows the account.
+    #[test]
+    fn a_late_room_entry_that_reverted_is_not_done() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let room = bs58::encode([7u8; 32]).into_string();
+        let actor = bs58::encode([9u8; 32]).into_string();
+        let marker = collections::actor_marker_pda(&room, &actor).unwrap();
+        // 0: the marker can't be read, 1: no marker, 2: marker there.
+        let mode = Arc::new(AtomicUsize::new(0));
+        let (mode_bg, room_bg) = (mode.clone(), room.clone());
+        let server = crate::tests::spawn_http_server(move |_, body| {
+            let call: Value = serde_json::from_str(body).unwrap();
+            if call["method"] == "getTransaction" {
+                return (200, json!({ "result": ["tx", 77] }).to_string());
+            }
+            assert_eq!(call["params"][0]["account_id"], json!(marker));
+            let mut states = serde_json::Map::new();
+            match mode_bg.load(Ordering::Relaxed) {
+                0 => return (502, "down".to_owned()),
+                1 => {}
+                _ => {
+                    let mut raw = vec![0u8; 41];
+                    raw[0] = 1;
+                    states.insert(room_bg.clone(), json!(raw));
+                }
+            }
+            let data = json!({ "result": { "data": { "actor_states": states } } });
+            (200, data.to_string())
+        });
+        let cfg = crate::tests::test_cfg(&server.url, &server.url);
+        let entry = |id: &str| {
+            let mut r = req(id, "call", Some("ab12"));
+            r["state"] = json!("sent");
+            r["account"] = json!(format!("Public/{actor}"));
+            r["program"] = json!(room);
+            r["payload"] = json!({ "room_slot": "aa" });
+            r
+        };
+        let (p, dir) = provider_with(json!([entry("e1"), entry("e2")]));
+        let state = |id: &str| {
+            p.settle_sent(&cfg, "logos_pioneers", id);
+            let data = p.state.lock().unwrap();
+            let r = data.requests.iter().find(|r| r.id == id).unwrap();
+            (r.state.clone(), r.error.clone())
+        };
+        assert_eq!(state("e1"), ("sent".to_owned(), None));
+        mode.store(1, Ordering::Relaxed);
+        assert_eq!(
+            state("e1"),
+            ("failed".to_owned(), Some(ENTRY_REVERTED.to_owned()))
+        );
+        mode.store(2, Ordering::Relaxed);
+        assert_eq!(state("e2"), ("done".to_owned(), None));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

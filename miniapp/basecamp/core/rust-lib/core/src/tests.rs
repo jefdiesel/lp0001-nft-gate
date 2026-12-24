@@ -40,8 +40,8 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-struct FakeServer {
-    url: String,
+pub(crate) struct FakeServer {
+    pub(crate) url: String,
     stop: Arc<AtomicBool>,
     hits: Arc<AtomicUsize>,
 }
@@ -53,7 +53,7 @@ impl Drop for FakeServer {
     }
 }
 
-fn spawn_http_server<F>(handler: F) -> FakeServer
+pub(crate) fn spawn_http_server<F>(handler: F) -> FakeServer
 where
     F: Fn(&str, &str) -> (u16, String) + Send + Sync + 'static,
 {
@@ -245,7 +245,7 @@ esac
     helper
 }
 
-fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
+pub(crate) fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
     NetworkConfig {
         rpc: rpc_url.to_owned(),
         faucet_url: faucet_url.to_owned(),
