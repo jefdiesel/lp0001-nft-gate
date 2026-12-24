@@ -612,6 +612,12 @@ Item {
         return false
     }
 
+    function runLater(fn, ms) {
+        var t = oneShotTimer.createObject(root, { interval: Math.max(1, ms) })
+        t.thenFn = fn
+        t.start()
+    }
+
     function ensureSdk() {
         if (sdkInst) return sdkInst
         sdkInst = SDK.create({
@@ -619,11 +625,7 @@ Item {
             call: function(moduleName, method, args, cb, ms) {
                 return root.callModule(moduleName, method, args, cb, ms)
             },
-            later: function(fn, ms) {
-                var t = oneShotTimer.createObject(root, { interval: Math.max(1, ms) })
-                t.thenFn = fn
-                t.start()
-            },
+            later: function(fn, ms) { root.runLater(fn, ms) },
             open: function(appName) {
                 var b = resolveBridge()
                 if (b && b.request && appName && appName !== Ui.APP_NAME) {
@@ -1699,7 +1701,9 @@ Item {
                 if (stubMode !== "") pollInstallJob()
             } else {
                 installingProver = false
-                installLine = String((res && res.error) || "Prover download is not configured yet.")
+                installLine = ColUi.noAnswer(res)
+                    ? "Basecamp was too busy to answer. Press the button again."
+                    : String(res.error || "Prover download is not configured yet.")
             }
         })
     }
@@ -1939,7 +1943,7 @@ Item {
                 if (!res || res.ok !== true) {
                     addPicturesChecking = false
                     addPicturesProgress = ""
-                    addPicturesError = "Picture " + (i + 1) + " (" + name + "): " + String((res && res.error) || "could not be read.")
+                    addPicturesError = "Picture " + (i + 1) + " (" + name + "): " + ColUi.replyError(res, "could not be read.")
                     return
                 }
                 var stored = Number(res.stored_size || res.size || 0)
@@ -1999,7 +2003,7 @@ Item {
             if (run !== addPictureRun) return
             var res = parseJson(raw)
             if (!res || res.ok !== true) {
-                addPictureError = String((res && res.error) || "Could not read that picture.")
+                addPictureError = ColUi.replyError(res, "Could not read that picture.")
                 return
             }
             addPictureInfo = res
@@ -2045,7 +2049,7 @@ Item {
             addCidChecking = false
             var res = parseJson(raw)
             if (!res || res.ok !== true) {
-                addCidError = String((res && res.error) || "Could not check that picture on chain.")
+                addCidError = ColUi.replyError(res, "Could not check that picture on chain.")
                 return
             }
             // Setting the field text resets the check (onTextChanged), so set the result after it.
@@ -2109,6 +2113,74 @@ Item {
         }, 15000)
     }
 
+    // A `start` that timed out was not refused: the core may take it up once it is free. Asks for
+    // the job it made: onFound(jobId), or onNone() when the core answers and shows no such job.
+    function findLostStart(op, config, onFound, onNone) {
+        var sinceMs = Date.now()
+        var answers = 0
+        function ask() {
+            callModule(Ui.CORE_MODULE, "status", [], function(raw) {
+                var st = parseJson(raw)
+                var jobId = ColUi.lostStartJob(st, op, config)
+                if (jobId !== "") {
+                    onFound(jobId)
+                    return
+                }
+                if (st && st.ok === true) answers += 1
+                if (answers >= 3 || Date.now() - sinceMs > ColUi.LOST_START_LIMIT_MS) onNone()
+                else runLater(ask, ColUi.LOST_START_ASK_MS)
+            }, 20000)
+        }
+        ask()
+    }
+
+    function followClaimJob(jobId) {
+        colClaimJobId = jobId
+        if (stubMode !== "") pollCollectionClaimJob()
+    }
+
+    // The lost claim has no running job: it finished meanwhile (the copy is held now) or never ran.
+    function settleLostClaim() {
+        refreshCollections(function() {
+            var held = null
+            for (var i = 0; i < heldCopies.length; i++) {
+                if (heldCopies[i].config === colClaimConfig) held = heldCopies[i]
+            }
+            colClaimBusy = false
+            refreshBalancesAfterFaucet()
+            colClaimLine = held ? ColUi.claimStatusLine("done", colClaimName, held.copy_number, "") : ""
+            colClaimRefused = held === null
+            colClaimError = held ? "" : ColUi.CLAIM_NOT_STARTED_LINE
+        })
+    }
+
+    function followCreateJob(jobId) {
+        addJobId = jobId
+        if (stubMode !== "") pollCollectionCreateJob()
+    }
+
+    function listedConfigs() {
+        var out = {}
+        var items = mergedCollections
+        for (var i = 0; i < items.length; i++) out[items[i].config] = true
+        return out
+    }
+
+    // `before`: the collections listed when the button was pressed.
+    function followLostCreate(name, before) {
+        addLine = ColUi.LOST_CREATE_LINE
+        findLostStart("collection_create", "", followCreateJob, function() {
+            refreshCollections(function() {
+                addBusy = false
+                addLine = ""
+                refreshBalancesAfterFaucet()
+                if (pendingCreate !== null) addError = ColUi.CREATE_UNFINISHED_LINE
+                else if (ColUi.newOwnCollection(mergedCollections, name, before)) finishAddForm(ColUi.addStatusLine("done", name, ""))
+                else addError = ColUi.CREATE_NOT_STARTED_LINE
+            })
+        })
+    }
+
     function startCollectionClaim(item) {
         if (!item || !item.config || colClaimBusy || addBusy) return
         colClaimBusy = true
@@ -2124,8 +2196,10 @@ Item {
         callModule(Ui.CORE_MODULE, "start", ["collection_claim", argsJson], function(raw) {
             var res = parseJson(raw)
             if (res && res.ok === true && res.job_id) {
-                colClaimJobId = String(res.job_id)
-                if (stubMode !== "") pollCollectionClaimJob()
+                followClaimJob(String(res.job_id))
+            } else if (ColUi.noAnswer(res)) {
+                colClaimLine = ColUi.LOST_CLAIM_LINE
+                findLostStart("collection_claim", colClaimConfig, followClaimJob, settleLostClaim)
             } else {
                 colClaimBusy = false
                 colClaimLine = ""
@@ -2214,11 +2288,13 @@ Item {
             for (var pi = 0; pi < addPictures.length; pi++) paths.push(addPictures[pi].path)
             payload.pictures = paths
         }
+        var before = listedConfigs()
         callModule(Ui.CORE_MODULE, "start", ["collection_create", JSON.stringify(payload)], function(raw) {
             var res = parseJson(raw)
             if (res && res.ok === true && res.job_id) {
-                addJobId = String(res.job_id)
-                if (stubMode !== "") pollCollectionCreateJob()
+                followCreateJob(String(res.job_id))
+            } else if (ColUi.noAnswer(res)) {
+                followLostCreate(payload.name, before)
             } else {
                 addBusy = false
                 addLine = ""
@@ -2240,11 +2316,14 @@ Item {
         addJobId = ""
         addNotSeenSinceMs = 0
         addLine = ColUi.addStatusLine(pendingCreate.step, pendingCreate.name, "")
+        var name = String(pendingCreate.name || "")
+        var before = listedConfigs()
         callModule(Ui.CORE_MODULE, "start", ["collection_create", JSON.stringify({ resume: true })], function(raw) {
             var res = parseJson(raw)
             if (res && res.ok === true && res.job_id) {
-                addJobId = String(res.job_id)
-                if (stubMode !== "") pollCollectionCreateJob()
+                followCreateJob(String(res.job_id))
+            } else if (ColUi.noAnswer(res)) {
+                followLostCreate(name, before)
             } else {
                 addBusy = false
                 addLine = ""
@@ -2271,9 +2350,29 @@ Item {
                 addLine = ""
                 addDoneLine = "Discarded."
             } else {
-                addError = String((res && res.error) || "Could not discard it. Try again.")
+                addError = ColUi.replyError(res, "Could not discard it. Try again.")
             }
         }, 15000)
+    }
+
+    // The collection is listed: say so and empty the form.
+    function finishAddForm(doneLine) {
+        addLine = ""
+        addError = ""
+        addDoneLine = doneLine
+        addFormOpen = false
+        addName = ""
+        addCopies = "10"
+        addPictureRun = addPictureRun + 1
+        addPicturePath = ""
+        addPictureInfo = null
+        addPicturePreview = null
+        addCidInput = ""
+        addCidVerified = false
+        addCidPreview = null
+        addPictures = []
+        addPicturesPreview = null
+        addPicturesError = ""
     }
 
     function pollCollectionCreateJob() {
@@ -2307,22 +2406,7 @@ Item {
             addNotSeenSinceMs = 0
             refreshBalancesAfterFaucet()
             if (st === "done") {
-                addLine = ""
-                addError = ""
-                addDoneLine = String(res.words || ColUi.addStatusLine("done", addName, ""))
-                addFormOpen = false
-                addName = ""
-                addCopies = "10"
-                addPictureRun = addPictureRun + 1
-                addPicturePath = ""
-                addPictureInfo = null
-                addPicturePreview = null
-                addCidInput = ""
-                addCidVerified = false
-                addCidPreview = null
-                addPictures = []
-                addPicturesPreview = null
-                addPicturesError = ""
+                finishAddForm(String(res.words || ColUi.addStatusLine("done", addName, "")))
                 refreshCollections(null)
             } else {
                 addLine = ""

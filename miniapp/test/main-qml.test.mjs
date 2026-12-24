@@ -329,3 +329,135 @@ test('review #1: the 101+ picture form can check the balance again', () => {
   const cost = MAIN_QML.slice(MAIN_QML.indexOf('text: root.addCostLine'));
   assert.match(cost.slice(0, 1600), /visible: root\.addBalanceShort[\s\S]*label: "Refresh balance"[\s\S]*onPressed: root\.checkBalanceNow\(\)/);
 });
+
+const TIMEOUT = '{"error":"timeout"}';
+// Answers what one refreshCollections asks, with this list and these copies.
+function answerRefresh(h, list, state) {
+  h.take('collections_list').reply(list);
+  h.take('collections_state').reply(state);
+}
+
+test('review #44: a claim whose start timed out is found and followed', () => {
+  const { list } = listed();
+  const item = list.collections[1];
+  const h = loadMain({ balanceCheckAskedMs: 0 });
+  const m = h.main;
+  m.startCollectionClaim(item);
+  h.take('start').reply(TIMEOUT);
+  assert.equal(m.colClaimBusy, true, 'unknown is not refused');
+  assert.equal(m.colClaimError, '');
+  assert.ok(!/timeout/i.test(m.colClaimLine));
+  // The core still works off the list: status times out too, and is asked again.
+  h.take('status').reply(TIMEOUT);
+  h.fireTimers();
+  // Another collection's job is not this one.
+  h.take('status').reply({ ok: true, active_job: { id: 'col-claim-0', op: 'collection_claim', state: 'running', result: { config: 'other' } } });
+  assert.equal(m.colClaimJobId, '');
+  h.fireTimers();
+  h.take('status').reply({ ok: true, active_job: { id: 'col-claim-1', op: 'collection_claim', state: 'running', result: { config: item.config } } });
+  assert.equal(m.colClaimJobId, 'col-claim-1');
+  assert.equal(m.colClaimBusy, true);
+  m.pollCollectionClaimJob();
+  h.take('job', 'col-claim-1').reply({ ok: true, state: 'done', words: 'You hold copy #2 of Midnight Relay.', result: { copy_number: 2 } });
+  assert.equal(m.colClaimBusy, false);
+  assert.equal(m.colClaimLine, 'You hold copy #2 of Midnight Relay.');
+});
+
+test('review #44: a claim that already finished, or never started, ends in plain words', () => {
+  const { list, state } = listed();
+  const item = list.collections[1];
+  const run = (copies) => {
+    const h = loadMain();
+    h.main.startCollectionClaim(item);
+    h.take('start').reply(TIMEOUT);
+    for (let i = 0; i < 3; i++) {
+      h.take('status').reply({ ok: true, active_job: null });
+      h.fireTimers();
+    }
+    assert.equal(h.main.colClaimBusy, true, 'busy until the copies are read');
+    answerRefresh(h, list, { ...state, copies });
+    assert.equal(h.main.colClaimBusy, false);
+    return h.main;
+  };
+  const done = run([{ ...state.copies[0], config: item.config, copy_number: 2 }]);
+  assert.equal(done.colClaimLine, 'You hold copy #2 of Midnight Relay.');
+  assert.equal(done.colClaimError, '');
+  const none = run([]);
+  assert.equal(none.colClaimLine, '');
+  assert.equal(none.colClaimError, ColUi.CLAIM_NOT_STARTED_LINE);
+  assert.ok(!/timeout/i.test(ColUi.CLAIM_NOT_STARTED_LINE));
+
+  // A real refusal still ends at once.
+  const h = loadMain();
+  h.main.startCollectionClaim(item);
+  h.take('start').reply({ ok: false, error: 'You already hold a copy of this collection.' });
+  assert.equal(h.main.colClaimBusy, false);
+  assert.equal(h.main.colClaimError, 'You already hold a copy of this collection.');
+});
+
+test('review #44: Add and Resume whose start timed out never look like a failure while they run', () => {
+  const { list, state } = listed();
+  const own = list.collections[0].creator;
+  const lost = (shownMeanwhile) => {
+    const h = loadMain({
+      addName: 'Orbit Postcards', addCopies: '12', addPicturePath: '/p/orbit.png', addPictureInfo: { stored_size: 10 },
+      activePublicAccount: own, collectionsRaw: list.collections, addFormOpen: true,
+    });
+    h.main.submitAddCollection();
+    if (shownMeanwhile) h.main.collectionsRaw = [...list.collections, shownMeanwhile];
+    h.take('start').reply(TIMEOUT);
+    assert.equal(h.main.addBusy, true);
+    assert.equal(h.main.addError, '');
+    return h;
+  };
+  const settle = (h, l, s) => {
+    for (let i = 0; i < 3; i++) { h.take('status').reply({ ok: true, active_job: null }); h.fireTimers(); }
+    answerRefresh(h, l, s);
+    assert.equal(h.main.addBusy, false);
+    return h.main;
+  };
+  const found = lost();
+  found.take('status').reply({ ok: true, active_job: { id: 'col-create-1', op: 'collection_create', state: 'running', result: null } });
+  assert.equal(found.main.addJobId, 'col-create-1');
+  assert.equal(found.main.addBusy, true);
+
+  // Finished meanwhile: it is listed now, so the form closes instead of offering a second one.
+  const mine = { ...list.collections[0], config: list.collections[1].config.slice(0, -1) + 'x', name: 'Orbit Postcards' };
+  // (Also when a refresh showed it before the timeout was up.)
+  const done = settle(lost(mine), { ...list, collections: [...list.collections, mine] }, state);
+  assert.equal(done.addDoneLine, 'Orbit Postcards is now listed.');
+  assert.equal(done.addError, '');
+  assert.equal(done.addFormOpen, false);
+
+  // Stopped half way: Resume shows.
+  const half = settle(lost(), list, { ...state, pending_create: { name: 'Orbit Postcards', step: 'upload' } });
+  assert.equal(half.addError, ColUi.CREATE_UNFINISHED_LINE);
+  assert.notEqual(half.pendingCreate, null);
+
+  const none = settle(lost(), list, state);
+  assert.equal(none.addError, ColUi.CREATE_NOT_STARTED_LINE);
+  assert.equal(none.addFormOpen, true);
+
+  const h = loadMain({ pendingCreate: { name: 'Orbit Postcards', step: 'upload' }, activePublicAccount: own });
+  h.main.startResumeCreate();
+  h.take('start').reply(TIMEOUT);
+  assert.equal(h.main.addBusy, true);
+  h.take('status').reply({ ok: true, active_job: { id: 'col-create-2', op: 'collection_create', state: 'running', result: null } });
+  assert.equal(h.main.addJobId, 'col-create-2');
+});
+
+test('review #44: a core that stays silent does not hold the button for ever', () => {
+  const h = loadMain();
+  h.main.startCollectionClaim(listed().list.collections[1]);
+  h.take('start').reply(TIMEOUT);
+  let asked = 0;
+  while (h.waiting('collections_list') === 0 && asked < 500) {
+    asked += 1;
+    h.clock.now += 20000;
+    h.take('status', undefined).reply(TIMEOUT);
+    h.fireTimers();
+  }
+  answerRefresh(h, TIMEOUT, TIMEOUT);
+  assert.equal(h.main.colClaimBusy, false);
+  assert.equal(h.main.colClaimError, ColUi.CLAIM_NOT_STARTED_LINE);
+});

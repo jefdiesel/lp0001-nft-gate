@@ -505,6 +505,34 @@ export function replyError(res, fallback) {
     return cleanText(String(res.error), 220)
 }
 
+// ── A `start` that got no answer: it may still run once the core is free ──
+
+export var LOST_START_ASK_MS = 3000
+export var LOST_START_LIMIT_MS = 5 * 60 * 1000
+export var LOST_CLAIM_LINE = "Basecamp is busy. Checking whether your claim started…"
+export var LOST_CREATE_LINE = "Basecamp is busy. Checking whether adding the collection started…"
+export var CLAIM_NOT_STARTED_LINE = "Basecamp was too busy to answer, so your claim may not have gone through. Press Refresh and check Your copies before you try again."
+export var CREATE_NOT_STARTED_LINE = "Basecamp was too busy to answer, so your collection may not have been added. Press Refresh and check the list below before you try again."
+export var CREATE_UNFINISHED_LINE = "Adding the collection stopped before it finished. Press Resume to go on from there."
+
+// The id of the job that lost start made, from a status reply ("" = not this one, or none).
+export function lostStartJob(status, op, config) {
+    var job = status && status.ok === true ? status.active_job : null
+    if (!job || !job.id || job.op !== op) return ""
+    var jobConfig = job.result && job.result.config ? stripPrefix(job.result.config) : ""
+    if (config && jobConfig !== "" && jobConfig !== stripPrefix(config)) return ""
+    return String(job.id)
+}
+
+// The user's own collection called `name` that was not among `before` (config → true).
+export function newOwnCollection(items, name, before) {
+    var want = cleanText(name, MAX_NAME_BYTES)
+    for (var i = 0; i < items.length; i++) {
+        if (items[i].isYours && items[i].name === want && !(before && before[items[i].config])) return items[i]
+    }
+    return null
+}
+
 export function listErrorLine(res) {
     return replyError(res, "Could not load collections right now. Press Refresh to try again.")
 }
