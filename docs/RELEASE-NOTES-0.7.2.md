@@ -79,3 +79,14 @@ except `ok` is a string, and `number` is the copy number or "".
 - A new proof is held for 60 minutes after an entry was sent (it was 15 minutes from approval),
   so a slow network can't lead to paying twice. A helper that stops, times out or loses its
   connection after sending counts the entry as sent, not failed.
+
+## Known limits
+
+- The claim sheet's costs are upper estimates, so the balance check is never too tight. The two
+  live claims on testnet 0.4.1 (2026-12-24) cost about 0.5M LEZ each in all, run record and NFT
+  holding together, against a sheet total of about 5.1M–5.3M LEZ.
+- LNS Browser hears only Logos Pioneers' answer to its request. If a claim is finished later from
+  Logos Pioneers → Collections (Try again), the copy shows there; LNS Browser's finish screen
+  shows it after you press its claim button again, which costs nothing.
+- On a slow network a run record can take longer than the upload's time limit to land in a
+  block. The sheet then says so and offers Try again, which checks what was stored first.
