@@ -2291,6 +2291,8 @@ Item {
                     refreshCoreStatus(null)
                     refreshRoomList()
                 }
+                // The next status read goes on with that proof.
+                if (code === "PROOF_ON_ITS_WAY") refreshCoreStatus(null)
             }
         }, function(err) {
             proofPollInFlightSinceMs = 0

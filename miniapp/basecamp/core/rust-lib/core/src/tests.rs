@@ -6496,6 +6496,17 @@ fn a_sent_proof_that_never_landed_ends_once_it_expired() {
         let owner = Caller::App(OWNER_APP.to_owned());
         let v: Value = serde_json::from_str(&core.membership_proof_status(&owner, "p1")).unwrap();
         assert_eq!(v["value"]["state"], state, "{v}");
+        // A new one is only paid for once the first can't be used any more.
+        std::fs::create_dir_all(dir.join("wallet")).unwrap();
+        std::fs::write(dir.join("wallet/holds"), "").unwrap();
+        let again = approved_proof(&mut core);
+        let over = state == "failed";
+        assert_eq!(
+            again["status"]["code"] == "PROOF_ON_ITS_WAY",
+            !over,
+            "{again}"
+        );
+        assert_eq!(dir.join("wallet/shielded").exists(), over, "{again}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -6505,11 +6516,13 @@ fn a_sent_proof_that_never_landed_ends_once_it_expired() {
 #[test]
 fn an_entry_whose_place_was_taken_ends_early() {
     // (nonce now, how long ago it was first seen past, state)
-    for (n, (nonce, seen_ago, state)) in [
-        (6u64, Some(61_000u64), "failed"),
-        (6, Some(5_000), "sent"),
-        (6, None, "sent"),
-        (5, Some(61_000), "sent"),
+    for (n, (nonce, seen_ago, landed, state)) in [
+        (6u64, Some(61_000u64), false, "failed"),
+        (6, Some(5_000), false, "sent"),
+        (6, None, false, "sent"),
+        (5, Some(61_000), false, "sent"),
+        // Its own landing moves the nonce too.
+        (6, Some(61_000), true, "done"),
     ]
     .into_iter()
     .enumerate()
@@ -6518,10 +6531,13 @@ fn an_entry_whose_place_was_taken_ends_early() {
         let helper = write_fake_helper(&dir, true, "ok");
         let chain = spawn_http_server(move |_, body| {
             let call: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-            let result = if call["method"] == "getAccount" {
-                json!({ "nonce": nonce })
-            } else {
-                Value::Null
+            let mut marker = vec![0u8; 41];
+            marker[0] = 1;
+            let result = match call["method"].as_str() {
+                Some("getAccount") => json!({ "nonce": nonce }),
+                _ if !landed => Value::Null,
+                Some("getTransaction") => json!([{}, 77]),
+                _ => json!({ "data": { "actor_states": { TEST_ROOM: marker } } }),
             };
             (200, json!({ "result": result }).to_string())
         });

@@ -1652,6 +1652,17 @@ impl SdkProvider {
             .collect()
     }
 
+    /// Room proofs sent and not settled, as (request, app).
+    fn sent_room_proofs(&self, cfg: &NetworkConfig) -> Vec<(String, String)> {
+        let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        data.requests
+            .iter()
+            .filter(|r| is_room_proof(r, cfg) && r.state == "sent" && !proof_wait_over(r))
+            .filter(|r| r.tx.as_deref().is_some_and(|t| !t.is_empty()))
+            .map(|r| (r.id.clone(), r.app.clone()))
+            .collect()
+    }
+
     /// Whether a room entry may still land: its helper is still at work (also when the page that
     /// asked for it was closed), or it was sent in the last [`ENTRY_HOLD`]. An older one is taken
     /// as lost, so it can't keep anyone out for good.
@@ -1913,6 +1924,21 @@ impl SdkProvider {
                         "state": "failed",
                         "code": "ENTRY_ON_ITS_WAY",
                         "plain_message": ENTRY_ON_ITS_WAY
+                    });
+                });
+                return;
+            }
+            // The same for a proof that is out and not in a block yet.
+            for (rid, app) in self.sent_room_proofs(cfg) {
+                self.settle_sent(cfg, &app, &rid);
+            }
+            if !self.sent_room_proofs(cfg).is_empty() {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.proof_status = json!({
+                        "state": "failed",
+                        "code": "PROOF_ON_ITS_WAY",
+                        "plain_message": PROOF_ON_ITS_WAY
                     });
                 });
                 return;
@@ -2203,12 +2229,19 @@ fn entry_hold_over(r: &SdkRequest) -> bool {
 const PROOF_NOT_LANDED: &str =
     "Your proof was sent but never arrived, so it can't be used. Try again to make a new one.";
 
+const PROOF_ON_ITS_WAY: &str =
+    "Your earlier room proof was sent and may still arrive, so nothing new was sent. Try again in a few minutes: it checks that proof first.";
+
+/// The sequencer moves a nonce only when it stores the block with the transaction that used it
+/// (LEZ 0.4.1), so past the entry's nonce without the entry means it can't land. The wait covers
+/// a node that is behind.
 /// How long after another transaction took an entry's place the entry is given up.
 const NONCE_PASSED_WAIT_MS: u64 = 60_000;
 /// A proof with less time left than this is not used for a new entry.
 const PROOF_TIME_LEFT_MS: u64 = 3 * 60_000;
-/// A sent proof whose expiry is not known is given up after this.
-const PROOF_WAIT_MS: u64 = 2 * 60 * 60_000;
+/// A sent proof whose expiry is not known, or the move of LEZ before it, is given up after this
+/// (the helper itself waits 45 minutes).
+const PROOF_WAIT_MS: u64 = 60 * 60_000;
 
 /// A public account's nonce on chain (None: not readable).
 fn read_nonce(cfg: &NetworkConfig, account: &str) -> Option<u64> {
