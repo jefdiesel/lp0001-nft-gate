@@ -1962,8 +1962,8 @@ pub fn check_replay_text(data: &[u8]) -> Result<String> {
         bail!("The run record must be 1 to {MAX_REPLAY_BYTES} bytes.");
     }
     let text = std::str::from_utf8(data).map_err(|_| anyhow!("The run record is not text."))?;
-    let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|_| anyhow!("The run record is not readable JSON."))?;
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| anyhow!("The run record is not readable JSON."))?;
     let obj = value
         .as_object()
         .ok_or_else(|| anyhow!("The run record is not a JSON object."))?;
@@ -1974,7 +1974,11 @@ pub fn check_replay_text(data: &[u8]) -> Result<String> {
         .get("game_id")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    if game_id.len() != 32 || !game_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if game_id.len() != 32
+        || !game_id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         bail!("The run record has no valid game id.");
     }
     Ok(game_id.to_owned())
@@ -3159,9 +3163,9 @@ pub async fn open_holding(
         }
     };
     match public_actor_state(wallet, holding, params.nft_program).await {
-        Ok(after) if holding_state(&after, &params.definition) == HoldingState::Empty => bail!(
-            "Opening the holding confirmed in block {block} but {holding} shows no holding."
-        ),
+        Ok(after) if holding_state(&after, &params.definition) == HoldingState::Empty => {
+            bail!("Opening the holding confirmed in block {block} but {holding} shows no holding.")
+        }
         Ok(_) => {}
         Err(e) => eprintln!("warning: holding {holding} not readable after {hash}: {e}"),
     }
@@ -3537,7 +3541,10 @@ mod tests {
         assert_eq!(holding_state(&[], &def), HoldingState::Empty);
         assert_eq!(holding_state(&copy(def, false), &def), HoldingState::Open);
         assert_eq!(holding_state(&copy(def, true), &def), HoldingState::Owns);
-        assert_eq!(holding_state(&copy(other, false), &def), HoldingState::Other);
+        assert_eq!(
+            holding_state(&copy(other, false), &def),
+            HoldingState::Other
+        );
         assert_eq!(holding_state(&copy(other, true), &def), HoldingState::Other);
         assert_eq!(holding_state(&[9, 9, 9], &def), HoldingState::Other);
     }
