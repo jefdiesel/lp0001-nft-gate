@@ -17,7 +17,44 @@
   "optional_dependencies": [
     "names"
   ],
-  "provides": [],
+  "provides": [
+    {
+      "intent": "lez.game.finish",
+      "params": [
+        {
+          "name": "version",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "game_root",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "game_id",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "required": false
+        },
+        {
+          "name": "replay",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "handoff": true
+    }
+  ],
   "uses": [
     {
       "intent": "basecamp.apps.launch"

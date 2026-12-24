@@ -17,6 +17,7 @@ import "networks.mjs" as Networks
 import "verify.mjs" as Verify
 import "pioneers_ui.mjs" as Ui
 import "collections_ui.mjs" as ColUi
+import "finisher_ui.mjs" as FinUi
 import "StubModule.mjs" as Stub
 import "kit"
 
@@ -272,6 +273,27 @@ Item {
         : ColUi.singleCostLine(perCopyOffer, addPictureMode === "file" && addPictureInfo ? (addPictureInfo.stored_size || addPictureInfo.size) : 0, pioneersBalance))
 
     readonly property var mergedCollections: ColUi.mergeCollectionsList(collectionsRaw, heldCopies, activePublicAccount).items
+
+    // ── Finisher NFTs (0.7.2): the `lez.game.finish` intent from LNS Browser ──
+    // {id, params, requester, received, quote, problem, done, answered}: one at a time.
+    property var finIntent: null
+    property bool finQuoting: false
+    property bool finClaimBusy: false
+    property string finJobId: ""
+    // The game whose claim job runs (the sheet's, or a Try again from "Your Finisher claims").
+    property string finJobGame: ""
+    property string finLine: ""
+    // "", "good", "pending" or "bad": the colour of finLine.
+    property string finLineTone: ""
+    property bool finFaucetBusy: false
+    property string finFaucetLine: ""
+    property var finClaims: []
+    // After the referee accepted: ask until the copy is in a block (or POLL_FOR_MS passed).
+    property string finWatchGame: ""
+    property double finWatchUntilMs: 0
+    // The last answer handed to Basecamp (shown by the stub screens and read by the copy tests).
+    property var finLastAnswer: null
+    readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote) : null
     readonly property var addNameCheck: ColUi.validateCollectionName(addName)
     readonly property var addCopiesCheck: ColUi.validateCopies(addCopies)
     readonly property var addFormCheck: ColUi.validateAddForm(addFormOptions())
@@ -596,6 +618,291 @@ Item {
         }
     }
 
+    // ── Finisher NFTs: serving `lez.game.finish` ─────────────────────────────
+    //
+    // LNS Browser asks with {version, game_root, game_id, name, title, replay} (strings only).
+    // Pioneers shows ONE sheet (the account and the cost), and on Claim the core stores the run
+    // record, opens the NFT holding and asks the referee. The answer {ok, message, replay_cid}
+    // goes back as soon as the referee accepted (or refused); Pioneers keeps asking until the
+    // copy is in a block. Every handled answer is transport ok: LNS Browser reads `data.ok`.
+    Connections {
+        target: root.stubMode === "" && typeof logos !== "undefined" && logos ? logos : null
+        ignoreUnknownSignals: true
+        function onIntentRequested(requestId, intent, params, requesterName) {
+            if (intent !== FinUi.INTENT) return
+            root.finisherIntentArrived(requestId, params, requesterName)
+        }
+    }
+
+    Timer {
+        id: finJobPollTimer
+        interval: 2000
+        repeat: true
+        running: root.stubMode === "" && root.finClaimBusy && root.finJobId !== ""
+        onTriggered: root.pollFinisherJob()
+    }
+
+    Timer {
+        id: finWatchTimer
+        interval: FinUi.POLL_MS
+        repeat: true
+        running: root.stubMode === "" && root.finWatchGame !== ""
+        onTriggered: root.watchFinisherCopy()
+    }
+
+    // Basecamp gives up on an answer after 10 minutes: answer by 9.
+    Timer {
+        id: finAnswerByTimer
+        interval: 5000
+        repeat: true
+        running: root.finIntent !== null && root.finIntent.answered !== true
+        onTriggered: {
+            var it = root.finIntent
+            if (!it || it.answered === true || Date.now() - it.received < FinUi.ANSWER_BY_MS) return
+            root.answerFinisher(false, root.finClaimBusy ? FinUi.TIMED_OUT_LINE : FinUi.SHEET_WAITED_LINE, "")
+        }
+    }
+
+    function finPatch(change) {
+        if (!finIntent) return
+        var next = {}
+        var k = Object.keys(finIntent)
+        for (var i = 0; i < k.length; i++) next[k[i]] = finIntent[k[i]]
+        var c = Object.keys(change)
+        for (var j = 0; j < c.length; j++) next[c[j]] = change[c[j]]
+        finIntent = next
+    }
+
+    function respondIntent(requestId, data) {
+        finLastAnswer = data
+        console.log("logos_pioneers: " + FinUi.INTENT + " answered ok=" + data.ok + ": " + data.message)
+        if (stubMode !== "" || typeof logos === "undefined" || !logos || !logos.respond) return
+        logos.respond(requestId, true, data, "")
+    }
+
+    // Answers the open request once; the sheet stays to show how it ended.
+    function answerFinisher(ok, message, replayCid) {
+        if (!finIntent || finIntent.answered === true) return
+        var data = FinUi.answer(ok, message, replayCid)
+        finPatch({ answered: true })
+        respondIntent(finIntent.id, data)
+    }
+
+    function finisherIntentArrived(requestId, params, requesterName) {
+        // A plain copy: what Basecamp hands over may be a host object, not a JS one.
+        var plain = null
+        try { plain = JSON.parse(JSON.stringify(params)) } catch (e) { plain = null }
+        if ((finIntent !== null && finIntent.answered !== true) || finClaimBusy) {
+            respondIntent(requestId, FinUi.answer(false, FinUi.BUSY_LINE, ""))
+            return
+        }
+        var p = FinUi.plainParams(plain)
+        finFaucetLine = ""
+        finLine = ""
+        finLineTone = ""
+        finIntent = { id: requestId, params: p, requester: String(requesterName || ""), received: Date.now(),
+            quote: null, problem: "", done: false, answered: false }
+        // No list refresh first: the core answers one call at a time, and the sheet comes first.
+        activeTab = ColUi.TAB_COLLECTIONS
+        var why = FinUi.checkParams(p)
+        if (why !== "") {
+            finPatch({ problem: why })
+            answerFinisher(false, why, "")
+            return
+        }
+        quoteFinisher()
+    }
+
+    function quoteFinisher() {
+        if (!finIntent || finQuoting) return
+        finQuoting = true
+        finFaucetLine = ""
+        callModule(Ui.CORE_MODULE, "finisher", ["quote", JSON.stringify(finIntent.params)], function(raw) {
+            finQuoting = false
+            if (!collectionsLoaded && !collectionsLoading) refreshCollections(null)
+            if (!finIntent) return
+            var res = parseJson(raw)
+            if (!res || res.ok !== true) {
+                var why = ColUi.noAnswer(res) ? FinUi.NO_CORE_LINE
+                    : String((res && (res.message || res.error)) || FinUi.NO_CORE_LINE)
+                finPatch({ problem: why, quote: null })
+                answerFinisher(false, why, "")
+                return
+            }
+            if (res.already === true) {
+                finPatch({ done: true, quote: null })
+                finLine = String(res.message || "")
+                finLineTone = String(res.state || "") === "landed" ? "good" : "pending"
+                answerFinisher(true, finLine, res.replay_cid)
+                refreshFinisherClaims()
+                return
+            }
+            finPatch({ quote: res, problem: "" })
+        }, FinUi.QUOTE_TIMEOUT_MS)
+    }
+
+    function approveFinisher() {
+        if (!finIntent || !finIntent.quote || finClaimBusy || finIntent.done === true) return
+        startFinisherJob(finIntent.params, String(finIntent.params.game_id || "").toLowerCase(), true)
+    }
+
+    function cancelFinisher() {
+        if (!finIntent || finClaimBusy) return
+        answerFinisher(false, FinUi.CANCELLED_LINE, "")
+        finIntent = null
+        finLine = ""
+        finFaucetLine = ""
+    }
+
+    function closeFinisherSheet() {
+        if (finClaimBusy) return
+        if (finIntent && finIntent.answered !== true) answerFinisher(false, FinUi.CANCELLED_LINE, "")
+        finIntent = null
+        finLine = ""
+        finFaucetLine = ""
+    }
+
+    // Try again from "Your Finisher claims": the core reuses the stored run and the open holding.
+    function retryFinisherClaim(gameId) {
+        if (finClaimBusy || !gameId) return
+        startFinisherJob({ game_id: String(gameId), resume: "true" }, String(gameId), false)
+    }
+
+    function startFinisherJob(args, gameId, fromSheet, secondTry) {
+        finClaimBusy = true
+        finJobId = ""
+        finJobGame = gameId
+        finLine = FinUi.STARTING_LINE
+        finLineTone = "pending"
+        callModule(Ui.CORE_MODULE, "start", ["finisher_claim", JSON.stringify(args)], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && res.already) {
+                finClaimBusy = false
+                var view = FinUi.claimRow(res.already)
+                finLine = String(res.already.message || view.line)
+                finLineTone = view.onItsWay ? "pending" : "good"
+                if (fromSheet) {
+                    finPatch({ done: true })
+                    answerFinisher(true, finLine, res.already.replay_cid)
+                }
+                refreshFinisherClaims()
+                return
+            }
+            if (res && res.ok === true && res.job_id) {
+                finJobId = String(res.job_id)
+                if (stubMode !== "") pollFinisherJob()
+                return
+            }
+            if (ColUi.noAnswer(res) && secondTry !== true) {
+                // The start may have run: a second one finds that job (or starts it once).
+                runLater(function() { startFinisherJob(args, gameId, fromSheet, true) }, 3000)
+                return
+            }
+            finClaimBusy = false
+            var why = ColUi.noAnswer(res) ? FinUi.NO_CORE_LINE : String((res && res.error) || FinUi.NO_CORE_LINE)
+            finLine = why
+            finLineTone = "bad"
+            if (fromSheet) answerFinisher(false, why, "")
+            refreshFinisherClaims()
+        }, 20000)
+    }
+
+    function pollFinisherJob() {
+        if (!finJobId) return
+        var jobId = finJobId
+        callModule(Ui.CORE_MODULE, "job", [jobId], function(raw) {
+            var job = parseJson(raw)
+            if (!job || job.ok !== true || jobId !== finJobId) return
+            var st = String(job.state || "")
+            var result = job.result || {}
+            if (st === "done") {
+                finClaimBusy = false
+                finJobId = ""
+                finLine = String(job.words || result.message || "")
+                finLineTone = String(result.state || "") === "landed" ? "good" : "pending"
+                if (finIntent && String(finIntent.params.game_id || "").toLowerCase() === finJobGame) {
+                    finPatch({ done: true })
+                    answerFinisher(true, finLine, result.replay_cid)
+                }
+                if (String(result.state || "") !== "landed") {
+                    finWatchGame = finJobGame
+                    finWatchUntilMs = Date.now() + FinUi.POLL_FOR_MS
+                }
+                refreshFinisherClaims()
+                refreshCollections(null)
+                return
+            }
+            if (st === "failed") {
+                finClaimBusy = false
+                finJobId = ""
+                finLine = String(job.error || job.words || "Could not claim.")
+                finLineTone = "bad"
+                if (finIntent && String(finIntent.params.game_id || "").toLowerCase() === finJobGame) {
+                    // A run the referee turned down can't be tried again: the sheet only closes.
+                    if (result.can_retry !== true) finPatch({ done: true })
+                    answerFinisher(false, finLine, result.replay_cid)
+                }
+                refreshFinisherClaims()
+                checkBalanceNow()
+                return
+            }
+            finLine = FinUi.stepLine(job.step, job.words)
+            finLineTone = "pending"
+        }, 15000)
+    }
+
+    // The referee accepted: its copy shows under Your copies once it is in a block.
+    function watchFinisherCopy() {
+        if (finWatchGame === "") return
+        if (Date.now() > finWatchUntilMs) { finWatchGame = ""; return }
+        var game = finWatchGame
+        callModule(Ui.CORE_MODULE, "finisher", ["status", JSON.stringify({ game_id: game })], function(raw) {
+            var res = parseJson(raw)
+            if (!res || res.ok !== true || !res.claim || game !== finWatchGame) return
+            var c = res.claim
+            if (String(c.state || "") === "landed") {
+                finWatchGame = ""
+                if (finIntent && String(finIntent.params.game_id || "").toLowerCase() === game) {
+                    finLine = String(c.message || "")
+                    finLineTone = "good"
+                }
+                refreshFinisherClaims()
+                refreshCollections(null)
+            } else if (!FinUi.acceptedState(c.state) && String(c.code || "") !== "") {
+                // The referee gave up on printing it: the claims card says why and offers Try again.
+                finWatchGame = ""
+                refreshFinisherClaims()
+            }
+        }, 20000)
+    }
+
+    function refreshFinisherClaims() {
+        callModule(Ui.CORE_MODULE, "finisher", ["claims", "{}"], function(raw) {
+            var res = parseJson(raw)
+            if (res && res.ok === true && Array.isArray(res.claims)) finClaims = res.claims
+        }, 15000)
+    }
+
+    // Short of LEZ on the sheet: the same faucet as the first steps, to the main account.
+    function finisherFaucet() {
+        if (!finSheet || finFaucetBusy) return
+        if (faucetUrl === "") { finFaucetLine = "The faucet isn't set up yet."; return }
+        finFaucetBusy = true
+        finFaucetLine = "Asking the faucet…"
+        var payload = JSON.stringify({ url: faucetUrl, account: finSheet.account })
+        callModule(Ui.CORE_MODULE, "faucet", [payload], function(raw) {
+            finFaucetBusy = false
+            var res = parseJson(raw)
+            if (res && res.ok === true) {
+                markFaucetClaimed(finSheet ? finSheet.account : "", res.amount)
+                finFaucetLine = FinUi.FAUCET_SENT_LINE
+                refreshBalancesAfterFaucet()
+            } else {
+                finFaucetLine = ColUi.replyError(res, "Could not claim from the faucet.")
+            }
+        }, 25000)
+    }
+
     // ── Bridge & SDK bootstrap ───────────────────────────────────────────────
 
     function resolveBridge() {
@@ -794,6 +1101,15 @@ Item {
             } else if (stubMode === "claim_done") {
                 activeClaimReq = { state: "done", phase: "done" }
                 claimLine = Ui.CLAIM_DONE_LINE
+            } else if (FinUi.isFinisherStubMode(stubMode)) {
+                // A person who never entered the room finished a game in LNS Browser.
+                activeTab = ColUi.TAB_COLLECTIONS
+                refreshCollections(function() {
+                    var m = stubMode
+                    if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry") return
+                    finisherIntentArrived("stub-request-1", Stub.stubFinisherParams(m), "LNS Browser")
+                    if (m === "finisher-claiming" || m === "finisher-accepted" || m === "finisher-refused") approveFinisher()
+                })
             } else if (ColUi.isCollectionStubMode(stubMode)) {
                 activeTab = ColUi.TAB_COLLECTIONS
                 refreshCollections(function() {
@@ -1875,7 +2191,10 @@ Item {
                 // The add form's cost line depends on the balance. Asked last: the core answers one
                 // call at a time, and a slow status would use up the time the list has.
                 var waiting = collectionsWaiting
-                if (waiting.length === 0) checkBalanceNow()
+                if (waiting.length === 0) {
+                    checkBalanceNow()
+                    refreshFinisherClaims()
+                }
                 var items = mergedCollections
                 for (var i = 0; i < items.length; i++) {
                     ensureCidThumb(items[i].uri)
@@ -2675,9 +2994,226 @@ Item {
                 Layout.fillWidth: true
                 spacing: 18
 
-                // Non-entrant notice (read-only list below)
+                // Finisher NFT sheet: LNS Browser asked to claim a game's Finisher NFT
+                // (`lez.game.finish`). One sheet: the account, the cost, Claim or Cancel.
                 Rectangle {
-                    visible: !root.roomEntered
+                    id: finSheetCard
+                    visible: root.finIntent !== null
+                    readonly property bool done: root.finIntent !== null && root.finIntent.done === true
+                    readonly property string problem: root.finIntent !== null ? String(root.finIntent.problem || "") : ""
+                    readonly property bool showsCost: root.finSheet !== null && !done && problem === ""
+                    Layout.fillWidth: true
+                    implicitHeight: finSheetCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.brass
+
+                    ColumnLayout {
+                        id: finSheetCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 10
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle(root.finIntent !== null ? root.finIntent.params.title : "")
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: FinUi.askedByLine(root.finIntent !== null ? root.finIntent.requester : "")
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.finQuoting
+                            Layout.fillWidth: true
+                            text: FinUi.CHECKING_LINE
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.problem !== ""
+                            Layout.fillWidth: true
+                            text: finSheetCard.problem
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        // The account that pays: the main Pioneers account, ticked.
+                        RowLayout {
+                            visible: finSheetCard.showsCost
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Rectangle {
+                                implicitWidth: 20
+                                implicitHeight: 20
+                                radius: 4
+                                color: look.raised
+                                border.width: 1
+                                border.color: look.brass
+                                Accessible.role: Accessible.CheckBox
+                                Accessible.name: "Pay from the main Pioneers account"
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    anchors.centerIn: parent
+                                    text: "✓"
+                                    color: look.brass
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                text: root.finSheet !== null ? root.finSheet.accountLine : ""
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        Repeater {
+                            model: finSheetCard.showsCost ? root.finSheet.lines : []
+                            delegate: FactRow {
+                                required property var modelData
+                                look: root.look
+                                key: modelData.label
+                                value: modelData.value
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.showsCost && root.finSheet.description !== ""
+                            Layout.fillWidth: true
+                            text: root.finSheet !== null ? root.finSheet.description : ""
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.showsCost
+                            Layout.fillWidth: true
+                            text: FinUi.SHEET_NOTE_LINE + " " + FinUi.SHEET_WHERE_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.showsCost && root.finSheet.shortLine !== ""
+                            Layout.fillWidth: true
+                            text: root.finSheet !== null ? root.finSheet.shortLine : ""
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        RowLayout {
+                            visible: finSheetCard.showsCost
+                            spacing: 10
+
+                            Action {
+                                look: root.look
+                                strong: true
+                                label: root.finLineTone === "bad" ? "Try again" : "Claim"
+                                busyLabel: "Claiming…"
+                                working: root.finClaimBusy
+                                enabledNow: !root.finClaimBusy && !root.finQuoting && root.finSheet !== null && !root.finSheet.needsMore
+                                onPressed: root.approveFinisher()
+                            }
+                            Action {
+                                look: root.look
+                                visible: root.finSheet !== null && root.finSheet.needsMore
+                                label: "Get test LEZ"
+                                busyLabel: "Asking…"
+                                working: root.finFaucetBusy
+                                enabledNow: !root.finFaucetBusy && !root.finClaimBusy
+                                onPressed: root.finisherFaucet()
+                            }
+                            Action {
+                                look: root.look
+                                visible: root.finSheet !== null && root.finSheet.needsMore
+                                label: "Check again"
+                                busyLabel: "Checking…"
+                                working: root.finQuoting
+                                enabledNow: !root.finQuoting && !root.finClaimBusy
+                                onPressed: root.quoteFinisher()
+                            }
+                            Link {
+                                look: root.look
+                                visible: !root.finClaimBusy
+                                text: "Cancel"
+                                onPressed: root.cancelFinisher()
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.finFaucetLine !== "" && finSheetCard.showsCost
+                            Layout.fillWidth: true
+                            text: root.finFaucetLine
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.finLine !== "" && (finSheetCard.done
+                                || root.finJobGame === (root.finIntent !== null ? String(root.finIntent.params.game_id || "").toLowerCase() : ""))
+                            Layout.fillWidth: true
+                            text: root.finLine
+                            color: root.finLineTone === "good" ? look.good : (root.finLineTone === "bad" ? look.brass : look.ink)
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Link {
+                            look: root.look
+                            visible: !root.finClaimBusy && !root.finQuoting && !finSheetCard.showsCost
+                            text: "Close"
+                            onPressed: root.closeFinisherSheet()
+                        }
+                    }
+                }
+
+                // Non-entrant notice (read-only list below); not under a Finisher sheet, which needs no room entry
+                Rectangle {
+                    visible: !root.roomEntered && root.finIntent === null
                     Layout.fillWidth: true
                     implicitHeight: notEnteredCol.implicitHeight + 24
                     radius: 8
@@ -2777,7 +3313,8 @@ Item {
 
                 // Your copies (verified on chain)
                 Rectangle {
-                    visible: root.roomEntered && root.heldCopies.length > 0
+                    // Anyone holding copies (a Finisher NFT needs no room entry).
+                    visible: root.heldCopies.length > 0
                     Layout.fillWidth: true
                     implicitHeight: copiesCardCol.implicitHeight + 28
                     radius: 8
@@ -2907,6 +3444,75 @@ Item {
                                     color: root.cidBigError !== "" && big === null ? look.brass : look.dim
                                     font.family: look.sans
                                     font.pixelSize: look.px(13)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Your Finisher claims: how each run you sent from LNS Browser ended, with Try again.
+                Rectangle {
+                    visible: root.finClaims.length > 0
+                    Layout.fillWidth: true
+                    implicitHeight: finClaimsCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: finClaimsCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "Your Finisher claims"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.DemiBold
+                        }
+
+                        Repeater {
+                            model: root.finClaims
+                            delegate: ColumnLayout {
+                                id: finClaimRow
+                                required property var modelData
+                                readonly property var row: FinUi.claimRow(modelData)
+                                readonly property bool mine: root.finJobGame !== "" && root.finJobGame === row.gameId
+                                Layout.fillWidth: true
+                                spacing: 4
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: finClaimRow.row.title
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(15)
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: finClaimRow.mine && root.finClaimBusy && root.finLine !== "" ? root.finLine : finClaimRow.row.line
+                                    color: finClaimRow.row.tone === "good" ? look.good : (finClaimRow.row.tone === "pending" ? look.brass : look.dim)
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Action {
+                                    look: root.look
+                                    visible: finClaimRow.row.canRetry
+                                    label: "Try again"
+                                    busyLabel: "Trying again…"
+                                    working: root.finClaimBusy && finClaimRow.mine
+                                    enabledNow: !root.finClaimBusy
+                                    onPressed: root.retryFinisherClaim(finClaimRow.row.gameId)
                                 }
                             }
                         }
@@ -3619,6 +4225,31 @@ Item {
 
                                         Text {
                                             textFormat: Text.PlainText
+                                            visible: String(modelData.description || "") !== ""
+                                            Layout.fillWidth: true
+                                            text: String(modelData.description || "")
+                                            color: look.dim
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(13)
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        // Mint v3: no Claim button; a Finisher collection says how to earn one.
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            visible: String(modelData.minter || "") !== "" && modelData.heldCopy === null
+                                            Layout.fillWidth: true
+                                            Layout.topMargin: 4
+                                            text: modelData.finisher ? FinUi.finishToEarnLine(modelData.finisher.title) : FinUi.MINTER_ONLY_LINE
+                                            color: look.ink
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(14)
+                                            font.weight: Font.DemiBold
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
                                             visible: colCard.claimNote !== ""
                                             Layout.fillWidth: true
                                             Layout.topMargin: 4
@@ -3639,7 +4270,8 @@ Item {
                                     }
 
                                     ColumnLayout {
-                                        visible: root.roomEntered && (modelData.heldCopy !== null || !modelData.soldOut)
+                                        visible: (root.roomEntered && (modelData.heldCopy !== null || !modelData.soldOut))
+                                            || (String(modelData.minter || "") !== "" && modelData.heldCopy !== null)
                                         Layout.columnSpan: colRow.narrow ? 2 : 1
                                         Layout.fillWidth: colRow.narrow
                                         Layout.alignment: Qt.AlignVCenter

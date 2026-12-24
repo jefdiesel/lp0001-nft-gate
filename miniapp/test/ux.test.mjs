@@ -620,6 +620,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   const sdkProofQml = readFileSync(new URL('../basecamp/qml/SdkProofView.qml', import.meta.url), 'utf8');
   const pioneersUiMjs = readFileSync(new URL('../basecamp/qml/pioneers_ui.mjs', import.meta.url), 'utf8');
   const collectionsUiMjs = readFileSync(new URL('../basecamp/qml/collections_ui.mjs', import.meta.url), 'utf8');
+  const finisherUiMjs = readFileSync(new URL('../basecamp/qml/finisher_ui.mjs', import.meta.url), 'utf8');
   const logicMjs = readFileSync(new URL('../basecamp/qml/logic.mjs', import.meta.url), 'utf8');
   const verifyMjs = readFileSync(new URL('../basecamp/qml/verify.mjs', import.meta.url), 'utf8');
   const networksMjs = readFileSync(new URL('../basecamp/qml/networks.mjs', import.meta.url), 'utf8');
@@ -636,6 +637,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
     ['qml/SdkProofView.qml', sdkProofQml],
     ['qml/pioneers_ui.mjs', pioneersUiMjs],
     ['qml/collections_ui.mjs', collectionsUiMjs],
+    ['qml/finisher_ui.mjs', finisherUiMjs],
     ['qml/logic.mjs', logicMjs],
     ['qml/verify.mjs', verifyMjs],
     ['qml/networks.mjs', networksMjs],
@@ -652,6 +654,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
     ['qml/Main.qml', mainQml],
     ['qml/pioneers_ui.mjs', pioneersUiMjs],
     ['qml/collections_ui.mjs', collectionsUiMjs],
+    ['qml/finisher_ui.mjs', finisherUiMjs],
     ['qml/logic.mjs', logicMjs],
     ['qml/verify.mjs', verifyMjs],
   ]) {
@@ -673,6 +676,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   for (const banned of [/\bdemo\b/i, /\bdoor\b/i, /\bspike\b/i]) {
     assert.ok(!banned.test(mainQml), `Main.qml must not contain ${banned}`);
     assert.ok(!banned.test(pioneersUiMjs), `pioneers_ui.mjs must not contain ${banned}`);
+    assert.ok(!banned.test(finisherUiMjs), `finisher_ui.mjs must not contain ${banned}`);
     assert.ok(!banned.test(metaRaw), `metadata.json must not contain ${banned}`);
     assert.ok(!banned.test(coreMetaRaw), `core/metadata.json must not contain ${banned}`);
   }
@@ -715,6 +719,17 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.5.2' }]);
   assert.deepEqual(meta.optional_dependencies, ['names']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
+  // 0.7.2: Pioneers serves `lez.game.finish` for LNS Browser (string params only: Basecamp
+  // refuses ints from QML), and Basecamp brings Pioneers forward for it (handoff).
+  assert.equal(meta.provides.length, 1);
+  const finish = meta.provides[0];
+  assert.equal(finish.intent, 'lez.game.finish');
+  assert.equal(finish.handoff, true);
+  assert.deepEqual(finish.params.map((p) => p.name), ['version', 'game_root', 'game_id', 'name', 'title', 'replay']);
+  assert.ok(finish.params.every((p) => p.type === 'string'));
+  assert.deepEqual(finish.params.filter((p) => p.required).map((p) => p.name), ['version', 'game_root', 'game_id', 'replay']);
+  assert.ok(mainQml.includes('function onIntentRequested(requestId, intent, params, requesterName)'));
+  assert.ok(mainCode.includes('logos.respond(requestId, true, data, "")'));
   assert.ok(flakeNix.includes('mkLogosQmlModule'));
   assert.ok(flakeNix.includes('configFile = ./metadata.json'));
   assert.ok(flakeNix.includes('logos_pioneers_core.url = "path:./core"'));

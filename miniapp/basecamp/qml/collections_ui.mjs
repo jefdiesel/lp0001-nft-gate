@@ -6,6 +6,9 @@
 export var MAX_COLLECTIONS = 200
 export var MAX_NAME_BYTES = 64
 export var MAX_COPIES = 11111
+// A collection only its minter claims from (mint v3, Finisher NFTs) may have more copies.
+export var MAX_MINTER_COPIES = 1000000
+export var MAX_DESCRIPTION_BYTES = 280
 export var MAX_URI_BYTES = 256
 export var MAX_STORED_BYTES = 1048576
 export var MAX_SOURCE_SIDE = 2048
@@ -428,6 +431,23 @@ export function copiesCountLine(minted, totalCopies) {
     return formatNumber(taken) + " / " + formatNumber(total) + " taken"
 }
 
+// A collection printed by its minter (mint v3) has no "taken" count to fill: how many so far.
+export function printedLine(minted) {
+    var n = Math.max(0, Math.floor(Number(minted) || 0))
+    return formatNumber(n) + " printed so far"
+}
+
+function finisherOf(raw) {
+    if (!raw || typeof raw !== "object") return null
+    var gameId = String(raw.game_id || "").trim().toLowerCase()
+    if (!/^[0-9a-f]{32}$/.test(gameId)) return null
+    return {
+        gameId: gameId,
+        name: cleanText(raw.name, 64),
+        title: cleanText(raw.title, 64) || cleanText(raw.name, 64)
+    }
+}
+
 export function mergeCollectionsList(rawList, heldCopies, ownActor) {
     var list = Array.isArray(rawList) ? rawList : []
     var heldArr = Array.isArray(heldCopies) ? heldCopies : []
@@ -458,7 +478,9 @@ export function mergeCollectionsList(rawList, heldCopies, ownActor) {
         var name = cleanText(item.name, MAX_NAME_BYTES)
         var copies = Math.floor(Number(item.copies) || 0)
         var minted = Math.max(0, Math.floor(Number(item.minted) || 0))
-        if (!isValidBase58Id(cfg) || !isValidBase58Id(creator) || name === "" || copies < 1 || copies > MAX_COPIES) {
+        var minter = isValidBase58Id(item.minter) ? stripPrefix(item.minter) : ""
+        var cap = minter !== "" ? MAX_MINTER_COPIES : MAX_COPIES
+        if (!isValidBase58Id(cfg) || !isValidBase58Id(creator) || name === "" || copies < 1 || copies > cap) {
             dropped += 1
             continue
         }
@@ -486,7 +508,12 @@ export function mergeCollectionsList(rawList, heldCopies, ownActor) {
             heldCopyNumber: held ? Math.max(0, Math.floor(Number(held.copy_number || held.copyNumber || 0))) : 0,
             // Mint v2: copies have numbers on chain and may each have their own picture.
             recordsCopies: item.records_copies === true,
-            copiesLine: copiesCountLine(minted, copies)
+            copiesLine: minter !== "" ? printedLine(minted) : copiesCountLine(minted, copies),
+            // Mint v3: only the minter claims (no Claim button); a Finisher collection names
+            // its game.
+            minter: minter,
+            description: cleanText(item.description, MAX_DESCRIPTION_BYTES),
+            finisher: finisherOf(item.finisher)
         })
     }
     return { items: out, dropped: dropped }
@@ -570,6 +597,7 @@ export function unreachableLine(count) {
 // Claim shows only on a collection known not to be held: never before the copies were read once.
 export function showsClaim(item, copiesKnown) {
     return !!item && copiesKnown === true && item.heldCopy === null && !item.soldOut
+        && !(typeof item.minter === "string" && item.minter !== "")
 }
 
 export function heldLine(item) {

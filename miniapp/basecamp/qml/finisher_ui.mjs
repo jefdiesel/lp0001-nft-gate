@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Finisher NFTs (0.7.2): words and pure logic for the `lez.game.finish` intent and the
+// Finisher collections on the Collections tab. LNS Browser hands over a finished run; Logos
+// Pioneers shows one approval sheet, stores the run, opens a holding and asks the referee, who
+// prints the copy. Pure Qt 6.9.2 / 6.11 V4 JavaScript (no ?., ??, BigInt, generators,
+// async/await, class, TextEncoder, or reserved words after a dot).
+
+import { cleanText, formatNumber, shortAccount, stripPrefix } from "./collections_ui.mjs"
+
+export var INTENT = "lez.game.finish"
+export var INTENT_VERSION = "1"
+// Basecamp passes strings of at most 64 KiB, so a run record of more characters can't arrive.
+export var MAX_REPLAY_CHARS = 65536
+// Answer LNS Browser by then: Basecamp gives a provider 10 minutes before it answers "timeout".
+export var ANSWER_BY_MS = 9 * 60 * 1000
+// While a printed copy is on its way, Pioneers asks the referee this often.
+export var POLL_MS = 5000
+// And stops asking after this long (the copy still shows on the next Refresh).
+export var POLL_FOR_MS = 15 * 60 * 1000
+export var QUOTE_TIMEOUT_MS = 45000
+
+export var FINISHER_STUB_MODES = [
+    "finisher-list",
+    "finisher-sheet",
+    "finisher-sheet-short",
+    "finisher-claiming",
+    "finisher-accepted",
+    "finisher-landed",
+    "finisher-refused",
+    "finisher-too-long",
+    "finisher-retry"
+]
+
+export function isFinisherStubMode(mode) {
+    return FINISHER_STUB_MODES.indexOf(String(mode || "")) >= 0
+}
+
+export var CANCELLED_LINE = "You cancelled in Logos Pioneers. Nothing was sent or paid."
+export var BUSY_LINE = "Logos Pioneers is already busy with a Finisher claim. Let it finish, then try again."
+export var NO_CORE_LINE = "Logos Pioneers could not check this run just now. Try again from the finish screen."
+export var TIMED_OUT_LINE = "Logos Pioneers is still working on your claim. See Logos Pioneers → Collections for how it ends."
+export var STILL_ON_WAY_LINE = "Your Finisher NFT is on its way. It shows here once it is in a block."
+export var SHEET_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game, the referee prints your Finisher NFT at no cost."
+export var CHECKING_LINE = "Checking this run…"
+export var STARTING_LINE = "Starting your claim…"
+export var SHEET_WAITED_LINE = "Logos Pioneers waited 9 minutes for you to press Claim. Your run is still there: press Claim in Logos Pioneers → Collections to go on."
+export var FAUCET_SENT_LINE = "Test LEZ is on its way. Press Check again in a minute."
+export var SHEET_WHERE_LINE = "Your NFT goes to a new account in this Pioneers wallet and shows under Your copies."
+
+// The words on a Finisher collection instead of a Claim button.
+export function finishToEarnLine(title) {
+    var t = cleanText(title, 64)
+    return "Finish " + (t !== "" ? t : "this game") + " in LNS Browser to earn one"
+}
+
+// A collection with a minter whose game isn't known (listed by its creator, not by the referee).
+export var MINTER_ONLY_LINE = "Copies are printed by its minter, so it can't be claimed here."
+
+// Who asked, as Basecamp names the app (shown on the sheet; never acted on).
+export function askedByLine(requester) {
+    var r = cleanText(requester, 64)
+    return "Asked by " + (r !== "" ? r : "another app") + " in Basecamp"
+}
+
+export function sheetTitle(title) {
+    var t = cleanText(title, 64)
+    return "Claim your Finisher NFT for " + (t !== "" ? t : "this game")
+}
+
+function plainCount(n) {
+    return formatNumber(Math.max(0, Math.floor(Number(n) || 0)))
+}
+
+// Checks the intent's params in the app before the core is asked (the core checks them again).
+// Returns "" when they can go on, else the plain sentence to answer with.
+export function checkParams(params) {
+    var p = params || {}
+    if (typeof p !== "object") return "LNS Browser sent nothing Logos Pioneers can read."
+    if (String(p.version || "") !== INTENT_VERSION) {
+        return "LNS Browser asked in a way this Logos Pioneers doesn't know. Update Logos Pioneers and LNS Browser, then try again."
+    }
+    var replay = typeof p.replay === "string" ? p.replay : ""
+    if (replay === "") return "LNS Browser sent no run record."
+    if (replay.length > MAX_REPLAY_CHARS) {
+        return "This run record is " + plainCount(replay.length) + " characters, over the "
+            + plainCount(MAX_REPLAY_CHARS) + " Logos Pioneers can take, so it can't be claimed. A shorter run of the game can."
+    }
+    var gameId = String(p.game_id || "").trim().toLowerCase()
+    if (!/^[0-9a-f]{32}$/.test(gameId)) return "LNS Browser sent no valid game id."
+    var run = null
+    try { run = JSON.parse(replay) } catch (e) { run = null }
+    if (!run || typeof run !== "object" || Array.isArray(run)) return "The run record from LNS Browser isn't readable."
+    if (String(run.game_id || "").trim() !== gameId) {
+        return "The run record is for a different game than LNS Browser named, so it can't be claimed."
+    }
+    var rootKey = function(r) { return String(r || "").trim().replace(/^cid:\/\//, "") }
+    if (rootKey(run.root) !== rootKey(p.game_root) || rootKey(p.game_root) === "") {
+        return "The run record is for a different copy of the game than LNS Browser named, so it can't be claimed."
+    }
+    return ""
+}
+
+// A plain copy of the intent's params (only the six known strings).
+export function plainParams(params) {
+    var p = params || {}
+    var out = {}
+    var keys = ["version", "game_root", "game_id", "name", "title", "replay"]
+    for (var i = 0; i < keys.length; i++) {
+        var v = p[keys[i]]
+        out[keys[i]] = typeof v === "string" ? v : (v === undefined || v === null ? "" : String(v))
+    }
+    return out
+}
+
+// The answer object LNS Browser reads (`res.data`), always with all three fields.
+export function answer(ok, message, replayCid) {
+    return {
+        ok: ok === true,
+        message: cleanText(message, 400) || (ok === true ? "Done." : "Could not claim."),
+        replay_cid: String(replayCid || "")
+    }
+}
+
+function lez(raw) {
+    return plainCount(raw) + " LEZ"
+}
+
+// The approval sheet's contents from a core quote. `quote` is {ok, title, account, balance,
+// enough, costs: {storage, holding, total}, reuse_replay, replay_bytes, ...}.
+export function sheetModel(quote) {
+    var q = quote || {}
+    var costs = q.costs || {}
+    var storage = Math.max(0, Number(costs.storage) || 0)
+    var holding = Math.max(0, Number(costs.holding) || 0)
+    var total = Math.max(0, Number(costs.total) || (storage + holding))
+    var lines = []
+    if (q.reuse_replay === true) {
+        lines.push({ label: "Run record", value: "already stored: nothing to pay" })
+    } else {
+        lines.push({ label: "Run record", value: "about " + lez(storage) + " to store it (" + plainCount(q.replay_bytes) + " bytes)" })
+    }
+    if (holding > 0) {
+        lines.push({ label: "NFT holding", value: "about " + lez(holding) + " to open it" })
+    } else {
+        lines.push({ label: "NFT holding", value: "already open: nothing to pay" })
+    }
+    lines.push({ label: "Total", value: total > 0 ? "about " + lez(total) : "nothing to pay" })
+    var known = q.balance !== undefined && q.balance !== null && String(q.balance) !== ""
+    var bal = known ? Math.max(0, Number(q.balance) || 0) : 0
+    var tooLittle = known && bal < total
+    var accountLine = "Main Pioneers account " + shortAccount(q.account)
+        + (known ? " · holds " + lez(bal) : "")
+    var shortLine = ""
+    if (tooLittle) {
+        shortLine = "Your Pioneers account holds " + lez(bal) + "; this needs about " + lez(total)
+            + ". Get test LEZ first, then press Check again."
+    } else if (!known) {
+        shortLine = "Could not read your balance just now. If the claim stops for lack of LEZ, get test LEZ and press Try again: nothing is paid twice."
+    }
+    return {
+        title: sheetTitle(q.title),
+        account: stripPrefix(q.account),
+        accountLine: accountLine,
+        lines: lines,
+        total: total,
+        needsMore: tooLittle,
+        shortLine: shortLine,
+        description: cleanText(q.collection && q.collection.description, 280)
+    }
+}
+
+// The line under the sheet while the claim job runs, from its step.
+export function stepLine(step, words) {
+    var st = String(step || "")
+    if (st === "checking") return "Checking the game with the referee…"
+    if (st === "storing") return "Storing your run record…"
+    if (st === "holding") return "Opening your NFT holding…"
+    if (st === "asking") return "The referee is replaying your run…"
+    return cleanText(words, 220) || "Working…"
+}
+
+// Whether a job result means the referee accepted (the Browser is answered then).
+export function acceptedState(state) {
+    var s = String(state || "")
+    return s === "verified" || s === "sent" || s === "landed"
+}
+
+// One saved claim as a row in "Your Finisher claims".
+export function claimRow(c) {
+    var x = c || {}
+    var title = cleanText(x.title, 64) || "this game"
+    var state = String(x.state || "")
+    var n = Math.max(0, Math.floor(Number(x.number) || 0))
+    var line = ""
+    var tone = "dim"
+    if (state === "landed") {
+        line = n > 0 ? "You hold Finisher NFT #" + n + "." : "You hold its Finisher NFT."
+        tone = "good"
+    } else if (state === "verified" || state === "sent") {
+        line = n > 0 ? "Verified. Finisher NFT #" + n + " is on its way." : "Verified. Your Finisher NFT is on its way."
+        tone = "pending"
+    } else {
+        line = cleanText(x.message, 300) || "Not finished yet."
+        tone = x.can_retry === true ? "pending" : "dim"
+    }
+    return {
+        gameId: String(x.game_id || ""),
+        title: title,
+        line: line,
+        tone: tone,
+        canRetry: x.can_retry === true && !acceptedState(state),
+        onItsWay: state === "verified" || state === "sent"
+    }
+}

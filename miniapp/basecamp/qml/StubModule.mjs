@@ -49,6 +49,49 @@ var STUB_COL_DEF_NEW = "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4"
 var STUB_HOLDING_3 = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH"
 // A one-picture-per-copy list (stub): cover = picture 1, cid_pixels("#N") = picture N.
 var STUB_LIST_CID = "cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5"
+// Finisher NFTs (0.7.2): the Gauntlet Run Finishers collection (mint v3, printed by the referee).
+var STUB_FIN_CFG = "5rgtCwddmHHBQUGVx4urwegDGtBundP7Qca8y99LHHSX"
+var STUB_FIN_DEF = "8txFF6wdRoe529AWqUGbH6Z2cF3xeTJ2pNZ8SuUALeGz"
+var STUB_REFEREE = "2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD"
+var STUB_FIN_HOLD = "GNpvHUysteEUvNMPqLt3LNhyfpdyDmHF7oYtdx6uAy8t"
+var STUB_GAME_ID = "fe1ceb2d5b6231c208f69ac7aabaf102"
+var STUB_GAME_ROOT = "zz3MgqSM55CSwxPKiY3hPB534ZP2cnf5SNqKVtssaFuzPyNJiVv9p"
+var STUB_FIN_DESCRIPTION = "For everyone who finishes Gauntlet Run (lns://gauntletrun) in LNS Browser. Copy number = finish order."
+var FINISHER_MODES = ["finisher-list", "finisher-sheet", "finisher-sheet-short", "finisher-claiming",
+    "finisher-accepted", "finisher-landed", "finisher-refused", "finisher-too-long", "finisher-retry"]
+
+// The params LNS Browser sends for `lez.game.finish` in a Finisher stub mode (the app fires a
+// fake intent with them). "finisher-too-long": a run record over 65,536 characters.
+export function stubFinisherParams(mode) {
+    var run = {
+        format: "lns-game-replay/1",
+        game_id: STUB_GAME_ID,
+        game_sha256: "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12",
+        root: STUB_GAME_ROOT,
+        name: "gauntletrun",
+        look: 3,
+        engine: "lns-sim/1",
+        browser: "0.6.4",
+        rate: 60,
+        start: "hub",
+        steps: 15234,
+        runs: [[2, 40], [6, 12], [0, 3]],
+        end: { status: "WON", key: "goal", score: 1120, coins: 87, lives: 4, hash: "9f2c" }
+    }
+    if (String(mode) === "finisher-too-long") {
+        var pad = []
+        for (var i = 0; i < 12000; i++) pad.push([2, 1 + (i % 9)])
+        run.runs = pad
+    }
+    return {
+        version: "1",
+        game_root: "cid://" + STUB_GAME_ROOT,
+        game_id: STUB_GAME_ID,
+        name: "gauntletrun",
+        title: "Gauntlet Run",
+        replay: JSON.stringify(run)
+    }
+}
 var STUB_LIST_COUNT = 104
 
 var STUB_LNS_NAMES = {}
@@ -857,6 +900,8 @@ export function createStubBridge(mode) {
     var isAddAdopted = m === "add-adopted"
     if (isAddAdopted) isColEntered = true
     var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy"
+    // Finisher modes: a person who never entered the room finished a game in LNS Browser.
+    var isFinisher = FINISHER_MODES.indexOf(m) >= 0
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
     var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || isColNotEntered
     var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied" || isToolsOutdated || isColEntered
@@ -933,7 +978,60 @@ export function createStubBridge(mode) {
             records_copies: true
         }])
     }
+    if (isFinisher) {
+        initialCollections = [{
+            config: STUB_FIN_CFG,
+            definition: STUB_FIN_DEF,
+            master: STUB_FIN_DEF,
+            creator: STUB_REFEREE,
+            name: "Gauntlet Run Finishers",
+            uri: STUB_ART_CID,
+            copies: 100000,
+            supply: "100001",
+            minted: m === "finisher-landed" ? 2 : 1,
+            sold_out: false,
+            listed_at: "",
+            records_copies: true,
+            mint_program: "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx",
+            minter: STUB_REFEREE,
+            description: STUB_FIN_DESCRIPTION,
+            finisher: { game_id: STUB_GAME_ID, name: "gauntletrun", title: "Gauntlet Run" }
+        }].concat(initialCollections.slice(0, 2))
+    }
     var initialCopies = []
+    if (m === "finisher-landed") {
+        initialCopies = [{
+            config: STUB_FIN_CFG,
+            definition: STUB_FIN_DEF,
+            name: "Gauntlet Run Finishers",
+            uri: STUB_ART_CID,
+            holding: STUB_FIN_HOLD,
+            copy_number: 2,
+            tx: "",
+            block: 0,
+            records_copies: true,
+            verified_on_chain: true
+        }]
+    }
+    var finClaim = function(extra) {
+        var c = {
+            game_id: STUB_GAME_ID, title: "Gauntlet Run", name: "gauntletrun", config: STUB_FIN_CFG,
+            definition: STUB_FIN_DEF, collection_name: "Gauntlet Run Finishers", uri: STUB_ART_CID,
+            replay_cid: STUB_LIST_CID, holding: STUB_FIN_HOLD, holding_open: true, state: "", number: 0,
+            code: "", message: "", can_retry: false, updated_ms: 1766570000000
+        }
+        var k = Object.keys(extra)
+        for (var i = 0; i < k.length; i++) c[k[i]] = extra[k[i]]
+        return c
+    }
+    var initialFinClaims = []
+    if (m === "finisher-retry") {
+        initialFinClaims = [finClaim({ code: "BUSY", can_retry: true,
+            message: "The referee is busy. Press Try again in Logos Pioneers → Collections in a minute." })]
+    } else if (m === "finisher-landed") {
+        initialFinClaims = [finClaim({ state: "landed", number: 2,
+            message: "Your Finisher NFT #2 for Gauntlet Run is in Logos Pioneers → Collections." })]
+    }
     if (m === "collections-list-3" || m === "claiming" || m === "faucet-refused" || m === "add-form" || m === "add-pending" || m === "add-resume" || m === "add-done" || m === "add-form-multi" || m === "collections-claimed-percopy") {
         initialCopies = [{
             config: STUB_COL_CFG_1,
@@ -1013,7 +1111,8 @@ export function createStubBridge(mode) {
         faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
         faucetCustom: false,
         faucetClaimed: m === "funded" || isClaimRunning || isClaimedLike || isEnteredLike,
-        pubBal: (m === "funded" || m === "names_wallet" || m === "claim_running_shield") ? "25000000" : ((m === "claim_running_prove" || isClaimedLike) ? "3500000" : (isEnteredLike ? "2050000" : "0")),
+        pubBal: m === "finisher-sheet-short" ? "1200000" : (isFinisher ? "25000000" : ((m === "funded" || m === "names_wallet" || m === "claim_running_shield") ? "25000000" : ((m === "claim_running_prove" || isClaimedLike) ? "3500000" : (isEnteredLike ? "2050000" : "0")))),
+        finClaims: initialFinClaims,
         privBal: m === "claim_running_prove" ? "16000000" : (isClaimedLike ? "9500000" : (isEnteredLike ? "4900000" : "0")),
         holdsNft: isClaimedLike || isEnteredLike,
         entered: isEnteredLike,
@@ -1552,7 +1651,63 @@ export function createStubBridge(mode) {
                 }
                 return JSON.stringify({ ok: true, job_id: jidCreate })
             }
+            if (op === "finisher_claim") {
+                var jidFin = nextId("finisher")
+                var finJob = { ok: true, id: jidFin, op: "finisher_claim", tx: null, block: null, error: null }
+                if (state.mode === "finisher-claiming") {
+                    finJob.state = "running"
+                    finJob.step = "asking"
+                    finJob.words = "The referee is replaying your run…"
+                    finJob.result = { game_id: STUB_GAME_ID }
+                } else if (state.mode === "finisher-refused") {
+                    var nw = "The referee replayed your run and it did not finish the game, so it can't earn a Finisher NFT. Finish the whole game in LNS Browser and claim again."
+                    finJob.state = "failed"
+                    finJob.step = "failed"
+                    finJob.words = nw
+                    finJob.error = nw
+                    finJob.result = { game_id: STUB_GAME_ID, code: "NOT_WON", replay_cid: STUB_LIST_CID, can_retry: false }
+                    state.finClaims = [finClaim({ code: "NOT_WON", message: nw })]
+                } else {
+                    var vw = "Verified. Your Finisher NFT #2 is on its way: see Logos Pioneers → Collections."
+                    finJob.state = "done"
+                    finJob.step = "done"
+                    finJob.words = vw
+                    finJob.result = { game_id: STUB_GAME_ID, state: "verified", number: 2, replay_cid: STUB_LIST_CID,
+                        holding: STUB_FIN_HOLD, config: STUB_FIN_CFG, message: vw }
+                    state.finClaims = [finClaim({ state: "sent", number: 2, message: vw })]
+                }
+                state.jobs[jidFin] = finJob
+                return JSON.stringify({ ok: true, job_id: jidFin })
+            }
             return JSON.stringify({ ok: false, error: "Stub start not implemented: " + op })
+        }
+        if (method === "finisher") {
+            var fop = String(a[0] || "")
+            var fargs = {}
+            try { fargs = JSON.parse(String(a[1] || "{}")) } catch (eFa) { fargs = {} }
+            if (fop === "quote") {
+                var flen = String(fargs.replay || "").length
+                var fstorage = 3000000 + 21 * flen
+                var ftotal = fstorage + 2000000
+                var fbal = Number(state.pubBal || 0)
+                return JSON.stringify({
+                    ok: true, already: false, game_id: STUB_GAME_ID, title: String(fargs.title || "Gauntlet Run"),
+                    name: "gauntletrun", root: String(fargs.game_root || ""), account: STUB_PUB,
+                    balance: String(state.pubBal || "0"), enough: fbal >= ftotal,
+                    costs: { storage: String(fstorage), holding: "2000000", total: String(ftotal) },
+                    reuse_replay: false, reuse_holding: false, replay_chars: flen, replay_bytes: flen,
+                    collection: { config: STUB_FIN_CFG, definition: STUB_FIN_DEF, name: "Gauntlet Run Finishers",
+                        uri: STUB_ART_CID, description: STUB_FIN_DESCRIPTION, minted: 1, copies: 100000 }
+                })
+            }
+            if (fop === "claims") {
+                return JSON.stringify({ ok: true, claims: state.finClaims })
+            }
+            if (fop === "status") {
+                var fc = state.finClaims.length > 0 ? state.finClaims[0] : null
+                return fc ? JSON.stringify({ ok: true, claim: fc }) : JSON.stringify({ ok: false, error: "No Finisher claim is saved for this game." })
+            }
+            return JSON.stringify({ ok: false, error: "Unknown finisher operation." })
         }
         if (method === "collections_list") {
             return JSON.stringify({
