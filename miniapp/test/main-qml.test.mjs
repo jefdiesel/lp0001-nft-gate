@@ -392,6 +392,17 @@ test('review #44: a refresh asks for the list and the copies before any status',
   assert.equal(h.waiting('status'), 1);
 });
 
+test('review #44: the Claim button stays short while the banner says the rest', () => {
+  const label = (line) => {
+    const expr = /busyLabel: (root\.colClaimLine .*)/.exec(MAIN_QML)[1];
+    return new Function('root', 'ColUi', `return ${expr}`)({ colClaimLine: line }, ColUi);
+  };
+  assert.equal(label(ColUi.LOST_CLAIM_LINE), 'Checking…');
+  assert.equal(label('Sent. Waiting for the chain to show it…'), 'Claiming…');
+  assert.equal(label(''), 'Claiming…');
+  assert.ok(MAIN_QML.includes('text: root.colClaimLine\n'));
+});
+
 const TIMEOUT = '{"error":"timeout"}';
 // Answers what one refreshCollections asks, with this list and these copies.
 function answerRefresh(h, list, state) {

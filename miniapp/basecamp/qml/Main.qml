@@ -3548,7 +3548,8 @@ Item {
                                             look: root.look
                                             visible: ColUi.showsClaim(modelData, root.heldCopiesKnown)
                                             label: "Claim"
-                                            busyLabel: root.colClaimLine !== "" ? root.colClaimLine : "Claiming…"
+                                            // Short: the line above the list says the rest.
+                                            busyLabel: root.colClaimLine === ColUi.LOST_CLAIM_LINE ? "Checking…" : "Claiming…"
                                             working: root.colClaimBusy && root.colClaimConfig === modelData.config
                                             enabledNow: !root.colClaimBusy && !root.addBusy
                                             onPressed: root.startCollectionClaim(modelData)
