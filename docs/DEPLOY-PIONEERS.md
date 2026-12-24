@@ -244,3 +244,27 @@ pioneers-cli room pdas --room-program "$ROOM_PROGRAM" --number 1 --username alic
 ```
 
 Then update **only** `roomProgram` / `roomState` (in `miniapp/basecamp/qml/networks.mjs`) and `room_program` / `room_state` (in `miniapp/basecamp/core/rust-lib/core/src/config.rs`); leave `mintProgram`, `mintSalt`, `mintStaging`, `mintConfig`, `collection`, `gate`, and `nftProgram` unchanged.
+
+## Mint v3 (a collection may name a minter), deployed 2026-12-24
+
+A separate immutable program next to mint v1 (`ExAMVE3L…`) and mint v2 (`23eARzbK…`), which are
+unchanged. Source: `programs/mint/src/mint_v3.rs`, guest bin `lp0001-mint-v3`, types
+`MintMessageV3` / `MintStateV3` / `MintInternalV3` in `programs/mint/core`.
+
+| What | Value (official LEZ v0.4.1 testnet) |
+|---|---|
+| Program | `7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx` (immutable) |
+| ImageID | `f084057fdee273cdd4934f6d3622b55327106ffb139d979a727f9ce23efcd031` |
+| Packaged binary sha256 | `40b5a0383817104af488781b006a19c2dbb1a7ee641b1f3c1cfbe7ec8c19d022` |
+| Built from | commit `a45b1f17777225795fac212efb344de356724b0c` (clean tree), `LP0001_NFT_PROGRAM` = `DCRRy1…mw6w` |
+
+- `Init` = v2's fields, then `minter: Option<AccountId>`, then `description: String` (at most 280
+  bytes). `Claim { payer, to }` has v2's bytes.
+- Config state: the v1 layout with version byte **3**, then `minter` (borsh `Option<AccountId>`),
+  then `description` (borsh string). v1/v2 decoders refuse it; `MintStateV3::decode_any` reads
+  all versions.
+- With `minter = Some(m)` a claim is refused unless `payer == m` and the transaction declares
+  `m`'s native balance as a signer and `m` signs (`app collection-claim` does this). Copies are
+  numbered in claim order by the same `copy_pda(config, holding)` records as v2.
+- Deployed by `~/lp0001-official/official-deploy-mint-v3.sh <tree>` on the mbp (ids in
+  `mint-v3-ids.env` there), the v2 script with its own state, work and bin paths.
