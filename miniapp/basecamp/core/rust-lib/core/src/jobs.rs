@@ -3697,7 +3697,7 @@ fn run_finisher_claim_job(
     }
 
     // 3. The run record on ChunkTech (kept: a retry never stores it twice).
-    let mut replay_cid = claim.replay_cid.clone();
+    let mut replay_cid = finisher::root_key(&claim.replay_cid);
     if replay_cid.is_empty() {
         set_step(store, id, "storing", "Storing your run record…");
         let file = finisher::replay_path(&dir, game_id);
@@ -3707,12 +3707,13 @@ fn run_finisher_claim_job(
         let progress = finisher::upload_progress_path(&dir, game_id);
         match wallet::chunk_upload_replay(&dir, cfg, helper_override, &file, &progress) {
             Ok(res) => {
-                replay_cid = res["cid"]
-                    .as_str()
-                    .or_else(|| res["uri"].as_str())
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
+                // The referee takes the bare CID ("z…"), as the games list gives roots.
+                replay_cid = finisher::root_key(
+                    res["cid"]
+                        .as_str()
+                        .or_else(|| res["uri"].as_str())
+                        .unwrap_or_default(),
+                );
                 if replay_cid.is_empty() {
                     return fail("", "Storing your run record gave no address.".to_owned());
                 }
