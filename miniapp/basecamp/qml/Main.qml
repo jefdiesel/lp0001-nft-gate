@@ -18,6 +18,7 @@ import "verify.mjs" as Verify
 import "pioneers_ui.mjs" as Ui
 import "collections_ui.mjs" as ColUi
 import "finisher_ui.mjs" as FinUi
+import "portraits_ui.mjs" as PortUi
 import "StubModule.mjs" as Stub
 import "kit"
 
@@ -332,6 +333,33 @@ Item {
     property string finRetryProverGame: ""
     // A Try again there needs the proving tools and they aren't ready: the card offers them.
     readonly property bool finClaimsNeedProver: coreAnswered && !proverReady && FinUi.anyClaimNeedsProver(finClaims)
+    // ── Portraits tab (0.8.0): portraits drawn by the core from a seed ──
+    // The seed field (a random seed at start) and the count field, as typed.
+    property string portraitSeed: ""
+    property string portraitCount: PortUi.DEFAULT_COUNT
+    // The seed of the set shown, and the set: [{draw, key, traits, oneIn, pngBytes, pixels}].
+    property string portraitSeedShown: ""
+    property var portraits: []
+    // The last draw the core looked at for this set (a replacement starts after it).
+    property double portraitLastDraw: -1
+    // The portrait shown large (-1: none).
+    property int portraitBig: -1
+    // What runs: "" | "generate" | "shuffle" | "replace" | "handoff" (one at a time).
+    property string portraitBusy: ""
+    property string portraitLine: ""
+    property string portraitError: ""
+    property string portraitHandoffLine: ""
+    property string portraitHandoffError: ""
+    // Raised by every press: a reply to an older one is ignored.
+    property int portraitRun: 0
+    // The folder the add form's pictures came from, their trait counts and the cover's pixels.
+    property string portraitFormFolder: ""
+    property string portraitFormNote: ""
+    property var portraitFormCover: null
+    readonly property var portraitSeedCheck: PortUi.validateSeed(portraitSeed)
+    readonly property var portraitCountCheck: PortUi.validateCount(portraitCount)
+    readonly property var portraitBigItem: portraitBig >= 0 && portraitBig < portraits.length ? portraits[portraitBig] : null
+    readonly property bool portraitNoteShown: addPictureMode === "files" && PortUi.handoffNoteApplies(addPictures, portraitFormFolder)
     readonly property var addNameCheck: ColUi.validateCollectionName(addName)
     readonly property var addCopiesCheck: ColUi.validateCopies(addCopies)
     readonly property var addFormCheck: ColUi.validateAddForm(addFormOptions())
@@ -1467,6 +1495,7 @@ Item {
     }
 
     function startUp() {
+        if (portraitSeed === "") portraitSeed = PortUi.randomSeed(Math.random)
         var defNet = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {})
         networkLabel = defNet.networkLabel
         nftProgram = defNet.nftProgram
@@ -1516,6 +1545,15 @@ Item {
                     // LNS Browser asks again while the claim runs: answered "working", nothing new starts.
                     if (m === "finisher-duplicate") finisherIntentArrived("stub-request-2", Stub.stubFinisherParams(m), "LNS Browser")
                 })
+            } else if (PortUi.isPortraitsStubMode(stubMode)) {
+                activeTab = ColUi.TAB_PORTRAITS
+                portraitSeed = PortUi.STUB_SEED
+                if (stubMode !== "portraits-empty") {
+                    generatePortraits("generate", function() {
+                        if (stubMode === "portraits-big") openPortrait(4)
+                        if (stubMode === "portraits-handoff") makeCollectionFromPortraits()
+                    })
+                }
             } else if (ColUi.isCollectionStubMode(stubMode)) {
                 activeTab = ColUi.TAB_COLLECTIONS
                 refreshCollections(function() {
@@ -2533,11 +2571,180 @@ Item {
     // ── Collections tab actions & verified pixel loader ──────────────────────
 
     function switchTab(nextTab) {
-        activeTab = nextTab === ColUi.TAB_COLLECTIONS ? ColUi.TAB_COLLECTIONS : ColUi.TAB_PIONEER
+        activeTab = nextTab === ColUi.TAB_COLLECTIONS ? ColUi.TAB_COLLECTIONS
+            : (nextTab === ColUi.TAB_PORTRAITS ? ColUi.TAB_PORTRAITS : ColUi.TAB_PIONEER)
         // A list that is still loading is new enough.
         if (activeTab === ColUi.TAB_COLLECTIONS && !collectionsLoading) {
             refreshCollections(null)
         }
+    }
+
+    // ── Portraits tab (0.8.0) ────────────────────────────────────────────────
+
+    // Draws a set from the seed and count fields (the core draws; nothing is sent or paid).
+    // what: "generate" or "shuffle" (the button that says it is working); onDone after a good set.
+    function generatePortraits(what, onDone) {
+        if (portraitBusy !== "") return
+        var sc = PortUi.validateSeed(portraitSeed)
+        var cc = PortUi.validateCount(portraitCount)
+        portraitHandoffLine = ""
+        portraitHandoffError = ""
+        if (!sc.ok || !cc.ok) {
+            portraitLine = ""
+            portraitError = !sc.ok ? sc.error : cc.error
+            return
+        }
+        portraitRun = portraitRun + 1
+        var run = portraitRun
+        portraitBusy = what === "shuffle" ? "shuffle" : "generate"
+        portraitError = ""
+        portraitLine = PortUi.generatingLine(cc.count)
+        callModule(Ui.CORE_MODULE, "portraits_generate", [sc.clean, String(cc.count)], function(raw) {
+            if (run !== portraitRun) return
+            portraitBusy = ""
+            var res = PortUi.portraitsFromReply(parseJson(raw))
+            if (!res.ok) {
+                portraitLine = ""
+                portraitError = res.error
+                return
+            }
+            portraits = res.list
+            portraitSeedShown = res.seed
+            portraitLastDraw = res.lastDraw
+            portraitBig = -1
+            portraitLine = PortUi.generatedLine(res.list.length, res.seed)
+            if (onDone) onDone()
+        }, 30000)
+    }
+
+    // A new random seed, drawn at once.
+    function shufflePortraits() {
+        if (portraitBusy !== "") return
+        portraitSeed = PortUi.randomSeed(Math.random)
+        generatePortraits("shuffle", null)
+    }
+
+    // Shows portrait i large (again: closes it).
+    function openPortrait(i) {
+        if (i < 0 || i >= portraits.length) return
+        portraitBig = portraitBig === i ? -1 : i
+        if (portraitBig >= 0) showPortraitBig()
+    }
+
+    function closePortrait() {
+        portraitBig = -1
+    }
+
+    function showPortraitBig() {
+        Qt.callLater(function() {
+            if (typeof portraitBigCard === "undefined" || !portraitBigCard || typeof flick === "undefined" || !flick) return
+            var y = portraitBigCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+        })
+    }
+
+    function removePortrait(i) {
+        if (portraitBusy !== "" || i < 0 || i >= portraits.length) return
+        var left = portraits.length - 1
+        portraits = PortUi.removeAt(portraits, i)
+        portraitBig = PortUi.bigAfterRemove(portraitBig, i, left)
+        portraitError = ""
+        portraitHandoffLine = ""
+        portraitHandoffError = ""
+        portraitLine = left > 0 ? PortUi.removedLine(i + 1, left) : "Removed the last portrait. Press Generate for a new set."
+    }
+
+    // Puts a new portrait in place of portrait i: the core's next draw whose mix matches none shown.
+    function replacePortrait(i) {
+        if (portraitBusy !== "" || i < 0 || i >= portraits.length) return
+        portraitRun = portraitRun + 1
+        var run = portraitRun
+        portraitBusy = "replace"
+        portraitError = ""
+        portraitHandoffLine = ""
+        portraitHandoffError = ""
+        portraitLine = "Drawing a new portrait for #" + (i + 1) + "…"
+        var args = { after: portraitLastDraw, keep: PortUi.drawsOf(portraits) }
+        callModule(Ui.CORE_MODULE, "portraits_replace", [portraitSeedShown, JSON.stringify(args)], function(raw) {
+            if (run !== portraitRun) return
+            portraitBusy = ""
+            var res = parseJson(raw)
+            var item = res && res.ok === true ? PortUi.portraitFromReply(res.portrait) : null
+            if (item === null) {
+                portraitLine = ""
+                portraitError = ColUi.replyError(res, "Could not draw a new portrait. Try again.")
+                return
+            }
+            portraits = PortUi.replaceAt(portraits, i, item)
+            portraitLastDraw = Math.max(portraitLastDraw, item.draw)
+            portraitLine = PortUi.replacedLine(i + 1)
+        }, 20000)
+    }
+
+    // "Make a collection from these": the core saves the pictures, then the Collections tab's own
+    // add form opens with them as one picture per copy. Its approval and payment stay as they are.
+    function makeCollectionFromPortraits() {
+        if (portraitBusy !== "") return
+        portraitHandoffLine = ""
+        var blocked = PortUi.handoffBlocked({ count: portraits.length, entered: roomEntered, adding: addBusy, pending: pendingCreate !== null })
+        if (blocked !== "") {
+            portraitHandoffError = blocked
+            return
+        }
+        portraitRun = portraitRun + 1
+        var run = portraitRun
+        portraitBusy = "handoff"
+        portraitHandoffError = ""
+        portraitHandoffLine = "Checking the collection form…"
+        refreshCollections(function() {
+            if (run !== portraitRun) return
+            var again = collectionsError !== "" ? ("Could not check the collections list: " + collectionsError)
+                : PortUi.handoffBlocked({ count: portraits.length, entered: roomEntered, adding: addBusy, pending: pendingCreate !== null, listKnown: true, perCopy: perCopyAvailable })
+            if (again !== "") {
+                portraitBusy = ""
+                portraitHandoffLine = ""
+                portraitHandoffError = again
+                return
+            }
+            portraitHandoffLine = "Saving the pictures…"
+            var draws = PortUi.drawsOf(portraits)
+            callModule(Ui.CORE_MODULE, "portraits_save", [portraitSeedShown, JSON.stringify(draws)], function(raw) {
+                if (run !== portraitRun) return
+                portraitBusy = ""
+                var res = parseJson(raw)
+                var paths = res && res.ok === true && Array.isArray(res.paths) ? res.paths : []
+                if (paths.length !== draws.length) {
+                    portraitHandoffLine = ""
+                    portraitHandoffError = ColUi.replyError(res, "Could not save the pictures. Try again.")
+                    return
+                }
+                handPortraitsToAddForm(res, paths)
+            }, 30000)
+        })
+    }
+
+    // Fills the Collections tab's add form: name, copies, one picture per copy (checked by the
+    // form's own picture check), and the trait counts as a note beside them.
+    function handPortraitsToAddForm(res, paths) {
+        portraitFormFolder = String(res.folder || "")
+        portraitFormNote = ColUi.cleanText(String(res.description || ""), 2000)
+        portraitFormCover = portraits.length > 0 ? portraits[0].pixels : null
+        addFormOpen = true
+        addName = String(res.name || "")
+        addCopies = String(paths.length)
+        addPictureMode = "files"
+        addError = ""
+        addLine = ""
+        addDoneLine = ""
+        addAtForm = false
+        activeTab = ColUi.TAB_COLLECTIONS
+        checkCollectionPictures(paths)
+        portraitHandoffLine = PortUi.handoffDoneLine(paths.length)
+        Qt.callLater(function() {
+            if (typeof addCard === "undefined" || !addCard || typeof flick === "undefined" || !flick) return
+            var y = addCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+        })
     }
 
     function goToEnterStep() {
@@ -3342,6 +3549,53 @@ Item {
         }
     }
 
+    // A 24×24 portrait drawn nearest-neighbour: each pixel a `pixel`×`pixel` block, whole canvas
+    // pixels only, no smoothing (pixel art stays sharp at any size).
+    component PortraitCanvas: Rectangle {
+        id: portraitBox
+        property int pixel: 3
+        property var pixels: null
+        property bool selected: false
+        readonly property var runs: PortUi.pixelRuns(pixels)
+        implicitWidth: pixel * PortUi.GRID + 6
+        implicitHeight: pixel * PortUi.GRID + 6
+        width: implicitWidth
+        height: implicitHeight
+        radius: 4
+        color: root.look.slate
+        border.width: selected ? 3 : 1
+        border.color: selected ? root.look.brass : root.look.line
+
+        Canvas {
+            id: portraitCnv
+            x: 3
+            y: 3
+            width: portraitBox.pixel * PortUi.GRID
+            height: portraitBox.pixel * PortUi.GRID
+            antialiasing: false
+            smooth: false
+            // A tile made with its pixels already set gets no change signal: paint once ready.
+            onAvailableChanged: if (available) requestPaint()
+            Component.onCompleted: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onWidthChanged: requestPaint()
+            Connections {
+                target: portraitBox
+                function onRunsChanged() { portraitCnv.requestPaint() }
+            }
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                var r = portraitBox.runs
+                var k = portraitBox.pixel
+                for (var i = 0; i < r.length; i++) {
+                    ctx.fillStyle = r[i].color
+                    ctx.fillRect(r[i].x * k, r[i].y * k, r[i].n * k, k)
+                }
+            }
+        }
+    }
+
     Component.onCompleted: startUp()
 
     // ── Layout (left-aligned shared kit column, never centred) ───────────────
@@ -3374,7 +3628,8 @@ Item {
                 networkDetail: Ui.walletBadgeLine(root.activeWalletModule)
             }
 
-            RowLayout {
+            // Wraps onto a second line in a narrow window (three tabs, never squeezed or centred).
+            Flow {
                 id: topTabBar
                 Layout.fillWidth: true
                 spacing: 10
@@ -3384,6 +3639,8 @@ Item {
                     readonly property bool isActive: root.activeTab === ColUi.TAB_PIONEER
                     implicitWidth: tabPioneerText.implicitWidth + 28
                     implicitHeight: 40
+                    width: implicitWidth
+                    height: implicitHeight
                     radius: 6
                     color: isActive ? look.brass : (tabPioneerArea.containsMouse ? look.raised : look.card)
                     border.width: isActive ? 0 : 1
@@ -3419,6 +3676,8 @@ Item {
                     readonly property bool isActive: root.activeTab === ColUi.TAB_COLLECTIONS
                     implicitWidth: tabCollectionsText.implicitWidth + 28
                     implicitHeight: 40
+                    width: implicitWidth
+                    height: implicitHeight
                     radius: 6
                     color: isActive ? look.brass : (tabCollectionsArea.containsMouse ? look.raised : look.card)
                     border.width: isActive ? 0 : 1
@@ -3449,7 +3708,42 @@ Item {
                     }
                 }
 
-                Item { Layout.fillWidth: true }
+                Rectangle {
+                    id: tabPortraitsBtn
+                    readonly property bool isActive: root.activeTab === ColUi.TAB_PORTRAITS
+                    implicitWidth: tabPortraitsText.implicitWidth + 28
+                    implicitHeight: 40
+                    width: implicitWidth
+                    height: implicitHeight
+                    radius: 6
+                    color: isActive ? look.brass : (tabPortraitsArea.containsMouse ? look.raised : look.card)
+                    border.width: isActive ? 0 : 1
+                    border.color: look.line
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.PageTab
+                    Accessible.name: "Portraits"
+                    Keys.onReturnPressed: root.switchTab(ColUi.TAB_PORTRAITS)
+                    Keys.onSpacePressed: root.switchTab(ColUi.TAB_PORTRAITS)
+
+                    Text {
+                        id: tabPortraitsText
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        text: "Portraits"
+                        color: tabPortraitsBtn.isActive ? look.slate : look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(16)
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: tabPortraitsArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.switchTab(ColUi.TAB_PORTRAITS)
+                    }
+                }
             }
 
             // ── Collections tab body ─────────────────────────────────────────
@@ -4364,9 +4658,17 @@ Item {
                                 spacing: 12
 
                                 ColThumbCanvas {
+                                    visible: !(root.portraitNoteShown && root.portraitFormCover !== null)
                                     side: 84
                                     pixels: root.addPicturesPreview
                                     fallbackLabel: "Copy 1"
+                                }
+
+                                // Pictures from Portraits: their cover, sharp.
+                                PortraitCanvas {
+                                    visible: root.portraitNoteShown && root.portraitFormCover !== null
+                                    pixel: 3
+                                    pixels: root.portraitFormCover
                                 }
 
                                 ColumnLayout {
@@ -4395,6 +4697,57 @@ Item {
                                         font.family: look.mono
                                         font.pixelSize: look.px(13)
                                         wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+
+                            // The pictures came from the Portraits tab: their trait counts.
+                            Rectangle {
+                                id: portraitNoteBox
+                                visible: root.portraitNoteShown
+                                Layout.fillWidth: true
+                                implicitHeight: portraitNoteCol.implicitHeight + 20
+                                radius: 6
+                                color: look.raised
+                                border.width: 1
+                                border.color: look.line
+
+                                ColumnLayout {
+                                    id: portraitNoteCol
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                    spacing: 6
+
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: "From Portraits"
+                                        color: look.ink
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(14)
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: root.portraitFormNote
+                                        color: look.ink
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(13)
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                        text: PortUi.NOTE_STAYS_LINE
+                                        color: look.dim
+                                        font.family: look.sans
+                                        font.pixelSize: look.px(12)
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Link {
+                                        look: root.look
+                                        text: "Back to Portraits"
+                                        onPressed: root.switchTab(ColUi.TAB_PORTRAITS)
                                     }
                                 }
                             }
@@ -4937,6 +5290,422 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // ── Portraits tab body (0.8.0) ───────────────────────────────────
+            ColumnLayout {
+                id: portraitsTabCol
+                visible: root.activeTab === ColUi.TAB_PORTRAITS
+                Layout.fillWidth: true
+                spacing: 18
+
+                // 1. Seed, count, Generate
+                Rectangle {
+                    id: portraitFormCard
+                    Layout.fillWidth: true
+                    implicitHeight: portraitFormCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: portraitFormCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: "Portraits"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: PortUi.INTRO_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "Seed"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            font.weight: Font.DemiBold
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Field {
+                                id: portraitSeedField
+                                look: root.look
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: 360
+                                code: true
+                                hint: "e.g. K7QH-2MXA"
+                                text: root.portraitSeed
+                                onTextChanged: root.portraitSeed = text
+                                onAccepted: root.generatePortraits("generate", null)
+                            }
+
+                            Action {
+                                look: root.look
+                                label: "Shuffle"
+                                busyLabel: "Drawing…"
+                                working: root.portraitBusy === "shuffle"
+                                enabledNow: root.portraitBusy === ""
+                                onPressed: root.shufflePortraits()
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.portraitSeed !== "" && !root.portraitSeedCheck.ok
+                            Layout.fillWidth: true
+                            text: root.portraitSeedCheck.error
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            text: "How many portraits"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            font.weight: Font.DemiBold
+                        }
+
+                        Field {
+                            id: portraitCountField
+                            look: root.look
+                            Layout.preferredWidth: 120
+                            code: true
+                            hint: PortUi.DEFAULT_COUNT
+                            text: root.portraitCount
+                            onTextChanged: root.portraitCount = text
+                            onAccepted: root.generatePortraits("generate", null)
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.portraitCount === "" || root.portraitCountCheck.ok ? PortUi.COUNT_HINT : root.portraitCountCheck.error
+                            color: root.portraitCount === "" || root.portraitCountCheck.ok ? look.dim : look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            strong: root.portraits.length === 0
+                            label: "Generate"
+                            busyLabel: "Generating…"
+                            working: root.portraitBusy === "generate"
+                            enabledNow: root.portraitBusy === ""
+                            onPressed: root.generatePortraits("generate", null)
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.portraitLine !== "" && root.portraitError === ""
+                            Layout.fillWidth: true
+                            text: root.portraitLine
+                            color: root.portraitBusy !== "" ? look.brass : look.good
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.portraitError !== ""
+                            Layout.fillWidth: true
+                            text: root.portraitError
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                // 2. One portrait large, its traits and rarity, Replace / Remove
+                Rectangle {
+                    id: portraitBigCard
+                    visible: root.portraitBigItem !== null
+                    Layout.fillWidth: true
+                    implicitHeight: portraitBigCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.brass
+
+                    ColumnLayout {
+                        id: portraitBigCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.portraitBigItem !== null ? ("Portrait #" + (root.portraitBig + 1)) : ""
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        PortraitCanvas {
+                            id: portraitBigCanvas
+                            pixel: PortUi.bigSide(portraitBigCol.width) / PortUi.GRID
+                            pixels: root.portraitBigItem !== null ? root.portraitBigItem.pixels : null
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.closePortrait()
+                            }
+                        }
+
+                        Repeater {
+                            model: root.portraitBigItem !== null ? root.portraitBigItem.traits : []
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.preferredWidth: 110
+                                    text: modelData.trait
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: modelData.value
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(15)
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: modelData.percent
+                                    color: look.dim
+                                    font.family: look.mono
+                                    font.pixelSize: look.px(13)
+                                }
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.portraitBigItem !== null ? (PortUi.oneInLine(root.portraitBigItem.oneIn) + " " + PortUi.pictureLine(root.portraitBigItem, root.portraitBig + 1, root.portraits.length) + ".") : ""
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Action {
+                                look: root.look
+                                label: "Replace"
+                                busyLabel: "Replacing…"
+                                working: root.portraitBusy === "replace"
+                                enabledNow: root.portraitBusy === ""
+                                onPressed: root.replacePortrait(root.portraitBig)
+                            }
+                            Action {
+                                look: root.look
+                                label: "Remove"
+                                enabledNow: root.portraitBusy === ""
+                                onPressed: root.removePortrait(root.portraitBig)
+                            }
+                            Action {
+                                look: root.look
+                                label: "Close"
+                                onPressed: root.closePortrait()
+                            }
+                        }
+                    }
+                }
+
+                // 3. The set, as a grid
+                Rectangle {
+                    id: portraitGridCard
+                    Layout.fillWidth: true
+                    implicitHeight: portraitGridCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: portraitGridCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: root.portraits.length > 0 ? ("Your portraits · " + PortUi.setSizeLine(root.portraits)) : "Your portraits"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(16)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.portraits.length === 0
+                            Layout.fillWidth: true
+                            text: PortUi.EMPTY_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Flow {
+                            id: portraitGrid
+                            visible: root.portraits.length > 0
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            // A count model: each tile reads its portrait from root.portraits, so the
+                            // pixel bytes stay a JS Uint8Array (an array model would convert them).
+                            Repeater {
+                                model: root.portraits.length
+                                delegate: Column {
+                                    id: portraitTile
+                                    spacing: 2
+                                    PortraitCanvas {
+                                        pixel: 3
+                                        pixels: index < root.portraits.length ? root.portraits[index].pixels : null
+                                        selected: root.portraitBig === index
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            Accessible.role: Accessible.Button
+                                            Accessible.name: "Portrait " + (index + 1)
+                                            onClicked: root.openPortrait(index)
+                                        }
+                                    }
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: "#" + (index + 1)
+                                        color: root.portraitBig === index ? look.brass : look.dim
+                                        font.family: look.mono
+                                        font.pixelSize: look.px(12)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Hand the set to the Collections tab's add form
+                Rectangle {
+                    id: portraitHandoffCard
+                    visible: root.portraits.length > 0 || root.portraitHandoffError !== "" || root.portraitHandoffLine !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: portraitHandoffCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: portraitHandoffCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: "Make a collection"
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(18)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: PortUi.HANDOFF_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            strong: root.portraits.length > 0
+                            label: "Make a collection from these"
+                            busyLabel: root.portraitHandoffLine === "Saving the pictures…" ? "Saving…" : "Checking…"
+                            working: root.portraitBusy === "handoff"
+                            enabledNow: root.portraitBusy === "" && root.portraits.length > 0
+                            onPressed: root.makeCollectionFromPortraits()
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.portraitHandoffLine !== "" && root.portraitHandoffError === ""
+                            Layout.fillWidth: true
+                            text: root.portraitHandoffLine
+                            color: root.portraitBusy === "handoff" ? look.brass : look.good
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.portraitHandoffError !== ""
+                            Layout.fillWidth: true
+                            text: root.portraitHandoffError
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.portraitHandoffError === PortUi.NOT_ENTERED_LINE
+                            label: "Enter the room"
+                            onPressed: root.goToEnterStep()
                         }
                     }
                 }

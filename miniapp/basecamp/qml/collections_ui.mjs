@@ -25,6 +25,7 @@ export var ART_LIST_MAGIC = "pioneers-art-list/v1"
 
 export var TAB_PIONEER = "pioneer"
 export var TAB_COLLECTIONS = "collections"
+export var TAB_PORTRAITS = "portraits"
 
 export var NOT_ENTERED_LINE = "Claiming and adding collections are for Pioneers who entered the room."
 export var COST_FAUCET_LINE = "Paid by the Logos Pioneers faucet"

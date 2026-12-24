@@ -11,6 +11,8 @@
 import * as Codec from "./pioneers_codec.mjs"
 import * as Verify from "./verify.mjs"
 import { stubArtPixels, stubCopyArtPixels } from "./stub_art_pixels.mjs"
+import { STUB_PORTRAITS, STUB_PORTRAITS_SEED, STUB_SAVE_12 } from "./stub_portraits.mjs"
+import { b64encode } from "./chunk.mjs"
 
 var STUB_PUB = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH"
 var STUB_PUB_INIT_KEY = "001111111111111111111111111111111111111111111111111111111111111111"
@@ -908,6 +910,39 @@ function stubReverseReply(account) {
  * implementing both `logos_pioneers_core` and (optionally) `names` for plain `qml` previews
  * and automated JS tests.
  */
+// ── Portraits (0.8.0): answered from stub_portraits.mjs, which the core itself wrote ──
+
+var STUB_PORTRAITS_FOLDER = "/Users/example/Library/Application Support/Basecamp/module_data/logos_pioneers_core/default/portraits/5e0d6a91c3b27f48"
+
+function stubSeedProblem(seed) {
+    var t = String(seed || "").replace(/^\s+|\s+$/g, "")
+    if (t === "") return "Enter a seed, or press Shuffle for a new one."
+    if (t.length > 32) return "A seed is at most 32 characters."
+    if (!/^[A-Za-z0-9 ._-]+$/.test(t)) return "A seed can use letters, digits, spaces, dashes, dots and underscores only."
+    return ""
+}
+
+// The portrait with draw number `draw` in the fixture, or null.
+function stubPortraitByDraw(draw) {
+    for (var i = 0; i < STUB_PORTRAITS.length; i++) if (STUB_PORTRAITS[i].draw === Number(draw)) return STUB_PORTRAITS[i]
+    return null
+}
+
+// A saved portrait file's preview as prepare_picture gives it: the 24×24 pixels 5× (120 px).
+function stubPortraitPreview(portrait) {
+    var src = Verify.b64decode(portrait.rgba_b64)
+    var side = 120
+    var out = new Uint8Array(side * side * 4)
+    for (var y = 0; y < side; y++) {
+        for (var x = 0; x < side; x++) {
+            var g = (Math.floor(y / 5) * 24 + Math.floor(x / 5)) * 4
+            var o = (y * side + x) * 4
+            out[o] = src[g]; out[o + 1] = src[g + 1]; out[o + 2] = src[g + 2]; out[o + 3] = src[g + 3]
+        }
+    }
+    return { width: side, height: side, rgba_b64: b64encode(out) }
+}
+
 export function createStubBridge(mode) {
     var m = String(mode || "empty")
     var entries = initialRoomEntries(m)
@@ -917,10 +952,13 @@ export function createStubBridge(mode) {
         || m === "collections-claimed" || m === "add-form" || m === "add-pending" || m === "add-resume"
         || m === "add-done" || m === "faucet-refused" || m === "add-form-multi"
         || m === "collections-claimed-percopy"
+    // Portraits (0.8.0): a Pioneer who entered the room, with one picture per copy offered.
+    var isPortraits = m === "portraits-empty" || m === "portraits-grid" || m === "portraits-big" || m === "portraits-handoff"
+    if (isPortraits) isColEntered = true
     // add-adopted: the screen was reopened while a create still runs in the core (0.7.1).
     var isAddAdopted = m === "add-adopted"
     if (isAddAdopted) isColEntered = true
-    var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy"
+    var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy" || isPortraits
     // Finisher modes: a person who never entered the room finished a game in LNS Browser.
     var isFinisher = FINISHER_MODES.indexOf(m) >= 0
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
@@ -1258,7 +1296,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.5.2",
+                module_version: "0.6.0",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -1267,7 +1305,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.5.2",
+                version: "0.6.0",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1847,7 +1885,84 @@ export function createStubBridge(mode) {
                 error: pxRes.ok === true ? null : (pxRes.error || "stub art error")
             })
         }
+        if (method === "portraits_generate") {
+            var pgProblem = stubSeedProblem(a[0])
+            if (pgProblem !== "") return JSON.stringify({ ok: false, error: pgProblem })
+            var pgCount = parseInt(String(a[1] || ""), 10)
+            if (!(pgCount >= 1 && pgCount <= 100)) return JSON.stringify({ ok: false, error: "Portraits: a whole number from 1 to 100." })
+            // The fixture holds the first 12 portraits of its seed (and one more for Replace).
+            var pgN = Math.min(pgCount, 12)
+            var pgList = STUB_PORTRAITS.slice(0, pgN)
+            return JSON.stringify({ ok: true, seed: STUB_PORTRAITS_SEED, count: pgN, last_draw: pgList[pgN - 1].draw, portraits: pgList })
+        }
+        if (method === "portraits_replace") {
+            var prArgs = {}
+            try { prArgs = JSON.parse(String(a[1] || "{}")) } catch (ePr) { prArgs = {} }
+            var prKeep = Array.isArray(prArgs.keep) ? prArgs.keep : []
+            for (var pri = 0; pri < STUB_PORTRAITS.length; pri++) {
+                var cand = STUB_PORTRAITS[pri]
+                if (cand.draw > Number(prArgs.after) && prKeep.indexOf(cand.draw) < 0) {
+                    return JSON.stringify({ ok: true, portrait: cand, last_draw: cand.draw })
+                }
+            }
+            return JSON.stringify({ ok: false, error: "Could not find a different portrait for this seed." })
+        }
+        if (method === "portraits_save") {
+            var psDraws = []
+            try { psDraws = JSON.parse(String(a[1] || "[]")) } catch (ePs) { psDraws = [] }
+            if (!Array.isArray(psDraws) || psDraws.length === 0 || psDraws.length > 100) {
+                return JSON.stringify({ ok: false, error: "A collection from Portraits has 1 to 100 pictures." })
+            }
+            var psPaths = []
+            var psSizes = []
+            var psTotal = 0
+            for (var psi = 0; psi < psDraws.length; psi++) {
+                var psP = stubPortraitByDraw(psDraws[psi])
+                if (psP === null) return JSON.stringify({ ok: false, error: "That draw number is out of range." })
+                var nn = String(psi + 1)
+                while (nn.length < 3) nn = "0" + nn
+                psPaths.push(STUB_PORTRAITS_FOLDER + "/portrait-" + nn + ".png")
+                psSizes.push(psP.png_bytes)
+                psTotal += psP.png_bytes
+            }
+            state.portraitsSaved = psDraws
+            return JSON.stringify({
+                ok: true,
+                seed: STUB_SAVE_12.seed,
+                folder: STUB_PORTRAITS_FOLDER,
+                paths: psPaths,
+                sizes: psSizes,
+                total_bytes: psTotal,
+                name: STUB_SAVE_12.name,
+                description: STUB_SAVE_12.description,
+                counts: STUB_SAVE_12.counts
+            })
+        }
         if (method === "prepare_picture") {
+            // A portrait saved by portraits_save: its own picture.
+            var ppPath = String(a[0] || "")
+            if (ppPath.indexOf(STUB_PORTRAITS_FOLDER + "/portrait-") === 0 && Array.isArray(state.portraitsSaved)) {
+                var ppIdx = parseInt(ppPath.slice(ppPath.lastIndexOf("-") + 1), 10) - 1
+                var ppP = ppIdx >= 0 && ppIdx < state.portraitsSaved.length ? stubPortraitByDraw(state.portraitsSaved[ppIdx]) : null
+                if (ppP !== null) {
+                    var ppPx = stubPortraitPreview(ppP)
+                    return JSON.stringify({
+                        ok: true,
+                        path: ppPath,
+                        filename: ppPath.slice(ppPath.lastIndexOf("/") + 1),
+                        mime: "image/png",
+                        size: ppP.png_bytes,
+                        stored_size: ppP.png_bytes,
+                        compressed: false,
+                        pieces: 1,
+                        width: ppPx.width,
+                        height: ppPx.height,
+                        source_width: 240,
+                        source_height: 240,
+                        rgba_b64: ppPx.rgba_b64
+                    })
+                }
+            }
             if (state.helperOutdated) {
                 return JSON.stringify({
                     ok: false,
