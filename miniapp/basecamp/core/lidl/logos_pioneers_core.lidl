@@ -47,4 +47,9 @@ module logos_pioneers_core {
   method cid_pixels(cid: tstr, side: tstr) -> tstr description "Loads, verifies (ChunkTech Merkle + SHA-256 + magic), and decodes any cid:// picture as RGBA8 pixels smoothly scaled to at most min(side, 512) (default 160), cached per CID. For a one-picture-per-copy list, cid://LIST#N gives copy N's picture and cid://LIST the cover (picture 1)."
   method prepare_picture(path: tstr) -> tstr description "Validates a local picture file to upload (PNG/JPEG/GIF/WebP magic, <=2048 px, <=1 MiB stored) and returns a <=160 px RGBA8 preview."
   method verify_cid(cid: tstr) -> tstr description "Verifies a pasted cid:// on chain (ChunkTech Merkle + SHA-256 + strict raster magic; the viewer caps of 4 MiB stored and 2048 px apply, not the upload limits) and returns a <=160 px RGBA8 preview."
+
+  // ── Portraits (0.8.0, owner only: logos_pioneers / host via current_caller) ──
+  method portraits_generate(seed: tstr, count: tstr) -> tstr description "Draws count (1 to 100, as text) original 24x24 pixel portraits from seed (1 to 32 letters, digits, spaces, dashes, dots or underscores), no two with the same trait mix. Each has its draw number, six traits with rarity, 24x24 RGBA8 pixels (rgba_b64) and the size of its 240x240 PNG. The same seed always gives the same portraits."
+  method portraits_replace(seed: tstr, args_json: tstr) -> tstr description "A new portrait of seed in place of one: args_json {after, keep} = the last draw looked at and the draws shown. Its trait mix matches none of them."
+  method portraits_save(seed: tstr, draws_json: tstr) -> tstr description "Writes the portraits draws_json (a list of draw numbers, copy order) of seed as 240x240 PNG files under the core's data folder (portraits/<id>/portrait-NNN.png) and returns their paths, sizes, a suggested collection name and the trait counts. Folders an unfinished collection reads are kept."
 }

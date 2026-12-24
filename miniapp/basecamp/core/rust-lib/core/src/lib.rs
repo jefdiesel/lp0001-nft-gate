@@ -17,6 +17,7 @@ pub mod faucet;
 pub mod finisher;
 pub mod jobs;
 pub mod lns;
+pub mod portraits;
 pub mod prover;
 pub mod rpc;
 pub mod sdk;
@@ -826,6 +827,88 @@ impl PioneersCore {
                 preview.to_string()
             }
             Err(e) => json!({ "ok": false, "error": e.message() }).to_string(),
+        }
+    }
+
+    // ── Portraits (0.8.0, owner only) ────────────────────────────────────────
+
+    /// Draws `count` (1 to 100, as text) portraits of `seed`, no two with the same trait mix:
+    /// each with its draw number, traits and rarity, 24×24 RGBA pixels and its PNG's size.
+    pub fn portraits_generate(&mut self, caller: &Caller, seed: &str, count: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
+        let seed = match portraits::validate_seed(seed) {
+            Ok(s) => s,
+            Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+        };
+        let n = match portraits::validate_count(count) {
+            Ok(n) => n,
+            Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+        };
+        match portraits::generate(&seed, n) {
+            Ok((batch, last)) => json!({
+                "ok": true,
+                "seed": seed,
+                "count": batch.len(),
+                "last_draw": last,
+                "portraits": batch.iter().map(|p| p.to_json()).collect::<Vec<_>>()
+            })
+            .to_string(),
+            Err(e) => json!({ "ok": false, "error": e }).to_string(),
+        }
+    }
+
+    /// A new portrait for `seed` in place of one: `args_json` = `{after, keep}`, the last draw
+    /// looked at and the draws shown (the one replaced included). Its mix matches none of them.
+    pub fn portraits_replace(&mut self, caller: &Caller, seed: &str, args_json: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
+        let args: Value = match serde_json::from_str(args_json) {
+            Ok(v) => v,
+            Err(_) => return json!({ "ok": false, "error": "Bad replace request." }).to_string(),
+        };
+        let after = args["after"]
+            .as_u64()
+            .or_else(|| args["after"].as_str().and_then(|s| s.trim().parse().ok()));
+        let Some(after) = after else {
+            return json!({ "ok": false, "error": "Bad replace request." }).to_string();
+        };
+        let keep = match portraits::parse_draws(&args["keep"]) {
+            Ok(k) => k,
+            Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+        };
+        match portraits::replacement(seed, after, &keep) {
+            Ok(p) => {
+                json!({ "ok": true, "portrait": p.to_json(), "last_draw": p.draw }).to_string()
+            }
+            Err(e) => json!({ "ok": false, "error": e }).to_string(),
+        }
+    }
+
+    /// Writes portraits `draws_json` (draw numbers, copy order) of `seed` as PNG files under
+    /// `<data_dir>/portraits/<id>/portrait-NNN.png` for the add-a-collection form, and returns
+    /// their paths, sizes, a suggested name and the trait counts.
+    pub fn portraits_save(&mut self, caller: &Caller, seed: &str, draws_json: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
+        let draws = match serde_json::from_str::<Value>(draws_json)
+            .map_err(|_| "Give the portraits as a list of draw numbers.".to_owned())
+            .and_then(|v| portraits::parse_draws(&v))
+        {
+            Ok(d) => d,
+            Err(e) => return json!({ "ok": false, "error": e }).to_string(),
+        };
+        // An unfinished collection still reads its pictures: never remove those.
+        let keep = collections::CollectionsLocalState::load(&self.data_dir)
+            .pending_create
+            .map(|p| p.pictures)
+            .unwrap_or_default();
+        match portraits::save(&self.data_dir, seed, &draws, &keep) {
+            Ok(v) => v.to_string(),
+            Err(e) => json!({ "ok": false, "error": e }).to_string(),
         }
     }
 

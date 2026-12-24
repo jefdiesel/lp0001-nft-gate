@@ -69,6 +69,10 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn cid_pixels(&mut self, cid: String, side: String) -> String;
     fn prepare_picture(&mut self, path: String) -> String;
     fn verify_cid(&mut self, cid: String) -> String;
+    // Portraits (0.8.0; logos_pioneers / Host only via current_caller)
+    fn portraits_generate(&mut self, seed: String, count: String) -> String;
+    fn portraits_replace(&mut self, seed: String, args_json: String) -> String;
+    fn portraits_save(&mut self, seed: String, draws_json: String) -> String;
 
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -350,6 +354,21 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
 
     fn verify_cid(&mut self, cid: String) -> String {
         self.safe_call(|m| m.verify_cid(&cid))
+    }
+
+    fn portraits_generate(&mut self, seed: String, count: String) -> String {
+        let caller = current_app_caller();
+        self.safe_call(|m| m.portraits_generate(&caller, &seed, &count))
+    }
+
+    fn portraits_replace(&mut self, seed: String, args_json: String) -> String {
+        let caller = current_app_caller();
+        self.safe_call(|m| m.portraits_replace(&caller, &seed, &args_json))
+    }
+
+    fn portraits_save(&mut self, seed: String, draws_json: String) -> String {
+        let caller = current_app_caller();
+        self.safe_call(|m| m.portraits_save(&caller, &seed, &draws_json))
     }
 
     fn on_context_ready(&mut self, ctx: &RustModuleContext) {
