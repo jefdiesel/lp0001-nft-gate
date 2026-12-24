@@ -64,6 +64,8 @@ pub const ANOTHER_CLAIM_WORDS: &str =
 pub const ALREADY_WORKING_WORDS: &str =
     "Logos Pioneers is already working on this claim. See Logos Pioneers → Collections.";
 /// The answer LNS Browser gets when the claim is still running at the answer deadline.
+/// The referee no longer has an accepted claim, and it can't be sent again by itself (0.7.2).
+pub const CLAIM_LOST_WORDS: &str = "The referee no longer has your claim. Press Try again: your run record and NFT holding are already paid for, so nothing is paid again.";
 pub const STILL_WORKING_WORDS: &str =
     "Logos Pioneers is still working on your claim. See Logos Pioneers → Collections for how it ends.";
 /// The run record names its game copy as `cid://…` (or with spaces): the referee compares the
@@ -147,9 +149,15 @@ pub fn retry_may_work(code: &str) -> bool {
     )
 }
 
+/// Right-to-left and other direction controls: a title or app name with them could show
+/// reversed or mixed into the words around it (0.7.2).
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 pub fn clean_text(raw: &str, max_chars: usize) -> String {
     raw.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_bidi_control(*c))
         .take(max_chars)
         .collect::<String>()
         .trim()

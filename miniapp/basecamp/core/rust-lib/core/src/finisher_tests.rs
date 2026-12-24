@@ -1315,3 +1315,68 @@ fn the_same_run_asked_again_after_it_was_paid_for_is_never_answered_refused() {
     );
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_claim_the_referee_lost_is_sent_again_and_never_on_its_way_for_ever() {
+    let fx = fixture("lost");
+    let mut core = fx.core();
+    let run = replay_text(GAME, ROOT, "WON");
+    let req = finisher::check_finish_params(&params(&run)).unwrap();
+    std::fs::create_dir_all(finisher::replay_path(&fx.dir, GAME).parent().unwrap()).unwrap();
+    std::fs::write(finisher::replay_path(&fx.dir, GAME), &run).unwrap();
+    // Verified earlier; the referee's status now answers 404 (this stub: until two posts).
+    crate::finisher::FinisherLocalState::update_claim(&fx.dir, GAME, |slot| {
+        *slot = Some(FinisherClaim {
+            game_id: GAME.to_owned(),
+            title: "Gauntlet Run".to_owned(),
+            root: format!("cid://{ROOT}"),
+            replay_root: ROOT.to_owned(),
+            replay_sha256: req.replay_sha256.clone(),
+            replay_cid: REPLAY_CID.to_owned(),
+            upload_started: true,
+            holding: HOLD.to_owned(),
+            holding_open: true,
+            submitted: true,
+            state: "verified".to_owned(),
+            number: 2,
+            config: FIN_CONFIG.to_owned(),
+            definition: FIN_DEF.to_owned(),
+            ..Default::default()
+        })
+    })
+    .unwrap();
+    // A check sends the same run record and holding again; the referee is busy: Try again.
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(fx.posts.load(Ordering::Relaxed), 1, "sent again once: {st}");
+    assert_eq!(st["claim"]["state"], "", "no longer on its way: {st}");
+    assert_eq!(st["claim"]["code"], "BUSY", "{st}");
+    assert_eq!(st["claim"]["can_retry"], true, "{st}");
+    // A repeated request is no longer "on its way": it is "working" with Try again.
+    let q = call(&mut core, "quote", &params(&run));
+    assert_eq!(q["already"], false, "{q}");
+    assert_eq!(q["costs"]["total"], "0", "both already paid for: {q}");
+    // Try again: nothing stored or opened again; the referee accepts.
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["result"]["answer"]["state"], "verified");
+    assert_eq!(
+        fx.runs("chunk-upload") + fx.runs("holding-open") + fx.runs("new-public-account"),
+        0,
+        "nothing paid again"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn titles_lose_direction_controls() {
+    assert_eq!(
+        finisher::clean_text("Gauntlet\u{202E}nuR\u{202C} Run\u{2066}", 64),
+        "GauntletnuR Run"
+    );
+    let mut p = params(&replay_text(GAME, ROOT, "WON"));
+    p["title"] = json!("\u{200F}Evil\u{202E}title");
+    let req = finisher::check_finish_params(&p).unwrap();
+    assert_eq!(req.title, "Eviltitle");
+}

@@ -3527,7 +3527,7 @@ fn record_held_as_landed(data_dir: &Path, game_id: &str, held: &HeldCopyRecord, 
         }
         c.config = held.config.clone();
         c.definition = held.definition.clone();
-        if c.title.is_empty() {
+        if !title.is_empty() {
             c.title = title.to_owned();
         }
         c.last_code = String::new();
@@ -3977,7 +3977,8 @@ fn run_finisher_claim_job(
         c.definition = col.definition.clone();
         c.collection_name = col.name.clone();
         c.uri = col.uri.clone();
-        if c.title.is_empty() {
+        // The referee's name for the game, not the asking app's (0.7.2).
+        if !game_title.is_empty() {
             c.title = game_title.clone();
         }
     });
@@ -4206,24 +4207,23 @@ pub fn finisher_quote(
         let mut working = c.clone();
         working.game_id = req.game_id.clone();
         working.state = finisher::STATE_WORKING.to_owned();
-        let title = if req.title.is_empty() {
-            c.shown_title()
-        } else {
-            req.title.clone()
-        };
-        return already_quote(&working, &title);
+        return already_quote(&working, &c.shown_title());
     }
-    let saved = load_claim(data_dir, &req.game_id);
+    let mut saved = load_claim(data_dir, &req.game_id);
+    // On its way: asked how it stands first, so a claim the referee lost is not "on its way"
+    // for ever (0.7.2). Unreachable: the saved state stands.
+    if saved
+        .as_ref()
+        .is_some_and(|c| c.accepted() && c.state != finisher::STATE_LANDED)
+    {
+        let _ = finisher_poll(data_dir, cfg, &req.game_id);
+        saved = load_claim(data_dir, &req.game_id);
+    }
     // Accepted already (landed, or on its way): whatever this run is, nothing is paid, and the
     // network isn't needed to say so (0.7.2: a finished game always answers with its state and
     // copy number).
     if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
-        let title = if req.title.is_empty() {
-            c.shown_title()
-        } else {
-            req.title.clone()
-        };
-        return already_quote(c, &title);
+        return already_quote(c, &c.shown_title());
     }
     // The same run handed over again after its claim spent LEZ: never answered as refused.
     let refuse = |words: &str| match saved.as_ref() {
@@ -4239,11 +4239,8 @@ pub fn finisher_quote(
     let Some(game) = games.iter().find(|g| g.game_id == req.game_id) else {
         return refuse(finisher::NOT_A_GAME_WORDS);
     };
-    let title = if req.title.is_empty() {
-        game.shown_title()
-    } else {
-        req.title.clone()
-    };
+    // The game's name as the referee lists it, never the asking app's words (0.7.2).
+    let title = game.shown_title();
     if let Some(words) = game.replay_root_refusal(&req.replay_root) {
         return refuse(words);
     }
@@ -4382,12 +4379,56 @@ pub fn finisher_poll(data_dir: &Path, cfg: &NetworkConfig, game_id: &str) -> Val
                         c.message = words.clone();
                     });
                 }
+                // Accepted, then lost by the referee (0.7.2): sent again as it was.
+                RefereeReply::NotFound if c.accepted() => {
+                    resubmit_lost_claim(data_dir, cfg, &game_id, &c);
+                }
                 _ => {}
             }
         }
     }
     let c = load_claim(data_dir, &game_id).unwrap_or(c);
     json!({ "ok": true, "claim": finisher::claim_view(&c) })
+}
+
+/// The referee answers "not found" for a claim it accepted (0.7.2): the same stored run record
+/// and the same open holding (both paid for already) are sent again, so nothing new is paid.
+/// Accepted again: as before. Refused: the claim is no longer shown as on its way, and its
+/// plain words say why, with Try again where it can work.
+fn resubmit_lost_claim(data_dir: &Path, cfg: &NetworkConfig, game_id: &str, c: &FinisherClaim) {
+    let root = claim_replay_root(data_dir, c)
+        .filter(|r| !r.trim().is_empty() && !r.starts_with("cid://"))
+        .unwrap_or_else(|| finisher::root_key(&c.root));
+    let replay_cid = finisher::root_key(&c.replay_cid);
+    let lost = |code: &str, words: String| {
+        save_claim(data_dir, game_id, |c| {
+            c.state = String::new();
+            c.number = 0;
+            c.note = String::new();
+            c.last_code = code.to_owned();
+            c.message = words.clone();
+        });
+    };
+    if root.is_empty() || replay_cid.is_empty() || !c.holding_open {
+        return lost("", finisher::CLAIM_LOST_WORDS.to_owned());
+    }
+    match finisher::post_finish(&cfg.faucet_url, game_id, &root, &replay_cid, &c.holding) {
+        RefereeReply::Accepted {
+            state,
+            number,
+            message,
+            ..
+        } => {
+            accept_claim(data_dir, cfg, game_id, &state, number, &message);
+        }
+        // It has it after all: the next status says how it stands.
+        RefereeReply::Refused { code, .. } if code == "ALREADY_CLAIMED" => {}
+        RefereeReply::Refused { code, message, .. } => {
+            lost(&code, finisher::refusal_words(&code, &message, None));
+        }
+        // No answer: asked again on the next check.
+        RefereeReply::NotFound | RefereeReply::NoAnswer(_) => {}
+    }
 }
 
 /// `finisher("claims")`: every saved Finisher claim, newest first.
