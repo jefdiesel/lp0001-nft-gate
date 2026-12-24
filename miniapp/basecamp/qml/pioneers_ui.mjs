@@ -591,6 +591,10 @@ export function claimStatusLine(req, isNamesWallet) {
     return ""
 }
 
+/// The proof landed, but this app never got the slot the room entry needs (it landed after the
+/// helper stopped waiting).
+export var PROOF_WITHOUT_SLOT_LINE = "The proof step took too long to reach a block, so it can't be used to enter the room. Your Pioneer is safe. Press Try again to make a new proof."
+
 export function enterStatusLine(proofReq, callReq, isNamesWallet) {
     var where = isNamesWallet ? "Names Wallet" : "Logos Pioneers"
     if (callReq) {

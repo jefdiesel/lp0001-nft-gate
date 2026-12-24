@@ -1556,12 +1556,10 @@ Item {
                 activeProofReq = null
                 submitRoomEnterCall(slotHex, pendingProofMessage || roomMessage)
             } else if (st === "ready") {
-                // Ready with no slot (a proof that landed late, from an older core): it can't
-                // enter the room, so stop waiting and say what to do (0.7.1).
-                activeProofReq = null
                 enterBusy = false
                 enterIsProblem = true
-                enterLine = "Your proof landed late and the app did not keep its details. Press Enter the room again to make a new one."
+                enterLine = Ui.PROOF_WITHOUT_SLOT_LINE
+                activeProofReq = { state: "failed", status: { state: "failed", plain_message: enterLine } }
             } else if (st === "failed" || st === "rejected" || st === "cancelled" || st === "expired") {
                 enterBusy = false
                 enterIsProblem = st === "failed"

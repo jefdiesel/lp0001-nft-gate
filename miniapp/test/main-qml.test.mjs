@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+import * as Ui from '../basecamp/qml/pioneers_ui.mjs';
 import { loadMain } from './main-qml-harness.mjs';
 
 const MAIN_QML = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
@@ -75,4 +76,29 @@ test('review #40: a late local picture reply never replaces a newer choice', () 
   m.loadLocalPicturePreview('/p/new.png');
   bad.reply({ ok: false, error: 'not a picture' });
   assert.equal(m.addPictureError, '');
+});
+
+test('review #21: a proof that is ready without its slot ends as a failure in plain words', () => {
+  const pending = { request: 'proof-1', status: { state: 'waiting-for-block' } };
+  const h = loadMain({ enterBusy: true, activeProofReq: pending });
+  const m = h.main;
+  m.ensureSdk().current = { module: Ui.CORE_MODULE };
+  m.pollMembershipProof();
+  h.take('membership_proof_status').reply({ success: true, value: { request: 'proof-1', status: { state: 'ready' } } });
+  assert.equal(m.enterBusy, false);
+  assert.equal(m.enterIsProblem, true);
+  assert.equal(m.enterLine, Ui.PROOF_WITHOUT_SLOT_LINE);
+  assert.equal(h.waiting('propose_call'), 0);
+  assert.equal(m.enterPartsList[0].state, 'failed');
+  assert.equal(m.enterPartsList[0].line, Ui.PROOF_WITHOUT_SLOT_LINE);
+
+  // With its slot, the entry is sent as before.
+  const ok = loadMain({ enterBusy: true, activeProofReq: pending });
+  ok.main.ensureSdk().current = { module: Ui.CORE_MODULE };
+  let sent = '';
+  ok.main.submitRoomEnterCall = (slot) => { sent = slot; };
+  ok.main.pollMembershipProof();
+  ok.take('membership_proof_status').reply({ success: true, value: { request: 'proof-1', status: { state: 'ready', proof: { slot: 'ab'.repeat(32) } } } });
+  assert.equal(sent, 'ab'.repeat(32));
+  assert.equal(ok.main.enterBusy, true);
 });
