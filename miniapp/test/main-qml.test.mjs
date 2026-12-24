@@ -123,6 +123,26 @@ test('0.7.2: a proof refused as already in the room, or for a full one, reads th
   }
 });
 
+test('0.7.2: an entry sent before the app was closed is followed until it lands', () => {
+  const h = loadMain({ holdsNft: true });
+  const m = h.main;
+  let room = 0;
+  m.refreshRoomList = () => { room++; };
+  m.applyRoomEntry({ on_its_way: true, error: null });
+  assert.equal(m.entryOnItsWay, true);
+  assert.equal(Ui.enterPrereqLine({ deployed: true, holdsNft: true, proverReady: true, publicBal: '0', privateBal: '0', entryOnItsWay: true }), Ui.ENTRY_ON_ITS_WAY_LINE);
+  m.roomEntered = true;
+  m.applyRoomEntry({ on_its_way: false, error: null });
+  assert.deepEqual([m.entryOnItsWay, room, m.enterLine], [false, 1, '']);
+
+  const r = loadMain({ holdsNft: true }).main;
+  r.applyRoomEntry({ on_its_way: true, error: null });
+  r.applyRoomEntry({ on_its_way: false, error: 'It did not go through.' });
+  assert.deepEqual([r.entryOnItsWay, r.enterIsProblem, r.enterLine], [false, true, 'It did not go through.']);
+  r.applyRoomEntry(undefined);
+  assert.equal(r.entryOnItsWay, false);
+});
+
 // A room of `total` entries read through the stub, failing `fails(number, tries)` reads.
 function roomRpc(fails) {
   const bridge = Stub.createStubBridge('entered');

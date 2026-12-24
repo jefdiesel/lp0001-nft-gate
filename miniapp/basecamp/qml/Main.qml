@@ -80,6 +80,8 @@ Item {
     property string builtinPrivateAccount: ""
     property bool holdsNft: false
     property bool roomEntered: false
+    /// A room entry sent before this opening, not seen to land yet (0.7.2).
+    property bool entryOnItsWay: false
     property int myEntryNumber: 0
     property string myEntryMessage: ""
     property string myEntryDate: ""
@@ -334,6 +336,7 @@ Item {
         holdsNft: holdsNft,
         entered: roomEntered,
         roomFull: roomFull,
+        entryOnItsWay: entryOnItsWay,
         pendingPrivateBal: pendingPrivateBalance
     }))
     readonly property string claimPrereq: Ui.claimPrereqLine({
@@ -351,6 +354,7 @@ Item {
         entered: roomEntered,
         roomFull: roomFull,
         roomCap: roomCap,
+        entryOnItsWay: entryOnItsWay && !enterBusy,
         publicBal: publicBalance,
         privateBal: privateBalance,
         pendingPrivateBal: pendingPrivateBalance,
@@ -489,6 +493,14 @@ Item {
         repeat: true
         running: root.walletPollMs > 0
         onTriggered: root.pollWallet()
+    }
+
+    // Follows an entry sent before the app was closed until it lands (0.7.2).
+    Timer {
+        interval: 5000
+        repeat: true
+        running: root.entryOnItsWay && !root.roomEntered && !root.enterBusy
+        onTriggered: root.refreshCoreStatus(null)
     }
 
     Timer {
@@ -1474,6 +1486,7 @@ Item {
                         if (st.room.entry_block_id) myEntryBlockId = Number(st.room.entry_block_id)
                     }
                 }
+                applyRoomEntry(st.room_entry)
                 coreView = Ui.walletSnapshot({
                     publicBalance: st.balances ? st.balances["public"] : "0",
                     privateBalance: st.balances ? st.balances["private"] : "0",
@@ -1514,6 +1527,21 @@ Item {
             }
             if (onDone) onDone()
         })
+    }
+
+    /// The core's word on a room entry sent before this opening (0.7.2).
+    function applyRoomEntry(entry) {
+        var was = entryOnItsWay
+        entryOnItsWay = !usingNamesWallet && !roomEntered && !!entry && entry.on_its_way === true
+        if (!was || entryOnItsWay || enterBusy) return
+        if (roomEntered) {
+            enterIsProblem = false
+            enterLine = ""
+            refreshRoomList()
+        } else if (entry && entry.error) {
+            enterIsProblem = true
+            enterLine = String(entry.error)
+        }
     }
 
     function refreshActiveWalletBalances() {
@@ -5980,11 +6008,11 @@ Item {
                             look: root.look
                             strong: true
                             label: root.enterIsProblem ? "Try again" : "Prove and enter"
-                            busyLabel: "Proving and entering…"
-                            working: root.enterBusy
+                            busyLabel: root.enterBusy ? "Proving and entering…" : "Entry on its way…"
+                            working: root.enterBusy || root.entryOnItsWay
                             changes: true
                             busy: root.anyBusy
-                            enabledNow: root.roomOpen && root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && root.canAffordEnterNow && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
+                            enabledNow: root.roomOpen && root.deployed && root.holdsNft && !root.roomEntered && !root.roomFull && !root.entryOnItsWay && root.canAffordEnterNow && root.messageCheck.ok && (root.usingNamesWallet || root.proverReady)
                             onPressed: root.startEnterRoom()
                         }
 

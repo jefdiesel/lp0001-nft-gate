@@ -1234,6 +1234,7 @@ fn run_enter_job(
         &slot_hex,
         message,
         username,
+        &|_| {},
     ) {
         Ok(enter_res) => {
             let number = enter_res["number"].as_u64().unwrap_or(0);

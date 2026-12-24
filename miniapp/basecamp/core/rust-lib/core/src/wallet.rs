@@ -213,7 +213,8 @@ fn run_helper_output(
     args: &[String],
     stdout: &mut String,
 ) -> Result<Value, CliError> {
-    let (ran, password) = spawn_helper(data_dir, cfg, helper_override, args, &RunOpts::default())?;
+    let opts = RunOpts::default();
+    let (ran, password) = spawn_helper(data_dir, cfg, helper_override, args, &opts, None)?;
     *stdout = ran.stdout.clone();
     read_helper_answer(&ran, &password)
 }
@@ -237,12 +238,16 @@ struct Ran {
     stopped: bool,
 }
 
+/// Told each transaction's hash just before it goes out ([`SENDING_MARK`]).
+type OnSend<'a> = &'a (dyn Fn(&str) + Sync);
+
 fn spawn_helper(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
     args: &[String],
     opts: &RunOpts,
+    on_send: Option<OnSend<'_>>,
 ) -> Result<(Ran, String), CliError> {
     let helper = find_helper(data_dir, helper_override).ok_or_else(|| {
         CliError::Failed(
@@ -291,6 +296,10 @@ fn spawn_helper(
     let start_failed = |e: std::io::Error| {
         CliError::Failed(format!("Logos Pioneers could not start its tools ({e})."))
     };
+    if let Some(on_send) = on_send {
+        let ran = run_watching_sends(cmd, on_send).map_err(start_failed)?;
+        return Ok((ran, password));
+    }
     let Some(limit) = opts.limit else {
         let out = cmd.output().map_err(start_failed)?;
         let ran = Ran {
@@ -306,6 +315,47 @@ fn spawn_helper(
         run_within_limit(cmd, limit).map_err(start_failed)?,
         password,
     ))
+}
+
+/// Runs `cmd` to its end, passing each [`SENDING_MARK`] hash to `on_send` as it is written.
+fn run_watching_sends(mut cmd: Command, on_send: OnSend<'_>) -> std::io::Result<Ran> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let mut out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let (stdout, stderr) = std::thread::scope(|s| {
+        let errs = s.spawn(move || {
+            let mut text = String::new();
+            let Some(pipe) = err_pipe else { return text };
+            let mut lines = BufReader::new(pipe);
+            let mut raw = Vec::new();
+            while matches!(lines.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
+                let line = String::from_utf8_lossy(&raw).to_string();
+                if let Some(hash) = line.trim().strip_prefix(SENDING_MARK) {
+                    on_send(hash.trim());
+                }
+                text.push_str(&line);
+                raw.clear();
+            }
+            text
+        });
+        let mut out = Vec::new();
+        if let Some(p) = out_pipe.as_mut() {
+            let _ = p.read_to_end(&mut out);
+        }
+        (
+            String::from_utf8_lossy(&out).to_string(),
+            errs.join().unwrap_or_default(),
+        )
+    });
+    let status = child.wait()?;
+    Ok(Ran {
+        stdout,
+        stderr,
+        code: status.code(),
+        success: status.success(),
+        stopped: false,
+    })
 }
 
 /// Reads one pipe on its own thread, passing on each piece as it comes.
@@ -465,7 +515,7 @@ fn run_wallet_step(
         limit: Some(limit),
         env: vec![(WAIT_MS_ENV, tx_wait.as_millis().to_string())],
     };
-    let out = match spawn_helper(data_dir, cfg, helper_override, args, &opts) {
+    let out = match spawn_helper(data_dir, cfg, helper_override, args, &opts, None) {
         Ok((ran, password)) => StepOutcome {
             result: read_helper_answer(&ran, &password),
             stopped: ran.stopped,
@@ -722,6 +772,7 @@ pub fn prove_onchain_sent(
     (res, sent)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn enter_room(
     data_dir: &Path,
     cfg: &NetworkConfig,
@@ -730,6 +781,7 @@ pub fn enter_room(
     slot_hex: &str,
     message: &str,
     username: &str,
+    on_send: OnSend<'_>,
 ) -> Result<Value, CliError> {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
@@ -750,7 +802,14 @@ pub fn enter_room(
         args.push("--username".to_owned());
         args.push(username.to_owned());
     }
-    run_wallet_tx(data_dir, cfg, helper_override, &args)
+    ensure_helper_up_to_date(data_dir, helper_override)?;
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let opts = RunOpts::default();
+    let res = spawn_helper(data_dir, cfg, helper_override, &args, &opts, Some(on_send))
+        .and_then(|(ran, password)| read_helper_answer(&ran, &password));
+    sync::mark_changed(data_dir);
+    res
 }
 
 pub fn prepare_picture_helper(

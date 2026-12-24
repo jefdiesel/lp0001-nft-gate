@@ -393,6 +393,7 @@ impl PioneersCore {
                 "checked": cached.known() && st["holding_checked"].as_bool().unwrap_or(false)
             },
             "room": st["room"].clone(),
+            "room_entry": self.sdk.room_entry(&self.cfg, cached.known() && cached.fresh()),
             // Balances, holding and room above are as of `synced_at_ms` (`known`: ever read;
             // `fresh`: read after this wallet's last transaction).
             "sync": {

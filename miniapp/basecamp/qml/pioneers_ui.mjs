@@ -363,7 +363,7 @@ export function balanceSummaryLine(publicBal, privateBal, runCostNeeded, opts) {
     var priv = addDecimalStrings(privateBal, o.pendingPrivateBal || "0")
     var total = addDecimalStrings(pub, priv)
     if (holdsNft && !entered) {
-        if (o.roomFull === true) {
+        if (o.roomFull === true || o.entryOnItsWay === true) {
             return ""
         }
         if (canAffordEnter(pub, priv, "0")) {
@@ -400,6 +400,9 @@ export function claimPrereqLine(opts) {
     return ""
 }
 
+/// An entry sent before the app was closed (0.7.2).
+export const ENTRY_ON_ITS_WAY_LINE = "Your room entry was sent and is on its way. This page updates when it arrives. You don't need to do or pay anything."
+
 export function enterPrereqLine(opts) {
     var o = opts || {}
     if (!o.deployed || o.entered === true) return ""
@@ -407,6 +410,7 @@ export function enterPrereqLine(opts) {
         var cap = Number(o.roomCap || Codec.DEFAULT_ROOM_CAP)
         return "The room is full (all " + formatCount(cap) + " entries are taken)."
     }
+    if (o.entryOnItsWay === true) return ENTRY_ON_ITS_WAY_LINE
     if (o.holdsNft !== true) {
         return ENTER_NEED_NFT_LINE
     }

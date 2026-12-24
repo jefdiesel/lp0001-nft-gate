@@ -232,6 +232,11 @@ case "$sub" in
     echo '{{"tx":"{TEST_TX}","block":20,"slot":"{TEST_SLOT}","slot_pda":"{TEST_GATE}","actor":"{TEST_PUB}","nonce":0,"not_before":1000,"expires_at":4600000,"pay_net_debit":"6100000","refund_pending":"3900000","dry_run_fee":"6100000","dry_run_reserve":"10000000"}}'
     ;;
   enter)
+    echo "SENDS_MARKED 1" >&2
+    echo "SENDING_TX {TEST_TX}" >&2
+    if [ -f "$wdir/enter-refused" ]; then echo "nonce too low" >&2; exit 1; fi
+    if [ -f "$wdir/enter-timeout" ]; then echo "Request timeout" >&2; exit 1; fi
+    if [ -f "$wdir/enter-waits" ]; then sleep 3; fi
     touch "$wdir/entered"
     echo '{{"tx":"{TEST_TX}","block":25,"number":1,"actor":"{TEST_PUB}","slot":"{TEST_SLOT}","block_time_ms":2000,"message":"Hello Pioneers","fee_paid":"1448648"}}'
     ;;
@@ -5823,6 +5828,7 @@ fn a_note_or_name_starting_with_a_hyphen_reaches_the_helper_as_one_argument() {
         TEST_SLOT,
         "- gm from Lisbon",
         "",
+        &|_| {},
     )
     .unwrap();
     let args = last_args();
@@ -6202,7 +6208,11 @@ fn no_proof_is_paid_for_when_already_in_the_room_or_it_is_full() {
 #[test]
 fn no_proof_is_paid_for_while_an_entry_is_on_its_way() {
     // (minutes since the entry was sent, the new proof's code)
-    for (age, code) in [(1, json!("ENTRY_ON_ITS_WAY")), (20, Value::Null)] {
+    for (age, code) in [
+        (1, json!("ENTRY_ON_ITS_WAY")),
+        (50, json!("ENTRY_ON_ITS_WAY")),
+        (61, Value::Null),
+    ] {
         let dir = temp_dir(&format!("entry-on-its-way-{age}"));
         let helper = write_fake_helper(&dir, true, "ok");
         // Not in a block yet.
@@ -6226,6 +6236,123 @@ fn no_proof_is_paid_for_while_an_entry_is_on_its_way() {
         assert_eq!(proof["status"]["code"], code, "{proof}");
         let paid = dir.join("wallet/shielded").exists();
         assert_eq!(paid, code.is_null(), "{proof}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn approved_entry(core: &mut PioneersCore, owner: &Caller) -> String {
+    let access: Value = serde_json::from_str(&core.request_access(owner, "Enter")).unwrap();
+    let _ = core.approve_request(owner, access["value"]["request"].as_str().unwrap(), "");
+    let mut act = vec![0u8];
+    act.extend_from_slice(&hex::decode(TEST_SLOT).unwrap());
+    act.extend_from_slice(&2u32.to_le_bytes());
+    act.extend_from_slice(b"hi");
+    act.extend_from_slice(&0u32.to_le_bytes());
+    let asked = core.propose_call(owner, TEST_ROOM, "[]", &hex::encode(act), "Enter");
+    let asked: Value = serde_json::from_str(&asked).unwrap();
+    let id = asked["value"]["request"].as_str().unwrap().to_owned();
+    let ok: Value = serde_json::from_str(&core.approve_request(owner, &id, "")).unwrap();
+    assert_eq!(ok["success"], true, "{ok}");
+    id
+}
+
+/// The app closed while the helper still waited for the entry's block: the entry is known when
+/// it opens again, and no second proof is paid for (0.7.2).
+#[test]
+fn an_entry_is_saved_as_it_goes_out_not_when_the_helper_returns() {
+    let dir = temp_dir("entry-saved-at-send");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let landed = Arc::new(AtomicBool::new(false));
+    let seen = landed.clone();
+    let chain = spawn_http_server(move |_, body| {
+        if !seen.load(Ordering::SeqCst) {
+            return (200, json!({ "result": null }).to_string());
+        }
+        let call: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        if call["method"] == "getTransaction" {
+            return (200, json!({ "result": [{}, 77] }).to_string());
+        }
+        // The room's marker for the account that entered.
+        let mut marker = vec![0u8; 41];
+        marker[0] = 1;
+        let data = json!({ "actor_states": { TEST_ROOM: marker } });
+        (200, json!({ "result": { "data": data } }).to_string())
+    });
+    std::fs::create_dir_all(dir.join("wallet")).unwrap();
+    std::fs::write(dir.join("wallet/holds"), "").unwrap();
+    std::fs::write(dir.join("wallet/enter-waits"), "").unwrap();
+    let cfg = test_cfg(&chain.url, "");
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper.clone()));
+    let id = approved_entry(&mut core, &owner);
+    let saved = || std::fs::read_to_string(dir.join("provider.json")).unwrap();
+    for _ in 0..80 {
+        if saved().contains(TEST_TX) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let v: Value = serde_json::from_str(&core.request_status(&owner, &id)).unwrap();
+    assert_eq!(v["value"]["state"], "running", "{v}");
+    assert!(saved().contains(TEST_TX), "saved while the helper waits");
+
+    // Opened again from what is on disk, with the helper still running.
+    let again = temp_dir("entry-saved-at-send-again");
+    let helper = write_fake_helper(&again, true, "ok");
+    std::fs::create_dir_all(again.join("wallet")).unwrap();
+    std::fs::write(again.join("wallet/holds"), "").unwrap();
+    std::fs::write(again.join("provider.json"), saved()).unwrap();
+    let mut core = PioneersCore::with_config(again.clone(), cfg, Some(helper));
+    let v: Value = serde_json::from_str(&core.request_status(&owner, &id)).unwrap();
+    assert_eq!(v["value"]["state"], "sent", "{v}");
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(st["room_entry"]["on_its_way"], true, "{st}");
+    let proof = approved_proof(&mut core);
+    assert_eq!(proof["status"]["code"], "ENTRY_ON_ITS_WAY", "{proof}");
+    assert!(!again.join("wallet/shielded").exists());
+
+    // It lands: status alone notices, and says so until the wallet was read again.
+    landed.store(true, Ordering::SeqCst);
+    let mut state = String::new();
+    for _ in 0..400 {
+        let _ = core.status();
+        let disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(again.join("provider.json")).unwrap())
+                .unwrap();
+        state = disk["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id.as_str())
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if state != "sent" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(state, "done");
+    let _ = std::fs::remove_dir_all(&again);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_answer_after_the_send_is_not_a_refusal() {
+    for (flag, state) in [("enter-timeout", "sent"), ("enter-refused", "failed")] {
+        let dir = temp_dir(flag);
+        let helper = write_fake_helper(&dir, true, "ok");
+        let chain = spawn_http_server(|_, _| (200, json!({ "result": null }).to_string()));
+        std::fs::create_dir_all(dir.join("wallet")).unwrap();
+        std::fs::write(dir.join("wallet/holds"), "").unwrap();
+        std::fs::write(dir.join("wallet").join(flag), "").unwrap();
+        let mut core =
+            PioneersCore::with_config(dir.clone(), test_cfg(&chain.url, ""), Some(helper));
+        let owner = Caller::App(OWNER_APP.to_owned());
+        let id = approved_entry(&mut core, &owner);
+        let v = wait_for_sdk_request(&mut core, &owner, &id);
+        assert_eq!(v["value"]["state"], state, "{v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

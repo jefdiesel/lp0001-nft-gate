@@ -146,12 +146,17 @@ struct SdkRequest {
     proof_status: Value,
     #[serde(default)]
     proving_started_ms: Option<u64>,
+    /// When a room entry's transaction went out (0.7.2).
+    #[serde(default)]
+    sent_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SdkProvider {
     data_dir: PathBuf,
     state: Arc<Mutex<ProviderData>>,
+    /// When the last background check of sent room entries started.
+    entries_checked_ms: Arc<Mutex<u64>>,
 }
 
 impl SdkProvider {
@@ -185,6 +190,7 @@ impl SdkProvider {
         Self {
             data_dir,
             state: Arc::new(Mutex::new(data)),
+            entries_checked_ms: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -409,6 +415,7 @@ impl SdkProvider {
             error_code: None,
             proof_status: Value::Null,
             proving_started_ms: None,
+            sent_ms: None,
         };
         let view = Self::app_request_view(&req, now);
         data.requests.push(req);
@@ -627,6 +634,7 @@ impl SdkProvider {
             error_code: None,
             proof_status: Value::Null,
             proving_started_ms: None,
+            sent_ms: None,
         };
         let view = Self::app_request_view(&req, now);
         data.requests.push(req);
@@ -762,6 +770,7 @@ impl SdkProvider {
             error_code: None,
             proof_status: Value::Null,
             proving_started_ms: None,
+            sent_ms: None,
         };
         let view = Self::app_request_view(&req, now);
         data.requests.push(req);
@@ -923,6 +932,7 @@ impl SdkProvider {
             error_code: None,
             proof_status: Value::Null,
             proving_started_ms: None,
+            sent_ms: None,
         };
         let view = Self::app_request_view(&req, now);
         data.requests.push(req);
@@ -1243,6 +1253,7 @@ impl SdkProvider {
             error_code: None,
             proof_status: json!({ "state": "awaiting-approval" }),
             proving_started_ms: None,
+            sent_ms: None,
         };
         let view = Self::app_request_view(&req, now);
         data.requests.push(req);
@@ -1580,10 +1591,10 @@ impl SdkProvider {
         }
     }
 
-    /// Room entries sent in the last [`crate::jobs::NOT_SEEN_CLAIM_HOLD`] and not settled, as
-    /// (request, app). An older one is taken as lost, so it can't keep anyone out for good.
+    /// Room entries sent in the last [`ENTRY_HOLD`] and not settled, as (request, app). An older
+    /// one is taken as lost, so it can't keep anyone out for good.
     fn entries_on_their_way(&self) -> Vec<(String, String)> {
-        let hold = crate::jobs::NOT_SEEN_CLAIM_HOLD.as_millis() as u64;
+        let hold = ENTRY_HOLD.as_millis() as u64;
         let now = now_ms();
         let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
         data.requests
@@ -1593,10 +1604,44 @@ impl SdkProvider {
                     && r.state == "sent"
                     && r.payload["room_slot"].is_string()
                     && r.tx.as_deref().is_some_and(|t| !t.is_empty())
-                    && now.saturating_sub(r.decided.unwrap_or(r.created)) < hold
+                    && now.saturating_sub(r.sent_ms.or(r.decided).unwrap_or(r.created)) < hold
             })
             .map(|r| (r.id.clone(), r.app.clone()))
             .collect()
+    }
+
+    /// The room entry sent before this opening, for the page: `on_its_way` until it is settled
+    /// and the wallet was read after it; `error` when it ended without entering. Checks the chain
+    /// in the background, at most every [`ENTRY_CHECK_MS`].
+    pub fn room_entry(&self, cfg: &NetworkConfig, wallet_fresh: bool) -> Value {
+        let waiting = self.entries_on_their_way();
+        if !waiting.is_empty() {
+            let mut last = self
+                .entries_checked_ms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if now_ms().saturating_sub(*last) >= ENTRY_CHECK_MS {
+                *last = now_ms();
+                let (provider, cfg) = (self.clone(), cfg.clone());
+                std::thread::spawn(move || {
+                    for (rid, app) in waiting {
+                        provider.settle_sent(&cfg, &app, &rid);
+                    }
+                });
+            }
+            return json!({ "on_its_way": true, "error": Value::Null });
+        }
+        let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let newest = data
+            .requests
+            .iter()
+            .filter(|r| r.kind == "call" && r.payload["room_slot"].is_string())
+            .max_by_key(|r| r.created);
+        let landed_unread = !wallet_fresh && newest.is_some_and(|r| r.state == "done");
+        let error = newest
+            .filter(|r| r.state == "failed" && r.error_code.as_deref() == Some("REVERTED"))
+            .and_then(|r| r.error.clone());
+        json!({ "on_its_way": landed_unread, "error": error })
     }
 
     /// Whether a request of `kind` other than `rid` is running now.
@@ -1734,6 +1779,18 @@ impl SdkProvider {
             for (rid, app) in self.entries_on_their_way() {
                 self.settle_sent(cfg, &app, &rid);
             }
+            // Before the wallet is read: the helper of that entry may still have it.
+            if !self.entries_on_their_way().is_empty() {
+                self.update_req(id, |r| {
+                    r.state = "failed".to_owned();
+                    r.proof_status = json!({
+                        "state": "failed",
+                        "code": "ENTRY_ON_ITS_WAY",
+                        "plain_message": ENTRY_ON_ITS_WAY
+                    });
+                });
+                return;
+            }
         }
         let status = match wallet::read_wallet_status(&self.data_dir, cfg, helper_override) {
             Ok(s) => s,
@@ -1767,17 +1824,6 @@ impl SdkProvider {
                     "state": "failed",
                     "code": code,
                     "plain_message": words
-                });
-            });
-            return;
-        }
-        if for_room && !self.entries_on_their_way().is_empty() {
-            self.update_req(id, |r| {
-                r.state = "failed".to_owned();
-                r.proof_status = json!({
-                    "state": "failed",
-                    "code": "ENTRY_ON_ITS_WAY",
-                    "plain_message": ENTRY_ON_ITS_WAY
                 });
             });
             return;
@@ -1928,6 +1974,15 @@ impl SdkProvider {
         message: &str,
         username: &str,
     ) {
+        // Saved as it goes out, not when the helper returns (up to 45 minutes later): an app closed
+        // in between must know this entry when it opens again (0.7.2).
+        let on_send = |hash: &str| {
+            self.update_req(id, |r| {
+                r.tx = Some(hash.to_owned());
+                r.phase = Some("confirm".to_owned());
+                r.sent_ms = Some(now_ms());
+            });
+        };
         match wallet::enter_room(
             &self.data_dir,
             cfg,
@@ -1936,6 +1991,7 @@ impl SdkProvider {
             slot_hex,
             message,
             username,
+            &on_send,
         ) {
             Ok(v) => {
                 self.update_req(id, |r| {
@@ -1951,12 +2007,20 @@ impl SdkProvider {
                 self.update_req(id, |r| {
                     r.state = "sent".to_owned();
                     r.phase = Some("confirm".to_owned());
-                    r.tx = (!hash.is_empty()).then_some(hash);
+                    if !hash.is_empty() {
+                        r.tx = Some(hash);
+                    }
                     r.error = None;
                 });
             }
             Err(CliError::Failed(e)) => {
                 self.update_req(id, |r| {
+                    // It went out and only the answer is missing: it may still land.
+                    if r.tx.is_some() && no_answer_after_send(&e) {
+                        r.state = "sent".to_owned();
+                        r.error = None;
+                        return;
+                    }
                     r.state = "failed".to_owned();
                     r.error = Some(if e.contains("but REVERTED") {
                         r.error_code = Some("REVERTED".to_owned());
@@ -1980,6 +2044,21 @@ const PROOF_TOO_LATE: &str = "Your proof landed too late to be used. Try again t
 
 const ENTRY_REVERTED: &str =
     "Your room entry didn't go through: the username or the last place may have been taken first. Refresh, then try again.";
+
+/// How long a sent room entry holds back a new paid proof: longer than the helper waits for its
+/// block (45 minutes).
+const ENTRY_HOLD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const ENTRY_CHECK_MS: u64 = 5_000;
+
+/// Whether a helper that had announced its send ended without saying what became of it: it was
+/// stopped, or the network gave no answer. A refusal by the sequencer is an answer.
+fn no_answer_after_send(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    error == wallet::STEP_ENDED_WORDS
+        || e.contains("timeout")
+        || e.contains("timed out")
+        || e.contains("networking or low-level protocol error")
+}
 
 const ENTRY_ON_ITS_WAY: &str =
     "Your earlier room entry was sent and may still arrive, so nothing new was sent. Try again in a few minutes: it checks that entry first.";
@@ -2118,6 +2197,7 @@ mod panic_guard_tests {
                 requests,
                 ..ProviderData::default()
             })),
+            entries_checked_ms: Arc::new(Mutex::new(0)),
         };
         (p, dir)
     }
