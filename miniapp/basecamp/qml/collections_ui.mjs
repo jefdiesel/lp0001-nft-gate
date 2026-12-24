@@ -304,18 +304,39 @@ export function perCopyCost(offer, stored) {
     return { pictures: n, paidPictures: paid, faucetNeed: faucetNeed, creatorShare: creatorShare }
 }
 
+// The core asks the faucet only when the account can't cover the whole cost itself.
+function ownAccountPaysLine(need) {
+    return "Your Pioneers account pays for all of it, about " + formatNumber(need)
+        + " LEZ: it already holds enough, so the faucet isn't asked."
+}
+
+// The cost line for a one-picture collection whose picture stores `stored` bytes (0 for a picture
+// already on chain), mirroring the core (jobs.rs CreatePricing::need).
+export function singleCostLine(offer, stored, balance) {
+    var o = offer || {}
+    var flat = Number(o.create_amount) || 15000000
+    var overhead = Number(o.create_overhead) || 6000000
+    var perByte = Number(o.create_per_byte) || 21
+    var need = Math.max(flat, overhead + perByte * Math.max(0, Number(stored) || 0))
+    var known = balance !== null && balance !== undefined && String(balance) !== ""
+    return known && Number(balance) >= need ? ownAccountPaysLine(need) : COST_FAUCET_LINE
+}
+
 // The plain cost line for the add form, and whether the creator's account is short.
 // `balance` is the Pioneers account's balance ("" or null = not known yet).
 export function perCopyCostLine(cost, balance) {
     if (!cost) return { line: "The faucet can't pay for one picture per copy yet.", short: true }
+    var known = balance !== null && balance !== undefined && String(balance) !== ""
+    var bal = known ? Math.max(0, Number(balance) || 0) : 0
+    if (known && bal >= cost.faucetNeed + cost.creatorShare) {
+        return { line: ownAccountPaysLine(cost.faucetNeed + cost.creatorShare), short: false }
+    }
     if (cost.creatorShare <= 0) {
         return { line: COST_FAUCET_LINE + " (all " + formatNumber(cost.pictures) + " pictures).", short: false }
     }
     var line = "The faucet pays for " + formatNumber(cost.paidPictures) + " pictures. Pictures "
         + formatNumber(cost.paidPictures + 1) + " to " + formatNumber(cost.pictures)
         + " cost about " + formatNumber(cost.creatorShare) + " LEZ from your Pioneers account."
-    var known = balance !== null && balance !== undefined && String(balance) !== ""
-    var bal = known ? Math.max(0, Number(balance) || 0) : 0
     if (known && bal < cost.creatorShare) {
         line += " It holds " + formatNumber(bal) + " LEZ: add " + formatNumber(cost.creatorShare - bal) + " LEZ more first."
         return { line: line, short: true }

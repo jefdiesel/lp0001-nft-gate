@@ -245,7 +245,11 @@ Item {
         for (var i = 0; i < addPictures.length; i++) out.push(Number(addPictures[i].stored || 0))
         return out
     }
-    readonly property var addPerCopyCostInfo: ColUi.perCopyCostLine(ColUi.perCopyCost(perCopyOffer, addPicturesStored), publicBalance)
+    readonly property var addPerCopyCostInfo: ColUi.perCopyCostLine(ColUi.perCopyCost(perCopyOffer, addPicturesStored), pioneersBalance)
+    readonly property bool addHasPerCopyCost: addPictureMode === "files" && addPictures.length > 0 && !addPicturesChecking
+    readonly property string addCostLine: addHasPerCopyCost ? addPerCopyCostInfo.line
+        : (addPictureMode === "files" ? ColUi.COST_FAUCET_LINE
+        : ColUi.singleCostLine(perCopyOffer, addPictureMode === "file" && addPictureInfo ? (addPictureInfo.stored_size || addPictureInfo.size) : 0, pioneersBalance))
 
     readonly property var mergedCollections: ColUi.mergeCollectionsList(collectionsRaw, heldCopies, activePublicAccount).items
     readonly property var addNameCheck: ColUi.validateCollectionName(addName)
@@ -263,6 +267,8 @@ Item {
     readonly property bool canAffordEnterNow: Ui.canAffordEnter(publicBalance, privateBalance, pendingPrivateBalance)
     readonly property bool claimNeedsShieldNow: Ui.claimNeedsShield(privateBalance, pendingPrivateBalance)
     readonly property bool balancesKnown: usingNamesWallet || coreSync.known
+    // What the built-in account, which pays for collections, holds ("" = not known yet).
+    readonly property string pioneersBalance: !usingNamesWallet && coreSync.known ? publicBalance : ""
     readonly property string balanceLine: claimBusy
         ? "Claiming your Pioneer…"
         : !balancesKnown ? ""
@@ -3183,9 +3189,8 @@ Item {
                             Text {
                                 textFormat: Text.PlainText
                                 Layout.fillWidth: true
-                                readonly property bool perCopyCost: root.addPictureMode === "files" && root.addPictures.length > 0 && !root.addPicturesChecking
-                                text: perCopyCost ? root.addPerCopyCostInfo.line : ColUi.COST_FAUCET_LINE
-                                color: perCopyCost && root.addPerCopyCostInfo.short ? look.brass : look.dim
+                                text: root.addCostLine
+                                color: root.addHasPerCopyCost && root.addPerCopyCostInfo.short ? look.brass : look.dim
                                 font.family: look.sans
                                 font.pixelSize: look.px(14)
                                 wrapMode: Text.Wrap

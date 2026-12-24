@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+import * as ColUi from '../basecamp/qml/collections_ui.mjs';
 import * as Ui from '../basecamp/qml/pioneers_ui.mjs';
 import * as Stub from '../basecamp/qml/StubModule.mjs';
 import * as Codec from '../basecamp/qml/pioneers_codec.mjs';
@@ -176,4 +177,37 @@ test('review #45: Refresh keeps the room on screen and says how many entries fai
   assert.deepEqual(m.roomEntries.map((e) => e.number), numbers);
   assert.equal(m.roomUnread, numbers.length);
   assert.ok(MAIN_QML.includes('Ui.roomUnreadLine(root.roomUnread)'));
+});
+
+const OFFER = {
+  available: true,
+  create_per_picture: '1000000', create_max_paid_pictures: '100',
+  create_overhead: '6000000', create_per_byte: '21', create_amount: '15000000',
+};
+
+test('review #2: the cost line says this account pays when its balance covers the whole cost', () => {
+  const split = ColUi.perCopyCost(OFFER, Array(104).fill(30000));
+  const full = split.faucetNeed + split.creatorShare;
+  const own = ColUi.perCopyCostLine(split, String(full));
+  assert.equal(own.short, false);
+  assert.equal(own.line, `Your Pioneers account pays for all of it, about ${ColUi.formatNumber(full)} LEZ: it already holds enough, so the faucet isn't asked.`);
+  assert.match(ColUi.perCopyCostLine(split, String(full - 1)).line, /^The faucet pays for 100 pictures/);
+  const all = ColUi.perCopyCost(OFFER, [1000, 1000]);
+  assert.match(ColUi.perCopyCostLine(all, '500000000').line, /^Your Pioneers account pays for all of it, about 15,000,000 LEZ/);
+  assert.match(ColUi.perCopyCostLine(all, '').line, /^Paid by the Logos Pioneers faucet/);
+
+  // One picture: the flat amount, or more for a big file; a picture already on chain stores nothing.
+  assert.equal(ColUi.singleCostLine(OFFER, 0, '14999999'), ColUi.COST_FAUCET_LINE);
+  assert.match(ColUi.singleCostLine(OFFER, 0, '15000000'), /^Your Pioneers account pays for all of it, about 15,000,000 LEZ/);
+  assert.equal(ColUi.singleCostLine(OFFER, 1000000, '15000000'), ColUi.COST_FAUCET_LINE);
+  assert.match(ColUi.singleCostLine(OFFER, 1000000, '27000000'), /about 27,000,000 LEZ/);
+  assert.equal(ColUi.singleCostLine(null, 0, ''), ColUi.COST_FAUCET_LINE);
+
+  const h = loadMain({ perCopyOffer: OFFER, publicBalance: '500000000' });
+  assert.equal(h.main.addCostLine, ColUi.COST_FAUCET_LINE, 'balance not known yet');
+  h.main.coreSync = { known: true };
+  assert.match(h.main.addCostLine, /^Your Pioneers account pays/);
+  h.main.addPictureMode = 'files';
+  h.main.addPictures = Array(104).fill({ stored: 30000 });
+  assert.match(h.main.addCostLine, /^Your Pioneers account pays/);
 });
