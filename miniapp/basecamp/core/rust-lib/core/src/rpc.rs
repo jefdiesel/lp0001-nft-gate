@@ -15,6 +15,7 @@ pub const READ_ALLOWLIST: &[&str] = &[
 ];
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub fn is_allowed_method(method: &str) -> bool {
     READ_ALLOWLIST.contains(&method.trim())
@@ -67,17 +68,40 @@ pub fn read_rpc(rpc_url: &str, method: &str, params_json: &str) -> Value {
 }
 
 pub fn raw_rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(CONNECT_TIMEOUT)
+        .timeout_read(RPC_TIMEOUT)
+        .timeout_write(Duration::from_secs(8))
+        .build();
+    rpc_call_on(&agent, rpc_url, method, params)
+}
+
+/// [`raw_rpc_call`] that gives up after `within`, whatever the sequencer does.
+pub fn raw_rpc_call_within(
+    rpc_url: &str,
+    method: &str,
+    params: Value,
+    within: Duration,
+) -> Result<Value, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(within.min(CONNECT_TIMEOUT))
+        .timeout(within)
+        .build();
+    rpc_call_on(&agent, rpc_url, method, params)
+}
+
+fn rpc_call_on(
+    agent: &ureq::Agent,
+    rpc_url: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": method,
         "params": params
     });
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(RPC_TIMEOUT)
-        .timeout_write(Duration::from_secs(8))
-        .build();
     let resp = match agent
         .post(rpc_url)
         .set("Content-Type", "application/json")

@@ -7,6 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -312,40 +315,100 @@ pub fn read_actor_state(
     account_id: &str,
     program_id: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    let params = json!([{
+    let params = actor_state_params(account_id, program_id);
+    let account = rpc::raw_rpc_call(rpc_url, "getAccountView", params)?;
+    Ok(actor_state_in(&account, program_id))
+}
+
+fn actor_state_params(account_id: &str, program_id: &str) -> Value {
+    json!([{
         "account_id": account_id,
         "program_account_id": program_id
-    }]);
-    let account = rpc::raw_rpc_call(rpc_url, "getAccountView", params)?;
-    if account.is_null() {
-        return Ok(None);
-    }
-    let states = match account.get("data").and_then(|d| d.get("actor_states")) {
-        Some(v) => v,
-        None => return Ok(None),
-    };
-    let raw = match states.get(program_id) {
-        Some(v) => v,
-        None => return Ok(None),
-    };
-    let Some(arr) = raw.as_array() else {
-        return Ok(None);
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let Some(n) = item.as_u64() else {
-            return Ok(None);
-        };
-        if n > 255 {
-            return Ok(None);
+    }])
+}
+
+/// `program_id`'s state in a `getAccountView` answer (None: absent, empty or not bytes).
+fn actor_state_in(account: &Value, program_id: &str) -> Option<Vec<u8>> {
+    let raw = account.get("data")?.get("actor_states")?.get(program_id)?;
+    let bytes = raw
+        .as_array()?
+        .iter()
+        .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
+        .collect::<Option<Vec<u8>>>()?;
+    (!bytes.is_empty()).then_some(bytes)
+}
+
+/// Account reads for one Collections call: they share a time budget, and a failed read is tried
+/// once more while there is time.
+struct BudgetReader {
+    rpc_url: String,
+    deadline: Instant,
+}
+
+/// The time one Collections call may spend (the app waits 25 s for its answer).
+const READ_BUDGET: Duration = Duration::from_secs(15);
+/// The most one read may take, so a stuck one leaves time for its second try.
+const READ_TIMEOUT: Duration = Duration::from_secs(6);
+const READ_RETRY_PAUSE: Duration = Duration::from_millis(250);
+/// Account reads in flight at once.
+const READS_AT_ONCE: usize = 8;
+
+impl BudgetReader {
+    fn new(cfg: &NetworkConfig, budget: Duration) -> Self {
+        Self {
+            rpc_url: cfg.rpc.trim().to_owned(),
+            deadline: Instant::now() + budget,
         }
-        out.push(n as u8);
     }
-    if out.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(out))
+
+    fn time_left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
     }
+
+    fn read(&self, acct: &str, prog: &str) -> Result<Option<Vec<u8>>, String> {
+        if self.rpc_url.is_empty() || prog.is_empty() {
+            return Err("No network is configured.".to_owned());
+        }
+        let mut failure = "Reading the network took too long.".to_owned();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                std::thread::sleep(READ_RETRY_PAUSE.min(self.time_left()));
+            }
+            let left = self.time_left();
+            if left.is_zero() {
+                break;
+            }
+            let params = actor_state_params(acct, prog);
+            let within = left.min(READ_TIMEOUT);
+            match rpc::raw_rpc_call_within(&self.rpc_url, "getAccountView", params, within) {
+                Ok(account) => return Ok(actor_state_in(&account, prog)),
+                Err(e) => failure = e,
+            }
+        }
+        Err(failure)
+    }
+}
+
+/// Runs `work` on every item, at most [`READS_AT_ONCE`] at a time, taking them in order.
+/// Results come back in the items' order.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::with_capacity(items.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..items.len().min(READS_AT_ONCE) {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let result = work(item);
+                done.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((i, result));
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(|e| e.into_inner());
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 pub fn read_native_balance(rpc_url: &str, account_id: &str) -> Result<u128, String> {
@@ -486,22 +549,18 @@ pub const LIST_UNREACHABLE_MESSAGE: &str =
 /// Verifies up to [`MAX_LISTED_COLLECTIONS`] (200) raw faucet entries on chain via `view`,
 /// newest first (the faucet appends new collections at the end), dropping duplicates and any
 /// entry that fails on-chain verification. An entry with a failed read is counted apart.
-pub fn verify_listed_entries_with<F>(
-    cfg: &NetworkConfig,
-    entries: &[Value],
-    mut view: F,
-) -> ListCheck
+/// Entries are checked several at a time ([`in_parallel`]).
+pub fn verify_listed_entries_with<F>(cfg: &NetworkConfig, entries: &[Value], view: F) -> ListCheck
 where
-    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+    F: Fn(&str, &str) -> Result<Option<Vec<u8>>, String> + Sync,
 {
-    let mut verified = Vec::new();
+    let mut check = ListCheck::default();
     let mut seen = BTreeSet::new();
-    let mut dropped = 0usize;
-    let mut unreachable = 0usize;
+    let mut to_check = Vec::new();
 
     for entry in entries.iter().rev().take(MAX_LISTED_COLLECTIONS) {
         let Some(cfg_str) = entry.get("config").and_then(Value::as_str) else {
-            dropped += 1;
+            check.dropped += 1;
             continue;
         };
         let listed_at = entry
@@ -511,39 +570,48 @@ where
         let canonical = match parse_account_b58(cfg_str) {
             Ok(c) => c,
             Err(_) => {
-                dropped += 1;
+                check.dropped += 1;
                 continue;
             }
         };
         if !seen.insert(canonical.clone()) {
-            dropped += 1;
+            check.dropped += 1;
             continue;
         }
-        let mut read_failed = false;
-        let checked = verify_collection_with(cfg, &canonical, listed_at, |acct, prog| {
-            view(acct, prog).inspect_err(|_| read_failed = true)
-        });
-        match checked {
-            Ok(col) => verified.push(col),
-            Err(_) if read_failed => unreachable += 1,
-            Err(_) => dropped += 1,
-        }
+        to_check.push((canonical, listed_at));
     }
     if entries.len() > MAX_LISTED_COLLECTIONS {
-        dropped += entries.len() - MAX_LISTED_COLLECTIONS;
+        check.dropped += entries.len() - MAX_LISTED_COLLECTIONS;
     }
-    ListCheck {
-        verified,
-        dropped,
-        unreachable,
+    let results = in_parallel(&to_check, |(config, listed_at)| {
+        let mut read_failed = false;
+        verify_collection_with(cfg, config, listed_at, |acct, prog| {
+            view(acct, prog).inspect_err(|_| read_failed = true)
+        })
+        .map_err(|_| read_failed)
+    });
+    for result in results {
+        match result {
+            Ok(col) => check.verified.push(col),
+            Err(true) => check.unreachable += 1,
+            Err(false) => check.dropped += 1,
+        }
     }
+    check
 }
 
-type ReadCache = std::sync::Mutex<std::collections::BTreeMap<(String, String), Vec<u8>>>;
+type ReadCache = Mutex<BTreeMap<(String, String), Vec<u8>>>;
 
 fn immutable_reads() -> &'static ReadCache {
-    static CACHE: std::sync::OnceLock<ReadCache> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+    static CACHE: OnceLock<ReadCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Verified collections' mint programs by config account, kept for the session. A config is a
+/// PDA of the mint program that made it, so this never changes.
+fn known_mints() -> &'static Mutex<BTreeMap<String, String>> {
+    static KNOWN: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+    KNOWN.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 /// Reads `acct` under `prog`, from the session cache unless `acct` is one of `fresh` (accounts
@@ -613,12 +681,23 @@ pub fn fetch_and_verify_collections_for(
     faucet_url: &str,
     helper_ready: bool,
 ) -> Value {
+    fetch_and_verify_collections_within(cfg, faucet_url, helper_ready, READ_BUDGET)
+}
+
+/// [`fetch_and_verify_collections_for`] within `budget`, which starts now (the faucet's answer
+/// counts too): entries it has no time for are `unreachable`.
+pub fn fetch_and_verify_collections_within(
+    cfg: &NetworkConfig,
+    faucet_url: &str,
+    helper_ready: bool,
+    budget: Duration,
+) -> Value {
+    let reader = BudgetReader::new(cfg, budget);
     let raw = faucet::get_collections(faucet_url);
     if raw["ok"].as_bool() != Some(true) {
         return raw;
     }
     let entries = raw["collections"].as_array().cloned().unwrap_or_default();
-    let rpc_url = cfg.rpc.trim().to_owned();
     // Only a collection's config account changes (its minted count). The NFT definition and the
     // creator's room marker never change once they exist, so they are read once per session:
     // the list then costs one read per collection instead of three.
@@ -627,11 +706,26 @@ pub fn fetch_and_verify_collections_for(
         .filter_map(|e| e.get("config").and_then(Value::as_str))
         .filter_map(|c| parse_account_b58(c).ok())
         .collect();
+    let known = known_mints()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let check = verify_listed_entries_with(cfg, &entries, |acct, prog| {
-        cached_actor_state(&configs, acct, prog, |a, p| {
-            read_actor_state(&rpc_url, a, p)
-        })
+        // Not made by this mint program: no need to ask the chain again.
+        if known.get(acct).is_some_and(|mint| mint != prog) {
+            return Ok(None);
+        }
+        cached_actor_state(&configs, acct, prog, |a, p| reader.read(a, p))
     });
+    known_mints()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(
+            check
+                .verified
+                .iter()
+                .map(|c| (c.config.clone(), c.mint_program.clone())),
+        );
     if check.verified.is_empty() && check.unreachable > 0 {
         return json!({
             "ok": false,
@@ -738,7 +832,7 @@ pub const CREATE_UPLOAD_DIR: &str = "collection-upload";
 pub const PENDING_CREATE_MESSAGE: &str = "Finish or discard the collection you started first.";
 
 /// Serialises every load-change-save of `collections_state.json` in this process.
-static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STATE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CollectionsLocalState {
@@ -932,27 +1026,37 @@ pub fn merge_copy_numbers(copies: &mut [HeldCopyRecord], found: &[HeldCopyRecord
 }
 
 pub fn load_verified_local_state(data_dir: &Path, cfg: &NetworkConfig) -> Value {
-    let mut state = CollectionsLocalState::load(data_dir);
-    let rpc_url = cfg.rpc.trim().to_owned();
-    if !rpc_url.is_empty()
-        && fill_missing_copy_numbers_with(cfg, &mut state.copies, |acct, prog| {
-            read_actor_state(&rpc_url, acct, prog)
-        })
-    {
+    load_verified_local_state_within(data_dir, cfg, READ_BUDGET)
+}
+
+/// [`load_verified_local_state`] within `budget`: copies it has no time for are `unchecked`.
+pub fn load_verified_local_state_within(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    budget: Duration,
+) -> Value {
+    let state = CollectionsLocalState::load(data_dir);
+    let reader = BudgetReader::new(cfg, budget);
+    let read = |acct: &str, prog: &str| reader.read(acct, prog);
+    let checked = in_parallel(&state.copies, |rec| {
+        let mut rec = [rec.clone()];
+        let filled = fill_missing_copy_numbers_with(cfg, &mut rec, read);
+        let copies = verify_held_copies_with(cfg.nft_program.trim(), &rec, read);
+        (filled.then_some(rec), copies)
+    });
+    let mut found = Vec::new();
+    let mut copies = Vec::new();
+    for (filled, shown) in checked {
+        found.extend(filled.into_iter().flatten());
+        copies.extend(shown);
+    }
+    if !found.is_empty() {
         // The chain reads above take time: write back only the numbers found, into the state as
         // it is on disk now, so a create job's newer progress is never overwritten.
-        let found = state.copies.clone();
         let _ = CollectionsLocalState::update(data_dir, |st| {
             merge_copy_numbers(&mut st.copies, &found)
         });
     }
-    let nft_prog = cfg.nft_program.trim();
-    let copies = verify_held_copies_with(nft_prog, &state.copies, |acct, prog| {
-        if nft_prog.is_empty() || rpc_url.is_empty() {
-            return Err("No network is configured.".to_owned());
-        }
-        read_actor_state(&rpc_url, acct, prog)
-    });
     json!({
         "ok": true,
         "copies": copies,

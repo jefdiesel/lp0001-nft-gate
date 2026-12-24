@@ -3653,12 +3653,25 @@ fn listed_collections_come_newest_first() {
     let a = bs58::encode([0x01u8; 32]).into_string();
     let b = bs58::encode([0x02u8; 32]).into_string();
     let entries = vec![json!({ "config": a }), json!({ "config": b })];
-    let mut asked = Vec::new();
+    let asked = Mutex::new(Vec::new());
     let _ = collections::verify_listed_entries_with(&cfg, &entries, |acct, _| {
-        asked.push(acct.to_owned());
+        asked.lock().unwrap().push(acct.to_owned());
         Ok(None)
     });
-    assert_eq!(asked.first().map(String::as_str), Some(b.as_str()));
+    let mut asked = asked.into_inner().unwrap();
+    asked.sort();
+    let mut both = vec![a, b];
+    both.sort();
+    assert_eq!(asked, both);
+    // Checked several at a time, but always answered in the order given.
+    let slow_first = |ms: &u64| {
+        std::thread::sleep(Duration::from_millis(*ms));
+        *ms
+    };
+    assert_eq!(
+        collections::in_parallel(&[60, 30, 0], slow_first),
+        [60, 30, 0]
+    );
 }
 
 #[test]
@@ -5940,5 +5953,106 @@ fn a_held_copy_that_could_not_be_checked_is_kept_and_marked() {
     let chain = spawn_chain(store, |_| false);
     let st = collections::load_verified_local_state(&dir, &test_cfg(&chain.url, ""));
     assert_eq!(st["copies"].as_array().unwrap().len(), 0, "{st}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn listed_collections_are_checked_eight_at_a_time_newest_first() {
+    use crate::collections;
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let mut store = ChainStore::new();
+    let configs: Vec<String> = (0x20u8..0x38)
+        .map(|tag| add_listed_collection(&mut store, &cfg, TEST_MINT, tag))
+        .collect();
+    let entries: Vec<Value> = configs.iter().map(|c| json!({ "config": c })).collect();
+    let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let check = collections::verify_listed_entries_with(&cfg, &entries, |a, p| {
+        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(10));
+        now.fetch_sub(1, Ordering::SeqCst);
+        Ok(store.get(&(a.to_owned(), p.to_owned())).cloned())
+    });
+    let most = most.into_inner();
+    assert!((2..=8).contains(&most), "{most} reads at once");
+    let listed: Vec<String> = check.verified.into_iter().map(|c| c.config).collect();
+    let newest_first: Vec<String> = configs.into_iter().rev().collect();
+    assert_eq!(listed, newest_first);
+}
+
+#[test]
+fn a_refresh_reads_each_collection_once() {
+    use crate::collections;
+    let mint_v2 = bs58::encode([0x12u8; 32]).into_string();
+    let mut cfg = test_cfg("", "");
+    cfg.mint_program_v2 = mint_v2.clone();
+    let mut store = ChainStore::new();
+    let old = add_listed_collection(&mut store, &cfg, TEST_MINT, 0x94);
+    let new = add_listed_collection(&mut store, &cfg, &mint_v2, 0x95);
+    let faucet = spawn_list_faucet(&[old, new]);
+    let chain = spawn_chain(store, |_| false);
+    cfg.rpc = chain.url.clone();
+
+    let first = collections::fetch_and_verify_collections(&cfg, &faucet.url);
+    assert_eq!(first["collections"].as_array().unwrap().len(), 2, "{first}");
+    let before = chain.hits.load(Ordering::Relaxed);
+    let again = collections::fetch_and_verify_collections(&cfg, &faucet.url);
+    assert_eq!(again["collections"], first["collections"]);
+    assert_eq!(again["collections"][0]["mint_program"], mint_v2);
+    assert_eq!(chain.hits.load(Ordering::Relaxed) - before, 2);
+}
+
+#[test]
+fn a_failed_read_is_tried_once_more() {
+    use crate::collections;
+    let mut cfg = test_cfg("", "");
+    let mut store = ChainStore::new();
+    let config = add_listed_collection(&mut store, &cfg, TEST_MINT, 0x96);
+    let faucet = spawn_list_faucet(std::slice::from_ref(&config));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let asked_bg = asked.clone();
+    let chain = spawn_chain(store, move |acct| {
+        acct == config && asked_bg.fetch_add(1, Ordering::SeqCst) != 1
+    });
+    cfg.rpc = chain.url.clone();
+    let list = collections::fetch_and_verify_collections(&cfg, &faucet.url);
+    assert_eq!(list["ok"], true, "{list}");
+    assert_eq!(list["collections"].as_array().unwrap().len(), 1);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    // From here on every read fails: two tries, then it counts as unreachable.
+    let list = collections::fetch_and_verify_collections(&cfg, &faucet.url);
+    assert_eq!(
+        (&list["ok"], &list["unreachable"]),
+        (&json!(false), &json!(1))
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn a_silent_sequencer_cannot_hold_the_list_past_its_time_budget() {
+    use crate::collections;
+    // Accepts connections (the OS does) but never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cfg = test_cfg(&format!("http://{}", silent.local_addr().unwrap()), "");
+    let mut store = ChainStore::new();
+    let configs: Vec<String> = (0xa0u8..0xb4)
+        .map(|tag| add_listed_collection(&mut store, &cfg, TEST_MINT, tag))
+        .collect();
+    let faucet = spawn_list_faucet(&configs);
+    let dir = temp_dir("silent-sequencer");
+    collections::CollectionsLocalState::update(&dir, |st| st.record_copy(held_copy(TEST_MINT)))
+        .unwrap();
+
+    let budget = Duration::from_millis(600);
+    let started = std::time::Instant::now();
+    let list = collections::fetch_and_verify_collections_within(&cfg, &faucet.url, false, budget);
+    let state = collections::load_verified_local_state_within(&dir, &cfg, budget);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(list["ok"], false, "{list}");
+    assert_eq!(list["unreachable"], 20);
+    assert_eq!(state["copies"][0]["unchecked"], true, "{state}");
     let _ = std::fs::remove_dir_all(&dir);
 }
