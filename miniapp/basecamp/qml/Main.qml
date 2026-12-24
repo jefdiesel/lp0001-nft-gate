@@ -295,6 +295,8 @@ Item {
     property var finWatchedOnce: ({})
     // The game whose "Check now" runs.
     property string finCheckingGame: ""
+    // A status call of the watch is out (the core answers one call at a time: never stack them).
+    property bool finWatchAsking: false
     // The last answer handed to Basecamp (shown by the stub screens and read by the copy tests).
     property var finLastAnswer: null
     readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote) : null
@@ -717,8 +719,9 @@ Item {
         quoteFinisher()
     }
 
-    function quoteFinisher() {
+    function quoteFinisher(tries) {
         if (!finIntent || finQuoting) return
+        var n = Number(tries) || 0
         finQuoting = true
         finFaucetLine = ""
         callModule(Ui.CORE_MODULE, "finisher", ["quote", JSON.stringify(finIntent.params)], function(raw) {
@@ -726,6 +729,12 @@ Item {
             if (!collectionsLoaded && !collectionsLoading) refreshCollections(null)
             if (!finIntent) return
             var res = parseJson(raw)
+            // Just opened: the helper or the wallet is still being set up. Ask again shortly.
+            if (res && res.ok !== true && res.retry_soon === true && n < 6) {
+                finQuoting = true
+                runLater(function() { finQuoting = false; quoteFinisher(n + 1) }, 5000)
+                return
+            }
             if (!res || res.ok !== true) {
                 var why = ColUi.noAnswer(res) ? FinUi.NO_CORE_LINE
                     : String((res && (res.message || res.error)) || FinUi.NO_CORE_LINE)
@@ -864,8 +873,11 @@ Item {
     function watchFinisherCopy() {
         if (finWatchGame === "") return
         if (Date.now() > finWatchUntilMs) { finWatchGame = ""; return }
+        if (finWatchAsking) return
+        finWatchAsking = true
         var game = finWatchGame
         callModule(Ui.CORE_MODULE, "finisher", ["status", JSON.stringify({ game_id: game })], function(raw) {
+            finWatchAsking = false
             var res = parseJson(raw)
             if (!res || res.ok !== true || !res.claim || game !== finWatchGame) return
             var c = res.claim

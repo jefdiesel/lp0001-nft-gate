@@ -796,6 +796,20 @@ fn a_quote_refuses_plainly_before_anything_is_paid() {
     let mut off = PioneersCore::with_config(fx.dir.clone(), cfg, Some(fx.helper.clone()));
     let q = call(&mut off, "quote", &params(&replay_text(GAME, ROOT, "WON")));
     assert_eq!(q["message"], crate::jobs::FINISHER_OFF_WORDS);
+    // Pioneers just opened and its helper isn't in place yet: the app asks again shortly.
+    let fresh = fx.dir.join("no-helper-yet");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let mut early = PioneersCore::with_config(fresh, v3_cfg(&fx.rpc.url, &faucet), None);
+    let q = call(
+        &mut early,
+        "quote",
+        &params(&replay_text(GAME, ROOT, "WON")),
+    );
+    assert_eq!(
+        (q["ok"].clone(), q["retry_soon"].clone()),
+        (json!(false), json!(true)),
+        "{q}"
+    );
     assert_eq!(fx.runs("chunk-upload") + fx.runs("holding-open"), 0);
     let _ = std::fs::remove_dir_all(&fx.dir);
 }

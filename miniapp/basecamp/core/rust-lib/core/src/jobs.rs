@@ -3910,12 +3910,14 @@ pub fn finisher_quote(
             reuse_holding,
         } => (reuse_replay, reuse_holding),
     };
+    // Right after Pioneers opens, the bundled helper and the wallet may still be being set up:
+    // the app asks again in a few seconds before it answers LNS Browser (`retry_soon`).
     if !helper_supports_finisher(data_dir, helper_override) {
-        return refuse(FINISHER_HELPER_MESSAGE);
+        return json!({ "ok": false, "message": FINISHER_HELPER_MESSAGE, "retry_soon": true });
     }
     let accounts = match wallet::accounts_now(data_dir, cfg, helper_override) {
         Ok(a) => a,
-        Err(e) => return refuse(&e),
+        Err(e) => return json!({ "ok": false, "message": e, "retry_soon": true }),
     };
     let balance = collections::read_native_balance(&cfg.rpc, &accounts.public).ok();
     let holding_open = saved.as_ref().is_some_and(|c| c.holding_open);
