@@ -1211,6 +1211,10 @@ export function roomUnreadLine(count) {
     return n + (n === 1 ? " entry" : " entries") + " could not be read. Refresh to try again."
 }
 
+/// Once failed reads of room entries, with no good one between them, have taken this long, the
+/// network has stopped answering: the rest count as unread instead of each waiting to time out.
+export var ROOM_FAILED_READS_LIMIT_MS = 45000
+
 /**
  * Reads `RoomState` and all `EntryRecord`s (`1..=total`, newest-last) via `rpcCall`
  * (`getAccountView`) and `pioneers_codec.mjs`. Trampoline-safe for synchronous stubs up to cap.
@@ -1289,6 +1293,7 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
         var failed = []
         var retried = false
         var pumping = false
+        var failedMs = 0
 
         function finish() {
             entries.sort(function(a, b) { return a.number - b.number })
@@ -1300,7 +1305,7 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
                 firstLine: firstLine,
                 full: total >= cap,
                 entries: entries,
-                unread: failed,
+                unread: failed.concat(queue.slice(at)),
                 error: ""
             })
         }
@@ -1308,7 +1313,7 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
         function pump() {
             if (pumping) return
             pumping = true
-            while (at < queue.length || (failed.length > 0 && !retried)) {
+            while (failedMs < ROOM_FAILED_READS_LIMIT_MS && (at < queue.length || (failed.length > 0 && !retried))) {
                 if (at >= queue.length) {
                     queue = failed
                     failed = []
@@ -1316,6 +1321,7 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
                     retried = true
                 }
                 var n = queue[at]
+                var askedMs = Date.now()
                 at += 1
                 var ep = Verify.b58encode(Codec.roomEntryPda(rp, n))
                 var syncDone = false
@@ -1328,23 +1334,27 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
                         syncAcc = accE
                         return
                     }
-                    handleEntry(n, errE, accE)
+                    handleEntry(n, askedMs, errE, accE)
                     pump()
                 })
                 if (!syncDone) {
                     pumping = false
                     return
                 }
-                handleEntry(n, syncErr, syncAcc)
+                handleEntry(n, askedMs, syncErr, syncAcc)
             }
             pumping = false
             finish()
         }
 
-        function handleEntry(n, errE, accE) {
+        function handleEntry(n, askedMs, errE, accE) {
             if (errE) {
                 failed.push(n)
-            } else if (accE) {
+                failedMs += Date.now() - askedMs
+                return
+            }
+            failedMs = 0
+            if (accE) {
                 var eraw = Verify.actorStateFromAccount(accE, progBytes)
                 var rec = Codec.decodeEntryRecord(eraw)
                 if (rec) {

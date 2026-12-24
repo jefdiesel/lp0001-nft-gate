@@ -179,6 +179,36 @@ test('review #45: Refresh keeps the room on screen and says how many entries fai
   assert.ok(MAIN_QML.includes('Ui.roomUnreadLine(root.roomUnread)'));
 });
 
+test('review #45: a sequencer that stops answering during the load does not hold the room for minutes', () => {
+  const total = readRoom(roomRpc(() => false)).total;
+  assert.ok(total >= 4, `${total} entries`);
+  // Reads `room` with a clock on which every failed read takes 15 s (the read's own limit).
+  const timed = (fails) => {
+    const room = roomRpc(fails);
+    const realNow = Date.now;
+    let now = realNow();
+    let waited = 0;
+    Date.now = () => now;
+    try {
+      const rpc = (method, params, done) => room.rpc(method, params, (err, acc) => {
+        if (err) { now += 15000; waited += 15; }
+        done(err, acc);
+      });
+      return { res: readRoom({ rpc, program: room.program }), waited, tries: room.tries };
+    } finally {
+      Date.now = realNow;
+    }
+  };
+  const hung = timed((n) => n > 1);
+  assert.equal(hung.waited, 45);
+  assert.deepEqual(hung.res.entries.map((e) => e.number), [1]);
+  assert.deepEqual(hung.res.unread, Array.from({ length: total - 1 }, (_, i) => i + 2));
+  // Slow reads with good ones between them: all are tried again.
+  const slow = timed((n, t) => n % 2 === 0 && t === 1);
+  assert.deepEqual(slow.res.unread, []);
+  assert.equal(slow.res.entries.length, total);
+});
+
 const OFFER = {
   available: true,
   create_per_picture: '1000000', create_max_paid_pictures: '100',
