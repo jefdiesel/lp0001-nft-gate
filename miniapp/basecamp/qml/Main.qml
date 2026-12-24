@@ -169,6 +169,8 @@ Item {
     property int roomFirstLine: 111
     property bool roomFull: false
     property string roomError: ""
+    // Entries the last room read could not load.
+    property int roomUnread: 0
     property var lnsNames: ({})
     property var lnsInFlight: ({})
 
@@ -1149,6 +1151,7 @@ Item {
     function refreshRoomList() {
         if (!roomProgram) {
             roomEntries = []
+            roomUnread = 0
             roomError = ""
             return
         }
@@ -1157,7 +1160,9 @@ Item {
         Ui.loadRoomEntries(moduleRpcCall, roomProgram, function(res) {
             roomLoading = false
             if (res && res.ok) {
-                roomEntries = res.entries || []
+                var unread = res.unread || []
+                roomEntries = Ui.keepUnreadEntries(roomEntries, res.entries, unread)
+                roomUnread = unread.length
                 roomTotal = res.total || 0
                 if (res.initialized === true) roomCountKnown = true
                 if (res.cap) roomCap = res.cap
@@ -5257,9 +5262,20 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: root.roomError === "" && root.roomEntries.length === 0
+                        visible: root.roomError === "" && root.roomUnread > 0
                         Layout.fillWidth: true
-                        text: Ui.roomEmptyLine({ deployed: root.deployed, deployedKnown: root.deployedKnown, loaded: root.roomLoaded })
+                        text: "! " + Ui.roomUnreadLine(root.roomUnread)
+                        color: "#ffb84d"
+                        font.family: look.mono
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.roomError === "" && root.roomUnread === 0 && root.roomEntries.length === 0
+                        Layout.fillWidth: true
+                        text: Ui.roomEmptyLine({ deployed: root.deployed, deployedKnown: root.deployedKnown, loaded: root.roomLoaded, total: root.roomTotal })
                         color: "#5da86a"
                         font.family: look.mono
                         font.pixelSize: look.px(14)

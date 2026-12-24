@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import * as Ui from '../basecamp/qml/pioneers_ui.mjs';
+import * as Stub from '../basecamp/qml/StubModule.mjs';
+import * as Codec from '../basecamp/qml/pioneers_codec.mjs';
+import * as Verify from '../basecamp/qml/verify.mjs';
 import { loadMain } from './main-qml-harness.mjs';
 
 const MAIN_QML = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
@@ -101,4 +104,76 @@ test('review #21: a proof that is ready without its slot ends as a failure in pl
   ok.take('membership_proof_status').reply({ success: true, value: { request: 'proof-1', status: { state: 'ready', proof: { slot: 'ab'.repeat(32) } } } });
   assert.equal(sent, 'ab'.repeat(32));
   assert.equal(ok.main.enterBusy, true);
+});
+
+// A room of `total` entries read through the stub, failing `fails(number, tries)` reads.
+function roomRpc(fails) {
+  const bridge = Stub.createStubBridge('entered');
+  const status = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
+  const tries = {};
+  const numberOf = {};
+  for (let n = 1; n <= 9; n++) numberOf[Verify.b58encode(Codec.roomEntryPda(status.programs.room_program, n))] = n;
+  const read = Ui.makeModuleRpcTransport((m, p, cb) => cb(bridge.callModule(Ui.CORE_MODULE, 'read', [m, p])));
+  const rpc = (method, params, done) => {
+    const n = numberOf[params[0].account_id] || 0;
+    if (n > 0) {
+      tries[n] = (tries[n] || 0) + 1;
+      if (fails(n, tries[n])) { done('timeout', null); return; }
+    }
+    read(method, params, done);
+  };
+  return { rpc, tries, program: status.programs.room_program };
+}
+const readRoom = (room) => {
+  let res = null;
+  Ui.loadRoomEntries(room.rpc, room.program, (r) => { res = r; });
+  return res;
+};
+
+test('review #45: room entries that fail to load are retried once, counted and kept on screen', () => {
+  const all = readRoom(roomRpc(() => false));
+  assert.ok(all.total >= 2);
+  assert.deepEqual(all.unread, []);
+
+  // One failure each: the second read brings them back, in order.
+  const once = roomRpc((n, t) => t === 1);
+  const healed = readRoom(once);
+  assert.deepEqual(healed.entries.map((e) => e.number), all.entries.map((e) => e.number));
+  assert.deepEqual(healed.unread, []);
+
+  // Always failing: read twice, then reported.
+  const bad = roomRpc((n) => n === 2);
+  const short = readRoom(bad);
+  assert.equal(bad.tries[2], 2);
+  assert.equal(short.ok, true);
+  assert.deepEqual(short.unread, [2]);
+  assert.ok(!short.entries.some((e) => e.number === 2));
+
+  // The room on screen keeps an entry this read missed.
+  const kept = Ui.keepUnreadEntries(all.entries, short.entries, short.unread);
+  assert.deepEqual(kept.map((e) => e.number), all.entries.map((e) => e.number));
+  assert.deepEqual(Ui.keepUnreadEntries([], short.entries, short.unread).map((e) => e.number), short.entries.map((e) => e.number));
+
+  assert.equal(Ui.roomUnreadLine(0), '');
+  assert.equal(Ui.roomUnreadLine(1), '1 entry could not be read. Refresh to try again.');
+  assert.equal(Ui.roomUnreadLine(14), '14 entries could not be read. Refresh to try again.');
+  // Never "be the first" beside a room that has entries.
+  assert.ok(!Ui.roomEmptyLine({ deployed: true, deployedKnown: true, loaded: true, total: 14 }).includes('NO ENTRIES'));
+  assert.match(Ui.roomEmptyLine({ deployed: true, deployedKnown: true, loaded: true, total: 0 }), /NO ENTRIES YET/);
+});
+
+test('review #45: Refresh keeps the room on screen and says how many entries failed', () => {
+  const h = loadMain();
+  const m = h.main;
+  const good = roomRpc(() => false);
+  m.roomProgram = good.program;
+  m.moduleRpcCall = good.rpc;
+  m.refreshRoomList();
+  const numbers = m.roomEntries.map((e) => e.number);
+  assert.equal(m.roomUnread, 0);
+  m.moduleRpcCall = roomRpc(() => true).rpc;
+  m.refreshRoomList();
+  assert.deepEqual(m.roomEntries.map((e) => e.number), numbers);
+  assert.equal(m.roomUnread, numbers.length);
+  assert.ok(MAIN_QML.includes('Ui.roomUnreadLine(root.roomUnread)'));
 });

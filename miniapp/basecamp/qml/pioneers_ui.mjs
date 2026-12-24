@@ -1191,6 +1191,26 @@ export function makeModuleRpcTransport(callCoreRead) {
     }
 }
 
+/// The room after a read that missed some entries (`unread`): entries never change once written,
+/// so the ones already on screen stay.
+export function keepUnreadEntries(shown, entries, unread) {
+    var out = (entries || []).slice()
+    var missing = unread || []
+    var old = shown || []
+    for (var i = 0; i < old.length; i++) {
+        if (missing.indexOf(old[i].number) >= 0) out.push(old[i])
+    }
+    out.sort(function(a, b) { return a.number - b.number })
+    return out
+}
+
+/// The room log's line when some entries failed to load ("" when none did).
+export function roomUnreadLine(count) {
+    var n = Math.max(0, Math.floor(Number(count) || 0))
+    if (n === 0) return ""
+    return n + (n === 1 ? " entry" : " entries") + " could not be read. Refresh to try again."
+}
+
 /**
  * Reads `RoomState` and all `EntryRecord`s (`1..=total`, newest-last) via `rpcCall`
  * (`getAccountView`) and `pioneers_codec.mjs`. Trampoline-safe for synchronous stubs up to cap.
@@ -1262,10 +1282,16 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
         var cap = state.cap
         var firstLine = state.firstLine
         var entries = []
-        var cursor = 1
+        // Entry numbers to read; the ones whose read failed get one more try after the rest.
+        var queue = []
+        for (var q = 1; q <= total; q++) queue.push(q)
+        var at = 0
+        var failed = []
+        var retried = false
         var pumping = false
 
         function finish() {
+            entries.sort(function(a, b) { return a.number - b.number })
             onDone({
                 ok: true,
                 initialized: true,
@@ -1274,6 +1300,7 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
                 firstLine: firstLine,
                 full: total >= cap,
                 entries: entries,
+                unread: failed,
                 error: ""
             })
         }
@@ -1281,9 +1308,15 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
         function pump() {
             if (pumping) return
             pumping = true
-            while (cursor <= total) {
-                var n = cursor
-                cursor += 1
+            while (at < queue.length || (failed.length > 0 && !retried)) {
+                if (at >= queue.length) {
+                    queue = failed
+                    failed = []
+                    at = 0
+                    retried = true
+                }
+                var n = queue[at]
+                at += 1
                 var ep = Verify.b58encode(Codec.roomEntryPda(rp, n))
                 var syncDone = false
                 var syncErr = null
@@ -1295,21 +1328,23 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
                         syncAcc = accE
                         return
                     }
-                    handleEntry(errE, accE)
+                    handleEntry(n, errE, accE)
                     pump()
                 })
                 if (!syncDone) {
                     pumping = false
                     return
                 }
-                handleEntry(syncErr, syncAcc)
+                handleEntry(n, syncErr, syncAcc)
             }
             pumping = false
             finish()
         }
 
-        function handleEntry(errE, accE) {
-            if (!errE && accE) {
+        function handleEntry(n, errE, accE) {
+            if (errE) {
+                failed.push(n)
+            } else if (accE) {
                 var eraw = Verify.actorStateFromAccount(accE, progBytes)
                 var rec = Codec.decodeEntryRecord(eraw)
                 if (rec) {
@@ -1324,6 +1359,8 @@ export function loadRoomEntries(rpcCall, roomProgram, onDone) {
                         blockId: rec.blockId,
                         date: formatUtcDate(rec.blockTimeMs)
                     })
+                } else {
+                    failed.push(n)
                 }
             }
         }
@@ -1390,6 +1427,7 @@ export function walletSyncLine(view) {
 export function roomEmptyLine(o) {
     if (o && o.deployedKnown && !o.deployed) return "> STANDING BY — ROOM LOG APPEARS ONCE DEPLOYED."
     if (!o || !o.loaded) return "> READING THE ROOM…"
+    if (Number(o.total) > 0) return "> THE ENTRIES COULD NOT BE READ. REFRESH TO TRY AGAIN."
     return "> NO ENTRIES YET. BE #0001."
 }
 
