@@ -163,6 +163,12 @@ pub struct NetworkConfig {
     /// empty until it is deployed: then everything behaves as on `mint_program` alone.
     #[serde(default)]
     pub mint_program_v2: String,
+    /// Mint v3 (a collection may name a minter, the only account that claims: Finisher NFTs,
+    /// printed by the referee). The app never creates or claims on it; it lists its collections
+    /// and shows the copies the referee printed to this wallet. Empty: v3 collections are not
+    /// shown.
+    #[serde(default)]
+    pub mint_program_v3: String,
     #[serde(default)]
     pub mint_salt: String,
     #[serde(default)]
@@ -261,6 +267,9 @@ impl Default for NetworkConfig {
             mint_program: "ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN".to_owned(),
             // Mint v2 (copy records), deployed immutable on the official 0.4.1 testnet 2026-12-23.
             mint_program_v2: "23eARzbKafnY943Ve2tyQ2rN8UTsn2TFFwsT5aY5836K".to_owned(),
+            // Mint v3 (minter-gated claims), deployed immutable on the official 0.4.1 testnet
+            // 2026-12-24 (Finisher NFTs).
+            mint_program_v3: "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx".to_owned(),
             mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591"
                 .to_owned(),
             mint_staging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r".to_owned(),

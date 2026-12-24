@@ -21,6 +21,12 @@ use crate::rpc;
 
 pub const MAX_LISTED_COLLECTIONS: usize = 200;
 pub const MAX_COLLECTION_COPIES: u128 = 11_111;
+/// Most copies of a mint v3 collection with a minter (a Finisher collection: one copy per
+/// finisher, printed by the referee) that the app lists. The 11,111 cap is for faucet-paid
+/// collections; a minter collection costs the faucet nothing per copy.
+pub const MAX_MINTER_COLLECTION_COPIES: u128 = 1_000_000;
+/// Longest mint v3 description, in UTF-8 bytes (the program's `MAX_DESCRIPTION_LEN`).
+pub const MAX_COLLECTION_DESCRIPTION_BYTES: usize = 280;
 pub const MAX_COLLECTION_NAME_BYTES: usize = 64;
 pub const MAX_COLLECTION_URI_BYTES: usize = 256;
 pub const MAX_COLLECTION_CREATORS_BYTES: usize = 256;
@@ -35,6 +41,7 @@ const COPY_RECORD_LEN: usize = 1 + 32 + 32 + 8;
 const DOMAIN_ROOM_ACTOR: &[u8] = b"lp0001/pioneers/room/actor/v1:";
 
 const MINT_STATE_VERSION: u8 = 1;
+const MINT_STATE_V3_VERSION: u8 = 3;
 const MARKER_VERSION: u8 = 1;
 const NATIVE_TOKEN_PROGRAM_B58: &str = "11111111111111111111111111111111";
 
@@ -157,6 +164,11 @@ pub struct MintStateDecoded {
     pub uri: String,
     pub supply: u128,
     pub minted: u64,
+    /// Mint v3: the only account that may claim (prints to accounts it chooses). None for v1/v2
+    /// and for v3 configs anyone claims from.
+    pub minter: Option<String>,
+    /// Mint v3: plain text about the collection (empty for v1/v2).
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +221,7 @@ pub fn decode_mint_state(bytes: &[u8]) -> Result<Option<MintStateDecoded>, Strin
     }
     let mut pos = 0;
     let version = read_exact(bytes, &mut pos, 1, "version")?[0];
-    if version != MINT_STATE_VERSION {
+    if version != MINT_STATE_VERSION && version != MINT_STATE_V3_VERSION {
         return Err(format!("unsupported MintState version {version}"));
     }
     let salt: [u8; 32] = read_exact(bytes, &mut pos, 32, "salt")?
@@ -232,6 +244,23 @@ pub fn decode_mint_state(bytes: &[u8]) -> Result<Option<MintStateDecoded>, Strin
     let minted_b: [u8; 8] = read_exact(bytes, &mut pos, 8, "minted")?
         .try_into()
         .expect("8 bytes");
+    // Mint v3 (version 3): `minter: Option<AccountId>` and `description: String` follow.
+    let (minter, description) = if version == MINT_STATE_V3_VERSION {
+        let minter = match read_exact(bytes, &mut pos, 1, "minter tag")?[0] {
+            0 => None,
+            1 => Some(bs58::encode(read_exact(bytes, &mut pos, 32, "minter")?).into_string()),
+            other => return Err(format!("invalid minter option tag {other}")),
+        };
+        let description = read_str(
+            bytes,
+            &mut pos,
+            MAX_COLLECTION_DESCRIPTION_BYTES,
+            "description",
+        )?;
+        (minter, description)
+    } else {
+        (None, String::new())
+    };
     if pos != bytes.len() {
         return Err("MintState has trailing bytes".to_owned());
     }
@@ -248,6 +277,8 @@ pub fn decode_mint_state(bytes: &[u8]) -> Result<Option<MintStateDecoded>, Strin
         uri,
         supply: u128::from_le_bytes(supply_b),
         minted: u64::from_le_bytes(minted_b),
+        minter,
+        description,
     }))
 }
 
@@ -443,6 +474,149 @@ pub struct VerifiedCollection {
     pub minted: u64,
     pub sold_out: bool,
     pub listed_at: String,
+    /// Mint v3: the only account that claims from it ("" = anyone claims). The app never claims
+    /// from a collection with a minter.
+    #[serde(default)]
+    pub minter: String,
+    /// Mint v3: plain text about the collection ("" for v1/v2).
+    #[serde(default)]
+    pub description: String,
+    /// A Finisher collection (from the referee's games list): the game it is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finisher: Option<FinisherInfo>,
+}
+
+/// The game a Finisher collection is for (shown instead of a Claim button).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinisherInfo {
+    pub game_id: String,
+    pub name: String,
+    pub title: String,
+}
+
+/// Refusal for a claim from a collection with a minter (its copies are printed by the minter).
+pub const MINTER_COLLECTION_WORDS: &str =
+    "Copies of this collection are printed by its minter, so it can't be claimed here.";
+
+/// Copies a collection may have: 11,111 unless only its minter claims (mint v3).
+fn copies_cap(ms: &MintStateDecoded) -> u128 {
+    if ms.minter.is_some() {
+        MAX_MINTER_COLLECTION_COPIES
+    } else {
+        MAX_COLLECTION_COPIES
+    }
+}
+
+/// The checks every listed collection passes once its config was read under `mint_prog`: the
+/// layout matches the program, its PDAs, price 0, supply, name, and its NFT definition.
+fn check_mint_state<F>(
+    cfg: &NetworkConfig,
+    config_id: &str,
+    mint_prog: &str,
+    mint_raw: &[u8],
+    view: &mut F,
+) -> Result<MintStateDecoded, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let ms =
+        decode_mint_state(mint_raw)?.ok_or_else(|| "Mint config account is empty.".to_owned())?;
+    let v3 = !cfg.mint_program_v3.trim().is_empty() && mint_prog == cfg.mint_program_v3.trim();
+    if v3 != (ms.version == MINT_STATE_V3_VERSION) {
+        return Err("Mint config layout does not match its mint program.".to_owned());
+    }
+    let exp_cfg = config_pda(mint_prog, &ms.salt, &ms.staging_bytes)?;
+    let exp_def = definition_pda(mint_prog, &ms.salt, &ms.staging_bytes)?;
+    let exp_master = master_pda(mint_prog, &ms.salt, &ms.staging_bytes)?;
+    if config_id != exp_cfg || ms.definition != exp_def || ms.master != exp_master {
+        return Err("Collection PDAs do not match the Pioneers mint program.".to_owned());
+    }
+    if !cfg.collection.trim().is_empty() && ms.definition == cfg.collection.trim() {
+        return Err("Logos Pioneers main collection is excluded.".to_owned());
+    }
+    if ms.price != 0 {
+        return Err("Collection is not free (price != 0).".to_owned());
+    }
+    if ms.supply < 2 || ms.supply - 1 > copies_cap(&ms) {
+        return Err("Collection supply is out of bounds.".to_owned());
+    }
+    if ms.name.trim().is_empty() || ms.name.chars().any(char::is_control) {
+        return Err("Collection name is invalid.".to_owned());
+    }
+    let def_raw = view(&ms.definition, cfg.nft_program.trim())?
+        .ok_or_else(|| "Collection NFT definition was not found on chain.".to_owned())?;
+    let def = decode_nft_definition(&def_raw)?
+        .ok_or_else(|| "Collection NFT definition is empty.".to_owned())?;
+    if def.name != ms.name || def.uri != ms.uri || def.printable_supply != ms.supply {
+        return Err("Collection NFT definition does not match MintState.".to_owned());
+    }
+    Ok(ms)
+}
+
+fn verified_from(
+    cfg: &NetworkConfig,
+    config_id: String,
+    mint_prog: &str,
+    ms: MintStateDecoded,
+    listed_at: &str,
+) -> VerifiedCollection {
+    let copies = (ms.supply - 1) as u64;
+    let records_copies = [cfg.mint_program_v2.trim(), cfg.mint_program_v3.trim()]
+        .iter()
+        .any(|m| !m.is_empty() && *m == mint_prog);
+    VerifiedCollection {
+        config: config_id,
+        mint_program: mint_prog.to_owned(),
+        records_copies,
+        definition: ms.definition,
+        master: ms.master,
+        creator: ms.treasury,
+        name: ms.name,
+        uri: ms.uri,
+        copies,
+        supply: ms.supply.to_string(),
+        minted: ms.minted,
+        sold_out: ms.minted >= copies,
+        listed_at: listed_at.trim().to_owned(),
+        minter: ms.minter.unwrap_or_default(),
+        description: ms.description,
+        finisher: None,
+    }
+}
+
+/// Checks a Finisher collection from the referee's games list on chain: its config is a mint v3
+/// PDA with a minter, its definition is the one the list names, and it passes every check a
+/// listed collection does except the creator's room entry (the referee prints the copies; the
+/// faucet that lists the game runs it).
+pub fn verify_finisher_game_with<F>(
+    cfg: &NetworkConfig,
+    game: &crate::finisher::FinisherGame,
+    mut view: F,
+) -> Result<VerifiedCollection, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let mint_v3 = cfg.mint_program_v3.trim();
+    if mint_v3.is_empty() || cfg.nft_program.trim().is_empty() {
+        return Err("Finisher collections aren't on this network yet.".to_owned());
+    }
+    let config_id = parse_account_b58(&game.config)?;
+    let raw = view(&config_id, mint_v3)?
+        .ok_or_else(|| "The Finisher collection was not found on chain.".to_owned())?;
+    let ms = check_mint_state(cfg, &config_id, mint_v3, &raw, &mut view)?;
+    if ms.minter.is_none() {
+        return Err("This collection has no minter, so it isn't a Finisher collection.".to_owned());
+    }
+    if ms.definition != game.collection {
+        return Err("The games list names another collection than its config holds.".to_owned());
+    }
+    let mut col = verified_from(cfg, config_id, mint_v3, ms, "");
+    col.finisher = Some(FinisherInfo {
+        game_id: game.game_id.clone(),
+        name: game.name.clone(),
+        title: game.shown_title(),
+    });
+    Ok(col)
 }
 
 pub fn verify_collection_with<F>(
@@ -467,44 +641,19 @@ where
     }
 
     // A config is a PDA of the mint program that made it, so it has state under one of them.
-    let (mint_prog, mint_raw) = match view(&config_id, mint_v1)? {
-        Some(raw) => (mint_v1, raw),
-        None if !mint_v2.is_empty() && mint_v2 != mint_v1 => (
-            mint_v2,
-            view(&config_id, mint_v2)?
-                .ok_or_else(|| "Mint config account was not found on chain.".to_owned())?,
-        ),
-        None => return Err("Mint config account was not found on chain.".to_owned()),
-    };
-    let ms =
-        decode_mint_state(&mint_raw)?.ok_or_else(|| "Mint config account is empty.".to_owned())?;
-
-    let exp_cfg = config_pda(mint_prog, &ms.salt, &ms.staging_bytes)?;
-    let exp_def = definition_pda(mint_prog, &ms.salt, &ms.staging_bytes)?;
-    let exp_master = master_pda(mint_prog, &ms.salt, &ms.staging_bytes)?;
-    if config_id != exp_cfg || ms.definition != exp_def || ms.master != exp_master {
-        return Err("Collection PDAs do not match the Pioneers mint program.".to_owned());
+    let mint_v3 = cfg.mint_program_v3.trim();
+    let mut found = None;
+    for prog in [mint_v1, mint_v2, mint_v3] {
+        if prog.is_empty() || found.is_some() {
+            continue;
+        }
+        if let Some(raw) = view(&config_id, prog)? {
+            found = Some((prog, raw));
+        }
     }
-    if !cfg.collection.trim().is_empty() && ms.definition == cfg.collection.trim() {
-        return Err("Logos Pioneers main collection is excluded.".to_owned());
-    }
-    if ms.price != 0 {
-        return Err("Collection is not free (price != 0).".to_owned());
-    }
-    if ms.supply < 2 || ms.supply - 1 > MAX_COLLECTION_COPIES {
-        return Err("Collection supply is out of bounds.".to_owned());
-    }
-    if ms.name.trim().is_empty() || ms.name.chars().any(char::is_control) {
-        return Err("Collection name is invalid.".to_owned());
-    }
-
-    let def_raw = view(&ms.definition, nft_prog)?
-        .ok_or_else(|| "Collection NFT definition was not found on chain.".to_owned())?;
-    let def = decode_nft_definition(&def_raw)?
-        .ok_or_else(|| "Collection NFT definition is empty.".to_owned())?;
-    if def.name != ms.name || def.uri != ms.uri || def.printable_supply != ms.supply {
-        return Err("Collection NFT definition does not match MintState.".to_owned());
-    }
+    let (mint_prog, mint_raw) =
+        found.ok_or_else(|| "Mint config account was not found on chain.".to_owned())?;
+    let ms = check_mint_state(cfg, &config_id, mint_prog, &mint_raw, &mut view)?;
 
     let marker_addr = actor_marker_pda(room_prog, &ms.treasury)?;
     let marker_raw = view(&marker_addr, room_prog)?
@@ -512,23 +661,7 @@ where
     if !decode_actor_marker_valid(&marker_raw) {
         return Err("Collection creator room marker is invalid.".to_owned());
     }
-
-    let copies = (ms.supply - 1) as u64;
-    Ok(VerifiedCollection {
-        config: config_id,
-        mint_program: mint_prog.to_owned(),
-        records_copies: !mint_v2.is_empty() && mint_prog == mint_v2,
-        definition: ms.definition,
-        master: ms.master,
-        creator: ms.treasury,
-        name: ms.name,
-        uri: ms.uri,
-        copies,
-        supply: ms.supply.to_string(),
-        minted: ms.minted,
-        sold_out: ms.minted >= copies,
-        listed_at: listed_at.trim().to_owned(),
-    })
+    Ok(verified_from(cfg, config_id, mint_prog, ms, listed_at))
 }
 
 /// What checking the faucet's list on chain gave.
@@ -698,6 +831,18 @@ pub fn fetch_and_verify_collections_within(
     budget: Duration,
 ) -> Value {
     let reader = BudgetReader::new(cfg, budget);
+    let started = Instant::now();
+    // The referee's games list (0.7.2) is asked at the same time. An older faucet has none
+    // (404/405), and any failure there only means no Finisher collections are shown.
+    let (games_tx, games_rx) = std::sync::mpsc::channel();
+    if !cfg.mint_program_v3.trim().is_empty() {
+        let games_url = faucet_url.to_owned();
+        std::thread::spawn(move || {
+            let _ = games_tx.send(crate::finisher::get_games(&games_url));
+        });
+    } else {
+        drop(games_tx);
+    }
     let url = faucet_url.to_owned();
     let Some(raw) = rpc::run_within(budget * 2 / 3, move || faucet::get_collections(&url)) else {
         return json!({ "ok": false, "error": LIST_FAUCET_SLOW_MESSAGE });
@@ -705,6 +850,11 @@ pub fn fetch_and_verify_collections_within(
     if raw["ok"].as_bool() != Some(true) {
         return raw;
     }
+    let games = games_rx
+        .recv_timeout((budget * 2 / 3).saturating_sub(started.elapsed()))
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
     let entries = raw["collections"].as_array().cloned().unwrap_or_default();
     // Only a collection's config account changes (its minted count). The NFT definition and the
     // creator's room marker never change once they exist, so they are read once per session:
@@ -713,18 +863,36 @@ pub fn fetch_and_verify_collections_within(
         .iter()
         .filter_map(|e| e.get("config").and_then(Value::as_str))
         .filter_map(|c| parse_account_b58(c).ok())
+        .chain(games.iter().map(|g| g.config.clone()))
         .collect();
     let known = known_mints()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let check = verify_listed_entries_with(cfg, &entries, |acct, prog| {
+    let view = |acct: &str, prog: &str| {
         // Not made by this mint program: no need to ask the chain again.
         if known.get(acct).is_some_and(|mint| mint != prog) {
             return Ok(None);
         }
         cached_actor_state(&configs, acct, prog, |a, p| reader.read(a, p))
-    });
+    };
+    let mut check = verify_listed_entries_with(cfg, &entries, &view);
+    // Finisher collections first; one listed in both lists shows once, as a Finisher one.
+    let finishers: Vec<VerifiedCollection> = in_parallel(&games, |g| {
+        verify_finisher_game_with(cfg, g, |a, p| view(a, p)).ok()
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let finisher_count = finishers.len();
+    if !finishers.is_empty() {
+        check
+            .verified
+            .retain(|c| !finishers.iter().any(|f| f.config == c.config));
+        let mut all = finishers;
+        all.append(&mut check.verified);
+        check.verified = all;
+    }
     known_mints()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -745,6 +913,7 @@ pub fn fetch_and_verify_collections_within(
     json!({
         "ok": true,
         "collections": check.verified,
+        "finisher_games": finisher_count,
         "dropped": check.dropped,
         "unreachable": check.unreachable,
         "create_amount": raw["create_amount"],

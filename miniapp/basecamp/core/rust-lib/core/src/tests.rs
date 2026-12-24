@@ -258,6 +258,8 @@ pub(crate) fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
         mint_program: TEST_MINT.to_owned(),
         // Tests start with mint v2 unset (0.6.3 behaviour) and set it where they need it.
         mint_program_v2: String::new(),
+        // Mint v3 likewise (0.7.2 Finisher collections).
+        mint_program_v3: String::new(),
         mint_salt: "01".repeat(32),
         mint_staging: TEST_PUB.to_owned(),
         room_program: TEST_ROOM.to_owned(),

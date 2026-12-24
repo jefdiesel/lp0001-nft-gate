@@ -14,6 +14,7 @@ pub mod artlist;
 pub mod collections;
 pub mod config;
 pub mod faucet;
+pub mod finisher;
 pub mod jobs;
 pub mod lns;
 pub mod prover;
@@ -22,6 +23,8 @@ pub mod sdk;
 pub mod sync;
 pub mod wallet;
 
+#[cfg(test)]
+mod finisher_tests;
 #[cfg(test)]
 mod tests;
 
@@ -360,6 +363,7 @@ impl PioneersCore {
                 "gate_image_id": self.cfg.gate_image_id,
                 "mint_program": self.cfg.mint_program,
                 "mint_program_v2": self.cfg.mint_program_v2,
+                "mint_program_v3": self.cfg.mint_program_v3,
                 "mint_salt": self.cfg.mint_salt,
                 "mint_staging": self.cfg.mint_staging,
                 "mint_config": self.cfg.mint_config,
@@ -680,6 +684,50 @@ impl PioneersCore {
                 });
         }
         collections::load_verified_local_state(&self.data_dir, &self.cfg).to_string()
+    }
+
+    /// Finisher NFTs (0.7.2), owner only. `op`:
+    /// - `quote` (args: the `lez.game.finish` params): checks the run, the game on the referee's
+    ///   list and its collection on chain, and says what claiming costs; nothing is paid.
+    /// - `status` (args `{game_id}`): how an accepted claim stands; records the copy once it is
+    ///   printed and seen on chain.
+    /// - `claims`: every saved claim (an unfinished one shows Try again).
+    ///
+    /// The claim itself is the background job `start("finisher_claim", …)`.
+    pub fn finisher(&mut self, caller: &Caller, op: &str, args_json: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
+        let args: Value = if args_json.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(args_json) {
+                Ok(v) => v,
+                Err(_) => {
+                    return json!({ "ok": false, "message": "Logos Pioneers could not read this request." })
+                        .to_string()
+                }
+            }
+        };
+        let mut cfg = self.cfg.clone();
+        cfg.faucet_url = self.active_faucet_url();
+        match op.trim() {
+            "quote" => jobs::finisher_quote(
+                &self.data_dir,
+                &cfg,
+                self.helper_override.as_deref(),
+                &args,
+            ),
+            "status" => {
+                jobs::finisher_poll(&self.data_dir, &cfg, args["game_id"].as_str().unwrap_or(""))
+            }
+            "claims" => jobs::finisher_claims(&self.data_dir),
+            other => json!({
+                "ok": false,
+                "error": format!("Unknown finisher operation '{other}'. Expected quote, status, or claims.")
+            }),
+        }
+        .to_string()
     }
 
     /// Discards an unfinished `pending_create` state so the user can start fresh.

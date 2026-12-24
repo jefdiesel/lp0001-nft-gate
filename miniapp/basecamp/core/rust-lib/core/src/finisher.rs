@@ -1,0 +1,744 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Finisher NFTs (0.7.2): the `lez.game.finish` claim.
+//!
+//! LNS Browser hands Logos Pioneers a finished run (`lns-game-replay/1`). Pioneers checks it,
+//! stores it on ChunkTech from the room account, opens an NFT holding for the game's Finisher
+//! collection in a fresh public account of this wallet, and asks the referee (on the faucet:
+//! `POST <faucet>/finisher`) to print a copy into that holding. The referee replays the run with
+//! its own engine and prints only for a win; it is also the collection's minter (mint v3), so
+//! Pioneers never claims a Finisher copy itself.
+//!
+//! What was paid for is saved per game in `finisher_state.json` before the next step starts, so
+//! a retry reuses a stored run record and an opened holding instead of paying again.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
+
+use crate::config::{parse_account_b58, validate_faucet_url, write_private_atomic};
+
+/// The intent Logos Pioneers provides (metadata.json `provides`).
+pub const INTENT: &str = "lez.game.finish";
+/// The only intent version this app answers.
+pub const INTENT_VERSION: &str = "1";
+/// Most characters in a run record handed over by the intent (Basecamp's string limit).
+pub const MAX_REPLAY_CHARS: usize = 65_536;
+pub const REPLAY_FORMAT: &str = "lns-game-replay/1";
+/// Most games read from the referee's list.
+pub const MAX_FINISHER_GAMES: usize = 50;
+const MAX_ROOTS_PER_GAME: usize = 32;
+const MAX_TEXT_CHARS: usize = 64;
+const MAX_ROOT_CHARS: usize = 128;
+const MAX_MESSAGE_CHARS: usize = 300;
+
+pub const STATE_FILE: &str = "finisher_state.json";
+/// Folder (in the data folder) for each game's run record and upload progress.
+pub const FINISHER_DIR: &str = "finisher";
+
+/// Fee estimates for the approval sheet (shown as "about"): storing a run record (a manifest and
+/// one or two pieces) and opening a holding (one public transaction and a new account).
+pub const STORE_OVERHEAD_ESTIMATE: u128 = 3_000_000;
+pub const STORE_PER_BYTE_ESTIMATE: u128 = 21;
+pub const HOLDING_ESTIMATE: u128 = 2_000_000;
+
+const GAMES_TIMEOUT: Duration = Duration::from_secs(8);
+/// The referee answers a claim within about 30 s (it fetches and replays the run).
+const POST_TIMEOUT: Duration = Duration::from_secs(45);
+const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
+// ── Words ───────────────────────────────────────────────────────────────────
+
+pub const NOT_A_GAME_WORDS: &str =
+    "This game doesn't give a Finisher NFT, so there is nothing to claim.";
+pub const WRONG_ROOT_WORDS: &str = "This copy of the game isn't one the referee knows. Open the game by its LNS name in LNS Browser and finish it there.";
+pub const GAMES_UNREACHABLE_WORDS: &str =
+    "Could not reach the referee's list of games. Check your connection and try again.";
+pub const NO_ANSWER_WORDS: &str = "No clear answer from the referee. Press Try again in Logos Pioneers → Collections: it asks the referee first, so nothing is claimed or paid twice.";
+pub const ANOTHER_CLAIM_WORDS: &str =
+    "Logos Pioneers is already busy with a Finisher claim. Let it finish, then try again.";
+
+fn landed_words(title: &str, number: u64) -> String {
+    if number > 0 {
+        format!("Your Finisher NFT #{number} for {title} is in Logos Pioneers → Collections.")
+    } else {
+        format!("Your Finisher NFT for {title} is in Logos Pioneers → Collections.")
+    }
+}
+
+/// What the person reads once the referee has accepted (or printed) the claim.
+pub fn accepted_words(title: &str, state: &str, number: Option<u64>) -> String {
+    let n = number.filter(|n| *n > 0);
+    if state == "landed" {
+        return landed_words(title, n.unwrap_or(0));
+    }
+    match n {
+        Some(n) => format!(
+            "Verified. Your Finisher NFT #{n} is on its way: see Logos Pioneers → Collections."
+        ),
+        None => "Verified. Your Finisher NFT is on its way: see Logos Pioneers → Collections."
+            .to_owned(),
+    }
+}
+
+/// The copy number a referee message mentions ("… (#12)"), if any.
+pub fn number_in(message: &str) -> Option<u64> {
+    let at = message.find('#')?;
+    let digits: String = message[at + 1..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+/// One plain sentence for each referee error code. `number` is the copy already held, if known.
+pub fn refusal_words(code: &str, message: &str, number: Option<u64>) -> String {
+    match code {
+        "ALREADY_CLAIMED" => match number.or_else(|| number_in(message)) {
+            Some(n) => format!("You already have this game's Finisher NFT (#{n})."),
+            None => "You already have this game's Finisher NFT.".to_owned(),
+        },
+        "NOT_WON" => "The referee replayed your run and it did not finish the game, so it can't earn a Finisher NFT. Finish the whole game in LNS Browser and claim again.".to_owned(),
+        "REPLAY_REFUSED" => "The referee could not use this run record. Play the game again in LNS Browser, finish it, and claim from the finish screen.".to_owned(),
+        "REPLAY_USED" => "This run was already used for a Finisher NFT. Finish the game again for a new run.".to_owned(),
+        "NOT_ALLOWED_GAME" => NOT_A_GAME_WORDS.to_owned(),
+        "REPLAY_FETCH" => "The referee could not read your stored run yet. Press Try again in Logos Pioneers → Collections in a minute: your run is kept, so nothing is paid twice.".to_owned(),
+        "NO_HOLDING" => "The referee can't see your new NFT holding yet. Press Try again in Logos Pioneers → Collections in a minute.".to_owned(),
+        "RATE_LIMITED" => "The referee has had many claims just now. Press Try again in Logos Pioneers → Collections in a few minutes.".to_owned(),
+        "BUSY" => "The referee is busy. Press Try again in Logos Pioneers → Collections in a minute.".to_owned(),
+        "BAD_REQUEST" => "The referee could not read what Logos Pioneers sent. Update Logos Pioneers and try again.".to_owned(),
+        "UNAVAILABLE" => "The referee isn't running on this faucet yet. Try again later: your run is kept in Logos Pioneers → Collections.".to_owned(),
+        _ => {
+            let clean = clean_text(message, MAX_MESSAGE_CHARS);
+            if clean.is_empty() {
+                format!("The referee refused this claim ({}).", clean_text(code, 40))
+            } else {
+                format!("The referee refused this claim: {clean}")
+            }
+        }
+    }
+}
+
+/// Codes after which this run record can never earn a copy (a new run is needed).
+pub fn replay_is_spent(code: &str) -> bool {
+    matches!(
+        code,
+        "NOT_WON" | "REPLAY_REFUSED" | "REPLAY_USED" | "NOT_ALLOWED_GAME"
+    )
+}
+
+/// Codes after which pressing Try again can work.
+pub fn retry_may_work(code: &str) -> bool {
+    matches!(
+        code,
+        "REPLAY_FETCH" | "NO_HOLDING" | "RATE_LIMITED" | "BUSY" | "UNAVAILABLE" | ""
+    )
+}
+
+fn clean_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn is_hex32(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A root list CID as compared: without `cid://`, trimmed.
+pub fn root_key(raw: &str) -> String {
+    raw.trim().trim_start_matches("cid://").to_owned()
+}
+
+fn valid_root(raw: &str) -> bool {
+    let k = root_key(raw);
+    !k.is_empty()
+        && raw.trim().len() <= MAX_ROOT_CHARS
+        && k.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+// ── The intent's params ───────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishRequest {
+    pub game_id: String,
+    pub root: String,
+    pub name: String,
+    pub title: String,
+    pub replay: String,
+    pub replay_sha256: String,
+    pub replay_chars: u64,
+}
+
+fn param_str<'a>(params: &'a Value, key: &str) -> &'a str {
+    params.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Checks the intent's params and the run record against them (nothing is read or paid). A
+/// refusal is one plain sentence.
+pub fn check_finish_params(params: &Value) -> Result<FinishRequest, String> {
+    if !params.is_object() {
+        return Err("LNS Browser sent nothing Logos Pioneers can read.".to_owned());
+    }
+    if param_str(params, "version").trim() != INTENT_VERSION {
+        return Err("LNS Browser asked in a way this Logos Pioneers doesn't know. Update Logos Pioneers and LNS Browser, then try again.".to_owned());
+    }
+    let game_id = param_str(params, "game_id").trim().to_ascii_lowercase();
+    if !is_hex32(&game_id) {
+        return Err("LNS Browser sent no valid game id.".to_owned());
+    }
+    let root = param_str(params, "game_root").trim().to_owned();
+    if !valid_root(&root) {
+        return Err("LNS Browser sent no valid game root.".to_owned());
+    }
+    let name = clean_text(param_str(params, "name"), MAX_TEXT_CHARS);
+    let title = clean_text(param_str(params, "title"), MAX_TEXT_CHARS);
+    let replay = param_str(params, "replay");
+    let chars = replay.chars().count();
+    if chars == 0 {
+        return Err("LNS Browser sent no run record.".to_owned());
+    }
+    if chars > MAX_REPLAY_CHARS {
+        return Err(format!(
+            "This run record is {chars} characters, over the {MAX_REPLAY_CHARS} Logos Pioneers can take, so it can't be claimed. A shorter run of the game can."
+        ));
+    }
+    let run: Value = serde_json::from_str(replay)
+        .map_err(|_| "The run record from LNS Browser isn't readable.".to_owned())?;
+    if !run.is_object() || run["format"].as_str() != Some(REPLAY_FORMAT) {
+        return Err("That is not a game run record Logos Pioneers knows.".to_owned());
+    }
+    if run["game_id"].as_str().map(str::trim) != Some(game_id.as_str()) {
+        return Err(
+            "The run record is for a different game than LNS Browser named, so it can't be claimed."
+                .to_owned(),
+        );
+    }
+    if run["root"].as_str().map(root_key) != Some(root_key(&root)) {
+        return Err(
+            "The run record is for a different copy of the game than LNS Browser named, so it can't be claimed."
+                .to_owned(),
+        );
+    }
+    if run["end"]["status"].as_str() != Some("WON") {
+        return Err(
+            "This run did not finish the game, so it can't earn a Finisher NFT.".to_owned(),
+        );
+    }
+    let replay_sha256 = hex::encode(Sha256::digest(replay.as_bytes()));
+    Ok(FinishRequest {
+        game_id,
+        root,
+        name,
+        title,
+        replay: replay.to_owned(),
+        replay_sha256,
+        replay_chars: chars as u64,
+    })
+}
+
+// ── The referee's list of games ───────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinisherGame {
+    pub game_id: String,
+    pub name: String,
+    pub title: String,
+    pub roots: Vec<String>,
+    /// The Finisher collection's NFT definition.
+    pub collection: String,
+    /// Its mint v3 config.
+    pub config: String,
+    pub minted: u64,
+}
+
+impl FinisherGame {
+    pub fn knows_root(&self, root: &str) -> Option<&str> {
+        let want = root_key(root);
+        self.roots
+            .iter()
+            .find(|r| root_key(r) == want)
+            .map(String::as_str)
+    }
+
+    /// The name people know the game by.
+    pub fn shown_title(&self) -> String {
+        if !self.title.is_empty() {
+            self.title.clone()
+        } else if !self.name.is_empty() {
+            self.name.clone()
+        } else {
+            "this game".to_owned()
+        }
+    }
+}
+
+fn u64_field(v: &Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        .unwrap_or(0)
+}
+
+/// The well-formed entries of a `GET /finisher/games` answer (untrusted: each collection is
+/// still checked on chain before it is shown).
+pub fn parse_games(body: &Value) -> Vec<FinisherGame> {
+    let Some(list) = body.get("games").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<FinisherGame> = Vec::new();
+    for g in list.iter().take(MAX_FINISHER_GAMES) {
+        let game_id = param_str(g, "game_id").trim().to_ascii_lowercase();
+        let (Ok(collection), Ok(config)) = (
+            parse_account_b58(param_str(g, "collection")),
+            parse_account_b58(param_str(g, "config")),
+        ) else {
+            continue;
+        };
+        if !is_hex32(&game_id) || out.iter().any(|o| o.game_id == game_id) {
+            continue;
+        }
+        let roots: Vec<String> = g
+            .get("roots")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|r| valid_root(r))
+                    .take(MAX_ROOTS_PER_GAME)
+                    .map(|r| r.trim().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if roots.is_empty() {
+            continue;
+        }
+        out.push(FinisherGame {
+            game_id,
+            name: clean_text(param_str(g, "name"), MAX_TEXT_CHARS),
+            title: clean_text(param_str(g, "title"), MAX_TEXT_CHARS),
+            roots,
+            collection,
+            config,
+            minted: u64_field(&g["minted"]),
+        });
+    }
+    out
+}
+
+fn route(base_url: &str, suffix: &str) -> Result<String, String> {
+    let base = validate_faucet_url(base_url)?;
+    Ok(format!("{}{suffix}", base.trim_end_matches('/')))
+}
+
+fn agent(read: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(read)
+        .timeout_write(Duration::from_secs(10))
+        .build()
+}
+
+/// `GET <faucet>/finisher/games`. Any failure (an older faucet answers 404/405) is an error the
+/// caller treats as "no Finisher games".
+pub fn get_games(base_url: &str) -> Result<Vec<FinisherGame>, String> {
+    let url = route(base_url, "/finisher/games")?;
+    let resp = agent(GAMES_TIMEOUT).get(&url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("HTTP {code}"),
+        ureq::Error::Transport(t) => t.to_string(),
+    })?;
+    let body: Value = resp
+        .into_json()
+        .map_err(|_| "unreadable games list".to_owned())?;
+    Ok(parse_games(&body))
+}
+
+// ── The referee's answers ─────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefereeReply {
+    /// `verified` (the run won), `sent` (the print is on its way) or `landed` (printed).
+    Accepted {
+        state: String,
+        number: Option<u64>,
+        collection: String,
+        message: String,
+    },
+    Refused {
+        code: String,
+        message: String,
+        status: u16,
+    },
+    /// `/status`: the referee has no claim for this game and account.
+    NotFound,
+    /// No clear answer (no connection, a timeout, an unreadable answer).
+    NoAnswer(String),
+}
+
+/// Reads one referee answer (`status` 0 = no HTTP answer at all).
+pub fn parse_reply(status: u16, body: &str) -> RefereeReply {
+    let v: Option<Value> = serde_json::from_str(body).ok();
+    let code = v
+        .as_ref()
+        .and_then(|v| v.get("code"))
+        .and_then(Value::as_str)
+        .map(|c| clean_text(c, 40))
+        .unwrap_or_default();
+    let message = v
+        .as_ref()
+        .and_then(|v| v.get("message").or_else(|| v.get("error")))
+        .and_then(Value::as_str)
+        .map(|m| clean_text(m, MAX_MESSAGE_CHARS))
+        .unwrap_or_default();
+    if status == 200 {
+        let Some(v) = v.as_ref().filter(|v| v["ok"].as_bool() == Some(true)) else {
+            return RefereeReply::NoAnswer("unreadable answer".to_owned());
+        };
+        let state = v["state"].as_str().unwrap_or_default();
+        if !matches!(state, "verified" | "sent" | "landed") {
+            return RefereeReply::NoAnswer(format!("unknown state {}", clean_text(state, 20)));
+        }
+        return RefereeReply::Accepted {
+            state: state.to_owned(),
+            number: v["number"].as_u64().filter(|n| *n > 0),
+            collection: v["collection"]
+                .as_str()
+                .and_then(|c| parse_account_b58(c).ok())
+                .unwrap_or_default(),
+            message,
+        };
+    }
+    if status == 404 && code == "NOT_FOUND" {
+        return RefereeReply::NotFound;
+    }
+    if !code.is_empty() && (400..600).contains(&status) {
+        return RefereeReply::Refused {
+            code,
+            message,
+            status,
+        };
+    }
+    let fallback = match status {
+        404 | 405 | 501 => "UNAVAILABLE",
+        429 => "RATE_LIMITED",
+        503 => "BUSY",
+        _ => "",
+    };
+    if fallback.is_empty() {
+        let why = if status == 0 {
+            "no connection".to_owned()
+        } else {
+            format!("HTTP {status}")
+        };
+        return RefereeReply::NoAnswer(why);
+    }
+    RefereeReply::Refused {
+        code: fallback.to_owned(),
+        message,
+        status,
+    }
+}
+
+fn reply_of(result: Result<ureq::Response, ureq::Error>) -> RefereeReply {
+    match result {
+        Ok(r) => {
+            let status = r.status();
+            parse_reply(status, &r.into_string().unwrap_or_default())
+        }
+        Err(ureq::Error::Status(code, r)) => {
+            parse_reply(code, &r.into_string().unwrap_or_default())
+        }
+        Err(ureq::Error::Transport(t)) => RefereeReply::NoAnswer(t.to_string()),
+    }
+}
+
+/// `POST <faucet>/finisher {game_id, root, replay_cid, account}`.
+pub fn post_finish(
+    base_url: &str,
+    game_id: &str,
+    root: &str,
+    replay_cid: &str,
+    account: &str,
+) -> RefereeReply {
+    let url = match route(base_url, "/finisher") {
+        Ok(u) => u,
+        Err(e) => return RefereeReply::NoAnswer(e),
+    };
+    reply_of(
+        agent(POST_TIMEOUT)
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_json(json!({
+                "game_id": game_id,
+                "root": root,
+                "replay_cid": replay_cid,
+                "account": account
+            })),
+    )
+}
+
+/// `GET <faucet>/finisher/status?game_id=…&account=…`.
+pub fn get_status(base_url: &str, game_id: &str, account: &str) -> RefereeReply {
+    if !is_hex32(game_id) || parse_account_b58(account).is_err() {
+        return RefereeReply::NoAnswer("bad status query".to_owned());
+    }
+    let url = match route(
+        base_url,
+        &format!("/finisher/status?game_id={game_id}&account={account}"),
+    ) {
+        Ok(u) => u,
+        Err(e) => return RefereeReply::NoAnswer(e),
+    };
+    reply_of(agent(STATUS_TIMEOUT).get(&url).call())
+}
+
+// ── Saved claims ──────────────────────────────────────────────────────────────
+
+/// One game's claim, saved before each paid step so a retry pays for nothing twice.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinisherClaim {
+    pub game_id: String,
+    pub root: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub config: String,
+    #[serde(default)]
+    pub definition: String,
+    #[serde(default)]
+    pub collection_name: String,
+    #[serde(default)]
+    pub uri: String,
+    /// SHA-256 of the run record in `finisher/<game_id>/replay.json`.
+    #[serde(default)]
+    pub replay_sha256: String,
+    #[serde(default)]
+    pub replay_chars: u64,
+    /// The stored run record (`cid://…`); empty until it is stored.
+    #[serde(default)]
+    pub replay_cid: String,
+    /// The public account the copy goes to, chosen and saved before anything is sent.
+    #[serde(default)]
+    pub holding: String,
+    #[serde(default)]
+    pub holding_open: bool,
+    #[serde(default)]
+    pub holding_tx: String,
+    /// The referee was asked at least once.
+    #[serde(default)]
+    pub submitted: bool,
+    /// "" (not accepted) | verified | sent | landed
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub number: u64,
+    /// The referee's last refusal code ("" = none).
+    #[serde(default)]
+    pub last_code: String,
+    /// The last plain sentence shown for this claim.
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub updated_ms: u64,
+}
+
+impl FinisherClaim {
+    pub fn accepted(&self) -> bool {
+        matches!(self.state.as_str(), "verified" | "sent" | "landed")
+    }
+
+    pub fn shown_title(&self) -> String {
+        if !self.title.is_empty() {
+            self.title.clone()
+        } else if !self.name.is_empty() {
+            self.name.clone()
+        } else if !self.collection_name.is_empty() {
+            self.collection_name.clone()
+        } else {
+            "this game".to_owned()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FinisherLocalState {
+    #[serde(default)]
+    pub claims: Vec<FinisherClaim>,
+}
+
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+impl FinisherLocalState {
+    pub fn load(data_dir: &Path) -> Self {
+        std::fs::read_to_string(data_dir.join(STATE_FILE))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, data_dir: &Path) -> Result<(), String> {
+        let bytes =
+            serde_json::to_vec_pretty(self).map_err(|e| format!("encode finisher state: {e}"))?;
+        write_private_atomic(&data_dir.join(STATE_FILE), &bytes)
+    }
+
+    pub fn get(&self, game_id: &str) -> Option<&FinisherClaim> {
+        self.claims.iter().find(|c| c.game_id == game_id)
+    }
+
+    /// Loads, changes one game's claim and saves, under one lock.
+    pub fn update_claim<R>(
+        data_dir: &Path,
+        game_id: &str,
+        change: impl FnOnce(&mut Option<FinisherClaim>) -> R,
+    ) -> Result<R, String> {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = Self::load(data_dir);
+        let idx = st.claims.iter().position(|c| c.game_id == game_id);
+        let mut slot = idx.map(|i| st.claims[i].clone());
+        let out = change(&mut slot);
+        match (idx, slot) {
+            (Some(i), Some(mut c)) => {
+                c.updated_ms = crate::jobs::now_ms();
+                st.claims[i] = c;
+            }
+            (Some(i), None) => {
+                st.claims.remove(i);
+            }
+            (None, Some(mut c)) => {
+                c.updated_ms = crate::jobs::now_ms();
+                st.claims.push(c);
+            }
+            (None, None) => return Ok(out),
+        }
+        st.save(data_dir)?;
+        Ok(out)
+    }
+}
+
+pub fn game_dir(data_dir: &Path, game_id: &str) -> PathBuf {
+    data_dir.join(FINISHER_DIR).join(game_id)
+}
+
+pub fn replay_path(data_dir: &Path, game_id: &str) -> PathBuf {
+    game_dir(data_dir, game_id).join("replay.json")
+}
+
+pub fn upload_progress_path(data_dir: &Path, game_id: &str) -> PathBuf {
+    game_dir(data_dir, game_id).join("upload-progress.json")
+}
+
+/// What a new hand-over of a run means for this game's saved claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// The referee already accepted a claim for this game: nothing new to do or pay.
+    Accepted(FinisherClaim),
+    /// The same run record was already refused for good: nothing is paid again.
+    Spent(String),
+    /// Go on: reuse the stored run record and/or the opened holding where they exist.
+    Claim {
+        reuse_replay: bool,
+        reuse_holding: bool,
+    },
+}
+
+/// Decides how a run handed over now relates to `saved`. A stored run record is reused when it
+/// is for the same game root and the referee hasn't refused it for good (any won run of this
+/// game earns the copy, so a new run never pays to be stored again); a holding is always kept.
+pub fn plan_claim(saved: Option<&FinisherClaim>, req: &FinishRequest) -> Plan {
+    let Some(c) = saved else {
+        return Plan::Claim {
+            reuse_replay: false,
+            reuse_holding: false,
+        };
+    };
+    if c.accepted() {
+        return Plan::Accepted(c.clone());
+    }
+    let spent = replay_is_spent(&c.last_code);
+    if spent && c.replay_sha256 == req.replay_sha256 {
+        return Plan::Spent(refusal_words(&c.last_code, &c.message, None));
+    }
+    let reuse_replay =
+        !spent && !c.replay_cid.is_empty() && root_key(&c.root) == root_key(&req.root);
+    Plan::Claim {
+        reuse_replay,
+        reuse_holding: !c.holding.is_empty(),
+    }
+}
+
+/// The claim to save when a run is handed over (approved) under `plan`.
+pub fn claim_for(
+    saved: Option<&FinisherClaim>,
+    req: &FinishRequest,
+    reuse_replay: bool,
+) -> FinisherClaim {
+    let mut c = saved.cloned().unwrap_or_default();
+    c.game_id = req.game_id.clone();
+    if !req.name.is_empty() {
+        c.name = req.name.clone();
+    }
+    if !req.title.is_empty() {
+        c.title = req.title.clone();
+    }
+    if !reuse_replay {
+        c.root = req.root.clone();
+        c.replay_sha256 = req.replay_sha256.clone();
+        c.replay_chars = req.replay_chars;
+        c.replay_cid = String::new();
+    }
+    c.last_code = String::new();
+    c.message = String::new();
+    c.submitted = false;
+    c
+}
+
+/// About what the claim costs the room account: storing the run record (unless stored) and
+/// opening the holding (unless open).
+pub fn estimate_costs(replay_bytes: u64, reuse_replay: bool, holding_open: bool) -> (u128, u128) {
+    let storage = if reuse_replay {
+        0
+    } else {
+        STORE_OVERHEAD_ESTIMATE + STORE_PER_BYTE_ESTIMATE * u128::from(replay_bytes)
+    };
+    let holding = if holding_open { 0 } else { HOLDING_ESTIMATE };
+    (storage, holding)
+}
+
+/// The intent's answer object (`{ok, message, replay_cid}`) for LNS Browser.
+pub fn answer(ok: bool, message: &str, replay_cid: &str) -> Value {
+    json!({ "ok": ok, "message": message, "replay_cid": replay_cid })
+}
+
+/// A saved claim as the app shows it.
+pub fn claim_view(c: &FinisherClaim) -> Value {
+    let retry = !c.accepted()
+        && !(replay_is_spent(&c.last_code))
+        && c.last_code != "ALREADY_CLAIMED"
+        && (c.replay_cid.is_empty() || retry_may_work(&c.last_code) || !c.submitted);
+    json!({
+        "game_id": c.game_id,
+        "title": c.shown_title(),
+        "name": c.name,
+        "config": c.config,
+        "definition": c.definition,
+        "collection_name": c.collection_name,
+        "uri": c.uri,
+        "replay_cid": c.replay_cid,
+        "holding": c.holding,
+        "holding_open": c.holding_open,
+        "state": c.state,
+        "number": c.number,
+        "code": c.last_code,
+        "message": c.message,
+        "can_retry": retry,
+        "updated_ms": c.updated_ms
+    })
+}

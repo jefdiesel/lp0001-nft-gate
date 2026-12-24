@@ -615,6 +615,59 @@ pub fn chunk_upload(
     run_wallet_tx(data_dir, cfg, helper_override, &args)
 }
 
+/// Stores a game run record (`lns-game-replay/1`) on ChunkTech from the room account (helper
+/// 0.3.1, Finisher NFTs). `progress_file` lets a retry send only what is missing.
+pub fn chunk_upload_replay(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    file: &Path,
+    progress_file: &Path,
+) -> Result<Value, CliError> {
+    let wdir = wallet_dir(data_dir);
+    let mut args = vec![
+        "app".to_owned(),
+        "chunk-upload".to_owned(),
+        "--wallet-dir".to_owned(),
+        wdir.display().to_string(),
+        "--file".to_owned(),
+        file.display().to_string(),
+        "--replay".to_owned(),
+    ];
+    if let Some(prog) = cfg.chunk_programs.first().filter(|s| !s.trim().is_empty()) {
+        args.push("--chunk-program".to_owned());
+        args.push(prog.trim().to_owned());
+    }
+    args.push("--progress-file".to_owned());
+    args.push(progress_file.display().to_string());
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
+}
+
+/// Opens `holding` (a public account of this wallet) as an empty NFT holding of `definition`,
+/// paid by the room account (helper 0.3.1). An open holding is left as it is (`opened: false`).
+pub fn holding_open(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    definition: &str,
+    holding: &str,
+) -> Result<Value, CliError> {
+    let wdir = wallet_dir(data_dir);
+    let args = vec![
+        "app".to_owned(),
+        "holding-open".to_owned(),
+        "--wallet-dir".to_owned(),
+        wdir.display().to_string(),
+        "--nft-program".to_owned(),
+        cfg.nft_program.trim().to_owned(),
+        "--definition".to_owned(),
+        definition.trim().to_owned(),
+        "--holding".to_owned(),
+        holding.trim().to_owned(),
+    ];
+    run_wallet_tx(data_dir, cfg, helper_override, &args)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn collection_init(
     data_dir: &Path,

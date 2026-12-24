@@ -64,6 +64,7 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn mark_post_copied(&mut self, account: String) -> String;
     fn collections_list(&mut self) -> String;
     fn collections_state(&mut self) -> String;
+    fn finisher(&mut self, op: String, args_json: String) -> String;
     fn clear_pending_create(&mut self) -> String;
     fn cid_pixels(&mut self, cid: String, side: String) -> String;
     fn prepare_picture(&mut self, path: String) -> String;
@@ -327,6 +328,11 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
 
     fn collections_state(&mut self) -> String {
         self.safe_call(|m| m.collections_state())
+    }
+
+    fn finisher(&mut self, op: String, args_json: String) -> String {
+        let caller = current_app_caller();
+        self.safe_call(|m| m.finisher(&caller, &op, &args_json))
     }
 
     fn clear_pending_create(&mut self) -> String {
