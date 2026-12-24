@@ -10,7 +10,7 @@ colours, traits and drawings are ours, made for Logos Pioneers.
 - **Seed.** 1 to 32 characters: letters A–Z or a–z, digits, spaces, `-`, `_` or `.` (trimmed).
   The tab starts with a random seed such as `K7QH-2MXA`; **Shuffle** picks a new one and draws.
 - **Draws.** Portrait number *n* of a seed is fixed by SHA-256 of
-  `logos-pioneers/portraits/v1 ‖ 0 ‖ len(seed) ‖ seed ‖ n` (little-endian u64s). Bytes 4i..4i+4
+  `logos-pioneers/portraits/v1 ‖ 0x00 ‖ len(seed) ‖ seed ‖ n` (one zero byte; `len(seed)` and `n` as little-endian u64s). Bytes 4i..4i+4
   of the hash, as a little-endian u32 modulo 1000, pick trait *i* by the weights below. There are
   no floats and no system randomness, so **the same seed always gives the same portraits, byte for
   byte**, on every machine.
