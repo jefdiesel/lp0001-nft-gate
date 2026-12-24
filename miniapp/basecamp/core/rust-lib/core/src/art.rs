@@ -1372,6 +1372,10 @@ pub fn preview_local_picture(raw_path: &str, max_side: u32) -> Result<Value, Str
         return Err("File name is too long or contains control characters.".to_owned());
     }
     let data = std::fs::read(path).map_err(|e| format!("Cannot read picture: {e}"))?;
+    // `decode_image_rgba` words this refusal for files read from the chain.
+    if image_kind(&data).is_none() {
+        return Err("That file is not a PNG, JPEG, GIF, or WebP picture.".to_owned());
+    }
     let (mime, src_w, src_h, rgba) = decode_image_rgba(&data)?;
     if src_w == 0
         || src_h == 0

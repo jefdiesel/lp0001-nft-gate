@@ -5723,3 +5723,18 @@ esac
     assert!(!runs.contains("prepare-picture"), "{runs}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn a_bad_local_picture_is_not_called_an_on_chain_file() {
+    let dir = temp_dir("bad-local-picture");
+    let path = dir.join("bad.sh");
+    std::fs::write(&path, "#!/bin/sh\necho hi\n").unwrap();
+    let err = crate::art::preview_local_picture(path.to_str().unwrap(), 160).unwrap_err();
+    assert_eq!(err, "That file is not a PNG, JPEG, GIF, or WebP picture.");
+    // A file read from the chain keeps its own words.
+    assert!(crate::art::decode_image_rgba(b"nope")
+        .unwrap_err()
+        .contains("on-chain file"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
