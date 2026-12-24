@@ -541,3 +541,43 @@ test('review #44: a core that stays silent does not hold the button for ever', (
   assert.equal(h.main.colClaimBusy, false);
   assert.equal(h.main.colClaimError, ColUi.CLAIM_NOT_STARTED_LINE);
 });
+
+test('review #39: a failed account check is tried again by itself, and Refresh waits for a new check', () => {
+  const h = loadMain();
+  const m = h.main;
+  const status = (sync) => ({ ok: true, faucet_url: '', synced_at_ms: sync.synced_at_ms || 0, sync: { known: false, fresh: false, running: false, ...sync } });
+  const failed = (at) => status({ error: 'Could not reach the network to check your account.', finished_ms: at });
+  assert.equal(m.walletPollMs, 0);
+  m.refreshCoreStatus(null);
+  h.take('status').reply(failed(h.clock.now));
+  assert.match(Ui.walletSyncLine(m.coreSync), /Trying again shortly/);
+  assert.equal(m.walletPollMs, 20000, 'it does try again, slowly');
+  assert.ok(/interval: Math\.max\(1000, root\.walletPollMs\)[\s\S]{0,60}running: root\.walletPollMs > 0/.test(MAIN_QML));
+
+  // Refresh 5 s later: the core still answers with the old error for a moment.
+  const failedAt = h.clock.now;
+  h.clock.now += 5000;
+  m.checkBalanceNow();
+  h.take('status').reply(failed(failedAt));
+  assert.ok(m.balanceCheckAskedMs > 0, 'an error from before the press does not answer it');
+  assert.equal(m.walletPollMs, 3000);
+  h.clock.now += 6000;
+  m.pollWallet();
+  h.take('status').reply(status({ running: true, finished_ms: failedAt }));
+  m.pollWallet();
+  h.take('status').reply(failed(h.clock.now));
+  assert.equal(m.balanceCheckAskedMs, 0, 'a new failure does');
+  assert.equal(m.walletPollMs, 20000);
+
+  // The network is back: the next try clears the line and the polling stops.
+  h.clock.now += 20000;
+  m.pollWallet();
+  h.take('status').reply(status({ known: true, fresh: true, synced_at_ms: h.clock.now, finished_ms: h.clock.now }));
+  assert.equal(Ui.walletSyncLine(m.coreSync), '');
+  assert.equal(m.walletPollMs, 0);
+
+  // Names Wallet does its own syncing.
+  m.coreSync = { ...m.coreSync, error: 'x' };
+  m.usingNamesWallet = true;
+  assert.equal(m.walletPollMs, 0);
+});

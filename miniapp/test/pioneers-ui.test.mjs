@@ -1432,7 +1432,7 @@ test('0.5.7: sync view, address line, sync line, room line and "has it landed"',
   const making = Ui.coreSyncView({ wallet_ready: false, prover: { helper_installed: true }, sync: { running: true, known: false, fresh: false } });
   assert.equal(making.known, false);
   const syncing = Ui.coreSyncView({ sync: { running: true, elapsed_seconds: 83.7, known: false, fresh: false } });
-  assert.deepEqual(syncing, { known: false, fresh: false, running: true, seconds: 83, busy: false, error: '' });
+  assert.deepEqual(syncing, { known: false, fresh: false, running: true, seconds: 83, busy: false, error: '', finishedMs: 0 });
 
   // Unknown keeps what the screen has; an old status only adds a yes; a fresh one decides.
   assert.equal(Ui.mergeStatusFlag(true, false, syncing), true);

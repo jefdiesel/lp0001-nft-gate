@@ -182,6 +182,10 @@ case "$sub" in
     echo '{{"public":"{TEST_PUB}","private":"{TEST_PRIV}","created":true}}'
     ;;
   status)
+    if [ "$mode" = "offline" ]; then
+      echo "FAILED: Could not reach the network to check your account." >&2
+      exit 1
+    fi
     holds=false
     [ -f "$wdir/holds" ] && holds=true
     entered=false
@@ -1948,6 +1952,33 @@ fn status_answers_at_once_while_a_slow_sync_runs() {
     assert_eq!(st["sync"]["known"], true);
     assert_eq!(st["balances"]["public"], "40000000");
     assert_eq!(status_synced(&mut core)["sync"]["fresh"], true);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The app tells an error from before a Refresh press from the answer to it by `finished_ms`.
+#[test]
+fn a_failed_sync_says_when_it_ended() {
+    let dir = temp_dir("failed-sync");
+    let helper = write_fake_helper(&dir, true, "offline");
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+    let before = crate::jobs::now_ms();
+    let first: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(first["sync"]["running"], true);
+    assert_eq!(first["sync"]["finished_ms"], 0);
+    let mut st = first;
+    for _ in 0..400 {
+        if st["sync"]["running"] == false {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        st = serde_json::from_str(&core.status()).unwrap();
+    }
+    assert!(st["sync"]["error"].as_str().unwrap().contains("network"));
+    assert_eq!(st["sync"]["known"], false);
+    let ended = st["sync"]["finished_ms"].as_u64().unwrap();
+    assert!(ended >= before && ended <= crate::jobs::now_ms());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

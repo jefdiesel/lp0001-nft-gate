@@ -62,6 +62,10 @@ Item {
     property var txWatch: null
     // "Refresh balance" was pressed: the button says "Checking…" until a sync that started after the press is in.
     property double balanceCheckAskedMs: 0
+    // How often the wallet is polled (0: not at all). A failed sync is tried again, but slowly.
+    readonly property int walletPollMs: usingNamesWallet ? (txWatch !== null ? 15000 : 0)
+        : (txWatch !== null || coreSync.running || balanceCheckAskedMs > 0) ? 3000
+        : (coreSync.error !== "" ? 20000 : 0)
     // When the poll timer last asked the core for its status (ms; 0: answered).
     property double walletPollSentMs: 0
     property string txWatchLine: ""
@@ -433,12 +437,12 @@ Item {
         onTriggered: { root.copyFeedback = ""; root.copyFeedbackFor = "" }
     }
 
-    // While the built-in wallet syncs, or until a transaction's result shows, ask again.
+    // While the built-in wallet syncs, after a failed sync, or until a transaction's result shows, ask again.
     Timer {
         id: walletPollTimer
-        interval: root.usingNamesWallet ? 15000 : 3000
+        interval: Math.max(1000, root.walletPollMs)
         repeat: true
-        running: root.txWatch !== null || (!root.usingNamesWallet && (root.coreSync.running || root.balanceCheckAskedMs > 0))
+        running: root.walletPollMs > 0
         onTriggered: root.pollWallet()
     }
 
@@ -895,7 +899,7 @@ Item {
                 coreSync = view
                 if (balanceCheckAskedMs > 0 && !usingNamesWallet
                         && ((Number(st.synced_at_ms) || 0) >= balanceCheckAskedMs
-                            || (view.error !== "" && !view.running)
+                            || (view.error !== "" && !view.running && (view.finishedMs === 0 || view.finishedMs >= balanceCheckAskedMs))
                             || Date.now() - balanceCheckAskedMs > Ui.TX_WATCH_LIMIT_MS))
                     balanceCheckAskedMs = 0
                 coreWalletError = st.wallet_error ? String(st.wallet_error) : ""

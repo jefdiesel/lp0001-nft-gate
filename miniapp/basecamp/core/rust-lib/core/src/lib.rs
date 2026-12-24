@@ -397,6 +397,8 @@ impl PioneersCore {
                 "known": cached.known(),
                 "fresh": cached.fresh(),
                 "synced_at_ms": cached.synced_at_ms,
+                // When the last sync ended, failed or not: `error` is as of then.
+                "finished_ms": refresh.finished_ms,
                 "wallet_busy": !refresh.running && wallet::wallet_busy(&self.data_dir),
                 "error": refresh.error
             },

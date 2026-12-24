@@ -1398,7 +1398,9 @@ export function coreSyncView(st) {
         running: s.running === true,
         seconds: Math.max(0, Math.floor(Number(s.elapsed_seconds) || 0)),
         busy: s.wallet_busy === true,
-        error: s.error ? String(s.error) : ""
+        error: s.error ? String(s.error) : "",
+        // When the last sync ended, failed or not (0: an older core doesn't say).
+        finishedMs: Number(s.finished_ms) || 0
     }
 }
 
