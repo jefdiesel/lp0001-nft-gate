@@ -40,7 +40,7 @@ use room_core::{
     entry_pda, entry_seed, room_state_pda, room_state_seed, slot_marker_seed, username_marker_seed,
     validate_message, validate_username, EntryRecord, RoomMessage, RoomState,
 };
-use sequencer_service_rpc::SequencerClientBuilder;
+use sequencer_service_rpc::{SequencerClient, SequencerClientBuilder};
 use serde::{Deserialize, Serialize};
 use wallet::{
     account::{AccountIdWithPrivacy, Label},
@@ -54,6 +54,31 @@ use crate::guard::{GuardFn, GuardedClient, OnSendFn};
 use crate::wait;
 
 pub type GuardedWallet = WalletCore<GuardedClient>;
+
+/// The longest a sequencer may take to accept a connection (0.7.2): a dead address turns into an
+/// error at once instead of a wait.
+pub const RPC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest one sequencer call may take, connection, TLS and answer included (0.7.2). A
+/// sequencer that keeps the connection open without answering is an error after this long.
+pub const RPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The sequencer client every command uses, with [`RPC_CONNECT_TIMEOUT`] and
+/// [`RPC_REQUEST_TIMEOUT`] set (0.7.2).
+pub fn sequencer_client(url: &str) -> Result<SequencerClient> {
+    sequencer_client_within(url, RPC_CONNECT_TIMEOUT, RPC_REQUEST_TIMEOUT)
+}
+
+fn sequencer_client_within(
+    url: &str,
+    connect: Duration,
+    request: Duration,
+) -> Result<SequencerClient> {
+    SequencerClientBuilder::default()
+        .connect_timeout(connect)
+        .request_timeout(request)
+        .build(url)
+        .with_context(|| format!("building the sequencer client for {url}"))
+}
 
 pub const PUBLIC_LABEL: &str = "public";
 pub const PRIVATE_LABEL: &str = "private";
@@ -321,7 +346,7 @@ pub fn open_guarded_wallet(
         seq_tx_poll_max_blocks: Some(60),
         ..Default::default()
     };
-    let rpc_client = SequencerClientBuilder::default().build(url.as_str())?;
+    let rpc_client = sequencer_client(url.as_str())?;
     let guarded = GuardedClient::new(rpc_client);
     if storage_path.exists() {
         let w = WalletCore::new_update_chain_with_client(
@@ -1596,7 +1621,7 @@ pub async fn check_tx(sequencer: &str, hash_hex: &str) -> Result<TxCheckResult> 
     let url: url::Url = sequencer
         .parse()
         .with_context(|| format!("invalid sequencer URL '{sequencer}'"))?;
-    let rpc = SequencerClientBuilder::default().build(url.as_str())?;
+    let rpc = sequencer_client(url.as_str())?;
     let hash: HashType = hash_hex
         .trim()
         .parse()
@@ -3191,6 +3216,35 @@ pub fn copy_number_from_record(raw: &[u8], config: &AccountId, holding: &Account
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_sequencer_that_never_answers_is_given_up_on() {
+        // 0.7.2: a helper hung 15 minutes on a sequencer connection that never answered. Every
+        // client the helper builds has a connect and a per-call limit (here a short one, against
+        // a listener that accepts and stays silent).
+        assert_eq!(RPC_REQUEST_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(RPC_CONNECT_TIMEOUT, Duration::from_secs(10));
+        assert!(sequencer_client("not a url").is_err());
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let held = std::thread::spawn(move || {
+            let conn = silent.accept();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(conn);
+        });
+        let rpc = sequencer_client_within(&url, Duration::from_secs(1), Duration::from_millis(300))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let hash = HashType([7u8; 32]);
+        let res = tokio::time::timeout(Duration::from_secs(10), rpc.get_transaction(hash)).await;
+        assert!(matches!(res, Ok(Err(_))), "the call itself gives up");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        held.join().unwrap();
+    }
 
     fn temp(label: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(

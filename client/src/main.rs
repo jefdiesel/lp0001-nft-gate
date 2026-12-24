@@ -448,9 +448,7 @@ async fn real_main() -> Result<()> {
     if let Command::Wallet { args } = cli.command {
         return run_wallet(args, overrides).await;
     }
-    let client = GuardedClient::new(
-        sequencer_service_rpc::SequencerClientBuilder::default().build(url.as_str())?,
-    );
+    let client = GuardedClient::new(pioneers_client::ops::sequencer_client(url.as_str())?);
     let storage_path = fetch_persistent_storage_path()?;
     if !storage_path.exists() {
         bail!("no wallet yet: set LEE_WALLET_HOME_DIR, or run `gate-cli wallet ...` to create one");
@@ -1292,7 +1290,7 @@ async fn verify(
     let now = latest_timestamp(wallet).await.map_err(|e| e.to_string());
     let rpc_for_events = events_url.map(|s| url::Url::parse(s)).transpose()?;
     let events_client = match &rpc_for_events {
-        Some(u) => sequencer_service_rpc::SequencerClientBuilder::default().build(u.as_str())?,
+        Some(u) => pioneers_client::ops::sequencer_client(u.as_str())?,
         None => client.inner.clone(),
     };
     let events = match &kind {

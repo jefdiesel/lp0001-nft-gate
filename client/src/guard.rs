@@ -34,6 +34,13 @@ pub type GuardFn = Box<dyn Fn(&LeeTransaction) -> Result<(), String> + Send + Sy
 /// must check that hash on chain before it sends (and pays) again.
 pub type OnSendFn = Box<dyn Fn(&HashType) + Send + Sync>;
 
+/// Written on stderr just before each transaction goes out (0.7.2), followed by its hash: the
+/// app reads it when it had to stop a step, to tell whether anything was sent.
+pub const SENDING_MARK: &str = "SENDING_TX";
+/// Written on stderr when an `app` command starts (0.7.2): this helper writes [`SENDING_MARK`]
+/// before every send, so a stopped run without one sent nothing. An older helper writes neither.
+pub const SENDS_MARKED_LINE: &str = "SENDS_MARKED 1";
+
 /// The real sequencer client, with an optional guard on `send_transaction`.
 #[derive(Clone)]
 pub struct GuardedClient {
@@ -127,6 +134,8 @@ impl WalletSequencerClient for GuardedClient {
         }
         // Saved before it goes out: a lost reply must not make a resumed run pay again.
         self.note_sending(&tx.hash());
+        // Told to the app too (0.7.2): a step it has to stop without this line sent nothing.
+        eprintln!("{SENDING_MARK} {}", tx.hash());
         let hash = WalletSequencerClient::send_transaction(&self.inner, tx)
             .await
             .map_err(GuardError::Client)?;

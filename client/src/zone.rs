@@ -66,8 +66,8 @@ pub async fn verify_rpc_ids(
     pinned_zone: Option<[u8; 32]>,
     pinned_channel: Option<[u8; 32]>,
 ) -> Result<(Option<[u8; 32]>, Option<[u8; 32]>)> {
-    use sequencer_service_rpc::{RpcClient as _, SequencerClientBuilder};
-    let client = SequencerClientBuilder::default().build(rpc);
+    use sequencer_service_rpc::RpcClient as _;
+    let client = crate::ops::sequencer_client(rpc);
     let served_zone = match &client {
         Ok(c) => c
             .get_zone_id()

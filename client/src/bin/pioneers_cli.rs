@@ -502,6 +502,8 @@ async fn real_main() -> Result<()> {
     }
 
     if let Command::App { cmd } = cli.command {
+        // The app reads this (0.7.2): every send below is announced first.
+        eprintln!("{}", pioneers_client::guard::SENDS_MARKED_LINE);
         let profile = NetworkProfile::load(&cli.network)?;
         let rpc_str = cli
             .sequencer
@@ -575,11 +577,16 @@ async fn real_main() -> Result<()> {
         ..Default::default()
     };
     let password = read_password(&storage_path)?;
-    let mut wallet =
-        WalletCore::new_update_chain(config_path, storage_path, Some(overrides), &password)?;
-    let fallback_rpc = jsonrpsee::http_client::HttpClientBuilder::default()
-        .build(url.as_str())
-        .context("building fallback RPC client")?;
+    // Every sequencer call has a connect and a request limit (0.7.2): never a silent hang.
+    let mut wallet = WalletCore::new_update_chain_with_client(
+        config_path,
+        storage_path,
+        Some(overrides),
+        &password,
+        ops::sequencer_client(url.as_str())?,
+    )?;
+    let fallback_rpc =
+        ops::sequencer_client(url.as_str()).context("building fallback RPC client")?;
 
     match cli.command {
         Command::ClockNow => {

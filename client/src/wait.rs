@@ -76,7 +76,9 @@ pub fn find_not_seen_yet(err: &anyhow::Error) -> Option<&NotSeenYet> {
 }
 
 /// Waits for `hash` to appear in a block:
-/// 1. Runs the wallet's own `poll_tx` future first.
+/// 1. Runs the wallet's own `poll_tx` future first, for at most `total_wait` (0.7.2: the wallet's
+///    poller alone can take about 12 minutes, or hours against a sequencer that answers each
+///    check only at the request limit, so it is never awaited unbounded).
 /// 2. If `poll_tx` gives up (timeout or transient error), keeps checking `get_tx(hash)` every
 ///    `poll_interval` up to a total elapsed time of `total_wait` (measured from the start of this
 ///    call, with at least one `get_tx` check after `poll_tx` gives up).
@@ -97,7 +99,7 @@ where
     GetFut: Future<Output = std::result::Result<Option<(T, u64)>, E2>>,
 {
     let started = Instant::now();
-    if let Ok(found) = poll_tx.await {
+    if let Ok(Ok(found)) = tokio::time::timeout(total_wait, poll_tx).await {
         return Ok(found);
     }
 
@@ -183,6 +185,38 @@ mod tests {
         .await;
         assert_eq!(res, Ok(("tx-body", 42)));
         assert_eq!(rpc.call_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_wallet_poll_that_never_ends_is_cut_at_the_budget() {
+        // 0.7.2: the wallet's own poller kept a helper waiting for 15 minutes; it is now bounded
+        // by the same total budget as the fallback checks.
+        let hash = sample_hash();
+        let rpc = FakeRpc::new([Ok(None)]);
+        let rpc_ref = Arc::clone(&rpc);
+        let started = Instant::now();
+        let err = wait_for_inclusion(
+            hash,
+            std::future::pending::<std::result::Result<(&str, u64), &str>>(),
+            move |h| {
+                let r = Arc::clone(&rpc_ref);
+                async move { r.call(h) }
+            },
+            Duration::from_millis(80),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.hash, hash);
+        assert!(
+            rpc.call_count() >= 1,
+            "checked at least once after the poller was cut"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "bounded: {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
