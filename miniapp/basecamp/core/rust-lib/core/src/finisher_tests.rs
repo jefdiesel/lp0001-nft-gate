@@ -413,7 +413,7 @@ fn a_new_run_reuses_what_was_paid_for() {
     assert_eq!(finisher::estimate_costs(4000, true, true), (0, 0));
     assert_eq!(
         finisher::estimate_costs(4000, false, false),
-        (3_000_000 + 21 * 4000, 2_000_000)
+        (600_000 + 8 * 4000, 1_400_000)
     );
     // A run the referee refused for good is never sent again; a new run is stored instead.
     let mut spent = stored.clone();
@@ -698,10 +698,10 @@ fn a_finisher_claim_runs_end_to_end_and_a_retry_pays_nothing_twice() {
     assert_eq!(quote["account"], PUB);
     assert_eq!(quote["balance"], "50000000");
     assert_eq!(quote["enough"], true);
-    let storage = 3_000_000 + 21 * run.len() as u128;
+    let storage = 600_000 + 8 * run.len() as u128;
     assert_eq!(quote["costs"]["storage"], storage.to_string());
-    assert_eq!(quote["costs"]["holding"], "2000000");
-    assert_eq!(quote["costs"]["total"], (storage + 2_000_000).to_string());
+    assert_eq!(quote["costs"]["holding"], "1400000");
+    assert_eq!(quote["costs"]["total"], (storage + 1_400_000).to_string());
     assert_eq!(quote["collection"]["copies"], 100_000);
     assert_eq!(
         fx.runs("chunk-upload") + fx.runs("holding-open"),

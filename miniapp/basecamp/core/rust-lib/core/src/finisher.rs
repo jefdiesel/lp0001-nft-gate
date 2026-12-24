@@ -40,10 +40,15 @@ pub const STATE_FILE: &str = "finisher_state.json";
 pub const FINISHER_DIR: &str = "finisher";
 
 /// Fee estimates for the approval sheet (shown as "about"): storing a run record (a manifest and
-/// one or two pieces) and opening a holding (one public transaction and a new account).
-pub const STORE_OVERHEAD_ESTIMATE: u128 = 3_000_000;
-pub const STORE_PER_BYTE_ESTIMATE: u128 = 21;
-pub const HOLDING_ESTIMATE: u128 = 2_000_000;
+/// one or two pieces) and opening a holding (one public transaction and a new account). They
+/// cover the fee each transaction reserves (its max_fee), not only what it pays: the wallet
+/// needs the reserve in the account before it sends. Measured 2026-12-24 on testnet 0.4.1: a
+/// manifest declares about 10,100 gas, a piece about 7,500 + 0.21 per byte of run record, a
+/// holding about 52,000, at 13 to 17 LEZ a gas; the estimates assume 25. A 15,633-byte record
+/// and a new holding reserved 1,003,535 and paid 500,824.
+pub const STORE_OVERHEAD_ESTIMATE: u128 = 600_000;
+pub const STORE_PER_BYTE_ESTIMATE: u128 = 8;
+pub const HOLDING_ESTIMATE: u128 = 1_400_000;
 
 const GAMES_TIMEOUT: Duration = Duration::from_secs(8);
 /// The referee answers a claim within about 30 s (it fetches and replays the run).
