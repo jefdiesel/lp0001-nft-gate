@@ -203,10 +203,14 @@ export function claimRow(c) {
         line = cleanText(x.message, 300) || "Not finished yet."
         tone = x.can_retry === true ? "pending" : "dim"
     }
+    // The referee's own sentence while the copy is on its way (it has no failed state: a print
+    // that keeps failing stays verified with its reason).
+    var note = state === "landed" ? "" : cleanText(x.note, 300)
     return {
         gameId: String(x.game_id || ""),
         title: title,
         line: line,
+        note: note,
         tone: tone,
         canRetry: x.can_retry === true && !acceptedState(state),
         onItsWay: state === "verified" || state === "sent"

@@ -138,7 +138,7 @@ pub fn retry_may_work(code: &str) -> bool {
     )
 }
 
-fn clean_text(raw: &str, max_chars: usize) -> String {
+pub fn clean_text(raw: &str, max_chars: usize) -> String {
     raw.chars()
         .filter(|c| !c.is_control())
         .take(max_chars)
@@ -545,6 +545,10 @@ pub struct FinisherClaim {
     /// The last plain sentence shown for this claim.
     #[serde(default)]
     pub message: String,
+    /// The referee's own sentence while the copy is on its way ("… is waiting for its funds."):
+    /// it has no failed state, so a print that keeps failing stays verified with its reason here.
+    #[serde(default)]
+    pub note: String,
     #[serde(default)]
     pub updated_ms: u64,
 }
@@ -738,6 +742,7 @@ pub fn claim_view(c: &FinisherClaim) -> Value {
         "number": c.number,
         "code": c.last_code,
         "message": c.message,
+        "note": if c.state == "landed" { "" } else { c.note.as_str() },
         "can_retry": retry,
         "updated_ms": c.updated_ms
     })

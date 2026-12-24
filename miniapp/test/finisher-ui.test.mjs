@@ -123,6 +123,11 @@ test('saved claims read as one plain line each, with Try again only where it can
   assert.equal(sent.tone, 'pending');
   assert.equal(sent.canRetry, false);
   assert.equal(sent.onItsWay, true);
+  assert.equal(sent.note, '');
+  const waiting = FinUi.claimRow({ game_id: GAME, state: 'verified', note: 'You finished Gauntlet Run: the referee is waiting for its funds.' });
+  assert.equal(waiting.line, 'Verified. Your Finisher NFT is on its way.');
+  assert.equal(waiting.note, 'You finished Gauntlet Run: the referee is waiting for its funds.');
+  assert.equal(FinUi.claimRow({ state: 'landed', number: 2, note: 'old words' }).note, '');
   const busy = FinUi.claimRow({ game_id: GAME, title: '', message: 'The referee is busy.', can_retry: true });
   assert.equal(busy.title, 'this game');
   assert.equal(busy.tone, 'pending');

@@ -3467,6 +3467,7 @@ fn accept_claim(
     game_id: &str,
     state: &str,
     number: Option<u64>,
+    referee_message: &str,
 ) -> (String, u64) {
     let title = load_claim(data_dir, game_id)
         .map(|c| c.shown_title())
@@ -3484,6 +3485,11 @@ fn accept_claim(
         c.submitted = true;
         c.last_code = String::new();
         c.message = finisher::accepted_words(&title, &c.state, Some(c.number));
+        c.note = if state == "landed" {
+            String::new()
+        } else {
+            finisher::clean_text(referee_message, 300)
+        };
     });
     if state == "landed" {
         let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
@@ -3688,10 +3694,14 @@ fn run_finisher_claim_job(
 
     // 2. A claim the referee already has for this holding (an answer lost last time).
     if !claim.holding.is_empty() {
-        if let RefereeReply::Accepted { state, number, .. } =
-            finisher::get_status(&cfg.faucet_url, game_id, &claim.holding)
+        if let RefereeReply::Accepted {
+            state,
+            number,
+            message,
+            ..
+        } = finisher::get_status(&cfg.faucet_url, game_id, &claim.holding)
         {
-            accept_claim(&dir, cfg, game_id, &state, number);
+            accept_claim(&dir, cfg, game_id, &state, number, &message);
             return finish_finisher_job(store, id, cfg, game_id);
         }
     }
@@ -3784,17 +3794,26 @@ fn run_finisher_claim_job(
         }
     }
     match reply {
-        RefereeReply::Accepted { state, number, .. } => {
-            accept_claim(&dir, cfg, game_id, &state, number);
+        RefereeReply::Accepted {
+            state,
+            number,
+            message,
+            ..
+        } => {
+            accept_claim(&dir, cfg, game_id, &state, number, &message);
             finish_finisher_job(store, id, cfg, game_id);
         }
         RefereeReply::Refused { code, message, .. } => {
             // This holding has its copy already: the status says which.
             if code == "ALREADY_CLAIMED" {
-                if let RefereeReply::Accepted { state, number, .. } =
-                    finisher::get_status(&cfg.faucet_url, game_id, &holding)
+                if let RefereeReply::Accepted {
+                    state,
+                    number,
+                    message,
+                    ..
+                } = finisher::get_status(&cfg.faucet_url, game_id, &holding)
                 {
-                    accept_claim(&dir, cfg, game_id, &state, number);
+                    accept_claim(&dir, cfg, game_id, &state, number, &message);
                     return finish_finisher_job(store, id, cfg, game_id);
                 }
             }
@@ -3870,10 +3889,14 @@ pub fn finisher_quote(
         .map(|c| c.holding.clone())
         .filter(|h| !h.is_empty())
     {
-        if let RefereeReply::Accepted { state, number, .. } =
-            finisher::get_status(&cfg.faucet_url, &req.game_id, &h)
+        if let RefereeReply::Accepted {
+            state,
+            number,
+            message,
+            ..
+        } = finisher::get_status(&cfg.faucet_url, &req.game_id, &h)
         {
-            accept_claim(data_dir, cfg, &req.game_id, &state, number);
+            accept_claim(data_dir, cfg, &req.game_id, &state, number, &message);
             if let Some(c) = load_claim(data_dir, &req.game_id) {
                 return already(&c);
             }
@@ -3946,8 +3969,13 @@ pub fn finisher_poll(data_dir: &Path, cfg: &NetworkConfig, game_id: &str) -> Val
         } else if c.submitted {
             match finisher::get_status(&cfg.faucet_url, &game_id, &c.holding) {
                 // Landed per the referee: shown once the chain has it too (accept_claim).
-                RefereeReply::Accepted { state, number, .. } => {
-                    accept_claim(data_dir, cfg, &game_id, &state, number);
+                RefereeReply::Accepted {
+                    state,
+                    number,
+                    message,
+                    ..
+                } => {
+                    accept_claim(data_dir, cfg, &game_id, &state, number, &message);
                 }
                 RefereeReply::Refused { code, message, .. } if !c.accepted() => {
                     let words = finisher::refusal_words(&code, &message, None);

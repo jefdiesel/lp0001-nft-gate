@@ -1674,7 +1674,8 @@ export function createStubBridge(mode) {
                     finJob.words = vw
                     finJob.result = { game_id: STUB_GAME_ID, state: "verified", number: 2, replay_cid: STUB_LIST_CID,
                         holding: STUB_FIN_HOLD, config: STUB_FIN_CFG, message: vw }
-                    state.finClaims = [finClaim({ state: "sent", number: 2, message: vw })]
+                    state.finClaims = [finClaim({ state: "sent", number: 2, message: vw,
+                        note: "You finished Gauntlet Run: your Finisher NFT is being printed on chain." })]
                 }
                 state.jobs[jidFin] = finJob
                 return JSON.stringify({ ok: true, job_id: jidFin })

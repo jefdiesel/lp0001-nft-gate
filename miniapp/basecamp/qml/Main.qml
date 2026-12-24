@@ -293,6 +293,8 @@ Item {
     property double finWatchUntilMs: 0
     // Games already watched this session (a claim still on its way after a restart is watched once).
     property var finWatchedOnce: ({})
+    // The game whose "Check now" runs.
+    property string finCheckingGame: ""
     // The last answer handed to Basecamp (shown by the stub screens and read by the copy tests).
     property var finLastAnswer: null
     readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote) : null
@@ -875,11 +877,30 @@ Item {
                 }
                 refreshFinisherClaims()
                 refreshCollections(null)
-            } else if (!FinUi.acceptedState(c.state) && String(c.code || "") !== "") {
+            } else if (FinUi.acceptedState(c.state)) {
+                // Still on its way: the referee's own words say where it is.
+                if (finIntent && String(finIntent.params.game_id || "").toLowerCase() === game && String(c.note || "") !== "") {
+                    finLine = String(c.message || "") + " " + String(c.note)
+                    finLineTone = "pending"
+                }
+                if (String(c.note || "") !== "") refreshFinisherClaims()
+            } else if (String(c.code || "") !== "") {
                 // The referee gave up on printing it: the claims card says why and offers Try again.
                 finWatchGame = ""
                 refreshFinisherClaims()
             }
+        }, 20000)
+    }
+
+    // "Check now" on a copy still on its way: ask the referee and the chain once.
+    function checkFinisherNow(gameId) {
+        if (!gameId || finCheckingGame !== "") return
+        finCheckingGame = String(gameId)
+        callModule(Ui.CORE_MODULE, "finisher", ["status", JSON.stringify({ game_id: finCheckingGame })], function(raw) {
+            var res = parseJson(raw)
+            finCheckingGame = ""
+            if (res && res.ok === true && res.claim && String(res.claim.state || "") === "landed") refreshCollections(null)
+            refreshFinisherClaims()
         }, 20000)
     }
 
@@ -3526,6 +3547,24 @@ Item {
                                     font.family: look.sans
                                     font.pixelSize: look.px(13)
                                     wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: finClaimRow.row.note !== ""
+                                    Layout.fillWidth: true
+                                    text: finClaimRow.row.note
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(13)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Link {
+                                    look: root.look
+                                    visible: finClaimRow.row.onItsWay && !(root.finWatchGame === finClaimRow.row.gameId)
+                                    text: root.finCheckingGame === finClaimRow.row.gameId ? "Checking…" : "Check now"
+                                    onPressed: root.checkFinisherNow(finClaimRow.row.gameId)
                                 }
 
                                 Action {

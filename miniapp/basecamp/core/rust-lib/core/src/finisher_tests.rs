@@ -29,7 +29,8 @@ const PRIV: &str = "7hKAsv9WkB4Midctxxv5bppmyedBgM89FqGAuu1AZroi";
 const HOLD: &str = "eeqJ2zdj2usZ7BZRFFoVnb4c5bwizaomERtu6kftE8G";
 const GAME: &str = "fe1ceb2d5b6231c208f69ac7aabaf102";
 const ROOT: &str = "zR9mLqx4kT2bTestRootList";
-const REPLAY_CID: &str = "cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5";
+// The referee takes bare ChunkTech CIDs ("z…").
+const REPLAY_CID: &str = "zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5";
 
 /// The Gauntlet Run Finishers config (mint v3) and its NFT definition, as read from the
 /// official 0.4.1 testnet on 2026-12-24 (copy #1 printed).
@@ -512,7 +513,13 @@ fn fixture(label: &str) -> Fixture {
             } else {
                 "sent"
             };
-            return (200, json!({ "ok": true, "state": state, "number": 2, "collection": FIN_DEF, "message": "" }).to_string());
+            // The referee has no failed state: a print that keeps failing stays sent/verified with its reason.
+            let message = if state == "sent" {
+                "You finished Gauntlet Run: the referee is waiting for its funds."
+            } else {
+                "You finished Gauntlet Run: your Finisher NFT is copy #2."
+            };
+            return (200, json!({ "ok": true, "state": state, "number": 2, "collection": FIN_DEF, "message": message }).to_string());
         }
         if path.ends_with("/finisher") {
             let sent: Value = serde_json::from_str(body).unwrap_or_default();
@@ -553,7 +560,7 @@ echo "$sub $replay" >> "{log}"
 case "$sub" in
   ensure-wallet) echo '{{"public":"{PUB}","private":"{PRIV}","created":false}}' ;;
   new-public-account) echo '{{"account":"Public/{HOLD}"}}' ;;
-  chunk-upload) echo '{{"cid":"{REPLAY_CID}","stored_size":300,"pieces":1}}' ;;
+  chunk-upload) echo '{{"cid":"cid://{REPLAY_CID}","stored_size":300,"pieces":1}}' ;;
   holding-open) echo '{{"holding":"{HOLD}","opened":true,"owns_copy":false,"tx":"{tx}","block":40,"fee_paid":"1200000"}}' ;;
   *) echo "unknown subcommand: $sub" >&2; exit 1 ;;
 esac
@@ -709,11 +716,16 @@ fn a_finisher_claim_runs_end_to_end_and_a_retry_pays_nothing_twice() {
     // Polling: the referee says sent, the chain has nothing yet.
     let st = call(&mut core, "status", &json!({ "game_id": GAME }));
     assert_eq!(st["claim"]["state"], "sent", "{st}");
+    assert_eq!(
+        st["claim"]["note"], "You finished Gauntlet Run: the referee is waiting for its funds.",
+        "the referee's own words while it is on its way: {st}"
+    );
     // Printed: the copy is checked on chain and shows under "Your copies".
     fx.print_copy();
     let st = call(&mut core, "status", &json!({ "game_id": GAME }));
     assert_eq!(st["claim"]["state"], "landed", "{st}");
     assert_eq!(st["claim"]["number"], 2, "{st}");
+    assert_eq!(st["claim"]["note"], "", "{st}");
     let held: Value = serde_json::from_str(&core.collections_state()).unwrap();
     let copy = &held["copies"][0];
     assert_eq!(copy["config"], FIN_CONFIG, "{held}");
