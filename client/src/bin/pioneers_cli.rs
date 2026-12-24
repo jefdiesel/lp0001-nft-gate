@@ -229,7 +229,8 @@ enum AppCommand {
         nft_program: String,
         #[arg(long, allow_hyphen_values = true)]
         name: String,
-        /// Number of claimable copies (1..=11111; supply = copies + 1).
+        /// Number of claimable copies (1..=11111, or up to 1,000,000 with `--minter`; supply =
+        /// copies + 1).
         #[arg(long)]
         copies: u128,
         #[arg(long)]
@@ -238,6 +239,13 @@ enum AppCommand {
         staging: Option<String>,
         #[arg(long)]
         salt: Option<String>,
+        /// Mint v3 only: the one account that may give out copies (`--mint-program` must be the
+        /// v3 program). With `--minter` or `--description` the create is a v3 Init.
+        #[arg(long)]
+        minter: Option<String>,
+        /// Mint v3 only: plain text about the collection (at most 280 bytes).
+        #[arg(long, allow_hyphen_values = true)]
+        description: Option<String>,
     },
     /// Claim 1 copy of a listed collection into a fresh unused public account; outputs JSON.
     CollectionClaim {
@@ -255,8 +263,13 @@ enum AppCommand {
         #[arg(long, hide = true)]
         force_fallback: bool,
         /// The mint program records each copy's number (mint v2); declare the copy record.
+        /// Always on for a mint v3 collection.
         #[arg(long)]
         record_copy: bool,
+        /// Test-only switch: send the claim even if its simulation reverts (it pays its fee),
+        /// to show a refusal on chain.
+        #[arg(long, hide = true)]
+        allow_revert: bool,
     },
 }
 
@@ -882,7 +895,23 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             uri,
             staging,
             salt,
+            minter,
+            description,
         } => {
+            let minter_id = minter
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| {
+                    s.trim()
+                        .trim_start_matches("Public/")
+                        .parse::<AccountId>()
+                        .map_err(|e| anyhow!("minter: {e}"))
+                })
+                .transpose()?;
+            let v3 = (minter_id.is_some() || description.is_some()).then(|| ops::CollectionV3 {
+                minter: minter_id,
+                description: description.unwrap_or_default(),
+            });
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
             let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
@@ -915,6 +944,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     salt: salt_bytes,
                     treasury: Some(pub_id),
                     payer: pub_id,
+                    v3,
                 },
             )
             .await?;
@@ -929,6 +959,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             holding,
             force_fallback,
             record_copy,
+            allow_revert,
         } => {
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
@@ -958,6 +989,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     payer: pub_id,
                     force_fallback,
                     record_copy,
+                    allow_revert,
                 },
             )
             .await?;

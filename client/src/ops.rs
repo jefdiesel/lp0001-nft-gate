@@ -30,7 +30,7 @@ use mint_core::{
     config_pda, config_seed, copy_pda, copy_seed, definition_pda, definition_seed, master_pda,
     master_seed,
     nft_wire::{MetadataStandard, NftMetadata},
-    CopyRecord, MintMessage, MintState,
+    CopyRecord, MintMessage, MintMessageV3, MintState, MintStateV3, MAX_DESCRIPTION_LEN,
 };
 use nft_core::NftState;
 use program_loader_core::LoaderActorState as _;
@@ -621,6 +621,19 @@ pub async fn finish_guarded(
     client: &GuardedClient,
     hash: HashType,
 ) -> Result<u64> {
+    let (block_id, reverted) = finish_guarded_status(wallet, client, hash).await?;
+    if reverted {
+        bail!("{hash} included in block {block_id} but REVERTED");
+    }
+    Ok(block_id)
+}
+
+/// As [`finish_guarded`], but a reverted transaction is reported, not refused: `(block, reverted)`.
+pub async fn finish_guarded_status(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    hash: HashType,
+) -> Result<(u64, bool)> {
     let budget = wait::wait_budget_from_env()?;
     let interval = Duration::from_millis(wait::DEFAULT_POLL_INTERVAL_MS);
     let inner = client.inner.clone();
@@ -656,13 +669,13 @@ pub async fn finish_guarded(
         wallet.store_persistent_data()?;
     }
     if reverted {
-        bail!("{hash} included in block {block_id} but REVERTED");
+        return Ok((block_id, true));
     }
     if let Err(e) = wallet.sync_to_latest_block().await {
         eprintln!("warning: sync_to_latest_block after tx {hash} failed: {e}");
     }
     let _ = wallet.store_persistent_data();
-    Ok(block_id)
+    Ok((block_id, false))
 }
 
 pub async fn shield_funds(
@@ -1683,6 +1696,9 @@ fn random32() -> Result<[u8; 32]> {
 // ---------------------------------------------------------------------------------------------
 
 pub const MAX_COLLECTION_COPIES: u128 = 11_111;
+/// Copies of a collection with a minter (mint v3): its minter prints them one by one, so the
+/// faucet-paid create cap above does not apply.
+pub const MAX_MINTER_COLLECTION_COPIES: u128 = 1_000_000;
 pub const MAX_COLLECTION_NAME_BYTES: usize = 64;
 pub const MAX_COLLECTION_URI_BYTES: usize = 256;
 pub const MAX_COLLECTION_IMAGE_STORED_BYTES: u64 = 1024 * 1024;
@@ -1956,6 +1972,16 @@ pub struct CollectionInitParams {
     pub salt: Option<[u8; 32]>,
     pub treasury: Option<AccountId>,
     pub payer: AccountId,
+    /// `Some`: a mint v3 collection (`MintMessageV3::Init`) with this minter and description.
+    pub v3: Option<CollectionV3>,
+}
+
+/// The mint v3 fields of a new collection.
+#[derive(Debug, Clone)]
+pub struct CollectionV3 {
+    /// The only account that may claim (print) copies; `None` lets anyone claim, as in v2.
+    pub minter: Option<AccountId>,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1986,8 +2012,12 @@ pub struct CollectionClaimParams {
     pub payer: AccountId,
     pub force_fallback: bool,
     /// The mint program is v2: the claim also writes the copy number to
-    /// `copy_pda(config, holding)`, which this transaction must declare.
+    /// `copy_pda(config, holding)`, which this transaction must declare. Always on for a mint
+    /// v3 config.
     pub record_copy: bool,
+    /// Test only: send the claim even when its simulation reverts (it pays its fee), to show a
+    /// refusal on chain. The result then has `reverted: true` and the simulated reason.
+    pub allow_revert: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2001,6 +2031,11 @@ pub struct CollectionClaimResult {
     pub fee_paid: String,
     pub move_fee_paid: String,
     pub two_signer: bool,
+    /// Only with `allow_revert`: the claim landed but reverted, for `refusal`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverted: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refusal: String,
 }
 
 /// Strictly identifies PNG, JPEG, GIF, or WebP from magic bytes (rejects SVG, HTML, etc.).
@@ -2478,8 +2513,22 @@ pub async fn init_collection(
     params: CollectionInitParams,
 ) -> Result<CollectionInitResult> {
     validate_collection_name(&params.name)?;
-    if params.copies == 0 || params.copies > MAX_COLLECTION_COPIES {
-        bail!("Copies must be between 1 and {MAX_COLLECTION_COPIES}.");
+    let max_copies = match &params.v3 {
+        Some(CollectionV3 {
+            minter: Some(_), ..
+        }) => MAX_MINTER_COLLECTION_COPIES,
+        _ => MAX_COLLECTION_COPIES,
+    };
+    if params.copies == 0 || params.copies > max_copies {
+        bail!("Copies must be between 1 and {max_copies}.");
+    }
+    if let Some(v3) = &params.v3 {
+        if v3.description.len() > MAX_DESCRIPTION_LEN {
+            bail!("The description is longer than {MAX_DESCRIPTION_LEN} bytes.");
+        }
+        if v3.description.chars().any(char::is_control) {
+            bail!("The description cannot contain control characters or line breaks.");
+        }
     }
     let uri = params.uri.trim().to_owned();
     if uri.is_empty() || uri.len() > MAX_COLLECTION_URI_BYTES {
@@ -2515,19 +2564,31 @@ pub async fn init_collection(
     let def = definition_pda(&params.mint_program, &salt, &staging);
     let mstr = master_pda(&params.mint_program, &salt, &staging);
 
-    let msg = MintMessage::Init {
-        salt,
-        name: params.name.clone(),
-        printable_supply: supply,
-        metadata: NftMetadata {
-            standard: MetadataStandard::Simple,
-            uri: uri.clone(),
-            creators: treasury.to_string(),
-        },
-        price: 0,
-        treasury,
+    let metadata = NftMetadata {
+        standard: MetadataStandard::Simple,
+        uri: uri.clone(),
+        creators: treasury.to_string(),
     };
-    let bytes = borsh::to_vec(&msg)?;
+    let bytes = match &params.v3 {
+        None => borsh::to_vec(&MintMessage::Init {
+            salt,
+            name: params.name.clone(),
+            printable_supply: supply,
+            metadata,
+            price: 0,
+            treasury,
+        })?,
+        Some(v3) => borsh::to_vec(&MintMessageV3::Init {
+            salt,
+            name: params.name.clone(),
+            printable_supply: supply,
+            metadata,
+            price: 0,
+            treasury,
+            minter: v3.minter,
+            description: v3.description.clone(),
+        })?,
+    };
 
     let accounts = vec![
         AccountIdentity::Public(staging).select_program_actor_state(params.mint_program),
@@ -2593,8 +2654,13 @@ pub async fn init_collection(
     let fee_paid = payer_before.saturating_sub(payer_after);
 
     let cfg_raw = public_actor_state(wallet, cfg, params.mint_program).await?;
-    if MintState::decode(&cfg_raw).is_none() {
-        bail!("Collection init confirmed in block {block} but config PDA {cfg} is empty.");
+    let stored = MintStateV3::decode_any(&cfg_raw).ok_or_else(|| {
+        anyhow!("Collection init confirmed in block {block} but config PDA {cfg} is empty.")
+    })?;
+    if let Some(v3) = &params.v3 {
+        if stored.minter != v3.minter || stored.description != v3.description {
+            bail!("Collection init confirmed in block {block} but config {cfg} is not the v3 one sent.");
+        }
     }
 
     Ok(CollectionInitResult {
@@ -2627,8 +2693,16 @@ pub async fn claim_collection_copy(
 ) -> Result<CollectionClaimResult> {
     let cfg = params.mint_config;
     let cfg_raw = public_actor_state(wallet, cfg, params.mint_program).await?;
-    let state = MintState::decode(&cfg_raw)
+    // Any version: v1/v2 (no minter) or v3 (copy records always, maybe a minter).
+    let state = MintStateV3::decode_any(&cfg_raw)
         .ok_or_else(|| anyhow!("Collection config {cfg} was not found on chain."))?;
+    let is_v3 = state.version == mint_core::MINT_STATE_V3_VERSION;
+    let record_copy = params.record_copy || is_v3;
+    if let Some(minter) = state.minter {
+        if minter != params.payer && !params.allow_revert {
+            bail!("Only this collection's minter can give out its copies.");
+        }
+    }
 
     let expected_cfg = config_pda(&params.mint_program, &state.salt, &state.staging);
     if expected_cfg != cfg {
@@ -2667,10 +2741,22 @@ pub async fn claim_collection_copy(
         }
         .select_program_actor_state(params.nft_program)
         .without_authorization(),
-        AccountIdentity::Public(holding).select_program_actor_state(params.nft_program),
+        // A holding of this wallet authorizes its folded InitializeHolding; another account's
+        // (a minter printing to a player) must already be open and is only declared.
+        if holds_public_key(wallet, holding) {
+            AccountIdentity::Public(holding).select_program_actor_state(params.nft_program)
+        } else {
+            AccountIdentity::PublicNoSign(holding)
+                .select_program_actor_state(params.nft_program)
+                .without_authorization()
+        },
     ];
-    if state.price > 0 {
+    // The payer's native balance as a signer: lent to the price transfer, and, for a collection
+    // with a minter, the grant by which the program knows the minter signed (even at price 0).
+    if state.price > 0 || state.minter.is_some() {
         accounts.push(AccountIdentity::Public(params.payer).balance());
+    }
+    if state.price > 0 {
         accounts.push(
             AccountIdentity::PublicNoSign(state.treasury)
                 .balance()
@@ -2678,7 +2764,7 @@ pub async fn claim_collection_copy(
         );
     }
     let copy_account = copy_pda(&params.mint_program, &cfg, &holding);
-    if params.record_copy {
+    if record_copy {
         accounts.push(
             AccountIdentity::PublicPda {
                 program: params.mint_program,
@@ -2688,6 +2774,7 @@ pub async fn claim_collection_copy(
             .without_authorization(),
         );
     }
+    // Same bytes as `MintMessageV3::Claim`.
     let bytes = borsh::to_vec(&MintMessage::Claim {
         payer: params.payer,
         to: holding,
@@ -2696,8 +2783,11 @@ pub async fn claim_collection_copy(
     let mut two_signer = true;
     let mut move_fee_paid: u128 = 0;
     let mut effective_payer = params.payer;
+    // A minter's claim is paid and signed by the minter: never moved to the holding.
+    let may_fall_back = holding != params.payer && state.price == 0 && state.minter.is_none();
+    let mut refusal = String::new();
 
-    if params.force_fallback && holding != params.payer && state.price == 0 {
+    if params.force_fallback && may_fall_back {
         move_fee_paid = fund_fallback_account(wallet, client, params.payer, holding).await?;
         effective_payer = holding;
         two_signer = false;
@@ -2712,16 +2802,24 @@ pub async fn claim_collection_copy(
             Err(ExecutionFailureKind::DryRun(report)) => {
                 let text = report.to_string();
                 if text.contains("action REVERTS:") {
-                    if text.contains("insufficient print balance") || text.contains("sold out") {
+                    if params.allow_revert {
+                        refusal = text;
+                    } else if text.contains("insufficient print balance")
+                        || text.contains("sold out")
+                    {
                         bail!("All copies are taken.");
-                    }
-                    if text.contains("recipient already holds an NFT") {
+                    } else if text.contains("recipient already holds an NFT") {
                         bail!("That holding account already holds an NFT.");
+                    } else if text.contains("recipient has no NFT holding") {
+                        bail!("That account has not opened its holding for this collection yet.");
+                    } else if text.contains("minter") {
+                        bail!("Only this collection's minter can give out its copies.");
+                    } else {
+                        bail!("Claim refused in simulation: {text}");
                     }
-                    bail!("Claim refused in simulation: {text}");
                 }
             }
-            Err(e) if holding != params.payer && state.price == 0 => {
+            Err(e) if may_fall_back => {
                 if let DryRunRefusal::Transport(why) = classify_dry_run_error(&e) {
                     bail!("{}", nothing_sent_words(&why));
                 }
@@ -2736,6 +2834,33 @@ pub async fn claim_collection_copy(
     }
 
     let payer_before = read_balance(wallet, effective_payer).await?;
+    if !refusal.is_empty() {
+        // Test only: put the refused claim on chain. It reverts and pays its fee.
+        wallet.set_allow_revert(true);
+        let sent = wallet
+            .send_pub_tx_paid_by(accounts, 0, bytes, Some(effective_payer))
+            .await;
+        wallet.set_allow_revert(false);
+        let hash = sent.map_err(|e| anyhow!("Claim send failed: {e}"))?;
+        let (block, reverted) = finish_guarded_status(wallet, client, hash).await?;
+        let fee_paid = read_balance(wallet, effective_payer)
+            .await
+            .map(|after| payer_before.saturating_sub(after).to_string())
+            .unwrap_or_default();
+        return Ok(CollectionClaimResult {
+            tx: hash.to_string(),
+            block,
+            config: params.mint_config.to_string(),
+            definition: state.definition.to_string(),
+            holding: holding.to_string(),
+            copy_number: 0,
+            fee_paid,
+            move_fee_paid: "0".to_owned(),
+            two_signer,
+            reverted,
+            refusal,
+        });
+    }
     let hash = wallet
         .send_pub_tx_paid_by(accounts, 0, bytes, Some(effective_payer))
         .await
@@ -2776,7 +2901,7 @@ pub async fn claim_collection_copy(
         Err(e) => eprintln!("warning: holding {holding} not readable after claim {hash}: {e}"),
     }
 
-    let copy_number = if params.record_copy {
+    let copy_number = if record_copy {
         // v2: the number the program wrote in this same transaction; exact even when
         // other claims land in the same block.
         // If the record can't be read right now the claim still landed: report number 0 (the
@@ -2790,7 +2915,7 @@ pub async fn claim_collection_copy(
         }
     } else {
         match public_actor_state(wallet, params.mint_config, params.mint_program).await {
-            Ok(raw) => MintState::decode(&raw)
+            Ok(raw) => MintStateV3::decode_any(&raw)
                 .map(|s| s.minted)
                 .unwrap_or_else(|| state.minted.saturating_add(1)),
             Err(e) => {
@@ -2810,7 +2935,18 @@ pub async fn claim_collection_copy(
         fee_paid,
         move_fee_paid: move_fee_paid.to_string(),
         two_signer,
+        reverted: false,
+        refusal: String::new(),
     })
+}
+
+/// Whether this wallet holds the signing key of public account `account`.
+fn holds_public_key(wallet: &GuardedWallet, account: AccountId) -> bool {
+    wallet
+        .storage()
+        .key_chain()
+        .public_account_ids()
+        .any(|(id, _)| id == account)
 }
 
 /// The copy number in a v2 copy record, if the record is for this collection and holding.
