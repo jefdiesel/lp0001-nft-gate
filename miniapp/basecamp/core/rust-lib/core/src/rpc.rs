@@ -124,11 +124,16 @@ pub fn check_tx_on_chain(rpc_url: &str, tx_hash: &str) -> Result<Option<u64>, St
     Ok(Some(block_id))
 }
 
-fn preview(s: &str) -> String {
+/// The first 160 bytes of `s` (trimmed), cut at a character boundary: a byte slice through a
+/// multi-byte character would panic (0.7.1).
+pub(crate) fn preview(s: &str) -> String {
     let trimmed = s.trim();
     if trimmed.len() <= 160 {
-        trimmed.to_owned()
-    } else {
-        format!("{}…", &trimmed[..160])
+        return trimmed.to_owned();
     }
+    let mut end = 160;
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &trimmed[..end])
 }

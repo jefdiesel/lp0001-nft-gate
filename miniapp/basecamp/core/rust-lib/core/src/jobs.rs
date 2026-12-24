@@ -410,6 +410,7 @@ impl JobStore {
                 return json!({
                     "ok": false,
                     "busy_job": running.id,
+                    "busy_op": running.op,
                     "error": COLLECTION_BUSY_MESSAGE
                 });
             }
@@ -466,10 +467,8 @@ impl JobStore {
                     started_ms: now,
                     updated_ms: now,
                 });
-                let store = self.clone();
-                let id_bg = id.clone();
-                std::thread::spawn(move || {
-                    run_claim_job(&store, &id_bg, &cfg, helper_override.as_deref());
+                spawn_job(self, &id, move |store, id| {
+                    run_claim_job(store, id, &cfg, helper_override.as_deref());
                 });
                 json!({ "ok": true, "job_id": id })
             }
@@ -516,12 +515,10 @@ impl JobStore {
                     started_ms: now,
                     updated_ms: now,
                 });
-                let store = self.clone();
-                let id_bg = id.clone();
-                std::thread::spawn(move || {
+                spawn_job(self, &id, move |store, id| {
                     run_enter_job(
-                        &store,
-                        &id_bg,
+                        store,
+                        id,
                         &cfg,
                         helper_override.as_deref(),
                         &message,
@@ -546,10 +543,8 @@ impl JobStore {
                     started_ms: now,
                     updated_ms: now,
                 });
-                let store = self.clone();
-                let id_bg = id.clone();
-                std::thread::spawn(move || {
-                    run_refresh_job(&store, &id_bg, &cfg, helper_override.as_deref());
+                spawn_job(self, &id, move |store, id| {
+                    run_refresh_job(store, id, &cfg, helper_override.as_deref());
                 });
                 json!({ "ok": true, "job_id": id })
             }
@@ -609,8 +604,6 @@ impl JobStore {
                     started_ms: now,
                     updated_ms: now,
                 });
-                let store = self.clone();
-                let id_bg = id.clone();
                 let plan = InstallPlan {
                     plat,
                     bundled,
@@ -618,8 +611,8 @@ impl JobStore {
                     home,
                     helper_override,
                 };
-                std::thread::spawn(move || {
-                    run_install_job(&store, &id_bg, &plan);
+                spawn_job(self, &id, move |store, id| {
+                    run_install_job(store, id, &plan)
                 });
                 json!({ "ok": true, "job_id": id })
             }
@@ -773,6 +766,7 @@ impl JobStore {
                         mint_program: Some(mint),
                         pictures,
                         picture_uris: BTreeMap::new(),
+                        ..PendingCreateState::default()
                     };
                     match CollectionsLocalState::start_pending_create(&self.data_dir, p.clone()) {
                         Ok(true) => {}
@@ -815,10 +809,8 @@ impl JobStore {
                     started_ms: now,
                     updated_ms: now,
                 });
-                let store = self.clone();
-                let id_bg = id.clone();
-                std::thread::spawn(move || {
-                    run_collection_create_job(&store, &id_bg, &cfg, helper_override.as_deref());
+                spawn_job(self, &id, move |store, id| {
+                    run_collection_create_job(store, id, &cfg, helper_override.as_deref());
                 });
                 json!({ "ok": true, "job_id": id })
             }
@@ -873,17 +865,37 @@ impl JobStore {
                     }
                 }
                 // One copy per collection per wallet, also when the room account pays its own fees.
+                // The local record is checked on chain (0.7.1): a record of a claim that reverted
+                // must not refuse every later claim, and a chain that can't be read never lets a
+                // second paid claim through.
                 if let Some(held) = CollectionsLocalState::load(&self.data_dir)
                     .copies
                     .iter()
                     .find(|c| c.config == config_id)
+                    .cloned()
                 {
-                    return json!({
-                        "ok": false,
-                        "already_held": true,
-                        "copy_number": held.copy_number,
-                        "error": ALREADY_HELD_MESSAGE
-                    });
+                    let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
+                    match recorded_copy_on_chain_with(&cfg.nft_program, &held, view) {
+                        HeldOnChain::Held => {
+                            return json!({
+                                "ok": false,
+                                "already_held": true,
+                                "copy_number": held.copy_number,
+                                "error": ALREADY_HELD_MESSAGE
+                            });
+                        }
+                        HeldOnChain::Unknown(_) => {
+                            return json!({ "ok": false, "error": HELD_CHECK_FAILED });
+                        }
+                        // Not on chain: the record is dropped and the claim goes ahead.
+                        HeldOnChain::Gone => {
+                            let _ = CollectionsLocalState::update(&self.data_dir, |st| {
+                                st.copies.retain(|c| {
+                                    !(c.config == held.config && c.holding == held.holding)
+                                });
+                            });
+                        }
+                    }
                 }
                 let id = new_job_id("col-claim");
                 let now = now_ms();
@@ -900,12 +912,10 @@ impl JobStore {
                     started_ms: now,
                     updated_ms: now,
                 });
-                let store = self.clone();
-                let id_bg = id.clone();
-                std::thread::spawn(move || {
+                spawn_job(self, &id, move |store, id| {
                     run_collection_claim_job(
-                        &store,
-                        &id_bg,
+                        store,
+                        id,
                         &cfg,
                         helper_override.as_deref(),
                         &config_id,
@@ -1503,6 +1513,22 @@ pub const FUNDS_NOT_ARRIVED_CREATE: &str =
     "The test LEZ hasn't arrived yet. Press Resume in a minute.";
 pub const FUNDS_NOT_ARRIVED_CLAIM: &str =
     "The test LEZ for this claim hasn't arrived yet. Press Try again in a minute.";
+/// How long a claim the faucet refused with 409 ("already paid") waits for that payout.
+pub const CLAIM_REFUSED_WAIT: Duration = Duration::from_secs(30);
+
+/// A claim the faucet won't pay for again (409) while the account holds too little for it.
+pub fn claim_already_paid_words(balance: Option<u128>, need: u128) -> String {
+    match balance {
+        Some(b) if b < need => format!(
+            "The faucet already paid this account for this collection, so it won't pay again. Your Pioneers account holds {} and a claim needs up to {}. Add {} more, then press Try again.",
+            lez_words(b),
+            lez_words(need),
+            lez_words(need - b)
+        ),
+        _ => FUNDS_NOT_ARRIVED_CLAIM.to_owned(),
+    }
+}
+
 pub const COLLECTION_BUSY_MESSAGE: &str =
     "Another collection step is still running. Wait for it to finish.";
 
@@ -1693,6 +1719,166 @@ pub fn held_copy_words(copy: &HeldCopyRecord) -> String {
         format!("You hold copy #{} of {}.", copy.copy_number, copy.name)
     } else {
         format!("You hold a copy of {}.", copy.name)
+    }
+}
+
+/// A create's saved amount (a decimal string), if any.
+fn saved_amount(v: &Option<String>) -> Option<u128> {
+    v.as_deref().and_then(|t| t.trim().parse::<u128>().ok())
+}
+
+/// Whether the faucet may already have paid for this create: its payout is saved, or an ask was
+/// sent whose answer was lost (0.7.1).
+pub fn create_may_be_paid(p: &crate::collections::PendingCreateState) -> bool {
+    p.faucet_tx.is_some() || p.faucet_request.is_some()
+}
+
+/// Added when a create that may already be paid for stops before storing anything.
+pub const CREATE_KEPT_WORDS: &str = "The test LEZ for this collection was already asked for, so it is kept: fix this and press Resume, or Discard it.";
+
+/// The faucet's answer to a create ask was lost (no connection, a timeout, or an unreadable
+/// reply): it may have paid, so the create is kept and Resume waits for the balance first.
+pub const FAUCET_ANSWER_LOST: &str = "Could not get an answer from the faucet. Press Resume in a minute: it first checks whether the test LEZ arrived, so it never asks twice.";
+
+/// The faucet's collections listing (its prices) could not be read.
+pub const FAUCET_LISTING_UNREADABLE: &str = "Could not reach the faucet to read its prices. Nothing was paid or sent. Press Resume in a minute.";
+
+/// `faucet_tx` once Resume saw an ask's lost payout arrive (its tx hash is not known).
+pub const FAUCET_TX_UNCONFIRMED: &str = "arrived_unconfirmed";
+
+/// How many times a create reads the faucet's listing before it gives up, and the wait between.
+pub const LISTING_TRIES: u32 = 3;
+pub const LISTING_RETRY_DELAY: Duration = Duration::from_secs(3);
+
+/// Ends a create job before anything was stored. A create the faucet may already have paid for
+/// is kept so Resume can use that payout; one nobody paid for is cleared, as before (0.7.1).
+fn fail_create_early(
+    store: &JobStore,
+    id: &str,
+    pending: &crate::collections::PendingCreateState,
+    words: String,
+) {
+    let words = if create_may_be_paid(pending) {
+        format!("{words} {CREATE_KEPT_WORDS}")
+    } else {
+        let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
+        words
+    };
+    fail_job(store, id, words, Value::Null);
+}
+
+/// The create's prices from the faucet's listing, read up to `tries` times. None when no read
+/// succeeded: an unreadable listing must not be taken for an old faucet's flat price (0.7.1).
+pub fn create_pricing_with<F, S>(
+    mut fetch: F,
+    tries: u32,
+    delay: Duration,
+    mut sleep: S,
+) -> Option<CreatePricing>
+where
+    F: FnMut() -> Value,
+    S: FnMut(Duration),
+{
+    for attempt in 0..tries.max(1) {
+        let listing = fetch();
+        if listing["ok"].as_bool() == Some(true) {
+            return Some(CreatePricing::from_listing(&listing));
+        }
+        if listing["bad_url"].as_bool() == Some(true) {
+            return None;
+        }
+        if attempt + 1 < tries {
+            sleep(delay);
+        }
+    }
+    None
+}
+
+/// Whether a create's faucet payout has shown up in `balance`: it reached the payout's target
+/// or what the create needs, or rose at all above the balance before the ask. The exact target
+/// alone was missed when a fee was spent from the account in between (0.7.1).
+pub fn create_funds_arrived(
+    balance: u128,
+    target: Option<u128>,
+    need: Option<u128>,
+    floor: Option<u128>,
+) -> bool {
+    target.is_some_and(|t| balance >= t)
+        || need.is_some_and(|n| n > 0 && balance >= n)
+        || floor.is_some_and(|f| balance > f)
+}
+
+/// Waits until `arrived(balance)`; returns whether it did and the last balance read.
+pub fn wait_for_funds_with<A, B, S>(
+    arrived: A,
+    limit: Duration,
+    step: Duration,
+    mut read_balance: B,
+    mut sleep_fn: S,
+) -> (bool, Option<u128>)
+where
+    A: Fn(u128) -> bool,
+    B: FnMut() -> Option<u128>,
+    S: FnMut(Duration),
+{
+    let mut waited = Duration::ZERO;
+    let mut last = None;
+    loop {
+        if let Some(b) = read_balance() {
+            last = Some(b);
+            if arrived(b) {
+                return (true, last);
+            }
+        }
+        if waited >= limit {
+            return (false, last);
+        }
+        sleep_fn(step);
+        waited += step;
+    }
+}
+
+/// A create's payout has not shown up yet, with what the account holds and what it waits for.
+pub fn funds_not_arrived_create_words(balance: Option<u128>, wanted: u128) -> String {
+    match balance {
+        Some(b) if wanted > b => format!(
+            "The test LEZ hasn't arrived yet: your Pioneers account holds {} of the {} this needs. Press Resume in a minute.",
+            lez_words(b),
+            lez_words(wanted)
+        ),
+        _ => FUNDS_NOT_ARRIVED_CREATE.to_owned(),
+    }
+}
+
+/// What a job says when its thread stopped on an internal error (a panic) (0.7.1).
+pub const JOB_PANIC_WORDS: &str =
+    "Something went wrong inside the app and this step stopped. Wait a minute, then try again.";
+
+/// Runs a job's work on its own thread through [`run_job_guarded`].
+fn spawn_job<F>(store: &JobStore, id: &str, work: F)
+where
+    F: FnOnce(&JobStore, &str) + Send + 'static,
+{
+    let store = store.clone();
+    let id = id.to_owned();
+    std::thread::spawn(move || run_job_guarded(&store, &id, work));
+}
+
+/// Runs a job's work and catches a panic in it: the job then ends `failed` with a plain line
+/// instead of staying `running` (which blocked every later collection step until a restart).
+/// A saved `pending_create` and any saved holding stay as they are, so Resume and Try again
+/// still check the chain first (0.7.1).
+pub(crate) fn run_job_guarded<F: FnOnce(&JobStore, &str)>(store: &JobStore, id: &str, work: F) {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(store, id)));
+    if res.is_err() {
+        store.update(id, |j| {
+            if j.state == "running" {
+                j.state = "failed".to_owned();
+                j.step = "failed".to_owned();
+                j.error = Some(JOB_PANIC_WORDS.to_owned());
+                j.words = JOB_PANIC_WORDS.to_owned();
+            }
+        });
     }
 }
 
@@ -2081,8 +2267,7 @@ fn run_collection_create_job(
                 );
             }
             Err(e) => {
-                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
-                fail_job(store, id, e, Value::Null);
+                fail_create_early(store, id, &pending, e);
                 return;
             }
         }
@@ -2135,12 +2320,16 @@ fn run_collection_create_job(
                 Err(e) => Some(format!("Picture {} ({label}): {}", i + 1, e.message())),
             };
             if let Some(words) = refused {
-                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
-                fail_job(store, id, words, Value::Null);
+                fail_create_early(store, id, &pending, words);
                 return;
             }
         }
-    } else if pending.uri.is_none() && !pending.picture_path.is_empty() {
+    } else if pending.faucet_tx.is_none()
+        && pending.uri.is_none()
+        && !pending.picture_path.is_empty()
+    {
+        // The size only prices the faucet ask: once the payout is saved it is not checked again,
+        // and a picture that went missing fails at its upload with the create kept (0.7.1).
         match wallet::prepare_picture_helper(
             &store.data_dir,
             cfg,
@@ -2149,34 +2338,89 @@ fn run_collection_create_job(
         ) {
             Ok(info) => stored_bytes = info["stored_size"].as_u64().unwrap_or(0),
             Err(e) => {
-                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
-                fail_job(store, id, e.message().to_owned(), Value::Null);
+                let label = Path::new(&pending.picture_path)
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| pending.picture_path.clone());
+                let words = format!("The picture ({label}): {}", e.message());
+                fail_create_early(store, id, &pending, words);
                 return;
             }
         }
     }
 
-    // A faucet payout whose funds had not arrived when the last attempt stopped: wait again first.
-    if let Some(target) = pending
-        .funds_target
-        .as_deref()
-        .and_then(|t| t.parse::<u128>().ok())
-    {
+    // A faucet payout that had not shown up when the last attempt stopped, or an ask whose answer
+    // was lost: wait for the balance first, and never ask again while the payout may still come.
+    let target = saved_amount(&pending.funds_target);
+    let saved_need = saved_amount(&pending.funds_need);
+    let floor = saved_amount(&pending.funds_floor);
+    let asked_unknown = pending.faucet_tx.is_none()
+        && pending.faucet_request.is_some()
+        && (floor.is_some() || saved_need.is_some());
+    if target.is_some() || asked_unknown {
         store.update(id, |j| {
             j.step = "waiting".to_owned();
             j.words = "Waiting for the test LEZ…".to_owned();
         });
-        if !wait_for_balance(&cfg.rpc, &room_actor, target) {
-            fail_job(store, id, FUNDS_NOT_ARRIVED_CREATE.to_owned(), Value::Null);
+        let (arrived, balance) = wait_for_funds_with(
+            |b| create_funds_arrived(b, target, saved_need, floor),
+            FAUCET_FUNDS_WAIT,
+            Duration::from_millis(3000),
+            || collections::read_native_balance(&cfg.rpc, &room_actor).ok(),
+            std::thread::sleep,
+        );
+        if arrived {
+            if pending.faucet_tx.is_none() {
+                pending.faucet_tx = Some(FAUCET_TX_UNCONFIRMED.to_owned());
+                pending.step = if pending.uri.is_some() {
+                    "init".to_owned()
+                } else {
+                    "upload".to_owned()
+                };
+            }
+            pending.funds_target = None;
+            pending.funds_floor = None;
+            let short = saved_need.and_then(|n| create_funds_short(n, balance.unwrap_or(0)));
+            if let (Some(words), Some(n)) = (short, saved_need) {
+                pending.funds_target = Some(n.to_string());
+                let _ = CollectionsLocalState::set_pending_create(
+                    &store.data_dir,
+                    Some(pending.clone()),
+                );
+                fail_job(store, id, words, Value::Null);
+                return;
+            }
+            let _ =
+                CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
+        } else if !asked_unknown {
+            let wanted = match (target, saved_need) {
+                (Some(t), Some(n)) => t.min(n),
+                (t, n) => t.or(n).unwrap_or(0),
+            };
+            fail_job(
+                store,
+                id,
+                funds_not_arrived_create_words(balance, wanted),
+                Value::Null,
+            );
             return;
         }
-        pending.funds_target = None;
-        let _ = CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
+        // An ask whose answer was lost and no payout showed up: ask again below, same request id.
     }
 
     // Step 1: Faucet payout for creation (skipped if room account already has create_amount).
     if pending.faucet_tx.is_none() {
-        let pricing = CreatePricing::from_listing(&faucet::get_collections(&cfg.faucet_url));
+        // A listing that can't be read is not "an old faucet": stop, keep the create, and leave
+        // the mint program alone (0.7.1).
+        let Some(pricing) = create_pricing_with(
+            || faucet::get_collections(&cfg.faucet_url),
+            LISTING_TRIES,
+            LISTING_RETRY_DELAY,
+            std::thread::sleep,
+        ) else {
+            fail_job(store, id, FAUCET_LISTING_UNREADABLE.to_owned(), Value::Null);
+            return;
+        };
         // Mint v2 only when the faucet knows it (it prices one picture per copy and lists v2
         // collections). Nothing is on chain yet, so a one-picture collection can still move to
         // the network's mint; a per-copy one stops below ("can't pay for one picture per copy").
@@ -2195,19 +2439,17 @@ fn run_collection_create_job(
         let mut faucet_pictures: u64 = 0;
         if per_copy {
             let Some(cost) = pricing.per_copy_cost(&picture_stored) else {
-                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
-                fail_job(
+                fail_create_early(
                     store,
                     id,
+                    &pending,
                     "The faucet can't pay for one picture per copy yet.".to_owned(),
-                    Value::Null,
                 );
                 return;
             };
             let balance = collections::read_native_balance(&cfg.rpc, &room_actor).unwrap_or(0);
             if let Some(words) = per_copy_shortfall(&cost, balance) {
-                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
-                fail_job(store, id, words, Value::Null);
+                fail_create_early(store, id, &pending, words);
                 return;
             }
             need = cost.faucet_need.saturating_add(cost.creator_share);
@@ -2216,16 +2458,26 @@ fn run_collection_create_job(
         } else if !pricing.faucet_covers(stored_bytes) {
             let balance = collections::read_native_balance(&cfg.rpc, &room_actor).unwrap_or(0);
             if balance < need {
-                let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
                 let words = format!(
                     "That picture is {} stored; the faucet pays for pictures up to {}. Choose a smaller picture.",
                     kib_words(stored_bytes),
                     kib_words(pricing.max_stored)
                 );
-                fail_job(store, id, words, Value::Null);
+                fail_create_early(store, id, &pending, words);
                 return;
             }
         }
+        // Saved before the ask (0.7.1): its id (sent along, reused on every retry and Resume),
+        // the balance before it and what the create needs, so a lost answer is waited out.
+        if pending.faucet_request.is_none() {
+            pending.faucet_request = Some(new_job_id("create-ask"));
+        }
+        let request_id = pending.faucet_request.clone().unwrap_or_default();
+        pending.funds_need = Some(need.to_string());
+        pending.funds_floor = collections::read_native_balance(&cfg.rpc, &room_actor)
+            .ok()
+            .map(|b| b.to_string());
+        let _ = CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
         let outcome = ensure_collection_funds(
             need,
             FAUCET_BUSY_RETRY_DELAY,
@@ -2237,7 +2489,13 @@ fn run_collection_create_job(
                     j.step = "faucet".to_owned();
                     j.words = "Asking the faucet…".to_owned();
                 });
-                faucet::post_create(&cfg.faucet_url, &room_actor, faucet_stored, faucet_pictures)
+                faucet::post_create(
+                    &cfg.faucet_url,
+                    &room_actor,
+                    faucet_stored,
+                    faucet_pictures,
+                    &request_id,
+                )
             },
             || {
                 store.update(id, |j| {
@@ -2251,6 +2509,7 @@ fn run_collection_create_job(
             FaucetFundOutcome::SkippedAlreadyFunded { .. }
             | FaucetFundOutcome::ProceededAfterRefusal { .. } => {
                 pending.faucet_tx = Some("already_funded".to_owned());
+                pending.funds_floor = None;
                 pending.step = if pending.uri.is_some() {
                     "init".to_owned()
                 } else {
@@ -2284,17 +2543,29 @@ fn run_collection_create_job(
                     j.step = "waiting".to_owned();
                     j.words = "Waiting for the test LEZ…".to_owned();
                 });
-                if !wait_for_balance(&cfg.rpc, &room_actor, target) {
-                    fail_job(store, id, FUNDS_NOT_ARRIVED_CREATE.to_owned(), Value::Null);
+                let floor = saved_amount(&pending.funds_floor);
+                let (arrived, seen) = wait_for_funds_with(
+                    |b| create_funds_arrived(b, Some(target), Some(need), floor),
+                    FAUCET_FUNDS_WAIT,
+                    Duration::from_millis(3000),
+                    || collections::read_native_balance(&cfg.rpc, &room_actor).ok(),
+                    std::thread::sleep,
+                );
+                if !arrived {
+                    fail_job(
+                        store,
+                        id,
+                        funds_not_arrived_create_words(seen, target.min(need)),
+                        Value::Null,
+                    );
                     return;
                 }
                 // Before storing anything: does the account now cover the whole create?
-                let balance = collections::read_native_balance(&cfg.rpc, &room_actor)
-                    .unwrap_or(target)
-                    .max(target);
+                let balance = seen.unwrap_or(0);
                 if let Some(words) = create_funds_short(need, balance) {
                     // Resume waits for this balance first, then carries on.
                     pending.funds_target = Some(need.to_string());
+                    pending.funds_floor = None;
                     let _ = CollectionsLocalState::set_pending_create(
                         &store.data_dir,
                         Some(pending.clone()),
@@ -2303,12 +2574,20 @@ fn run_collection_create_job(
                     return;
                 }
                 pending.funds_target = None;
+                pending.funds_floor = None;
                 let _ = CollectionsLocalState::set_pending_create(
                     &store.data_dir,
                     Some(pending.clone()),
                 );
             }
             FaucetFundOutcome::Failed { error, response } => {
+                if faucet::outcome_unknown(&response) {
+                    // It may have paid: keep the ask so Resume waits for the balance first.
+                    fail_job(store, id, FAUCET_ANSWER_LOST.to_owned(), response);
+                    return;
+                }
+                // A plain no from the faucet: nothing came for this ask (and the wait above saw
+                // nothing arrive for an earlier one), so the create is cleared as before.
                 let _ = CollectionsLocalState::set_pending_create(&store.data_dir, None);
                 fail_job(store, id, error, response);
                 return;
@@ -2660,6 +2939,37 @@ fn run_collection_create_job(
 }
 
 pub const ALREADY_HELD_MESSAGE: &str = "You already hold a copy of this collection.";
+pub const HELD_CHECK_FAILED: &str =
+    "Could not check your copy of this collection on chain. Nothing was sent. Try again in a minute.";
+
+/// A recorded copy, checked on chain (0.7.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldOnChain {
+    /// Its holding owns a copy of the collection.
+    Held,
+    /// Its holding holds no copy of it (a late claim that reverted, or a copy given away).
+    Gone,
+    /// The chain could not be read.
+    Unknown(String),
+}
+
+/// Whether a "Your copies" record is still a copy on chain. A record with no definition (an old
+/// late-claim record) counts any owned NFT in its holding as the copy.
+pub fn recorded_copy_on_chain_with<F>(
+    nft_program: &str,
+    rec: &HeldCopyRecord,
+    view: F,
+) -> HeldOnChain
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    match collections::check_claim_holding_with(nft_program, &rec.holding, &rec.definition, view) {
+        Ok(collections::HoldingCheck::OwnsCopy) => HeldOnChain::Held,
+        Ok(collections::HoldingCheck::Other) if rec.definition.is_empty() => HeldOnChain::Held,
+        Ok(_) => HeldOnChain::Gone,
+        Err(e) => HeldOnChain::Unknown(e),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedOnChain {
@@ -2848,15 +3158,33 @@ fn run_collection_claim_job(
             }
         }
         FaucetFundOutcome::Failed { error, response } => {
-            // 409 on a claim: the faucet already paid this account for this collection, and that
-            // payout has not shown up yet (a ready balance would have proceeded).
-            let error = if response["status"].as_u64() == Some(409) {
-                FUNDS_NOT_ARRIVED_CLAIM.to_owned()
-            } else {
-                error
-            };
-            fail_job(store, id, error, response);
-            return;
+            if response["status"].as_u64() != Some(409) {
+                fail_job(store, id, error, response);
+                return;
+            }
+            // 409: the faucet already paid this account for this collection. That payout may
+            // still be on its way: wait briefly. If the balance stays short, it came earlier
+            // and was spent, so say so with how much to add (0.7.1), not "hasn't arrived".
+            store.update(id, |j| {
+                j.step = "waiting".to_owned();
+                j.words = "Waiting for the test LEZ…".to_owned();
+            });
+            let (arrived, balance) = wait_for_funds_with(
+                |b| b >= claim_amount,
+                CLAIM_REFUSED_WAIT,
+                Duration::from_millis(3000),
+                || collections::read_native_balance(&cfg.rpc, &room_actor).ok(),
+                std::thread::sleep,
+            );
+            if !arrived {
+                fail_job(
+                    store,
+                    id,
+                    claim_already_paid_words(balance, claim_amount),
+                    response,
+                );
+                return;
+            }
         }
     }
 

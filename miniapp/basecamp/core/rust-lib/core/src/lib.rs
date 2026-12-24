@@ -408,7 +408,17 @@ impl PioneersCore {
             "post_copied": self.settings.post_copied,
             "helper_outdated": prover.helper_outdated,
             "prover": prover,
-            "active_job": active_job
+            "active_job": active_job,
+            // 0.7.1: the create or claim still running, if any, so a reopened app follows it
+            // (the newest job of any op, such as the helper check on open, can hide it).
+            "collection_job": self.jobs.running_collection_job().map(|j| json!({
+                "id": j.id,
+                "op": j.op,
+                "state": j.state,
+                "step": j.step,
+                "words": j.words,
+                "result": j.result
+            }))
         })
         .to_string()
     }

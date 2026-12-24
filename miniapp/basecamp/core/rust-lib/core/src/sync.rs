@@ -150,7 +150,8 @@ pub fn start_refresh(data_dir: &Path, cfg: &NetworkConfig, helper_override: Opti
         let st = runs.entry(dir).or_default();
         st.running = false;
         st.finished_ms = now_ms();
-        st.error = res.err();
+        // An earlier helper run still finishing is not a sync error: the next sync reads it.
+        st.error = res.err().filter(|e| e != wallet::HELPER_BUSY_WORDS);
     });
     true
 }

@@ -77,6 +77,9 @@ pub const PROOF_ALREADY_RUNNING: &str =
     "A membership proof is already running. Wait for it to finish; nothing new was sent.";
 pub const ENTRY_ALREADY_RUNNING: &str =
     "Your room entry is already being sent. Wait for it to finish; nothing new was sent.";
+/// A request whose thread stopped on an internal error (a panic) (0.7.1).
+pub const REQUEST_PANIC_WORDS: &str =
+    "Something went wrong inside the app and this step stopped. Wait a minute, then try again.";
 
 const STILL_SYNCING: &str = "The wallet is still syncing with the testnet; ask again shortly.";
 
@@ -1255,12 +1258,7 @@ impl SdkProvider {
             if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, &tx) {
                 let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(r) = data.requests.iter_mut().find(|r| r.id == rid) {
-                    r.state = "done".to_owned();
-                    r.block = Some(block_id);
-                    if let Some(proof) = r.proof_status.get_mut("proof") {
-                        proof["block"] = json!(block_id);
-                    }
-                    r.proof_status["state"] = json!("ready");
+                    land_sent_proof(r, block_id);
                     self.persist_locked(&data);
                 }
             }
@@ -1434,10 +1432,8 @@ impl SdkProvider {
                     self.persist_locked(&data);
                     v
                 };
-                let provider = self.clone();
-                let id_bg = rid.to_owned();
-                std::thread::spawn(move || {
-                    provider.exec_private_claim(&id_bg, &cfg, helper_override.as_deref());
+                self.spawn_request(rid, move |provider, id| {
+                    provider.exec_private_claim(id, &cfg, helper_override.as_deref());
                 });
                 ok_env(view)
             }
@@ -1478,11 +1474,9 @@ impl SdkProvider {
                     self.persist_locked(&data);
                     v
                 };
-                let provider = self.clone();
-                let id_bg = rid.to_owned();
-                std::thread::spawn(move || {
+                self.spawn_request(rid, move |provider, id| {
                     provider.exec_room_enter(
-                        &id_bg,
+                        id,
                         &cfg,
                         helper_override.as_deref(),
                         &slot_hex,
@@ -1530,11 +1524,9 @@ impl SdkProvider {
                     self.persist_locked(&data);
                     v
                 };
-                let provider = self.clone();
-                let id_bg = rid.to_owned();
-                std::thread::spawn(move || {
+                self.spawn_request(rid, move |provider, id| {
                     provider.exec_membership_proof(
-                        &id_bg,
+                        id,
                         &cfg,
                         helper_override.as_deref(),
                         &consumer,
@@ -1545,6 +1537,45 @@ impl SdkProvider {
                 ok_env(view)
             }
             other => err_env(format!("Unsupported request kind '{other}'.")),
+        }
+    }
+
+    /// Runs an approved request's work on its own thread through [`Self::run_request_guarded`].
+    fn spawn_request<F>(&self, rid: &str, work: F)
+    where
+        F: FnOnce(&Self, &str) + Send + 'static,
+    {
+        let provider = self.clone();
+        let id = rid.to_owned();
+        std::thread::spawn(move || provider.run_request_guarded(&id, work));
+    }
+
+    /// Runs a request's work and catches a panic in it: the request then ends `failed` with a
+    /// plain line instead of staying `running`, which would refuse every later claim, proof or
+    /// entry ("already running") until the app restarts (0.7.1).
+    pub(crate) fn run_request_guarded<F: FnOnce(&Self, &str)>(&self, rid: &str, work: F) {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self, rid)));
+        if res.is_err() {
+            self.update_req(rid, |r| {
+                if r.state != "running" {
+                    return;
+                }
+                // Sent before it stopped: the status check reads the chain, as after a restart.
+                if r.tx.as_deref().is_some_and(|t| !t.is_empty()) {
+                    r.state = "sent".to_owned();
+                } else {
+                    r.state = "failed".to_owned();
+                    r.error = Some(REQUEST_PANIC_WORDS.to_owned());
+                    r.error_code = Some("INTERNAL".to_owned());
+                    if r.kind == "membership_proof" {
+                        r.proof_status = json!({
+                            "state": "failed",
+                            "code": "INTERNAL",
+                            "plain_message": REQUEST_PANIC_WORDS
+                        });
+                    }
+                }
+            });
         }
     }
 
@@ -1743,8 +1774,10 @@ impl SdkProvider {
                     self.update_req(id, |r| {
                         r.state = "sent".to_owned();
                         r.tx = (!hash.is_empty()).then_some(hash);
+                        // The shield, not the proof: its landing is no proof (0.7.1).
                         r.proof_status = json!({
                             "state": "waiting-for-block",
+                            "sent": "shield",
                             "plain_message": message
                         });
                     });
@@ -1804,6 +1837,7 @@ impl SdkProvider {
                     r.tx = (!hash.is_empty()).then_some(hash.clone());
                     r.proof_status = json!({
                         "state": "waiting-for-block",
+                        "sent": "proof",
                         "tx_hash": hash,
                         "plain_message": message
                     });
@@ -1900,8 +1934,143 @@ fn clean_text(raw: &str, max_chars: usize) -> String {
     }
 }
 
+/// A shield that landed after the proof request stopped waiting: no proof was made (0.7.1).
+pub const SHIELD_LANDED_WORDS: &str = "The test LEZ reached your private account, but no proof was made yet. Press Enter the room again to make it.";
+/// A proof that landed after the request stopped waiting: its slot was not kept (0.7.1).
+pub const PROOF_LANDED_NO_SLOT_WORDS: &str = "Your proof landed late and the app did not keep its details. Press Enter the room again to make a new one.";
+
+/// A `sent` membership proof request whose tx is now in block `block_id`. Only a proof with its
+/// slot is `ready`: the app enters the room with that slot. A landed shield, or a proof whose
+/// details were not kept, ends `failed` with a plain line, so the app stops waiting (0.7.1:
+/// before, both became `ready` with no slot and the app waited for good).
+fn land_sent_proof(r: &mut SdkRequest, block_id: u64) {
+    r.block = Some(block_id);
+    let has_slot = r.proof_status["proof"]["slot"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_slot {
+        r.state = "done".to_owned();
+        r.proof_status["proof"]["block"] = json!(block_id);
+        r.proof_status["state"] = json!("ready");
+        return;
+    }
+    let (code, words) = if r.proof_status["sent"] == "shield" {
+        ("SHIELD_LANDED", SHIELD_LANDED_WORDS)
+    } else {
+        ("PROOF_LANDED_NO_SLOT", PROOF_LANDED_NO_SLOT_WORDS)
+    };
+    r.state = "failed".to_owned();
+    r.error = Some(words.to_owned());
+    r.error_code = Some(code.to_owned());
+    r.proof_status = json!({ "state": "failed", "code": code, "plain_message": words });
+}
+
 fn random_hex(nbytes: usize) -> String {
     let mut buf = vec![0u8; nbytes];
     let _ = getrandom::getrandom(&mut buf);
     hex::encode(buf)
+}
+
+#[cfg(test)]
+mod panic_guard_tests {
+    use super::*;
+
+    fn provider_with(reqs: Value) -> (SdkProvider, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "pio-sdk-guard-{}-{}",
+            std::process::id(),
+            random_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let requests: Vec<SdkRequest> = serde_json::from_value(reqs).unwrap();
+        let p = SdkProvider {
+            data_dir: dir.clone(),
+            state: Arc::new(Mutex::new(ProviderData {
+                requests,
+                ..ProviderData::default()
+            })),
+        };
+        (p, dir)
+    }
+
+    fn req(id: &str, kind: &str, tx: Option<&str>) -> Value {
+        json!({
+            "id": id, "app": "logos_pioneers", "kind": kind, "state": "running",
+            "created": 1, "expires": u64::MAX, "decided": 1, "tx": tx
+        })
+    }
+
+    #[test]
+    fn a_panicking_request_thread_ends_failed_and_frees_the_one_at_a_time_guard() {
+        let (p, dir) = provider_with(json!([
+            req("p1", "membership_proof", None),
+            req("c1", "private_call", Some("ab12")),
+            req("n1", "call", None)
+        ]));
+        p.run_request_guarded("p1", |_, _| panic!("boom"));
+        p.run_request_guarded("c1", |_, _| panic!("boom"));
+        // A request that finished normally is left as it is.
+        p.run_request_guarded("n1", |prov, id| {
+            prov.update_req(id, |r| r.state = "done".to_owned())
+        });
+        let data = p.state.lock().unwrap();
+        let p1 = data.requests.iter().find(|r| r.id == "p1").unwrap();
+        assert_eq!(p1.state, "failed");
+        assert_eq!(p1.proof_status["state"], "failed");
+        assert_eq!(p1.proof_status["plain_message"], REQUEST_PANIC_WORDS);
+        // Sent before it stopped: left for the chain check, like after a restart.
+        let c1 = data.requests.iter().find(|r| r.id == "c1").unwrap();
+        assert_eq!(c1.state, "sent");
+        let n1 = data.requests.iter().find(|r| r.id == "n1").unwrap();
+        assert_eq!(n1.state, "done");
+        assert!(n1.error.is_none());
+        assert!(!SdkProvider::another_running(
+            &data,
+            "p2",
+            "membership_proof"
+        ));
+        assert!(!SdkProvider::another_running(&data, "c2", "private_call"));
+        drop(data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Finding 6: a late shield or a late proof without its slot is not "ready".
+    #[test]
+    fn a_late_shield_or_slotless_proof_ends_failed_not_ready() {
+        let mut shield: SdkRequest = serde_json::from_value(json!({
+            "id": "s", "app": "logos_pioneers", "kind": "membership_proof", "state": "sent",
+            "created": 1, "expires": u64::MAX, "decided": 1, "tx": "aa",
+            "proof_status": { "state": "waiting-for-block", "sent": "shield" }
+        }))
+        .unwrap();
+        land_sent_proof(&mut shield, 7);
+        assert_eq!(shield.state, "failed");
+        assert_eq!(shield.proof_status["state"], "failed");
+        assert_eq!(shield.proof_status["code"], "SHIELD_LANDED");
+        assert_eq!(shield.proof_status["plain_message"], SHIELD_LANDED_WORDS);
+
+        // A record from 0.7.0 (no "sent") whose proof was not kept.
+        let mut old: SdkRequest = serde_json::from_value(json!({
+            "id": "o", "app": "logos_pioneers", "kind": "membership_proof", "state": "sent",
+            "created": 1, "expires": u64::MAX, "decided": 1, "tx": "bb",
+            "proof_status": { "state": "waiting-for-block", "tx_hash": "bb" }
+        }))
+        .unwrap();
+        land_sent_proof(&mut old, 8);
+        assert_eq!(old.state, "failed");
+        assert_eq!(old.proof_status["code"], "PROOF_LANDED_NO_SLOT");
+
+        // A proof with its slot is ready, with the block filled in.
+        let mut good: SdkRequest = serde_json::from_value(json!({
+            "id": "g", "app": "logos_pioneers", "kind": "membership_proof", "state": "sent",
+            "created": 1, "expires": u64::MAX, "decided": 1, "tx": "cc",
+            "proof_status": { "state": "waiting-for-block", "proof": { "slot": "ab12" } }
+        }))
+        .unwrap();
+        land_sent_proof(&mut good, 9);
+        assert_eq!(good.state, "done");
+        assert_eq!(good.proof_status["state"], "ready");
+        assert_eq!(good.proof_status["proof"]["block"], 9);
+        assert_eq!(good.block, Some(9));
+    }
 }

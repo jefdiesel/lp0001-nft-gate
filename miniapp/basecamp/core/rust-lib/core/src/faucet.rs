@@ -320,7 +320,18 @@ pub fn get_collections(base_url: &str) -> Value {
 /// Asks the faucet to pay for a collection create. `stored_bytes` is what the faucet pays to
 /// store; `pictures` > 0 is a per-copy collection (the faucet pays for up to its picture cap and
 /// `stored_bytes` covers those pictures plus the list). 0 sends what 0.6.3 sent.
-pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64, pictures: u64) -> Value {
+///
+/// `request_id` (0.7.1) is saved by the app before the ask and sent with every retry of it, so a
+/// faucet can answer a repeat of an ask it already paid instead of paying twice; faucets that
+/// don't know the field ignore it. A reply that may hide a payout (no connection, a timeout, an
+/// unreadable answer) is marked so [`outcome_unknown`] is true for it.
+pub fn post_create(
+    base_url: &str,
+    actor: &str,
+    stored_bytes: u64,
+    pictures: u64,
+    request_id: &str,
+) -> Value {
     let url = match subroute_url(base_url, "/create") {
         Ok(u) => u,
         Err(e) => return json!({ "ok": false, "bad_url": true, "error": e }),
@@ -332,14 +343,15 @@ pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64, pictures: u64
     let resp = match build_agent()
         .post(&url)
         .set("Content-Type", "application/json")
-        .send_json(if pictures > 0 {
-            json!({
-                "actor": actor,
-                "stored_bytes": stored_bytes.to_string(),
-                "pictures": pictures.to_string()
-            })
-        } else {
-            json!({ "actor": actor, "stored_bytes": stored_bytes.to_string() })
+        .send_json({
+            let mut body = json!({ "actor": actor, "stored_bytes": stored_bytes.to_string() });
+            if pictures > 0 {
+                body["pictures"] = json!(pictures.to_string());
+            }
+            if !request_id.trim().is_empty() {
+                body["request_id"] = json!(request_id.trim());
+            }
+            body
         }) {
         Ok(r) => r,
         Err(e) => return handle_faucet_http_error(e),
@@ -349,6 +361,7 @@ pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64, pictures: u64
         Err(_) => {
             return json!({
                 "ok": false,
+                "unknown_outcome": true,
                 "error": "The faucet returned an unreadable answer."
             })
         }
@@ -374,6 +387,7 @@ pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64, pictures: u64
     if amount.is_empty() || tx.is_empty() {
         return json!({
             "ok": false,
+            "unknown_outcome": true,
             "error": "The faucet reply did not include an amount or transaction hash."
         });
     }
@@ -383,6 +397,15 @@ pub fn post_create(base_url: &str, actor: &str, stored_bytes: u64, pictures: u64
         "amount": amount,
         "tx": tx
     })
+}
+
+/// Whether a failed faucet reply may still hide a payout: the request may have reached the
+/// faucet but no clear answer came back (no connection, a timeout, an unreadable answer). A
+/// refusal with an HTTP status or a bad address is a clear no (0.7.1).
+pub fn outcome_unknown(resp: &Value) -> bool {
+    resp["ok"].as_bool() != Some(true)
+        && (resp["unreachable"].as_bool() == Some(true)
+            || resp["unknown_outcome"].as_bool() == Some(true))
 }
 
 /// Route 3: `POST {faucetUrl}/collections {"config":"<mint config id>"}`.

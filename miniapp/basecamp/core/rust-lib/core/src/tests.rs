@@ -261,7 +261,8 @@ fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
 }
 
 fn wait_for_job(core: &mut PioneersCore, id: &str) -> Value {
-    for _ in 0..100 {
+    // 5 s: the suite runs fake helpers in parallel, and a loaded build box needed more than 2.5.
+    for _ in 0..200 {
         let v: Value = serde_json::from_str(&core.job(id)).unwrap();
         if v["state"].as_str() != Some("running") {
             return v;
@@ -2295,7 +2296,7 @@ fn collections_faucet_routes_and_cid_pixels_work() {
 
     let actor = "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp";
     let cfg_id = "6zUL7Z7LoFk6cNXqVHY25pVrDzazwx5ugrSUFJU2CdoS";
-    let cr = crate::faucet::post_create(&base, actor, 300_000, 0);
+    let cr = crate::faucet::post_create(&base, actor, 300_000, 0, "");
     assert_eq!(cr["ok"], true);
     assert_eq!(cr["amount"], "8000000");
 
@@ -3250,7 +3251,27 @@ fn collection_claim_refuses_a_collection_already_held() {
     use crate::jobs::ALREADY_HELD_MESSAGE;
     use crate::prover::bin_dir;
 
-    let cfg = test_cfg("http://127.0.0.1:9", "");
+    // 0.7.1: the record is checked on chain, so the fake chain shows the copy in its holding.
+    let def = "7hKAsv9WkB4Midctxxv5bppmyedBgM89FqGAuu1AZroi";
+    let copy_bytes = encode_test_nft_copy(def, true);
+    let rpc = spawn_http_server(move |_path, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let p = &req["params"][0];
+        let result = if p["account_id"] == "7EhLjaUVWQ9nhfRJ4iw6KXAKurYQonFEXhfiXeU2tPcC"
+            && p["program_account_id"] == TEST_NFT
+        {
+            let mut states = serde_json::Map::new();
+            states.insert(TEST_NFT.to_owned(), json!(copy_bytes.clone()));
+            json!({ "data": { "actor_states": states } })
+        } else {
+            Value::Null
+        };
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string(),
+        )
+    });
+    let cfg = test_cfg(&rpc.url, "");
     let dir = temp_dir("col-claim-held");
     write_executable_script(
         &bin_dir(&dir).join("pioneers"),
@@ -3285,6 +3306,17 @@ fn collection_claim_refuses_a_collection_already_held() {
         assert_eq!(res["copy_number"], 3, "{raw}");
         assert_eq!(res["error"].as_str(), Some(ALREADY_HELD_MESSAGE), "{raw}");
     }
+
+    // A chain that can't be read refuses with "couldn't check", never a second paid claim.
+    let mut offline =
+        PioneersCore::with_config(dir.clone(), test_cfg("http://127.0.0.1:9", ""), None);
+    let args = json!({ "config": held }).to_string();
+    let res: Value =
+        serde_json::from_str(&offline.start(&Caller::Host, "collection_claim", &args)).unwrap();
+    assert_eq!(res["ok"], false, "{res}");
+    assert!(res.get("already_held").is_none(), "{res}");
+    assert_eq!(res["error"], crate::jobs::HELD_CHECK_FAILED, "{res}");
+    assert_eq!(CollectionsLocalState::load(&dir).copies.len(), 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3515,7 +3547,48 @@ fn second_collection_step_is_refused_while_one_runs() {
         assert_eq!(r["ok"], false, "{op}");
         assert_eq!(r["error"], COLLECTION_BUSY_MESSAGE);
         assert_eq!(r["busy_job"], "collection_create-1");
+        // 0.7.1 (finding 4): which step it is, so the app follows the right one.
+        assert_eq!(r["busy_op"], "collection_create");
     }
+    // 0.7.1 (finding 4): status names the running create even when a newer job of another op
+    // (the helper check on open) is the newest active one. The core module keeps running while
+    // the app's screen is reopened, so this is the same core's own job list.
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, None);
+    core.jobs.insert(JobRecord {
+        id: "collection_create-1".to_owned(),
+        op: "collection_create".to_owned(),
+        state: "running".to_owned(),
+        step: "upload".to_owned(),
+        words: "Storing picture 3 of 100…".to_owned(),
+        tx: None,
+        block: None,
+        result: Value::Null,
+        error: None,
+        started_ms: 1,
+        updated_ms: 1,
+    });
+    core.jobs.insert(JobRecord {
+        id: "install-2".to_owned(),
+        op: "install".to_owned(),
+        state: "running".to_owned(),
+        step: "checking".to_owned(),
+        words: String::new(),
+        tx: None,
+        block: None,
+        result: Value::Null,
+        error: None,
+        started_ms: 5,
+        updated_ms: 5,
+    });
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(st["collection_job"]["id"], "collection_create-1", "{st}");
+    assert_eq!(st["collection_job"]["op"], "collection_create");
+    assert_eq!(st["collection_job"]["state"], "running");
+    assert_eq!(st["collection_job"]["words"], "Storing picture 3 of 100…");
+    assert_eq!(
+        st["active_job"]["id"], "install-2",
+        "the newest active job is another op"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3829,10 +3902,13 @@ fn faucet_listing_passes_per_byte_pricing_and_create_sends_the_size() {
         "Bswb3UyeD1pUTaGiE6WvqwFpJZsQSEY1xhJePCDTHdvp",
         1_000_000,
         0,
+        "create-ask-1",
     );
     assert_eq!(cr["ok"], true);
     let sent: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
     assert_eq!(sent["stored_bytes"], "1000000");
+    // 0.7.1: the saved ask id goes along, so a repeat can be recognised.
+    assert_eq!(sent["request_id"], "create-ask-1");
 }
 
 // ── 0.7.0: one picture per copy ───────────────────────────────────────────────
@@ -4429,12 +4505,12 @@ fn faucet_listing_passes_per_picture_prices_and_create_sends_the_count() {
         true
     );
     // A per-copy create sends the count; a one-picture create sends what 0.6.3 sent.
-    let cr = crate::faucet::post_create(&base, TEST_PUB, 120_000, 3);
+    let cr = crate::faucet::post_create(&base, TEST_PUB, 120_000, 3, "");
     assert_eq!(cr["ok"], true);
     let sent: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
     assert_eq!(sent["pictures"], "3");
     assert_eq!(sent["stored_bytes"], "120000");
-    let _ = crate::faucet::post_create(&base, TEST_PUB, 120_000, 0);
+    let _ = crate::faucet::post_create(&base, TEST_PUB, 120_000, 0, "");
     let sent: Value = serde_json::from_str(&seen.lock().unwrap()).unwrap();
     assert!(sent.get("pictures").is_none());
 }
@@ -5236,5 +5312,383 @@ fn second_claim_or_proof_is_refused_while_one_runs() {
     assert_eq!(refused["error"], PROOF_ALREADY_RUNNING, "{refused}");
     let done = settle(&mut core, &p1, true);
     assert_eq!(done["value"]["state"], "done", "{done}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── Round 2 (0.7.1): review findings 4, 6, 12, 13, 18, 27, 30–33 ───────────────────────────
+
+fn running_job(id: &str, op: &str) -> crate::jobs::JobRecord {
+    crate::jobs::JobRecord {
+        id: id.to_owned(),
+        op: op.to_owned(),
+        state: "running".to_owned(),
+        step: "upload".to_owned(),
+        words: "Storing the picture…".to_owned(),
+        tx: None,
+        block: None,
+        result: Value::Null,
+        error: None,
+        started_ms: 1,
+        updated_ms: 1,
+    }
+}
+
+#[test]
+fn rpc_preview_cuts_long_replies_on_a_character_boundary() {
+    // 'é' takes bytes 159 and 160: a cut at byte 160 is inside it and used to panic.
+    let s = format!("{}é{}", "a".repeat(159), "b".repeat(50));
+    assert_eq!(crate::rpc::preview(&s), format!("{}…", "a".repeat(159)));
+    assert_eq!(crate::rpc::preview("  short  "), "short");
+    let ascii = "c".repeat(200);
+    assert_eq!(crate::rpc::preview(&ascii), format!("{}…", "c".repeat(160)));
+}
+
+#[test]
+fn a_panicking_job_thread_ends_failed_and_no_longer_blocks_collection_steps() {
+    let dir = temp_dir("job-panic");
+    let store = crate::jobs::JobStore::load(dir.clone());
+    store.insert(running_job("col-create-1", "collection_create"));
+    store.insert(running_job("refresh-1", "refresh"));
+    assert!(store.running_collection_job().is_some());
+    crate::jobs::run_job_guarded(&store, "col-create-1", |_, _| panic!("boom"));
+    // A job that ends normally keeps its own result.
+    crate::jobs::run_job_guarded(&store, "refresh-1", |s, id| {
+        s.update(id, |j| j.state = "done".to_owned())
+    });
+    let j = store.get("col-create-1").unwrap();
+    assert_eq!(j.state, "failed");
+    assert_eq!(j.words, crate::jobs::JOB_PANIC_WORDS);
+    assert_eq!(j.error.as_deref(), Some(crate::jobs::JOB_PANIC_WORDS));
+    assert!(store.running_collection_job().is_none());
+    let r = store.get("refresh-1").unwrap();
+    assert_eq!(r.state, "done");
+    assert!(r.error.is_none());
+    // Saved: a restart reads it back as failed, not running.
+    let again = crate::jobs::JobStore::load(dir.clone());
+    assert_eq!(again.get("col-create-1").unwrap().state, "failed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 27 (app side): a helper run that finds the wallet still held by an earlier run says
+/// so in a plain line instead of a raw error.
+#[cfg(unix)]
+#[test]
+fn a_helper_busy_with_an_earlier_run_reads_as_the_last_step_still_finishing() {
+    let dir = temp_dir("helper-busy");
+    let helper = dir.join("fake-bin").join("pioneers");
+    write_exec(
+        &helper,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pioneers-cli 0.3.1'; exit 0; fi\necho 'WALLET_BUSY: another pioneers run still has this wallet; try again shortly.' >&2\nexit 4\n",
+    );
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let err = wallet::prepare_picture_helper(&dir, &cfg, Some(&helper), "/tmp/x.png").unwrap_err();
+    assert_eq!(err.message(), wallet::HELPER_BUSY_WORDS);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 12 (rest): a "Your copies" record whose holding shows no copy on chain (a late claim
+/// that reverted) no longer refuses the next claim; the stale record is dropped.
+#[cfg(unix)]
+#[test]
+fn a_recorded_copy_missing_on_chain_does_not_block_a_new_claim() {
+    use crate::collections::{CollectionsLocalState, HeldCopyRecord};
+    let fx = claim_fixture("col-held-gone", false, "ok");
+    let mut local = CollectionsLocalState::default();
+    local.record_copy(HeldCopyRecord {
+        config: fx.cfg_id.clone(),
+        definition: fx.def.clone(),
+        name: "Faces".to_owned(),
+        uri: LIST_CID_A.to_owned(),
+        holding: fx.hold.clone(),
+        copy_number: 0,
+        tx: TEST_TX.to_owned(),
+        block: 5,
+        ..Default::default()
+    });
+    local.save(&fx.dir).unwrap();
+    let mut core = fx.core();
+    let started: Value = serde_json::from_str(&core.start(
+        &Caller::Host,
+        "collection_claim",
+        &json!({ "config": fx.cfg_id }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(started.get("already_held").is_none(), "{started}");
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    // The stale record is gone; the new copy (in the new holding) is the one recorded.
+    let copies = CollectionsLocalState::load(&fx.dir).copies;
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_ne!(copies[0].holding, fx.hold);
+
+    // The pure check: an old record without a definition counts any owned NFT as the copy.
+    let rec = HeldCopyRecord {
+        holding: "H".to_owned(),
+        ..Default::default()
+    };
+    let other = encode_test_nft_copy(&fx.def, true);
+    assert_eq!(
+        crate::jobs::recorded_copy_on_chain_with(TEST_NFT, &rec, |_, _| Ok(Some(other.clone()))),
+        crate::jobs::HeldOnChain::Held
+    );
+    assert_eq!(
+        crate::jobs::recorded_copy_on_chain_with(TEST_NFT, &rec, |_, _| Ok(None)),
+        crate::jobs::HeldOnChain::Gone
+    );
+    assert!(matches!(
+        crate::jobs::recorded_copy_on_chain_with(TEST_NFT, &rec, |_, _| Err("down".to_owned())),
+        crate::jobs::HeldOnChain::Unknown(_)
+    ));
+}
+
+/// Finding 33: an unreadable faucet listing is retried, then stops the create; it is never
+/// taken for an old faucet's flat price.
+#[test]
+fn an_unreadable_faucet_listing_is_retried_and_never_read_as_an_old_faucet() {
+    use crate::jobs::{create_pricing_with, LISTING_RETRY_DELAY};
+    let mut calls = 0;
+    let mut sleeps = Vec::new();
+    let none = create_pricing_with(
+        || {
+            calls += 1;
+            json!({ "ok": false, "unreachable": true, "error": "down" })
+        },
+        3,
+        LISTING_RETRY_DELAY,
+        |d| sleeps.push(d),
+    );
+    assert!(none.is_none());
+    assert_eq!(calls, 3);
+    assert_eq!(sleeps, vec![LISTING_RETRY_DELAY, LISTING_RETRY_DELAY]);
+
+    // Fails once, then reads a per-copy faucet: its prices, not the legacy ones.
+    let mut n = 0;
+    let got = create_pricing_with(
+        || {
+            n += 1;
+            if n == 1 {
+                json!({ "ok": false, "refused": true, "status": 502, "error": "bad gateway" })
+            } else {
+                json!({
+                    "ok": true, "create_amount": "15000000", "create_overhead": "6000000",
+                    "create_per_byte": "21", "create_max_stored_bytes": "1048576",
+                    "create_per_picture": "1000000", "create_max_paid_pictures": "100"
+                })
+            }
+        },
+        3,
+        LISTING_RETRY_DELAY,
+        |_| {},
+    )
+    .expect("read on the second try");
+    assert!(got.per_byte_offered);
+    assert_eq!(got.per_picture, Some(1_000_000));
+
+    // A bad address is not retried.
+    let mut bad = 0;
+    assert!(create_pricing_with(
+        || {
+            bad += 1;
+            json!({ "ok": false, "bad_url": true, "error": "bad" })
+        },
+        3,
+        LISTING_RETRY_DELAY,
+        |_| {},
+    )
+    .is_none());
+    assert_eq!(bad, 1);
+}
+
+/// Findings 30, 31, 13: a create that may already be paid for is kept; the payout counts as
+/// arrived at the create's need or at any rise above the balance before the ask.
+#[test]
+fn create_funds_rules_keep_a_paid_create_and_accept_the_real_need() {
+    use crate::collections::PendingCreateState;
+    use crate::jobs::{
+        create_funds_arrived, create_may_be_paid, funds_not_arrived_create_words,
+        wait_for_funds_with, FUNDS_NOT_ARRIVED_CREATE,
+    };
+    // 31: the exact target (balance before + payout) was missed because a fee was spent in
+    // between; the create's real need, or any rise above the floor, still counts.
+    assert!(!create_funds_arrived(
+        19_000_000,
+        Some(20_000_000),
+        None,
+        None
+    ));
+    assert!(create_funds_arrived(
+        19_000_000,
+        Some(20_000_000),
+        Some(18_000_000),
+        None
+    ));
+    assert!(create_funds_arrived(
+        5_000_001,
+        Some(20_000_000),
+        Some(30_000_000),
+        Some(5_000_000)
+    ));
+    assert!(!create_funds_arrived(
+        5_000_000,
+        Some(20_000_000),
+        Some(30_000_000),
+        Some(5_000_000)
+    ));
+    // An old 0.7.0 record with only funds_target behaves as before.
+    assert!(create_funds_arrived(
+        20_000_000,
+        Some(20_000_000),
+        None,
+        None
+    ));
+    // A need of 0 is not "arrived".
+    assert!(!create_funds_arrived(0, None, Some(0), None));
+
+    let words = funds_not_arrived_create_words(Some(4_000_000), 20_000_000);
+    assert!(
+        words.contains("holds 4,000,000 LEZ of the 20,000,000 LEZ"),
+        "{words}"
+    );
+    assert!(words.contains("Press Resume"), "{words}");
+    assert_eq!(
+        funds_not_arrived_create_words(None, 20_000_000),
+        FUNDS_NOT_ARRIVED_CREATE
+    );
+
+    // The wait stops at the first balance that counts and reports the last one read.
+    let mut reads = vec![Some(1), None, Some(7)].into_iter();
+    let (ok, last) = wait_for_funds_with(
+        |b| b > 5,
+        Duration::from_secs(10),
+        Duration::from_secs(3),
+        || reads.next().flatten(),
+        |_| {},
+    );
+    assert!(ok);
+    assert_eq!(last, Some(7));
+    let (ok, last) = wait_for_funds_with(
+        |b| b > 5,
+        Duration::from_secs(6),
+        Duration::from_secs(3),
+        || Some(2),
+        |_| {},
+    );
+    assert!(!ok);
+    assert_eq!(last, Some(2));
+
+    // 30 / 13: kept when its payout is saved or an ask's answer was lost.
+    let mut p = PendingCreateState::default();
+    assert!(!create_may_be_paid(&p));
+    p.faucet_request = Some("create-ask-1".to_owned());
+    assert!(create_may_be_paid(&p));
+    p.faucet_request = None;
+    p.faucet_tx = Some("22".repeat(32));
+    assert!(create_may_be_paid(&p));
+
+    // 30: which faucet replies may hide a payout.
+    use crate::faucet::outcome_unknown;
+    assert!(outcome_unknown(
+        &json!({ "ok": false, "unreachable": true })
+    ));
+    assert!(outcome_unknown(
+        &json!({ "ok": false, "unknown_outcome": true })
+    ));
+    assert!(!outcome_unknown(
+        &json!({ "ok": false, "refused": true, "status": 403 })
+    ));
+    assert!(!outcome_unknown(&json!({ "ok": false, "bad_url": true })));
+    assert!(!outcome_unknown(&json!({ "ok": true, "tx": "aa" })));
+
+    // An old saved create (no 0.7.1 fields) still loads.
+    let old: PendingCreateState = serde_json::from_value(json!({
+        "name": "Old", "copies": 3, "step": "upload", "faucet_tx": "aa", "funds_target": "9"
+    }))
+    .unwrap();
+    assert!(old.faucet_request.is_none() && old.funds_need.is_none() && old.funds_floor.is_none());
+}
+
+/// Finding 32: a claim the faucet won't pay again (409) while the account is short says how much
+/// to add, not "hasn't arrived yet".
+#[test]
+fn a_409_claim_with_a_short_balance_says_how_much_to_add() {
+    use crate::jobs::{claim_already_paid_words, FUNDS_NOT_ARRIVED_CLAIM};
+    let w = claim_already_paid_words(Some(2_000_000), 5_000_000);
+    assert!(
+        w.contains("already paid this account for this collection"),
+        "{w}"
+    );
+    assert!(w.contains("holds 2,000,000 LEZ"), "{w}");
+    assert!(w.contains("Add 3,000,000 LEZ more"), "{w}");
+    assert!(w.contains("Try again"), "{w}");
+    assert_eq!(
+        claim_already_paid_words(None, 5_000_000),
+        FUNDS_NOT_ARRIVED_CLAIM
+    );
+}
+
+/// Finding 13: a create the faucet already paid for is kept when its picture went missing. The
+/// size check is skipped once the payout is saved, and the upload's own error keeps it.
+#[cfg(unix)]
+#[test]
+fn a_paid_create_whose_picture_went_missing_is_kept() {
+    use crate::collections::{CollectionsLocalState, PendingCreateState};
+    let dir = temp_dir("col-paid-missing");
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("helper-runs.txt");
+    let helper = dir.join("fake-bin").join("pioneers");
+    write_exec(
+        &helper,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'pioneers-cli 0.3.0'; exit 0; fi
+sub=""; prev=""; wdir=""
+for a in "$@"; do
+  if [ "$prev" = "app" ]; then sub="$a"; fi
+  if [ "$prev" = "--wallet-dir" ]; then wdir="$a"; fi
+  prev="$a"
+done
+mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
+echo "$sub" >> "{log}"
+case "$sub" in
+  ensure-wallet) echo '{{"public":"{TEST_PUB}","private":"{TEST_PRIV}","created":false}}' ;;
+  *) echo "FAILED: Could not read /gone/picture.png: No such file or directory" >&2; exit 1 ;;
+esac
+"#,
+            log = log.display()
+        ),
+    );
+    write_exec(
+        &dir.join("fake-bin").join("r0vm"),
+        "#!/bin/sh\necho 'r0vm 3.1.0'\n",
+    );
+    let pending = PendingCreateState {
+        name: "Gone".to_owned(),
+        copies: 3,
+        picture_path: "/gone/picture.png".to_owned(),
+        step: "upload".to_owned(),
+        faucet_tx: Some("22".repeat(32)),
+        ..Default::default()
+    };
+    CollectionsLocalState::set_pending_create(&dir, Some(pending.clone())).unwrap();
+    let mut core = PioneersCore::with_config(
+        dir.clone(),
+        test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers"),
+        Some(helper),
+    );
+    let started: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "collection_create", r#"{"resume":true}"#))
+            .unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "failed", "{job}");
+    let kept = CollectionsLocalState::load(&dir).pending_create;
+    assert_eq!(
+        kept.as_ref().map(|p| p.faucet_tx.clone()),
+        Some(pending.faucet_tx)
+    );
+    // The size check did not run again: no prepare-picture after the payout.
+    let runs = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!runs.contains("prepare-picture"), "{runs}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -672,6 +672,19 @@ pub struct PendingCreateState {
     /// Balance the room account must reach once a faucet payout lands (set while waiting).
     #[serde(default)]
     pub funds_target: Option<String>,
+    /// What the whole create needs in the room account (0.7.1): Resume accepts a balance of at
+    /// least this, not only the exact `funds_target`, and shows the shortfall.
+    #[serde(default)]
+    pub funds_need: Option<String>,
+    /// The room account's balance just before the faucet was asked (0.7.1): any rise above it
+    /// means the payout arrived, even when a fee was spent from the account in between.
+    #[serde(default)]
+    pub funds_floor: Option<String>,
+    /// Id of the faucet `/create` request, saved before it is sent and reused on every retry
+    /// (0.7.1). Set while `faucet_tx` is None, it means an ask whose answer was lost: Resume
+    /// waits for the balance before it asks again, and the create is never cleared on its own.
+    #[serde(default)]
+    pub faucet_request: Option<String>,
     /// The mint program this collection is made on, chosen when the create starts (None: the
     /// network's `mint_program`, as before 0.7.0). Resume keeps it, so the addresses never move.
     #[serde(default)]

@@ -28,6 +28,14 @@ pub const DOMAIN_ROOM_USERNAME: &[u8] = b"lp-pioneers/username/v1";
 pub const MAX_USERNAME_BYTES: usize = 32;
 
 pub const EXIT_NOT_SEEN_YET: i32 = 3;
+/// The helper's exit code when another helper run still holds the wallet folder's lock (helper
+/// 0.3.1 on): an earlier run, for example one left from before the app was closed, is still
+/// finishing. Its stderr line starts with [`WALLET_BUSY_MARK`].
+pub const EXIT_WALLET_BUSY: i32 = 4;
+pub const WALLET_BUSY_MARK: &str = "WALLET_BUSY";
+/// What the app says while an earlier helper run still has the wallet (0.7.1).
+pub const HELPER_BUSY_WORDS: &str =
+    "The last step is still finishing in the background. Wait a minute, then try again.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedAccounts {
@@ -231,6 +239,12 @@ fn run_helper_unlocked(
                 )
             },
         });
+    }
+
+    if !out.status.success()
+        && (code == Some(EXIT_WALLET_BUSY) || stderr.contains(WALLET_BUSY_MARK))
+    {
+        return Err(CliError::Failed(HELPER_BUSY_WORDS.to_owned()));
     }
 
     if !out.status.success() {
