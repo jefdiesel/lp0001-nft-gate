@@ -291,6 +291,8 @@ Item {
     // After the referee accepted: ask until the copy is in a block (or POLL_FOR_MS passed).
     property string finWatchGame: ""
     property double finWatchUntilMs: 0
+    // Games already watched this session (a claim still on its way after a restart is watched once).
+    property var finWatchedOnce: ({})
     // The last answer handed to Basecamp (shown by the stub screens and read by the copy tests).
     property var finLastAnswer: null
     readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote) : null
@@ -825,6 +827,11 @@ Item {
                     answerFinisher(true, finLine, result.replay_cid)
                 }
                 if (String(result.state || "") !== "landed") {
+                    var watched = {}
+                    var wk = Object.keys(finWatchedOnce)
+                    for (var w = 0; w < wk.length; w++) watched[wk[w]] = true
+                    watched[finJobGame] = true
+                    finWatchedOnce = watched
                     finWatchGame = finJobGame
                     finWatchUntilMs = Date.now() + FinUi.POLL_FOR_MS
                 }
@@ -879,7 +886,23 @@ Item {
     function refreshFinisherClaims() {
         callModule(Ui.CORE_MODULE, "finisher", ["claims", "{}"], function(raw) {
             var res = parseJson(raw)
-            if (res && res.ok === true && Array.isArray(res.claims)) finClaims = res.claims
+            if (!res || res.ok !== true || !Array.isArray(res.claims)) return
+            finClaims = res.claims
+            // A copy still on its way (Pioneers was closed meanwhile): ask until it lands, once a session.
+            if (finWatchGame !== "" || finClaimBusy) return
+            for (var i = 0; i < res.claims.length; i++) {
+                var row = FinUi.claimRow(res.claims[i])
+                if (row.onItsWay && row.gameId !== "" && finWatchedOnce[row.gameId] !== true) {
+                    var seen = {}
+                    var k = Object.keys(finWatchedOnce)
+                    for (var j = 0; j < k.length; j++) seen[k[j]] = true
+                    seen[row.gameId] = true
+                    finWatchedOnce = seen
+                    finWatchGame = row.gameId
+                    finWatchUntilMs = Date.now() + FinUi.POLL_FOR_MS
+                    return
+                }
+            }
         }, 15000)
     }
 
