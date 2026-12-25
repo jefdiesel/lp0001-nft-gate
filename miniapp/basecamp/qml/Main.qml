@@ -3136,7 +3136,11 @@ Item {
     // 0.7.1: a create or claim still running in the core (the app was reopened, or its start
     // reply came too late) shows its progress and result, not "Unfinished" or "Could not start".
     function adoptCollectionJob(job) {
-        if (!job || !job.id || String(job.state || "") !== "running") return
+        if (!job || !job.id) return
+        if (String(job.state || "") !== "running") {
+            settleSeenClaim(job)
+            return
+        }
         var op = String(job.op || "")
         if (op === "collection_create") {
             if (addBusy && addJobId !== "") return
@@ -3167,6 +3171,38 @@ Item {
             if (job.result && job.result.name) colClaimName = String(job.result.name)
             colClaimLine = String(job.words || ColUi.claimStatusLine(job.step, colClaimName, 0, ""))
             if (stubMode !== "") pollCollectionClaimJob()
+        }
+    }
+
+    // 0.8.0: a claim that was waiting for its block, which this status read just found on chain
+    // (status checks its newest waiting job): in a block with no copy, or landed. Said once, in
+    // its row (the next status no longer names it), unless a claim is being followed (that one
+    // says its own result).
+    function settleSeenClaim(job) {
+        var st = String(job.state || "")
+        if (colClaimBusy || String(job.op || "") !== "collection_claim" || (st !== "failed" && st !== "done")) return
+        var cfg = job.result && job.result.config ? String(job.result.config) : ""
+        if (cfg === "") return
+        colClaimConfig = cfg
+        colClaimName = String((job.result && job.result.name) || "")
+        colClaimLastItem = { config: cfg, name: colClaimName }
+        for (var ci = 0; ci < mergedCollections.length; ci++) {
+            if (mergedCollections[ci] && ColUi.stripPrefix(mergedCollections[ci].config) === ColUi.stripPrefix(cfg)) {
+                colClaimLastItem = mergedCollections[ci]
+                if (colClaimName === "") colClaimName = String(mergedCollections[ci].name || "")
+                break
+            }
+        }
+        colSentClaims = ColUi.withoutSentClaim(colSentClaims, cfg)
+        if (st === "failed") {
+            colClaimLine = ""
+            colClaimRefused = true
+            colClaimError = String(job.error || job.words || "Claim could not be completed.")
+        } else {
+            colClaimError = ""
+            colClaimRefused = false
+            colClaimLine = String(job.words || ColUi.claimStatusLine("done", colClaimName, 0, ""))
+            refreshCollections(null)
         }
     }
 

@@ -37,16 +37,11 @@ The top tabs now wrap onto a second line in a narrow window.
 ## Collections and the proving tools
 
 Add collection, Resume and Claim now wait until Logos Pioneers' proving tools are installed,
-with an Install proving tools button beside them, and the core refuses them before anything is
-paid or sent (this fixes the 0.7.2 known limit).
+with an Install proving tools button beside them (and beside each Try again that waits), and the
+core refuses them before anything is paid or sent (this fixes the 0.7.2 known limit).
 
-- A collection whose claim was sent but isn't on chain yet keeps its Claim on without the tools:
-  it checks that claim (and says if it landed or failed) and never sends a second one.
-- Try again in Add a collection, with the form closed, and Try again above the list say why they
-  wait, with Install proving tools beside them.
-- The Try again buttons in Add a collection also stay off while a claim runs, like Resume.
-- The Portraits tab says the faucet *can* pay for storing the pictures: a Pioneers account that
-  already holds enough pays itself, as the form says.
+- A claim that was already sent and isn't on chain yet stays followable without the tools: its
+  Claim checks that claim, says whether it landed or no copy came, and never sends a second one.
 
 ## Core
 

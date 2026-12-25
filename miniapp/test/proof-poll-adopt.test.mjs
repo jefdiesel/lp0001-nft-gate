@@ -115,18 +115,21 @@ function adoptApp(jobs) {
 let addBusy = false, addJobId = '', addError = 'x', addNotSeenSinceMs = 5, addLine = '', addName = '';
 let colClaimBusy = false, colClaimJobId = '', colClaimError = 'x', colClaimRefused = true;
 let colClaimNotSeenSinceMs = 5, colClaimConfig = '', colClaimName = '', colClaimLine = '';
-let colClaimLastItem = null, statusRefreshes = 0;
+let colClaimLastItem = null, statusRefreshes = 0, colSentClaims = [{ config: 'Cfg', job_id: 'k0' }], listRefreshes = 0;
 const mergedCollections = [{ config: 'Other', name: 'Other' }, { config: 'Cfg', name: 'Orbit Postcards' }];
 const refreshCoreStatus = () => { statusRefreshes++; };
+const refreshCollections = () => { listRefreshes++; };
 let stubMode = '';
 const Ui = { CORE_MODULE: 'core' };
-const ColUi = { addStatusLine: () => 'add', claimStatusLine: () => 'claim' };
+const ColUi = { addStatusLine: () => 'add', claimStatusLine: () => 'claim', stripPrefix: (s) => String(s || ''),
+  withoutSentClaim: (l, c) => l.filter((x) => x.config !== c) };
 const parseJson = (raw) => JSON.parse(raw);
 const pollCollectionCreateJob = () => {}, pollCollectionClaimJob = () => {};
 const callModule = (mod, m, a, cb) => { cb(JSON.stringify(Object.assign({ ok: true }, jobs[a[0]]))); return true; };
 ${cut('adoptCollectionJob')}
+${cut('settleSeenClaim')}
 ${cut('adoptBusyJob')}
-return { adoptCollectionJob, adoptBusyJob, ui: () => ({ addBusy, addJobId, addError, addLine, colClaimBusy, colClaimJobId, colClaimConfig, colClaimLine, colClaimRefused, colClaimLastItem, colClaimName, statusRefreshes }) };`;
+return { adoptCollectionJob, adoptBusyJob, ui: () => ({ addBusy, addJobId, addError, addLine, colClaimBusy, colClaimJobId, colClaimConfig, colClaimLine, colClaimError, colClaimRefused, colClaimLastItem, colClaimName, statusRefreshes, colSentClaims, listRefreshes }) };`;
   return new Function('jobs', body)(jobs);
 }
 
@@ -136,6 +139,14 @@ test('finding 4: a running create or claim reported by status is followed', () =
   assert.equal(app.ui().addBusy, false, 'other ops are not adopted');
   app.adoptCollectionJob({ id: 'c1', op: 'collection_create', state: 'done' });
   assert.equal(app.ui().addBusy, false, 'finished jobs are not adopted');
+  // 0.8.0: a claim the status read just found on chain says how it ended, without being followed.
+  app.adoptCollectionJob({ id: 'k0', op: 'collection_claim', state: 'failed', error: 'No copy came.', result: { config: 'Cfg' } });
+  let seen = app.ui();
+  assert.deepEqual([seen.colClaimBusy, seen.colClaimConfig, seen.colClaimError, seen.colClaimRefused, seen.colClaimName], [false, 'Cfg', 'No copy came.', true, 'Orbit Postcards']);
+  assert.deepEqual(seen.colSentClaims, []);
+  app.adoptCollectionJob({ id: 'k0', op: 'collection_claim', state: 'done', words: 'You hold copy #2 of Orbit Postcards.', result: { config: 'Cfg' } });
+  seen = app.ui();
+  assert.deepEqual([seen.colClaimLine, seen.colClaimError, seen.colClaimRefused, seen.listRefreshes], ['You hold copy #2 of Orbit Postcards.', '', false, 1]);
   app.adoptCollectionJob({ id: 'c1', op: 'collection_create', state: 'running', words: 'Storing picture 3 of 100…' });
   let ui = app.ui();
   assert.equal(ui.addBusy, true);

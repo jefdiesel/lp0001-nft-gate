@@ -2050,3 +2050,38 @@ test('0.8.0 review: the claim refusal above the list says why its Try again wait
   assert.ok(banner.includes('visible: root.claimBannerProverShown && root.installLine !== ""'));
   assert.ok(banner.indexOf('label: "Try again"') < banner.indexOf('visible: root.claimBannerProverShown'), 'under Try again');
 });
+
+test('0.8.0 review: a claim a status read finds on chain (after a reopen) says so once, in its row', () => {
+  const failedJob = (config) => ({ id: 'col-claim-sent', op: 'collection_claim', state: 'failed', step: 'failed', words: REVERTED, error: REVERTED,
+    result: { config, name: 'Midnight Relay', holding: 'H' } });
+  // The first status read checks the waiting claim: in a block with no copy. Its words show in its
+  // row, and its Claim then waits for the proving tools like any new claim.
+  const { h, m, relay } = sentMain();
+  m.refreshCoreStatus(null);
+  h.take('status').reply({ ...proverStatus(false), active_job: failedJob(relay.config) });
+  assert.deepEqual([m.colClaimConfig, m.colClaimError, m.colClaimRefused, m.colClaimInList], [relay.config, REVERTED, true, true]);
+  assert.equal(m.colClaimLastItem.config, relay.config);
+  assert.deepEqual(m.colSentClaims, []);
+  assert.equal(ColUi.claimWaitsForProver(relay, m.colProverWaiting, m.colSentClaims), true);
+  assert.equal(m.claimProverShown, true);
+  assert.equal(h.waiting('start'), 0);
+  // Landed instead: its line shows and the list is read again (the core recorded the copy).
+  const l = sentMain();
+  l.m.refreshCoreStatus(null);
+  l.h.take('status').reply({ ...proverStatus(false), active_job: { id: 'col-claim-sent', op: 'collection_claim', state: 'done', words: 'You hold copy #2 of Midnight Relay.', result: { config: l.relay.config } } });
+  assert.deepEqual([l.m.colClaimLine, l.m.colClaimError], ['You hold copy #2 of Midnight Relay.', '']);
+  assert.equal(l.h.waiting('collections_list'), 1);
+  // While a claim is followed it says its own result; other jobs, or one still waiting, change nothing.
+  const b = sentMain();
+  b.m.startCollectionClaim(b.relay);
+  b.m.refreshCoreStatus(null);
+  b.h.take('status').reply({ ...proverStatus(false), active_job: failedJob(b.relay.config) });
+  assert.deepEqual([b.m.colClaimLine, b.m.colClaimError, b.m.colClaimBusy], [ColUi.SENT_CLAIM_CHECK_LINE, '', true]);
+  for (const job of [{ id: 'enter-1', op: 'enter', state: 'done', words: 'x', result: {} },
+    { ...failedJob(relay.config), state: 'not_seen_yet' }, { ...failedJob(''), result: {} }]) {
+    const o = sentMain();
+    o.m.refreshCoreStatus(null);
+    o.h.take('status').reply({ ...proverStatus(false), active_job: job });
+    assert.deepEqual([o.m.colClaimLine, o.m.colClaimError, o.m.colSentClaims.length], ['', '', 1], JSON.stringify(job));
+  }
+});
