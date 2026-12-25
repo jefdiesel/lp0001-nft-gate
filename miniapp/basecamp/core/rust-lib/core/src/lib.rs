@@ -704,6 +704,10 @@ impl PioneersCore {
     ///   printed and seen on chain.
     /// - `claims`: every saved claim (an unfinished one shows Try again).
     /// - `balance`: what the main account holds now (the sheet after a payment).
+    /// - `copies` (args `{game_id}`, 0.8.1): the referee's list of the game's printed Completion
+    ///   copies (`GET <faucet>/finisher/copies?game=…`), each entry checked as a note is; bad
+    ///   ones are left out and counted in `dropped`. A 404 answers `{ok: true, copies: [],
+    ///   none: true}`. Asked only when a collection view opens or its Refresh is pressed.
     ///
     /// Every quote carries `answer` (`{ok, state, message, replay_cid, number}`) for an answer
     /// that ends the request (a refusal, a claim already accepted, or one running now).
@@ -742,9 +746,10 @@ impl PioneersCore {
                 jobs::finisher_poll(&self.data_dir, &cfg, args["game_id"].as_str().unwrap_or(""), true)
             }
             "claims" => jobs::finisher_claims(&self.data_dir),
+            "copies" => finisher::copies_answer(&cfg.faucet_url, &args),
             other => json!({
                 "ok": false,
-                "error": format!("Unknown finisher operation '{other}'. Expected quote, status, claims, or balance.")
+                "error": format!("Unknown finisher operation '{other}'. Expected quote, status, claims, balance, or copies.")
             }),
         }
         .to_string()

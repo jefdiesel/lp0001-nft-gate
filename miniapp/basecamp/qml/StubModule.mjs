@@ -84,6 +84,68 @@ var STUB_SANTA_FIN_DESCRIPTION = "For everyone who finishes Santa Run (lns://san
 var STUB_CMP_NOTE = { game: "santarun", character: "Elf", picture: STUB_CMP_PICTURE, score: "9970",
     time: "8:32.25", time_ms: "512250", lives: "9", lives_lost: "0",
     replay: "cid://zz3MgqSM4yjSNfRrxaXMZxMWBzk9negaamJKbSycaiuzB8C91yQBn" }
+// The item and collection views (0.8.1): Your copies as a grid ("copies-grid"), the item view of
+// a Completion copy ("copy-view") and of a Finisher copy ("copy-view-finisher"), and the collection
+// view of Santa Run Completion with the referee's list ("collection-view-completion"), of a
+// per-copy collection ("collection-view-percopy"), of Santa Run Completion when the list can't be
+// read ("collection-view-nolist"), and of a plain collection ("collection-view-other"). The
+// holdings, pictures and runs are made up: only their shape is the referee's.
+var VIEW_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
+    "collection-view-percopy", "collection-view-nolist", "collection-view-other"]
+var STUB_VIEW_HOLD_CMP = "Hz5YW52zP9kD8z5pjAKDvkKCcg7JrHz6u8KPHzNXnXHZ"
+var STUB_VIEW_HOLD_FIN = "9ywrwM3ceoWHDiRRS5tMpsjuUcfHZg5MLHpp4Bmg1f4Y"
+var STUB_VIEW_HOLD_1 = "HGzkV5FHeQKyMjsxUdosiGmPmVpV2DjfRA5Z67Vbfxhj"
+var STUB_VIEW_HOLD_2 = "GbQTbPUjKSdKRRMxxTE9jW5KdwrDTXvwefPFZCri4j3y"
+var STUB_VIEW_HOLD_3 = "AN51pcFuaYMjZu3ui9FhPsvnwS332voB6QuFPKU34ooY"
+var STUB_VIEW_HOLD_5 = "7VDhpMhhRK579DAtb1ktUXpXNB2DdBUz7fV3Pig5gPAN"
+var STUB_VIEW_PIC_ELF = "cid://zz3MgqSM59wAm7VKqCT8CQo87ZXtoM4RLCVeCtwZQdL5xSjtJUDLb"
+var STUB_VIEW_PIC_CLAUS = "cid://zz3MgqSM5AiJL78rovSLLnKu3Wm2N6Gh9D5JvvYZs2yy3R5EQELkh"
+var STUB_VIEW_PIC_SANTA = "cid://zz3MgqSM53fgfFUtES2ANi1NzUVfsx4Eno9Ymn2q8AgQD4is7cxxc"
+var STUB_VIEW_PIC_ELF_2 = "cid://zz3MgqSM51h39PKDHTz2CGkXigGeFgq3ZkSeC6Ry659AsMQKihQTm"
+var STUB_VIEW_PIC_CLAUS_2 = "cid://zz3MgqSM5BHTyQ1BUb7iAfDL3A2sttn72a4zcqGrDvKD7RxbKSB11"
+var STUB_VIEW_REPLAY = "cid://zz3MgqSM4wRykiwzqigi3fjPPiSuMhtcCexD5iA2KFKiRde2Yv78H"
+// Each made-up picture as the stub draws it (a palette of the stub elf).
+var STUB_VIEW_PICTURE_LOOKS = {}
+STUB_VIEW_PICTURE_LOOKS[STUB_VIEW_PIC_ELF] = "elf"
+STUB_VIEW_PICTURE_LOOKS[STUB_VIEW_PIC_ELF_2] = "elf"
+STUB_VIEW_PICTURE_LOOKS[STUB_VIEW_PIC_CLAUS] = "claus"
+STUB_VIEW_PICTURE_LOOKS[STUB_VIEW_PIC_CLAUS_2] = "claus"
+STUB_VIEW_PICTURE_LOOKS[STUB_VIEW_PIC_SANTA] = "santa"
+// The core's note view of the held Completion copy #4 (made up).
+var STUB_VIEW_NOTE = { game: "santarun", character: "Elf", picture: STUB_VIEW_PIC_ELF_2, score: "9840",
+    time: "8:41.62", time_ms: "521620", lives: "8", lives_lost: "1", replay: STUB_VIEW_REPLAY }
+// The core's answer to finisher `copies` for Santa Run in these screens (made up).
+function stubPrintedCopy(number, holding, character, picture, score, time, timeMs, lost) {
+    return { number: String(number), holding: holding, character: character, picture: picture,
+        score: String(score), time: time, time_ms: String(timeMs), lives_lost: String(lost) }
+}
+var STUB_VIEW_PRINTED = [
+    stubPrintedCopy(1, STUB_VIEW_HOLD_1, "Elf", STUB_VIEW_PIC_ELF, 9910, "8:29.40", 509400, 0),
+    stubPrintedCopy(2, STUB_VIEW_HOLD_2, "Mrs. Claus", STUB_VIEW_PIC_CLAUS, 9880, "8:52.08", 532080, 0),
+    stubPrintedCopy(3, STUB_VIEW_HOLD_3, "Santa", STUB_VIEW_PIC_SANTA, 9990, "9:04.55", 544550, 2),
+    stubPrintedCopy(4, STUB_VIEW_HOLD_CMP, "Elf", STUB_VIEW_PIC_ELF_2, 9840, "8:41.62", 521620, 1),
+    stubPrintedCopy(5, STUB_VIEW_HOLD_5, "Mrs. Claus", STUB_VIEW_PIC_CLAUS_2, 9990, "8:33.10", 513100, 0)
+]
+// The core's words when the referee's list can't be reached (finisher.rs COPIES_UNREACHABLE_WORDS).
+var STUB_COPIES_UNREACHABLE = "The referee's list of printed copies couldn't be reached just now. Check your connection and press Refresh."
+
+// The held copy a view stub screen opens ("" for none).
+export function stubViewHolding(mode) {
+    var m = String(mode || "")
+    if (m === "copy-view") return STUB_VIEW_HOLD_CMP
+    if (m === "copy-view-finisher") return STUB_VIEW_HOLD_FIN
+    return ""
+}
+
+// The collection a view stub screen opens ("" for none).
+export function stubViewConfig(mode) {
+    var m = String(mode || "")
+    if (m === "collection-view-completion" || m === "collection-view-nolist") return STUB_CMP_CFG
+    if (m === "collection-view-percopy") return STUB_COL_CFG_NEW
+    if (m === "collection-view-other") return STUB_COL_CFG_1
+    return ""
+}
+
 // "finisher-sheet-prover" / "finisher-retry-prover" (0.7.2e): the proving tools aren't installed.
 var FINISHER_NO_PROVER_MODES = ["finisher-sheet-prover", "finisher-retry-prover"]
 // "add-form-prover" / "add-resume-prover" / "collections-prover" (0.8.0): Collections screens
@@ -1015,7 +1077,10 @@ export function createStubBridge(mode) {
     // add-adopted: the screen was reopened while a create still runs in the core (0.7.1).
     var isAddAdopted = m === "add-adopted"
     if (isAddAdopted) isColEntered = true
-    var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy" || isPortraits
+    // The views (0.8.1): a Pioneer who entered the room and holds four copies.
+    var isView = VIEW_MODES.indexOf(m) >= 0
+    if (isView) isColEntered = true
+    var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy" || isPortraits || isView
     // Finisher modes: a person who never entered the room finished a game in LNS Browser.
     var isFinisher = FINISHER_MODES.indexOf(m) >= 0
     var isCompletion = COMPLETION_MODES.indexOf(m) >= 0
@@ -1115,21 +1180,58 @@ export function createStubBridge(mode) {
             finisher: { game_id: STUB_GAME_ID, name: "gauntletrun", title: "Gauntlet Run" }
         }].concat(initialCollections.slice(0, 2))
     }
+    // Santa Run's two collections, as the referee lists them (the Completion screens and the views).
+    var santaRowView = function(config, def, name, mint, description, completion, minted) {
+        return { config: config, definition: def, master: def, creator: STUB_REFEREE, name: name,
+            uri: STUB_ART_CID, copies: 100000, supply: "100001", minted: minted, sold_out: false,
+            listed_at: "", records_copies: true, mint_program: mint, minter: STUB_REFEREE,
+            description: description,
+            finisher: { game_id: STUB_SANTA_GAME_ID, name: "santarun", title: "Santa Run", completion: completion } }
+    }
     if (isCompletion) {
-        var santaRow = function(config, def, name, mint, description, completion, minted) {
-            return { config: config, definition: def, master: def, creator: STUB_REFEREE, name: name,
-                uri: STUB_ART_CID, copies: 100000, supply: "100001", minted: minted, sold_out: false,
-                listed_at: "", records_copies: true, mint_program: mint, minter: STUB_REFEREE,
-                description: description,
-                finisher: { game_id: STUB_SANTA_GAME_ID, name: "santarun", title: "Santa Run", completion: completion } }
-        }
         initialCollections = [
-            santaRow(STUB_SANTA_FIN_CFG, STUB_SANTA_FIN_DEF, "Santa Run Finishers", "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx",
+            santaRowView(STUB_SANTA_FIN_CFG, STUB_SANTA_FIN_DEF, "Santa Run Finishers", "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx",
                 STUB_SANTA_FIN_DESCRIPTION, false, 3),
-            santaRow(STUB_CMP_CFG, STUB_CMP_DEF, "Santa Run Completion", STUB_MINT_V4, STUB_CMP_DESCRIPTION, true, 1)
+            santaRowView(STUB_CMP_CFG, STUB_CMP_DEF, "Santa Run Completion", STUB_MINT_V4, STUB_CMP_DESCRIPTION, true, 1)
         ].concat(initialCollections.slice(1, 2))
     }
+    if (isView) {
+        initialCollections = [
+            santaRowView(STUB_SANTA_FIN_CFG, STUB_SANTA_FIN_DEF, "Santa Run Finishers", "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx",
+                STUB_SANTA_FIN_DESCRIPTION, false, 3),
+            santaRowView(STUB_CMP_CFG, STUB_CMP_DEF, "Santa Run Completion", STUB_MINT_V4, STUB_CMP_DESCRIPTION, true, 5),
+            {
+                config: STUB_COL_CFG_1, definition: STUB_COL_DEF_1, master: STUB_COL_DEF_1, creator: STUB_PUB,
+                name: "Pioneer Sketches", uri: STUB_ART_CID, copies: 25, supply: "26", minted: 4, sold_out: false,
+                listed_at: "2026-12-20T10:00:00Z", description: "Pencil sketches from the first week of the room."
+            },
+            {
+                config: STUB_COL_CFG_NEW, definition: STUB_COL_DEF_NEW, master: STUB_COL_DEF_NEW, creator: STUB_OTHER_1,
+                name: "Pioneer Faces", uri: STUB_LIST_CID, copies: 104, supply: "105", minted: 3, sold_out: false,
+                listed_at: "2026-12-22T09:00:00Z", records_copies: true
+            }
+        ]
+    }
     var initialCopies = []
+    if (isView) {
+        initialCopies = [{
+            config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion", uri: STUB_ART_CID,
+            holding: STUB_VIEW_HOLD_CMP, copy_number: 4, tx: "", block: 48213, records_copies: true,
+            completion: STUB_VIEW_NOTE, verified_on_chain: true, unchecked: false
+        }, {
+            config: STUB_SANTA_FIN_CFG, definition: STUB_SANTA_FIN_DEF, name: "Santa Run Finishers", uri: STUB_ART_CID,
+            holding: STUB_VIEW_HOLD_FIN, copy_number: 3, tx: "", block: 0, records_copies: true,
+            completion: null, verified_on_chain: true, unchecked: false
+        }, {
+            config: STUB_COL_CFG_1, definition: STUB_COL_DEF_1, name: "Pioneer Sketches", uri: STUB_ART_CID,
+            holding: STUB_HOLDING_1, copy_number: 1, tx: STUB_TX, block: 20440, records_copies: false,
+            completion: null, verified_on_chain: m !== "copies-grid", unchecked: m === "copies-grid"
+        }, {
+            config: STUB_COL_CFG_NEW, definition: STUB_COL_DEF_NEW, name: "Pioneer Faces", uri: STUB_LIST_CID,
+            holding: STUB_HOLDING_3, copy_number: 3, tx: STUB_TX, block: 20470, records_copies: true,
+            completion: null, verified_on_chain: true, unchecked: false
+        }]
+    }
     if (m === "completion-copy") {
         initialCopies = [{
             config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion", uri: STUB_ART_CID,
@@ -1167,7 +1269,12 @@ export function createStubBridge(mode) {
         return c
     }
     var initialFinClaims = []
-    if (m === "completion-copy") {
+    if (isView) {
+        initialFinClaims = [finClaim({ game_id: STUB_SANTA_GAME_ID, title: "Santa Run", name: "santarun",
+            config: STUB_CMP_CFG, definition: STUB_CMP_DEF, collection_name: "Santa Run Completion",
+            holding: STUB_VIEW_HOLD_CMP, replay_cid: STUB_VIEW_REPLAY, state: "landed", number: 4, completion: true,
+            nft: "Completion", message: "Your Completion NFT #4 for Santa Run is in Logos Pioneers → Collections." })]
+    } else if (m === "completion-copy") {
         initialFinClaims = [finClaim({ game_id: STUB_SANTA_GAME_ID, title: "Santa Run", name: "santarun",
             config: STUB_CMP_CFG, definition: STUB_CMP_DEF, collection_name: "Santa Run Completion",
             holding: STUB_CMP_HOLD, state: "landed", number: 1, completion: true, nft: "Completion",
@@ -1977,7 +2084,21 @@ export function createStubBridge(mode) {
                 var fc = state.finClaims.length > 0 ? state.finClaims[0] : null
                 return fc ? JSON.stringify({ ok: true, claim: fc }) : JSON.stringify({ ok: false, error: "No Finisher claim is saved for this game." })
             }
-            return JSON.stringify({ ok: false, error: "Unknown finisher operation." })
+            if (fop === "copies") {
+                // The referee's list of printed copies (0.8.1): Santa Run's in the view screens; it
+                // can't be reached in "collection-view-nolist"; no list for any other game.
+                var cgame = String(fargs.game_id || "").trim().toLowerCase()
+                if (!/^[0-9a-f]{32}$/.test(cgame)) {
+                    return JSON.stringify({ ok: false, message: "This collection names no valid game, so its printed copies can't be listed." })
+                }
+                if (state.mode === "collection-view-nolist") return JSON.stringify({ ok: false, message: STUB_COPIES_UNREACHABLE })
+                if (cgame !== STUB_SANTA_GAME_ID || VIEW_MODES.indexOf(state.mode) < 0) {
+                    return JSON.stringify({ ok: true, game_id: cgame, copies: [], none: true })
+                }
+                return JSON.stringify({ ok: true, game_id: cgame, collection: STUB_CMP_DEF, printed: "5",
+                    copies: STUB_VIEW_PRINTED, dropped: "0" })
+            }
+            return JSON.stringify({ ok: false, error: "Unknown finisher operation. Expected quote, status, claims, balance, or copies." })
         }
         if (method === "collections_list") {
             // "claim-refused-prover": the list can't be loaded (as when the chain isn't answering).
@@ -2024,8 +2145,8 @@ export function createStubBridge(mode) {
             var pxCopy = hashAt > 0 ? parseInt(pxRef.slice(hashAt + 1), 10) : 0
             var pxIsList = pxBase === STUB_LIST_CID
             // A Completion copy's own picture (0.8.1): 384 × 384 with a transparent ground.
-            if (pxBase === STUB_CMP_PICTURE) {
-                var elf = stubCompletionPixels(String(a[1] || "160"))
+            if (pxBase === STUB_CMP_PICTURE || STUB_VIEW_PICTURE_LOOKS[pxBase]) {
+                var elf = stubCompletionPixels(String(a[1] || "160"), STUB_VIEW_PICTURE_LOOKS[pxBase] || "elf")
                 var elfVal = null
                 if (elf.ok === true) {
                     elfVal = {}

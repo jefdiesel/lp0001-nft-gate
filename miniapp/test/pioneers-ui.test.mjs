@@ -368,7 +368,8 @@ test('B9b-1: StubModule serves committed v2-zstd art fixtures in all 9 stub stat
   // Main.qml art fallback: plain words + "Try again" inside art card, raw artError only in TechDetails.
   assert.equal(Ui.ART_ERROR_LINE, "The collection picture couldn't be loaded right now.");
   const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
-  const techIdx = mainQml.indexOf('TechDetails {');
+  // The Pioneer tab's Technical details (0.8.1: the item view's Details fold comes before it).
+  const techIdx = mainQml.indexOf('TechDetails {\n                look: root.look\n                title: "Technical details"');
   assert.ok(techIdx > 0);
   const mainViewBeforeTech = mainQml.slice(0, techIdx);
   const techSection = mainQml.slice(techIdx);
@@ -1270,7 +1271,8 @@ test('B14: Main.qml step layout stability, inline auto-approval for built-in wal
   const idxS4 = src.indexOf('id: step4Card');
   const idxWallet = src.indexOf('id: walletCard');
   const idxRoom = src.indexOf('id: secretRoomCard');
-  const idxTech = src.indexOf('TechDetails {');
+  // The Pioneer tab's Technical details (0.8.1: the item view's Details fold is in the Collections tab).
+  const idxTech = src.indexOf('TechDetails {\n                look: root.look\n                title: "Technical details"');
 
   assert.ok(idxHeader < idxBar && idxBar < idxArt && idxArt < idxS1, 'Step bar under header, art above steps');
   assert.ok(idxS1 < idxS2 && idxS2 < idxS3 && idxS3 < idxS4, 'Steps in exact order 1 -> 2 -> 3 -> 4');

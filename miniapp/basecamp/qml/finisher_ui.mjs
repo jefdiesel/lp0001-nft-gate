@@ -400,6 +400,30 @@ export function acceptedState(state) {
     return s === "verified" || s === "sent" || s === "landed"
 }
 
+// The saved claims the claims card shows (0.8.1): all but the ones that landed, which show in
+// Your copies. Running, waiting, refused and failed claims stay, with their Try again. Only what
+// the card shows: the claims themselves (finClaims) still answer LNS Browser and the sheet.
+export function shownClaims(claims) {
+    var list = Array.isArray(claims) ? claims : []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && String(list[i].state || "") !== STATE_LANDED) out.push(list[i])
+    }
+    return out
+}
+
+// What a held copy of a game's collection is for, in the item view (0.8.1). `finisher` is a
+// collection row's `finisher` ({title, completion}); "" when the collection is no game's.
+export function copyKindLine(finisher) {
+    if (!finisher || typeof finisher !== "object") return ""
+    var t = shownText(finisher.title, 64) || "this game"
+    if (finisher.completion === true) {
+        return "A Completion NFT, printed by the referee for finishing " + t
+            + " without Continue. The referee replayed the run to check the character, score and time on it."
+    }
+    return "A Finisher NFT, printed by the referee for finishing " + t + " in LNS Browser."
+}
+
 // The heading over the saved claims: as in 0.8.0, unless one is for a Completion NFT (0.8.1).
 export function claimsHeading(claims) {
     var list = Array.isArray(claims) ? claims : []

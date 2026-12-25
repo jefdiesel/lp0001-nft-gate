@@ -545,6 +545,179 @@ pub fn get_games(base_url: &str, mint_v4: &str) -> Result<Vec<FinisherGame>, Str
     Ok(parse_games(&body, mint_v4))
 }
 
+// ── The referee's list of printed copies (0.8.1) ──────────────────────────────
+
+/// Most copies one `GET /finisher/copies` answer may list: a longer list is not read at all.
+pub const MAX_LISTED_COPIES: usize = 1_000;
+/// Most copies a list may say were printed.
+pub const MAX_PRINTED: u64 = 1_000_000_000;
+
+pub const COPIES_BAD_GAME_WORDS: &str =
+    "This collection names no valid game, so its printed copies can't be listed.";
+pub const COPIES_UNREACHABLE_WORDS: &str = "The referee's list of printed copies couldn't be reached just now. Check your connection and press Refresh.";
+pub const COPIES_UNREADABLE_WORDS: &str = "The referee's list of printed copies couldn't be read. Press Refresh to try again in a minute.";
+
+/// One printed Completion copy as the referee lists it, checked with the note's own rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintedCopy {
+    pub number: u64,
+    /// The account it was printed to (it may have changed hands since).
+    pub holding: String,
+    pub character: String,
+    pub picture: String,
+    pub score: u64,
+    pub time_ms: u64,
+    pub lives_lost: u64,
+}
+
+/// A game's printed Completion copies, from the referee's list (untrusted).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintedCopies {
+    /// The Completion collection's NFT definition.
+    pub collection: String,
+    pub printed: u64,
+    pub copies: Vec<PrintedCopy>,
+    /// Entries left out because they failed a check (or repeat a number or holding).
+    pub dropped: usize,
+}
+
+impl PrintedCopy {
+    /// What the app shows: every number as a string, the time as m:ss.cc.
+    pub fn view(&self) -> Value {
+        json!({
+            "number": self.number.to_string(),
+            "holding": self.holding,
+            "character": self.character,
+            "picture": self.picture,
+            "score": self.score.to_string(),
+            "time": crate::collections::run_time_words(self.time_ms),
+            "time_ms": self.time_ms.to_string(),
+            "lives_lost": self.lives_lost.to_string()
+        })
+    }
+}
+
+/// A bare base58 id of 32 to 44 characters that is 32 bytes (no `Public/`, no spaces).
+fn bare_b58_id(v: &Value) -> Option<String> {
+    let s = v.as_str()?;
+    let base58 = |b: u8| b.is_ascii_alphanumeric() && !matches!(b, b'0' | b'O' | b'I' | b'l');
+    if !(32..=44).contains(&s.len()) || !s.bytes().all(base58) {
+        return None;
+    }
+    parse_account_b58(s).ok()
+}
+
+fn printed_copy(c: &Value, printed: u64) -> Option<PrintedCopy> {
+    use crate::collections::{
+        note_cid, note_number, note_text, NOTE_MAX_CHARACTER_CHARS, NOTE_MAX_LIVES, NOTE_MAX_SCORE,
+        NOTE_MAX_TIME_MS,
+    };
+    let number = c
+        .get("number")?
+        .as_u64()
+        .filter(|n| (1..=printed).contains(n))?;
+    Some(PrintedCopy {
+        number,
+        holding: bare_b58_id(c.get("holding")?)?,
+        character: note_text(c.get("character")?, NOTE_MAX_CHARACTER_CHARS)?,
+        picture: note_cid(c.get("picture")?)?,
+        score: note_number(c.get("score")?, NOTE_MAX_SCORE)?,
+        time_ms: note_number(c.get("time_ms")?, NOTE_MAX_TIME_MS)?,
+        lives_lost: note_number(c.get("lives_lost")?, NOTE_MAX_LIVES)?,
+    })
+}
+
+/// Reads a `GET /finisher/copies?game=…` answer for `game_id` (32 lowercase hex). The list as a
+/// whole must be version 1, for that game, of a Completion collection, with at most
+/// [`MAX_PRINTED`] printed and [`MAX_LISTED_COPIES`] listed; otherwise it is not read at all.
+/// Each copy is checked as a note is (character, picture, score, time, lives lost) and its
+/// number must be 1 to `printed`; a copy that fails, or repeats a number or holding, is left out
+/// and counted in `dropped`.
+pub fn parse_copies(body: &Value, game_id: &str) -> Result<PrintedCopies, String> {
+    let o = body.as_object().ok_or("not an object")?;
+    if o.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err("unknown version".to_owned());
+    }
+    if o.get("game").and_then(Value::as_str) != Some(game_id) {
+        return Err("another game".to_owned());
+    }
+    if o.get("nft").and_then(Value::as_str) != Some("completion") {
+        return Err("not a Completion list".to_owned());
+    }
+    let collection = o
+        .get("collection")
+        .and_then(bare_b58_id)
+        .ok_or("bad collection")?;
+    let printed = o
+        .get("printed")
+        .and_then(Value::as_u64)
+        .filter(|p| *p <= MAX_PRINTED)
+        .ok_or("bad printed count")?;
+    let list = o
+        .get("copies")
+        .and_then(Value::as_array)
+        .ok_or("no copies list")?;
+    if list.len() > MAX_LISTED_COPIES {
+        return Err("too many copies".to_owned());
+    }
+    let mut copies: Vec<PrintedCopy> = Vec::new();
+    let mut dropped = 0;
+    for c in list {
+        match printed_copy(c, printed) {
+            Some(p)
+                if !copies
+                    .iter()
+                    .any(|o| o.number == p.number || o.holding == p.holding) =>
+            {
+                copies.push(p)
+            }
+            _ => dropped += 1,
+        }
+    }
+    Ok(PrintedCopies {
+        collection,
+        printed,
+        copies,
+        dropped,
+    })
+}
+
+/// The `finisher` op `copies` (args `{game_id}`): `GET <faucet>/finisher/copies?game=<id>`, read
+/// with [`parse_copies`]. Answers `{ok: true, game_id, collection, printed, copies, dropped}`
+/// (numbers as strings), `{ok: true, copies: [], none: true}` when the referee lists none for
+/// the game (404), or `{ok: false, message}` in plain words.
+pub fn copies_answer(base_url: &str, args: &Value) -> Value {
+    let game_id = param_str(args, "game_id").trim().to_ascii_lowercase();
+    if !is_hex32(&game_id) {
+        return json!({ "ok": false, "message": COPIES_BAD_GAME_WORDS });
+    }
+    let url = match route(base_url, &format!("/finisher/copies?game={game_id}")) {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "message": e }),
+    };
+    let text = match agent(GAMES_TIMEOUT).get(&url).call() {
+        Ok(resp) => resp.into_string().ok(),
+        Err(ureq::Error::Status(404, _)) => {
+            return json!({ "ok": true, "game_id": game_id, "copies": [], "none": true })
+        }
+        Err(_) => return json!({ "ok": false, "message": COPIES_UNREACHABLE_WORDS }),
+    };
+    let parsed = text
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|body| parse_copies(&body, &game_id).ok());
+    match parsed {
+        Some(list) => json!({
+            "ok": true,
+            "game_id": game_id,
+            "collection": list.collection,
+            "printed": list.printed.to_string(),
+            "copies": list.copies.iter().map(PrintedCopy::view).collect::<Vec<_>>(),
+            "dropped": list.dropped.to_string()
+        }),
+        None => json!({ "ok": false, "message": COPIES_UNREADABLE_WORDS }),
+    }
+}
+
 // ── The referee's answers ─────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]

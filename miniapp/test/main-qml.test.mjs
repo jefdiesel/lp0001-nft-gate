@@ -1616,7 +1616,7 @@ test('0.7.2e: Try again in Your Finisher claims waits for the proving tools when
   // The row's line and the card's install button.
   assert.ok(MAIN_QML.includes('readonly property bool proverWait: !root.proverReady && root.finRetryProverGame !== ""'));
   assert.ok(MAIN_QML.includes('text: finClaimRow.proverWait ? FinUi.proverRetryLine(finClaimRow.modelData)'));
-  const card = MAIN_QML.slice(MAIN_QML.indexOf('text: FinUi.claimsHeading(root.finClaims)'), MAIN_QML.indexOf('// Add a collection (room entrants only)'));
+  const card = MAIN_QML.slice(MAIN_QML.indexOf('text: FinUi.claimsHeading(root.finClaimsShown)'), MAIN_QML.indexOf('// Add a collection (room entrants only)'));
   assert.equal((card.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2, 'Install and Update in the card');
   assert.ok(card.includes('visible: root.finClaimsNeedProver && !root.finProverWaiting && root.installLine !== ""'));
 });

@@ -469,18 +469,33 @@ export function heldCopyUri(uri, copyNumber, recordsCopies) {
     return u + "#" + (n < 1 ? 0 : n)
 }
 
+// A ChunkTech picture or run record address as the core writes it.
+var CID_RE = /^cid:\/\/[1-9A-HJ-NP-Za-km-z]{20,120}$/
+// A run's time as the core writes it (m:ss.cc).
+var RUN_TIME_RE = /^[0-9]{1,3}:[0-5][0-9][.][0-9][0-9]$/
+// The most characters of a character's name (the core's NOTE_MAX_CHARACTER_CHARS).
+export var MAX_CHARACTER_CHARS = 40
+
+function numberText(v) {
+    return String(v === undefined || v === null ? "" : v)
+}
+
 // A Completion copy's note as the core read it (0.8.1: character, picture, score, time, lives
-// lost, every number a string), or null when the copy has none or it failed a check.
+// lost, every number a string), or null when the copy has none or it failed a check. The run
+// record (`replay`) and the time in ms are kept when they are well formed, "" otherwise.
 function completionNote(copy) {
     var n = copy && copy.completion
     if (!n || typeof n !== "object") return null
-    var character = cleanText(n.character, 40)
-    var score = String(n.score === undefined || n.score === null ? "" : n.score)
-    var lost = String(n.lives_lost === undefined || n.lives_lost === null ? "" : n.lives_lost)
+    var character = cleanText(n.character, MAX_CHARACTER_CHARS)
+    var score = numberText(n.score)
+    var lost = numberText(n.lives_lost)
     var time = String(n.time || "")
     if (character === "" || !/^[0-9]{1,10}$/.test(score) || !/^[0-9]{1,6}$/.test(lost)
-        || !/^[0-9]{1,3}:[0-5][0-9][.][0-9][0-9]$/.test(time)) return null
-    return { character: character, score: score, time: time, lost: lost, picture: String(n.picture || "") }
+        || !RUN_TIME_RE.test(time)) return null
+    var timeMs = numberText(n.time_ms)
+    var replay = String(n.replay || "")
+    return { character: character, score: score, time: time, lost: lost, picture: String(n.picture || ""),
+        timeMs: /^[0-9]{1,8}$/.test(timeMs) ? timeMs : "", replay: CID_RE.test(replay) ? replay : "" }
 }
 
 // The picture a held copy shows (0.8.1): a Completion copy's own picture from its note (a 384 ×
@@ -489,8 +504,14 @@ function completionNote(copy) {
 export function heldCopyPicture(copy) {
     var c = copy || {}
     var note = completionNote(c)
-    if (note && /^cid:\/\/[1-9A-HJ-NP-Za-km-z]{20,120}$/.test(note.picture)) return note.picture
+    if (note && CID_RE.test(note.picture)) return note.picture
     return heldCopyUri(c.uri, c.copy_number, c.records_copies)
+}
+
+// Whether a held copy's picture is its note's own (pixel art, drawn crisp in the item view).
+export function heldCopyHasNotePicture(copy) {
+    var note = completionNote(copy)
+    return note !== null && CID_RE.test(note.picture)
 }
 
 // The game lines under a Completion copy's picture (0.8.1): "Elf · Score 9,970 · Time 8:32.25 ·
@@ -501,6 +522,315 @@ export function completionLine(copy) {
     var lost = Number(note.lost)
     return note.character + " · Score " + formatNumber(note.score) + " · Time " + note.time
         + " · " + formatNumber(lost) + (lost === 1 ? " life lost" : " lives lost")
+}
+
+// ── Item and collection views (0.8.1) ──
+
+// The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note).
+export function completionShortLine(copy) {
+    var note = completionNote(copy)
+    return note ? runShortLine(note.score, note.time) : ""
+}
+
+function runShortLine(score, time) {
+    return "Score " + formatNumber(score) + " · " + time
+}
+
+// "Santa Run Completion · #1" ("· #N" only once its number is known).
+export function copyTitle(copy) {
+    var c = copy || {}
+    var n = Math.floor(Number(c.copy_number) || 0)
+    return cleanText(c.name, MAX_NAME_BYTES) + (n > 0 ? " · #" + n : "")
+}
+
+// The held copy in `copies` whose holding is `holding`, or null.
+export function findHeldCopy(copies, holding) {
+    var h = stripPrefix(holding)
+    var list = Array.isArray(copies) ? copies : []
+    if (h === "") return null
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && stripPrefix(list[i].holding) === h) return list[i]
+    }
+    return null
+}
+
+// The listed collection whose config is `config` (from mergeCollectionsList), or null.
+export function findCollection(items, config) {
+    var c = stripPrefix(config)
+    var list = Array.isArray(items) ? items : []
+    if (c === "") return null
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].config === c) return list[i]
+    }
+    return null
+}
+
+// The held copies of the collection `config`, in their order.
+export function heldInCollection(copies, config) {
+    var c = stripPrefix(config)
+    var list = Array.isArray(copies) ? copies : []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+        if (c !== "" && list[i] && stripPrefix(list[i].config) === c) out.push(list[i])
+    }
+    return out
+}
+
+// The note picture's own side: the item view draws it at that or half of it (pixel art scaled
+// by whole steps only).
+export var NOTE_PICTURE_SIDE = 384
+
+// The side to draw a note picture at in `avail` px: 384, or 192 when that doesn't fit.
+export function notePictureSide(avail) {
+    return Number(avail) >= NOTE_PICTURE_SIDE ? NOTE_PICTURE_SIDE : NOTE_PICTURE_SIDE / 2
+}
+
+export var OWN_PICTURE_LINE = "This copy's own picture: each copy of this collection has its own."
+export var UNCHECKED_LINE = "Could not be checked just now. Press Refresh to try again."
+
+// One held copy as the item view shows it: its title, its picture (and whether it is the note's
+// pixel art), its run's labelled values, the Details fold's ids and "Printed in block N".
+export function copyView(copy) {
+    if (!copy || typeof copy !== "object") return null
+    var note = completionNote(copy)
+    var values = []
+    if (note) {
+        var lost = Number(note.lost)
+        values = [
+            { label: "Character", value: note.character },
+            { label: "Score", value: formatNumber(note.score) },
+            { label: "Time", value: note.time },
+            { label: "Lives lost", value: formatNumber(lost) }
+        ]
+    }
+    var block = Math.floor(Number(copy.block) || 0)
+    return {
+        title: copyTitle(copy),
+        picture: heldCopyPicture(copy),
+        notePicture: heldCopyHasNotePicture(copy),
+        values: values,
+        holding: isValidBase58Id(copy.holding) ? stripPrefix(copy.holding) : "",
+        definition: isValidBase58Id(copy.definition) ? stripPrefix(copy.definition) : "",
+        replay: note ? note.replay : "",
+        blockLine: block > 0 ? "Printed in block " + formatNumber(block) : "",
+        unchecked: copy.unchecked === true
+    }
+}
+
+// What a collection view's "Printed copies" shows: the referee's list ("completion"), every
+// copy's own picture ("percopy"), or your copies and the count ("other").
+export function collectionViewKind(item, isList) {
+    if (!item || typeof item !== "object") return ""
+    if (item.finisher && item.finisher.completion === true) return "completion"
+    if (item.recordsCopies === true && isList === true) return "percopy"
+    return "other"
+}
+
+// "You hold copy #3", "You hold copies #1 and #4", or that you hold none yet.
+export function holdsLine(held) {
+    var list = Array.isArray(held) ? held : []
+    if (list.length === 0) return "You hold no copy of this collection yet."
+    var nums = []
+    for (var i = 0; i < list.length; i++) {
+        var n = Math.floor(Number(list[i] && list[i].copy_number) || 0)
+        if (n > 0) nums.push("#" + n)
+    }
+    if (nums.length === 0) return list.length === 1 ? "You hold a copy" : "You hold " + formatNumber(list.length) + " copies"
+    if (nums.length === 1) return "You hold copy " + nums[0]
+    return "You hold copies " + nums.slice(0, nums.length - 1).join(", ") + " and " + nums[nums.length - 1]
+}
+
+// How many cards a collection view shows at first, and adds on "Show more" (each card's picture
+// is one core call: they load one at a time, for shown cards only).
+export var COPIES_PAGE = 12
+
+export var REFEREE_LIST_LINE = "From the referee's list of printed copies. A copy can change hands, so each shows the account it was printed to."
+export var COPIES_LOADING_LINE = "Reading the referee's list of printed copies…"
+export var COPIES_NONE_LINE = "The referee doesn't list this collection's printed copies yet, so only your own copies show."
+export var COPIES_FAILED_LINE = "The full list of printed copies couldn't be read just now, so only your own copies show. Press Refresh to try again."
+export var COPIES_OTHER_LIST_LINE = "The referee's list was for another collection, so it isn't shown."
+export var COPIES_NONE_HELD_LINE = "You hold no copy of this collection yet."
+
+// The referee's list as the core answered the `finisher` op `copies` for `gameId`, checked again
+// for the collection on screen (`definition`). Returns {state: "ok" | "none" | "failed", copies,
+// printed, dropped, reason}: each copy {number, holding, character, picture, score, time,
+// timeMs, lost} with plain numbers. A copy that fails a check here is left out and counted.
+export function printedCopiesFrom(res, gameId, definition) {
+    var game = String(gameId || "").trim().toLowerCase()
+    var out = { state: "failed", gameId: game, copies: [], printed: 0, dropped: 0, reason: "" }
+    var r = res && typeof res === "object" ? res : null
+    if (r && r.ok === true && r.none === true) {
+        out.state = "none"
+        return out
+    }
+    if (!r || r.ok !== true || !Array.isArray(r.copies)) {
+        out.reason = noAnswer(r) ? "" : cleanText(String(r.message || r.error || ""), 220)
+        return out
+    }
+    if (String(r.game_id || "").toLowerCase() !== game || stripPrefix(r.collection) === ""
+        || stripPrefix(r.collection) !== stripPrefix(definition)) {
+        out.reason = COPIES_OTHER_LIST_LINE
+        return out
+    }
+    var seenNumber = {}
+    var seenHolding = {}
+    var dropped = Math.max(0, Math.floor(Number(r.dropped) || 0))
+    var printed = /^[0-9]{1,10}$/.test(numberText(r.printed)) ? Number(r.printed) : 0
+    for (var i = 0; i < r.copies.length && i < MAX_PER_COPY_PICTURES; i++) {
+        var c = r.copies[i]
+        var ok = c && typeof c === "object"
+        var number = ok ? numberText(c.number) : ""
+        var holding = ok ? String(c.holding || "") : ""
+        var character = ok ? cleanText(c.character, MAX_CHARACTER_CHARS) : ""
+        var score = ok ? numberText(c.score) : ""
+        var timeMs = ok ? numberText(c.time_ms) : ""
+        var lost = ok ? numberText(c.lives_lost) : ""
+        if (!ok || !/^[1-9][0-9]{0,9}$/.test(number) || !isValidBase58Id(holding) || holding !== stripPrefix(holding)
+            || character === "" || !CID_RE.test(String(c.picture || "")) || !/^[0-9]{1,10}$/.test(score)
+            || !RUN_TIME_RE.test(String(c.time || "")) || !/^[0-9]{1,8}$/.test(timeMs) || !/^[0-9]{1,6}$/.test(lost)
+            || seenNumber[number] || seenHolding[holding]) {
+            dropped += 1
+            continue
+        }
+        seenNumber[number] = true
+        seenHolding[holding] = true
+        out.copies.push({ number: Number(number), holding: holding, character: character, picture: String(c.picture),
+            score: Number(score), time: String(c.time), timeMs: Number(timeMs), lost: Number(lost) })
+    }
+    dropped += Math.max(0, r.copies.length - MAX_PER_COPY_PICTURES)
+    out.state = "ok"
+    out.printed = Math.max(printed, out.copies.length)
+    out.dropped = dropped
+    return out
+}
+
+export var COPY_SORTS = ["score", "time", "number"]
+export var COPY_SORT_LABELS = { score: "Score", time: "Time", number: "Number" }
+
+// A total order: by the sort asked for (score high first, time fastest first), then by copy
+// number, then by holding. No two copies tie, so the order never depends on the sort's engine.
+function compareCopies(a, b, sort) {
+    if (sort === "score" && a.score !== b.score) return a.score > b.score ? -1 : 1
+    if (sort === "time" && a.timeMs !== b.timeMs) return a.timeMs < b.timeMs ? -1 : 1
+    if (a.number !== b.number) return a.number < b.number ? -1 : 1
+    return a.holding < b.holding ? -1 : (a.holding > b.holding ? 1 : 0)
+}
+
+// A sorted copy of `list` (a stable bottom-up merge sort: Qt 6.9's Array.sort isn't stable).
+export function sortedCopies(list, sort) {
+    var s = COPY_SORTS.indexOf(String(sort)) >= 0 ? String(sort) : "score"
+    var a = Array.isArray(list) ? list.slice() : []
+    var n = a.length
+    var b = new Array(n)
+    for (var width = 1; width < n; width *= 2) {
+        for (var lo = 0; lo < n; lo += 2 * width) {
+            var mid = Math.min(lo + width, n)
+            var hi = Math.min(lo + 2 * width, n)
+            var l = lo
+            var r = mid
+            var k = lo
+            while (l < mid && r < hi) b[k++] = compareCopies(a[r], a[l], s) < 0 ? a[r++] : a[l++]
+            while (l < mid) b[k++] = a[l++]
+            while (r < hi) b[k++] = a[r++]
+        }
+        var t = a
+        a = b
+        b = t
+    }
+    return a
+}
+
+function holdingSet(copies) {
+    var set = {}
+    var list = Array.isArray(copies) ? copies : []
+    for (var i = 0; i < list.length; i++) {
+        var h = list[i] ? stripPrefix(list[i].holding) : ""
+        if (h !== "") set[h] = true
+    }
+    return set
+}
+
+// The referee's printed copies as cards, sorted, the first `shown` of them: "#4", the
+// character, "Score 9,840 · 8:41.62", "Printed to AbCdEf…wxyz" (never "owner": a copy can change
+// hands and the list doesn't know; `account` is the short id alone, for a card's own line), and
+// whether one of your held copies has that holding.
+export function printedCopyCards(copies, sort, heldCopies, shown) {
+    var sorted = sortedCopies(copies, sort)
+    var yours = holdingSet(heldCopies)
+    var max = Math.max(0, Math.floor(Number(shown) || 0))
+    var out = []
+    for (var i = 0; i < sorted.length && i < max; i++) {
+        var c = sorted[i]
+        out.push({ key: "p" + c.number, number: c.number, numberLine: "#" + c.number, character: c.character,
+            runLine: runShortLine(c.score, c.time), printedTo: "Printed to " + shortAccount(c.holding), account: shortAccount(c.holding),
+            picture: c.picture, yours: yours[c.holding] === true, holding: yours[c.holding] === true ? c.holding : "",
+            status: "", printed: true })
+    }
+    return out
+}
+
+// Your own copies of the collection `config` as cards (when the referee's list isn't there).
+export function ownCopyCards(heldCopies, config) {
+    var held = heldInCollection(heldCopies, config)
+    var out = []
+    for (var i = 0; i < held.length; i++) {
+        var c = held[i]
+        var n = Math.floor(Number(c.copy_number) || 0)
+        var note = completionNote(c)
+        out.push({ key: "h" + stripPrefix(c.holding), number: n, numberLine: n > 0 ? "#" + n : "Your copy",
+            character: note ? note.character : "", runLine: note ? runShortLine(note.score, note.time) : "",
+            printedTo: "", account: "", picture: heldCopyPicture(c), yours: true, holding: stripPrefix(c.holding),
+            status: c.unchecked === true ? UNCHECKED_LINE : "", printed: true })
+    }
+    return out
+}
+
+// A one-picture-per-copy collection's copies #1..#`count` as cards (the first `shown`): each
+// with its own picture (uri#N) and whether it is printed yet (numbers up to `item.minted`).
+export function perCopyCards(item, count, heldCopies, shown) {
+    if (!item || typeof item !== "object") return []
+    var total = Math.min(MAX_PER_COPY_PICTURES, Math.max(0, Math.floor(Number(count) || 0)))
+    var max = Math.min(total, Math.max(0, Math.floor(Number(shown) || 0)))
+    var minted = Math.max(0, Math.floor(Number(item.minted) || 0))
+    var mine = {}
+    var held = heldInCollection(heldCopies, item.config)
+    for (var h = 0; h < held.length; h++) {
+        var hn = Math.floor(Number(held[h].copy_number) || 0)
+        if (hn > 0) mine[hn] = stripPrefix(held[h].holding)
+    }
+    var out = []
+    for (var n = 1; n <= max; n++) {
+        var printed = n <= minted
+        out.push({ key: "c" + n, number: n, numberLine: "#" + n, character: "", runLine: "", printedTo: "", account: "",
+            picture: heldCopyUri(item.uri, n, true), yours: !!mine[n], holding: mine[n] || "",
+            status: printed ? "Printed" : "Not printed yet", printed: printed })
+    }
+    return out
+}
+
+// "Show 12 more (24 of 104 shown)" under a grid that has more to show, else "".
+export function showMoreLine(shown, total) {
+    var s = Math.max(0, Math.floor(Number(shown) || 0))
+    var t = Math.max(0, Math.floor(Number(total) || 0))
+    if (s >= t) return ""
+    return "Show " + formatNumber(Math.min(COPIES_PAGE, t - s)) + " more (" + formatNumber(s) + " of " + formatNumber(t) + " shown)"
+}
+
+// "1 entry of the referee's list couldn't be read and is left out." ("" for none).
+export function droppedLine(dropped) {
+    var n = Math.max(0, Math.floor(Number(dropped) || 0))
+    if (n === 0) return ""
+    return formatNumber(n) + (n === 1 ? " entry of the referee's list couldn't be read and is left out." : " entries of the referee's list couldn't be read and are left out.")
+}
+
+// The views' stub screens (0.8.1): Your copies as a grid, the item view of a Completion and of
+// a Finisher copy, and the collection view of a Completion collection (the referee's list), a
+// per-copy collection, a Completion collection whose list can't be read, and a plain one.
+export var VIEW_STUB_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
+    "collection-view-percopy", "collection-view-nolist", "collection-view-other"]
+
+export function isViewStubMode(mode) {
+    return VIEW_STUB_MODES.indexOf(String(mode || "")) >= 0
 }
 
 export function validateAddForm(opts) {

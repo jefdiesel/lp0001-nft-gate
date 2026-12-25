@@ -391,7 +391,8 @@ test('0.7.0: one picture per copy: file order, count, cost split at 100 pictures
   assert.ok(mainQml.includes('label: "Choose one picture per copy"'));
   assert.ok(mainQml.includes('visible: root.perCopyAvailable'));
   assert.ok(mainQml.includes('fileMode: FileDialog.OpenFiles'));
-  assert.ok(mainQml.includes('ColUi.heldCopyUri('));
+  // 0.8.1: through heldCopyPicture (uri#N, or a Completion copy's note picture).
+  assert.ok(mainQml.includes('ColUi.heldCopyPicture(modelData)'));
   assert.ok(mainQml.includes('payload.pictures = paths'));
 });
 

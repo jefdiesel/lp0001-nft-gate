@@ -339,12 +339,19 @@ var STUB_ELF_COLOURS = {
     R: [200, 44, 44], Y: [240, 200, 60], B: [110, 66, 30]
 }
 var cachedElfBySide = {}
+// Other characters for the view screens (0.8.1): the same figure in another palette.
+var STUB_LOOKS = {
+    claus: { G: [196, 40, 52], W: [250, 250, 250], R: [245, 245, 240], Y: [250, 250, 250] },
+    santa: { G: [170, 24, 30], W: [250, 250, 250], B: [30, 30, 30], Y: [240, 200, 60] }
+}
 
-export function stubCompletionPixels(sideArg) {
+// `look`: "elf" (the default), "claus" or "santa".
+export function stubCompletionPixels(sideArg, look) {
     var parsed = parseSideArg(sideArg)
     if (!parsed.ok) return { ok: false, error: parsed.error }
     var side = Math.min(parsed.side, 384)
-    var key = String(side)
+    var swap = STUB_LOOKS[String(look || "")] || null
+    var key = String(side) + "/" + (swap ? String(look) : "elf")
     if (cachedElfBySide[key]) return { ok: true, value: cachedElfBySide[key] }
     var n = STUB_ELF_ROWS.length
     var out = new Array(side * side * 4)
@@ -352,7 +359,8 @@ export function stubCompletionPixels(sideArg) {
     for (var y = 0; y < side; y++) {
         var row = STUB_ELF_ROWS[Math.floor(y * n / side)]
         for (var x = 0; x < side; x++) {
-            var c = STUB_ELF_COLOURS[row.charAt(Math.floor(x * n / side))]
+            var ch = row.charAt(Math.floor(x * n / side))
+            var c = swap && swap[ch] ? swap[ch] : STUB_ELF_COLOURS[ch]
             out[dst++] = c ? c[0] : 0
             out[dst++] = c ? c[1] : 0
             out[dst++] = c ? c[2] : 0

@@ -303,6 +303,52 @@ Item {
 
     readonly property var mergedCollections: ColUi.mergeCollectionsList(collectionsRaw, heldCopies, activePublicAccount).items
 
+    // ── Item and collection views (0.8.1) ──
+    // The item view shows one held copy (by holding); the collection view one listed collection
+    // (by config). While one shows, the rest of the tab (but an open Finisher sheet) is hidden. A
+    // copy opened from a collection view goes back to it ("collection"), else to Your copies.
+    property string copyViewHolding: ""
+    property string copyViewFrom: ""
+    property string colViewConfig: ""
+    // The Completion grid's order ("score", "time" or "number") and how many cards show.
+    property string colViewSort: "score"
+    property int colViewPage: ColUi.COPIES_PAGE
+    // The referee's list of printed copies for the collection view (ColUi.printedCopiesFrom, with
+    // its `config`), and the config whose list is being read.
+    property var colViewList: null
+    property string colViewListLoadingFor: ""
+    // The item view's big picture (BIG_SIDE: a note picture comes at its own 384 px).
+    property string viewBigUri: ""
+    property string viewBigError: ""
+    // The view cards' pictures, read one at a time (the core answers one call at a time).
+    property var viewThumbQueue: []
+    property bool viewThumbBusy: false
+    // Where the page was scrolled before a view opened (back goes there again).
+    property real listReturnY: 0
+    property real colViewReturnY: 0
+    readonly property var copyViewItem: ColUi.findHeldCopy(heldCopies, copyViewHolding)
+    readonly property var colViewItem: ColUi.findCollection(mergedCollections, colViewConfig)
+    readonly property bool copyViewShown: copyViewItem !== null
+    readonly property bool colViewShown: !copyViewShown && colViewItem !== null
+    readonly property bool colListShown: !copyViewShown && !colViewShown
+    readonly property var copyViewModel: ColUi.copyView(copyViewItem)
+    // The listed collection of the copy in the item view (its game, whether it has a picture each).
+    readonly property var copyViewCollection: copyViewItem !== null ? ColUi.findCollection(mergedCollections, copyViewItem.config) : null
+    readonly property bool copyViewOwnPicture: copyViewItem !== null && Number(copyViewItem.copy_number || 0) > 0 && !copyViewModel.notePicture && !!cidArtCache[copyViewModel.picture] && cidArtCache[copyViewModel.picture].isList === true
+    readonly property var colViewArt: colViewItem !== null ? (cidArtCache[colViewItem.uri] || null) : null
+    readonly property string colViewKind: ColUi.collectionViewKind(colViewItem, colViewArt !== null && colViewArt.isList === true)
+    readonly property var colViewHeld: colViewItem !== null ? ColUi.heldInCollection(heldCopies, colViewItem.config) : []
+    // The referee's list, when it was read for the collection on screen.
+    readonly property var colViewListHere: colViewList !== null && colViewItem !== null && colViewList.config === colViewItem.config ? colViewList : null
+    readonly property bool colViewListOk: colViewListHere !== null && colViewListHere.state === "ok"
+    readonly property int colViewTotal: colViewKind === "completion" ? (colViewListOk ? colViewListHere.copies.length : colViewHeld.length)
+        : (colViewKind === "percopy" ? Math.min(ColUi.MAX_PER_COPY_PICTURES, Number(colViewArt.listCount || colViewItem.copies || 0)) : colViewHeld.length)
+    readonly property var colViewCards: colViewKind === "completion" && colViewListOk ? ColUi.printedCopyCards(colViewListHere.copies, colViewSort, heldCopies, colViewPage)
+        : (colViewKind === "percopy" ? ColUi.perCopyCards(colViewItem, colViewTotal, heldCopies, colViewPage)
+        : (colViewItem !== null ? ColUi.ownCopyCards(heldCopies, colViewItem.config) : []))
+    // New cards (the list came, the picture said it is one per copy, a refresh): their pictures.
+    onColViewCardsChanged: if (colViewShown) Qt.callLater(loadViewThumbs)
+
     // ── Finisher NFTs (0.7.2): the `lez.game.finish` intent from LNS Browser ──
     // {id, params, requester, received, quote, problem, done, answered}: one at a time.
     property var finIntent: null
@@ -358,7 +404,10 @@ Item {
     // none): its line says so while they aren't ready.
     property string finRetryProverGame: ""
     // A Try again there needs the proving tools and they aren't ready: the card offers them.
-    readonly property bool finClaimsNeedProver: coreAnswered && !proverReady && FinUi.anyClaimNeedsProver(finClaims)
+    // The claims "Your game NFT claims" lists: all but the landed ones (0.8.1), which are in Your
+    // copies. Only what shows is hidden: finClaims keeps them all.
+    readonly property var finClaimsShown: FinUi.shownClaims(finClaims)
+    readonly property bool finClaimsNeedProver: coreAnswered && !proverReady && FinUi.anyClaimNeedsProver(finClaimsShown)
     // ── Portraits tab (0.8.0): portraits drawn by the core from a seed ──
     // The seed field (a random seed at start) and the count field, as typed.
     property string portraitSeed: ""
@@ -883,6 +932,8 @@ Item {
     // Scrolls the Collections tab so the sheet is in view (a request may arrive while the page
     // is scrolled down).
     function showFinisherSheet() {
+        // The sheet shows in its place, over the list (0.8.1: never under an item or collection view).
+        closeCollectionViews()
         Qt.callLater(function() {
             if (typeof finSheetCard === "undefined" || !finSheetCard || typeof flick === "undefined" || !flick) return
             var y = finSheetCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
@@ -1592,6 +1643,15 @@ Item {
                         if (stubMode === "portraits-handoff") makeCollectionFromPortraits()
                     })
                 }
+            } else if (ColUi.isViewStubMode(stubMode)) {
+                // The item and collection views (0.8.1), opened as a press on a card or row would.
+                activeTab = ColUi.TAB_COLLECTIONS
+                refreshCollections(function() {
+                    if (Stub.stubViewHolding(stubMode) !== "") openCopyView(Stub.stubViewHolding(stubMode), "copies")
+                    else if (Stub.stubViewConfig(stubMode) !== "") openCollectionView(Stub.stubViewConfig(stubMode))
+                    // The Completion copy's screen shows its Details unfolded (the Finisher one folded).
+                    if (stubMode === "copy-view" && typeof copyViewDetails !== "undefined") copyViewDetails.open = true
+                })
             } else if (ColUi.isCollectionStubMode(stubMode)) {
                 activeTab = ColUi.TAB_COLLECTIONS
                 refreshCollections(function() {
@@ -1621,8 +1681,9 @@ Item {
                         checkCollectionPictures(ColUi.sortPicturePaths(facePaths))
                     } else if (stubMode === "collections-claimed-percopy") {
                         colClaimLine = ColUi.claimStatusLine("done", "Pioneer Faces", 3, "")
+                        // The item view of the copy just claimed, with its own picture (0.8.1).
                         var faces = heldCopies.length > 0 ? heldCopies[heldCopies.length - 1] : null
-                        if (faces) toggleBigArt("held-" + faces.holding, ColUi.heldCopyUri(faces.uri, faces.copy_number, faces.records_copies))
+                        if (faces) openCopyView(faces.holding, "copies")
                     } else if (stubMode === "add-resume") {
                         // The Resume banner after the first press of Discard.
                         discardArmed = true
@@ -2620,6 +2681,8 @@ Item {
     function switchTab(nextTab) {
         activeTab = nextTab === ColUi.TAB_COLLECTIONS ? ColUi.TAB_COLLECTIONS
             : (nextTab === ColUi.TAB_PORTRAITS ? ColUi.TAB_PORTRAITS : ColUi.TAB_PIONEER)
+        // A tab press shows the tab itself, never a view left open in it (0.8.1).
+        closeCollectionViews()
         // A list that is still loading is new enough.
         if (activeTab === ColUi.TAB_COLLECTIONS && !collectionsLoading) {
             refreshCollections(null)
@@ -2814,9 +2877,178 @@ Item {
         var next = {}
         var ks = Object.keys(cidArtCache || {})
         for (var i = 0; i < ks.length; i++) next[ks[i]] = cidArtCache[ks[i]]
-        // isList: the picture came from a one-picture-per-copy list (cid_pixels says so).
-        next[uri] = { width: w, height: h, bytes: bytes, isList: !!val.list }
+        // isList: the picture came from a one-picture-per-copy list (cid_pixels says so), of
+        // listCount pictures (0.8.1: the collection view shows each).
+        next[uri] = { width: w, height: h, bytes: bytes, isList: !!val.list,
+                      listCount: val.list ? Math.max(0, Math.floor(Number(val.list.count) || 0)) : 0 }
         cidArtCache = next
+    }
+
+    // ── Item and collection views (0.8.1) ──
+
+    function flickY() {
+        return typeof flick !== "undefined" && flick ? flick.contentY : 0
+    }
+
+    // Scrolls to `y` once the page has its new size (a view shows or hides whole cards: the
+    // layout takes a moment to settle).
+    function scrollAfterLayout(y) {
+        runLater(function() {
+            if (typeof flick === "undefined" || !flick) return
+            flick.contentY = Math.max(0, Math.min(y, Math.max(0, flick.contentHeight - flick.height)))
+        }, 50)
+    }
+
+    // A view opens at the top of the Collections tab: when the page was scrolled past it, back to
+    // there (its back button in sight); else it stays, the tabs above still in sight.
+    function scrollToViewTop() {
+        Qt.callLater(function() {
+            if (typeof collectionsTabCol === "undefined" || !collectionsTabCol || typeof flick === "undefined" || !flick) return
+            var y = collectionsTabCol.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            if (flick.contentY > y) flick.contentY = Math.max(0, y)
+        })
+    }
+
+    // Opens the item view of the held copy `holding`; `from` "collection" when the open
+    // collection view's card was pressed (back returns there), else from Your copies.
+    function openCopyView(holding, from) {
+        var copy = ColUi.findHeldCopy(heldCopies, holding)
+        if (copy === null) return
+        var fromView = from === "collection" && colViewShown
+        if (fromView) colViewReturnY = flickY()
+        else if (colListShown) listReturnY = flickY()
+        copyViewHolding = ColUi.stripPrefix(copy.holding)
+        copyViewFrom = fromView ? "collection" : "copies"
+        if (typeof copyViewDetails !== "undefined" && copyViewDetails) copyViewDetails.open = false
+        if (!fromView) colViewConfig = ""
+        colBigKey = ""
+        colBigUri = ""
+        // The big picture (a note picture at its own 384 px, which the item view draws crisp).
+        viewBigUri = ColUi.heldCopyPicture(copy)
+        viewBigError = ""
+        ensureCidBig(viewBigUri)
+        scrollToViewTop()
+    }
+
+    function closeCopyView() {
+        var back = copyViewFrom === "collection" && colViewItem !== null
+        copyViewHolding = ""
+        copyViewFrom = ""
+        viewBigUri = ""
+        viewBigError = ""
+        if (!back) colViewConfig = ""
+        scrollAfterLayout(back ? colViewReturnY : listReturnY)
+    }
+
+    // Opens the collection view of the listed collection `config`. A Completion collection asks
+    // the referee for its printed copies (only here and on its Refresh).
+    function openCollectionView(config) {
+        var item = ColUi.findCollection(mergedCollections, config)
+        if (item === null) return
+        if (colListShown) listReturnY = flickY()
+        colViewConfig = item.config
+        copyViewHolding = ""
+        copyViewFrom = ""
+        colViewSort = "score"
+        colViewPage = ColUi.COPIES_PAGE
+        colBigKey = ""
+        colBigUri = ""
+        ensureCidThumb(item.uri)
+        if (item.finisher && item.finisher.completion === true) loadColViewCopies()
+        loadViewThumbs()
+        scrollToViewTop()
+    }
+
+    function closeCollectionView() {
+        colViewConfig = ""
+        copyViewHolding = ""
+        copyViewFrom = ""
+        viewThumbQueue = []
+        scrollAfterLayout(listReturnY)
+    }
+
+    // Closes both views at once (a Finisher sheet to show, another tab).
+    function closeCollectionViews() {
+        copyViewHolding = ""
+        copyViewFrom = ""
+        colViewConfig = ""
+        viewBigUri = ""
+        viewBigError = ""
+        viewThumbQueue = []
+    }
+
+    // The referee's list of the open Completion collection's printed copies (finisher op
+    // `copies`). The list shown stays while a new read runs; a reply for another view is kept
+    // for that one only.
+    function loadColViewCopies() {
+        var item = colViewItem
+        if (item === null || !item.finisher || item.finisher.completion !== true) return
+        var cfg = item.config
+        if (colViewListLoadingFor === cfg) return
+        colViewListLoadingFor = cfg
+        var game = item.finisher.gameId
+        var def = item.definition
+        var asked = callModule(Ui.CORE_MODULE, "finisher", ["copies", JSON.stringify({ game_id: game })], function(raw) {
+            if (colViewListLoadingFor === cfg) colViewListLoadingFor = ""
+            var list = ColUi.printedCopiesFrom(parseJson(raw), game, def)
+            list.config = cfg
+            colViewList = list
+            if (colViewConfig === cfg) loadViewThumbs()
+        }, 20000)
+        if (!asked) {
+            colViewListLoadingFor = ""
+            var none = ColUi.printedCopiesFrom(null, game, def)
+            none.config = cfg
+            colViewList = none
+        }
+    }
+
+    function setColViewSort(sort) {
+        if (ColUi.COPY_SORTS.indexOf(String(sort)) < 0) return
+        colViewSort = String(sort)
+        loadViewThumbs()
+    }
+
+    function showMoreViewCards() {
+        colViewPage = colViewPage + ColUi.COPIES_PAGE
+        loadViewThumbs()
+    }
+
+    // Asks for the shown cards' pictures that aren't loaded, one after another.
+    function loadViewThumbs() {
+        var cards = colViewCards
+        var queue = []
+        for (var i = 0; i < cards.length; i++) {
+            var u = String(cards[i].picture || "")
+            if (u.indexOf("cid://") === 0 && !cidArtCache[u] && !cidArtInFlight[u] && queue.indexOf(u) < 0) queue.push(u)
+        }
+        viewThumbQueue = queue
+        if (!viewThumbBusy) nextViewThumb()
+    }
+
+    function nextViewThumb() {
+        while (viewThumbQueue.length > 0 && (cidArtCache[viewThumbQueue[0]] || cidArtInFlight[viewThumbQueue[0]])) {
+            viewThumbQueue = viewThumbQueue.slice(1)
+        }
+        if (viewThumbQueue.length === 0) {
+            viewThumbBusy = false
+            return
+        }
+        var u = viewThumbQueue[0]
+        viewThumbQueue = viewThumbQueue.slice(1)
+        viewThumbBusy = true
+        cidArtInFlight[u] = true
+        var asked = callModule(Ui.CORE_MODULE, "cid_pixels", [u, String(ColUi.THUMB_SIDE)], function(raw) {
+            delete cidArtInFlight[u]
+            var res = parseJson(raw)
+            if (res && res.ok === true && res.value) recordCidArt(u, res.value)
+            nextViewThumb()
+        }, 25000)
+        if (!asked) {
+            delete cidArtInFlight[u]
+            viewThumbQueue = []
+            viewThumbBusy = false
+        }
     }
 
     // key = the collection's config (two collections may share one picture).
@@ -2848,6 +3080,7 @@ Item {
             var h = val ? Number(val.height || 0) : 0
             if (!bytes || w <= 0 || h <= 0 || bytes.length !== w * h * 4) {
                 if (colBigUri === u) cidBigError = String((res && res.error) || "Could not load the picture.")
+                if (viewBigUri === u) viewBigError = ColUi.replyError(res, "Could not load the picture.")
                 return
             }
             // Keep only a few big pictures (each is up to 1 MB of pixels).
@@ -3616,11 +3849,148 @@ Item {
         }, 15000)
     }
 
+    // One copy in a collection view's grid (0.8.1): its picture, "#N", the character and run (a
+    // Completion copy), where it was printed to or whether it is printed yet, and "Yours". One of
+    // yours opens its item view.
+    component ViewCopyCard: Rectangle {
+        id: viewCard
+        property var card: null
+        readonly property bool opens: card !== null && String(card.holding || "") !== ""
+        width: 136
+        implicitHeight: viewCardCol.implicitHeight + 16
+        radius: 6
+        color: viewCardArea.containsMouse && opens ? root.look.raised : root.look.slate
+        border.width: 1
+        border.color: card && card.yours ? root.look.brass : root.look.line
+        opacity: card && card.printed === false ? 0.7 : 1
+
+        ColumnLayout {
+            id: viewCardCol
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 }
+            spacing: 3
+
+            ColThumbCanvas {
+                side: 120
+                pixels: viewCard.card ? (root.cidArtCache[viewCard.card.picture] || null) : null
+                fallbackLabel: viewCard.card ? viewCard.card.numberLine : ""
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 3
+                spacing: 6
+
+                Text {
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: viewCard.card ? viewCard.card.numberLine : ""
+                    color: root.look.ink
+                    font.family: root.look.sans
+                    font.pixelSize: root.look.px(14)
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    visible: viewCard.card !== null && viewCard.card.yours === true
+                    radius: 4
+                    color: root.look.raised
+                    border.width: 1
+                    border.color: root.look.brass
+                    implicitWidth: viewYoursText.implicitWidth + 10
+                    implicitHeight: viewYoursText.implicitHeight + 4
+
+                    Text {
+                        id: viewYoursText
+                        textFormat: Text.PlainText
+                        anchors.centerIn: parent
+                        text: "Yours"
+                        color: root.look.brass
+                        font.family: root.look.sans
+                        font.pixelSize: root.look.px(11)
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                visible: viewCard.card !== null && viewCard.card.character !== ""
+                Layout.fillWidth: true
+                text: viewCard.card ? viewCard.card.character : ""
+                color: root.look.ink
+                font.family: root.look.sans
+                font.pixelSize: root.look.px(13)
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                visible: viewCard.card !== null && viewCard.card.runLine !== ""
+                Layout.fillWidth: true
+                text: viewCard.card ? viewCard.card.runLine : ""
+                color: root.look.dim
+                font.family: root.look.sans
+                font.pixelSize: root.look.px(12)
+                wrapMode: Text.Wrap
+            }
+
+            // "Printed to", then the account it was printed to on its own line (an id doesn't wrap well).
+            Text {
+                textFormat: Text.PlainText
+                visible: viewCard.card !== null && viewCard.card.printedTo !== ""
+                Layout.fillWidth: true
+                text: "Printed to"
+                color: root.look.dim
+                font.family: root.look.sans
+                font.pixelSize: root.look.px(12)
+                Accessible.name: viewCard.card ? viewCard.card.printedTo : ""
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                visible: viewCard.card !== null && viewCard.card.account !== ""
+                Layout.fillWidth: true
+                text: viewCard.card ? viewCard.card.account : ""
+                color: root.look.dim
+                font.family: root.look.mono
+                font.pixelSize: root.look.px(12)
+                elide: Text.ElideRight
+            }
+
+            Text {
+                textFormat: Text.PlainText
+                visible: viewCard.card !== null && viewCard.card.status !== ""
+                Layout.fillWidth: true
+                text: viewCard.card ? viewCard.card.status : ""
+                color: viewCard.card && viewCard.card.status === ColUi.UNCHECKED_LINE ? root.look.brass
+                    : (viewCard.card && viewCard.card.printed ? root.look.good : root.look.dim)
+                font.family: root.look.sans
+                font.pixelSize: root.look.px(12)
+                wrapMode: Text.Wrap
+            }
+        }
+
+        MouseArea {
+            id: viewCardArea
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: viewCard.opens
+            cursorShape: viewCard.opens ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: root.openCopyView(viewCard.card.holding, "collection")
+        }
+    }
+
     // Reusable Canvas renderer for verified RGBA8 collection pictures (no data: URLs).
+    // `crisp` (0.8.1, a Completion note's pixel art only): scaled nearest-neighbour by a whole
+    // step (1×, 2×… or ½, ⅓…) into an image of the drawn size, which is then drawn unscaled, so
+    // every pixel stays sharp. The drawing area is the box less its 2 px margin: a 384 px picture
+    // in a 388 px box draws at exactly 384 px. Creators' art keeps the smooth path.
     component ColThumbCanvas: Rectangle {
         id: thumbBox
         property real side: 72
         property var pixels: null
+        property bool crisp: false
         property string fallbackLabel: "Picture"
         readonly property bool showsImage: pixels !== null && Number(pixels.width) > 0 && Number(pixels.height) > 0 && pixels.bytes && pixels.bytes.length === Number(pixels.width) * Number(pixels.height) * 4
 
@@ -3638,6 +4008,8 @@ Item {
             id: thumbCnv
             anchors.fill: parent
             anchors.margins: 2
+            smooth: !thumbBox.crisp
+            antialiasing: !thumbBox.crisp
             visible: thumbBox.showsImage
             onVisibleChanged: if (visible) requestPaint()
             onWidthChanged: if (visible) requestPaint()
@@ -3654,18 +4026,47 @@ Item {
                 var h = Number(thumbBox.pixels.height)
                 var bytes = thumbBox.pixels.bytes
                 var scale = Math.min(width / w, height / h)
+                if (thumbBox.crisp) {
+                    // A whole step: k× up, or 1/k down (never below one pixel a side).
+                    var step = scale >= 1 ? Math.floor(scale) : 1 / Math.ceil(1 / scale)
+                    var tw = Math.max(1, Math.floor(w * step))
+                    var th = Math.max(1, Math.floor(h * step))
+                    try {
+                        var sharp = ctx.createImageData(tw, th)
+                        var sd = sharp.data
+                        for (var ty = 0; ty < th; ty++) {
+                            var sy = Math.min(h - 1, Math.floor(ty / step))
+                            for (var tx = 0; tx < tw; tx++) {
+                                var si = (sy * w + Math.min(w - 1, Math.floor(tx / step))) * 4
+                                var di = (ty * tw + tx) * 4
+                                sd[di] = bytes[si]
+                                sd[di + 1] = bytes[si + 1]
+                                sd[di + 2] = bytes[si + 2]
+                                sd[di + 3] = bytes[si + 3]
+                            }
+                        }
+                        ctx.drawImage(sharp, Math.floor((width - tw) / 2), Math.floor((height - th) / 2))
+                        return
+                    } catch (eCrisp) {
+                        ctx.reset()
+                        // The run loop below at the same whole step (sharp too).
+                        scale = step
+                    }
+                }
                 var left = (width - w * scale) / 2
                 var top = (height - h * scale) / 2
                 // Fast path: copy the pixels into an image once and let the painter scale it
                 // (smooth). The run-by-run fillRect loop below is the fallback.
-                try {
-                    var img = ctx.createImageData(w, h)
-                    var d = img.data
-                    for (var i = 0; i < bytes.length; i++) d[i] = bytes[i]
-                    ctx.drawImage(img, left, top, w * scale, h * scale)
-                    return
-                } catch (eFast) {
-                    ctx.reset()
+                if (!thumbBox.crisp) {
+                    try {
+                        var img = ctx.createImageData(w, h)
+                        var d = img.data
+                        for (var i = 0; i < bytes.length; i++) d[i] = bytes[i]
+                        ctx.drawImage(img, left, top, w * scale, h * scale)
+                        return
+                    } catch (eFast) {
+                        ctx.reset()
+                    }
                 }
                 for (var y = 0; y < h; y++) {
                     var y0 = Math.round(top + y * scale)
@@ -4207,9 +4608,548 @@ Item {
                     }
                 }
 
+                // ── Item view (0.8.1): one held copy, big ──
+                Rectangle {
+                    id: copyViewCard
+                    visible: root.copyViewShown
+                    Layout.fillWidth: true
+                    implicitHeight: copyViewCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: copyViewCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+                        readonly property var view: root.copyViewModel
+                        readonly property var big: view ? (root.cidBigCache[view.picture] || null) : null
+                        // A note picture is pixel art: 384 px, or 192 when narrow, by whole steps.
+                        readonly property int pictureSide: view && view.notePicture
+                            ? ColUi.notePictureSide(width - 4) + 4
+                            : Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, width))
+
+                        BackButton {
+                            look: root.look
+                            label: root.copyViewFrom === "collection" && root.colViewItem !== null ? root.colViewItem.name : "Your copies"
+                            onPressed: root.closeCopyView()
+                        }
+
+                        ColThumbCanvas {
+                            side: copyViewCol.pictureSide
+                            // The big picture once it is here (until then the small one, smooth).
+                            pixels: copyViewCol.big || (copyViewCol.view ? (root.cidArtCache[copyViewCol.view.picture] || null) : null)
+                            crisp: copyViewCol.view !== null && copyViewCol.view.notePicture && copyViewCol.big !== null
+                            fallbackLabel: root.viewBigError !== "" ? "Could not load" : "Loading…"
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.viewBigError !== "" && copyViewCol.big === null
+                            Layout.fillWidth: true
+                            text: root.viewBigError
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: copyViewCol.view ? copyViewCol.view.title : ""
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(20)
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        // A Completion copy's run, from its note: Character, Score, Time, Lives lost.
+                        ColumnLayout {
+                            visible: copyViewCol.view !== null && copyViewCol.view.values.length > 0
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: copyViewCol.view ? copyViewCol.view.values : []
+                                delegate: FactRow {
+                                    required property var modelData
+                                    look: root.look
+                                    key: modelData.label
+                                    value: modelData.value
+                                }
+                            }
+                        }
+
+                        // What it is for: a game's Finisher or Completion NFT.
+                        Text {
+                            textFormat: Text.PlainText
+                            readonly property string kindLine: FinUi.copyKindLine(root.copyViewCollection ? root.copyViewCollection.finisher : null)
+                            visible: kindLine !== ""
+                            Layout.fillWidth: true
+                            text: kindLine
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.copyViewOwnPicture
+                            Layout.fillWidth: true
+                            text: ColUi.OWN_PICTURE_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: copyViewCol.view !== null && copyViewCol.view.unchecked
+                            Layout.fillWidth: true
+                            text: ColUi.UNCHECKED_LINE
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: copyViewCol.view !== null && copyViewCol.view.unchecked
+                            label: "Refresh"
+                            busyLabel: "Checking…"
+                            working: root.collectionsLoading
+                            onPressed: root.refreshCollections(null)
+                        }
+                    }
+                }
+
+                // The item view's ids, folded (0.8.1): its holding, its collection, its run record.
+                TechDetails {
+                    id: copyViewDetails
+                    visible: root.copyViewShown
+                    look: root.look
+                    title: "Details"
+                    summary: root.copyViewModel && root.copyViewModel.blockLine !== "" ? root.copyViewModel.blockLine : "Holding and collection"
+
+                    RowLayout {
+                        visible: root.copyViewModel !== null && root.copyViewModel.holding !== ""
+                        Layout.fillWidth: true
+                        spacing: 10
+                        FactRow {
+                            look: root.look
+                            key: "Holding"
+                            value: root.copyViewModel ? root.copyViewModel.holding : ""
+                            monospace: true
+                        }
+                        Link {
+                            look: root.look
+                            Layout.alignment: Qt.AlignTop
+                            text: root.copyFeedbackFor === "view-holding" ? "Copied." : "Copy"
+                            onPressed: root.copyToClipboard(root.copyViewModel ? root.copyViewModel.holding : "", "view-holding")
+                        }
+                    }
+
+                    RowLayout {
+                        visible: root.copyViewModel !== null && root.copyViewModel.definition !== ""
+                        Layout.fillWidth: true
+                        spacing: 10
+                        FactRow {
+                            look: root.look
+                            key: "Collection"
+                            value: root.copyViewModel ? root.copyViewModel.definition : ""
+                            monospace: true
+                        }
+                        Link {
+                            look: root.look
+                            Layout.alignment: Qt.AlignTop
+                            text: root.copyFeedbackFor === "view-collection" ? "Copied." : "Copy"
+                            onPressed: root.copyToClipboard(root.copyViewModel ? root.copyViewModel.definition : "", "view-collection")
+                        }
+                    }
+
+                    // The replay the referee checked (a Completion copy's note says where it is stored).
+                    RowLayout {
+                        visible: root.copyViewModel !== null && root.copyViewModel.replay !== ""
+                        Layout.fillWidth: true
+                        spacing: 10
+                        FactRow {
+                            look: root.look
+                            key: "Run record"
+                            value: root.copyViewModel ? root.copyViewModel.replay : ""
+                            monospace: true
+                        }
+                        Link {
+                            look: root.look
+                            Layout.alignment: Qt.AlignTop
+                            text: root.copyFeedbackFor === "view-replay" ? "Copied." : "Copy"
+                            onPressed: root.copyToClipboard(root.copyViewModel ? root.copyViewModel.replay : "", "view-replay")
+                        }
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.copyViewModel !== null && root.copyViewModel.blockLine !== ""
+                        Layout.fillWidth: true
+                        text: root.copyViewModel ? root.copyViewModel.blockLine : ""
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                // ── Collection view (0.8.1): one listed collection and its copies ──
+                Rectangle {
+                    id: colViewCard
+                    visible: root.colViewShown
+                    Layout.fillWidth: true
+                    implicitHeight: colViewHeadCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: colViewHeadCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+                        readonly property var item: root.colViewItem
+                        // The claim's progress and result, beside its Claim (as in its list row).
+                        readonly property string viewClaimNote: item === null || root.colClaimConfig !== item.config ? ""
+                            : (root.colClaimError !== "" ? root.colClaimError : root.colClaimLine)
+                        readonly property string viewBusyLabel: root.colClaimLine === ColUi.LOST_CLAIM_LINE
+                            || (item !== null && root.colClaimJobId !== "" && root.colClaimJobId === ColUi.sentClaimJob(root.colSentClaims, item.config)) ? "Checking…" : "Claiming…"
+
+                        BackButton {
+                            look: root.look
+                            label: "Collections"
+                            onPressed: root.closeCollectionView()
+                        }
+
+                        GridLayout {
+                            readonly property bool narrow: colViewHeadCol.width < 480
+                            Layout.fillWidth: true
+                            columns: narrow ? 1 : 2
+                            columnSpacing: 16
+                            rowSpacing: 12
+
+                            ColThumbCanvas {
+                                Layout.alignment: Qt.AlignTop
+                                side: 160
+                                pixels: colViewHeadCol.item ? (root.cidArtCache[colViewHeadCol.item.uri] || null) : null
+                                fallbackLabel: "Art"
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignTop
+                                spacing: 6
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: colViewHeadCol.item ? colViewHeadCol.item.name : ""
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(20)
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: colViewHeadCol.item ? "by " + ColUi.formatCreator(colViewHeadCol.item.creator, root.lnsNames) : ""
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: colViewHeadCol.item !== null && colViewHeadCol.item.description !== ""
+                                    Layout.fillWidth: true
+                                    text: colViewHeadCol.item ? colViewHeadCol.item.description : ""
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                // How to earn one (a minter's collection has no Claim).
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: colViewHeadCol.item !== null && colViewHeadCol.item.minter !== ""
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 4
+                                    text: colViewHeadCol.item && colViewHeadCol.item.finisher
+                                        ? FinUi.finishToEarnLine(colViewHeadCol.item.finisher.title, colViewHeadCol.item.finisher.completion)
+                                        : FinUi.MINTER_ONLY_LINE
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: colViewHeadCol.item ? colViewHeadCol.item.copiesLine + (root.colViewKind === "percopy" ? " · one picture per copy" : "") : ""
+                                    color: colViewHeadCol.item && colViewHeadCol.item.soldOut ? look.brass : look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: ColUi.holdsLine(root.colViewHeld)
+                                    color: root.colViewHeld.length > 0 ? look.good : look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    font.weight: root.colViewHeld.length > 0 ? Font.DemiBold : Font.Normal
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: colViewHeadCol.viewClaimNote !== ""
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 4
+                                    text: colViewHeadCol.viewClaimNote
+                                    color: root.colClaimError !== "" ? look.brass : (root.colClaimBusy ? look.ink : look.good)
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: root.roomEntered && colViewHeadCol.item !== null && ColUi.showsClaim(colViewHeadCol.item, root.heldCopiesKnown)
+                                        && ColUi.claimWaitsForProver(colViewHeadCol.item, root.colProverWaiting, root.colSentClaims)
+                                    Layout.fillWidth: true
+                                    text: ColUi.proverWaitLine("claim", root.proverInstallConfigured, root.helperOutdated)
+                                    color: look.brass
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Flow {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 4
+                                    spacing: 10
+                                    visible: root.roomEntered && colViewHeadCol.item !== null && ColUi.showsClaim(colViewHeadCol.item, root.heldCopiesKnown)
+
+                                    Action {
+                                        look: root.look
+                                        label: "Claim"
+                                        busyLabel: colViewHeadCol.viewBusyLabel
+                                        working: root.colClaimBusy && colViewHeadCol.item !== null && root.colClaimConfig === colViewHeadCol.item.config
+                                        enabledNow: !root.colClaimBusy && !root.addBusy && !ColUi.claimWaitsForProver(colViewHeadCol.item, root.colProverWaiting, root.colSentClaims)
+                                        onPressed: root.startCollectionClaim(colViewHeadCol.item)
+                                    }
+
+                                    Action {
+                                        look: root.look
+                                        visible: ColUi.claimWaitsForProver(colViewHeadCol.item, root.colProverWaiting, root.colSentClaims) && root.proverInstallConfigured
+                                        label: root.helperOutdated ? "Update proving tools" : "Install proving tools"
+                                        busyLabel: root.helperOutdated ? "Updating…" : "Installing…"
+                                        working: root.installingProver
+                                        changes: true
+                                        busy: root.anyBusy
+                                        onPressed: root.startInstallProver()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // The collection view's copies: the referee's list (a Completion collection), every
+                // copy's own picture (one picture per copy), or your copies.
+                Rectangle {
+                    id: colViewCopiesCard
+                    visible: root.colViewShown
+                    Layout.fillWidth: true
+                    implicitHeight: colViewCopiesCol.implicitHeight + 28
+                    radius: 8
+                    color: look.card
+                    border.width: 1
+                    border.color: look.line
+
+                    ColumnLayout {
+                        id: colViewCopiesCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
+                        spacing: 12
+                        readonly property bool completion: root.colViewKind === "completion"
+                        readonly property bool loading: completion && root.colViewItem !== null && root.colViewListLoadingFor === root.colViewItem.config
+                        readonly property var list: root.colViewListHere
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: root.colViewKind === "other" ? "Your copies" : (root.colViewKind === "percopy" ? "Copies" : "Printed copies")
+                                color: look.ink
+                                font.family: look.sans
+                                font.pixelSize: look.px(18)
+                                font.weight: Font.DemiBold
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: root.colViewTotal > 0 ? "(" + ColUi.formatNumber(root.colViewTotal) + ")" : ""
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(15)
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Action {
+                                look: root.look
+                                visible: colViewCopiesCol.completion
+                                label: "Refresh"
+                                busyLabel: "Checking…"
+                                working: colViewCopiesCol.loading
+                                onPressed: root.loadColViewCopies()
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: colViewCopiesCol.completion && root.colViewListOk
+                            Layout.fillWidth: true
+                            text: ColUi.REFEREE_LIST_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: colViewCopiesCol.loading && colViewCopiesCol.list === null
+                            Layout.fillWidth: true
+                            text: ColUi.COPIES_LOADING_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: colViewCopiesCol.completion && colViewCopiesCol.list !== null && colViewCopiesCol.list.state === "none"
+                            Layout.fillWidth: true
+                            text: ColUi.COPIES_NONE_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        // The full list couldn't be read: your own copies show, and Refresh asks again.
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: colViewCopiesCol.completion && colViewCopiesCol.list !== null && colViewCopiesCol.list.state === "failed"
+                            Layout.fillWidth: true
+                            text: ColUi.COPIES_FAILED_LINE
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            readonly property string line: colViewCopiesCol.completion && root.colViewListOk ? ColUi.droppedLine(colViewCopiesCol.list.dropped) : ""
+                            visible: line !== ""
+                            Layout.fillWidth: true
+                            text: line
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(13)
+                            wrapMode: Text.Wrap
+                        }
+
+                        // Completion: the order of the referee's list.
+                        Flow {
+                            visible: colViewCopiesCol.completion && root.colViewListOk && colViewCopiesCol.list.copies.length > 1
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Text {
+                                textFormat: Text.PlainText
+                                height: look.px(36)
+                                verticalAlignment: Text.AlignVCenter
+                                text: "Sort by"
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                            }
+
+                            Repeater {
+                                model: ColUi.COPY_SORTS
+                                delegate: Action {
+                                    required property var modelData
+                                    look: root.look
+                                    label: ColUi.COPY_SORT_LABELS[modelData]
+                                    strong: root.colViewSort === modelData
+                                    onPressed: root.setColViewSort(modelData)
+                                }
+                            }
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.colViewCards.length === 0 && !colViewCopiesCol.loading
+                            Layout.fillWidth: true
+                            text: ColUi.COPIES_NONE_HELD_LINE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Repeater {
+                                model: root.colViewCards
+                                delegate: ViewCopyCard {
+                                    required property var modelData
+                                    card: modelData
+                                }
+                            }
+                        }
+
+                        Link {
+                            look: root.look
+                            readonly property string line: ColUi.showMoreLine(root.colViewCards.length, root.colViewTotal)
+                            visible: line !== "" && root.colViewKind !== "other"
+                            text: line
+                            onPressed: root.showMoreViewCards()
+                        }
+                    }
+                }
+
                 // Non-entrant notice (read-only list below); not under a Finisher sheet, which needs no room entry
                 Rectangle {
-                    visible: !root.roomEntered && root.finIntent === null
+                    visible: root.colListShown && !root.roomEntered && root.finIntent === null
                     Layout.fillWidth: true
                     implicitHeight: notEnteredCol.implicitHeight + 24
                     radius: 8
@@ -4358,7 +5298,7 @@ Item {
                 // Your copies (verified on chain)
                 Rectangle {
                     // Anyone holding copies (a Finisher NFT needs no room entry).
-                    visible: root.heldCopies.length > 0
+                    visible: root.colListShown && root.heldCopies.length > 0
                     Layout.fillWidth: true
                     implicitHeight: copiesCardCol.implicitHeight + 28
                     radius: 8
@@ -4380,129 +5320,85 @@ Item {
                             font.weight: Font.DemiBold
                         }
 
-                        Repeater {
-                            model: root.heldCopies
-                            delegate: ColumnLayout {
-                                id: heldCard
-                                required property var modelData
-                                // A per-copy collection shows this copy's own picture (uri#N); a Completion
-                                // copy the picture on its note (0.8.1).
-                                readonly property string picUri: ColUi.heldCopyPicture(modelData)
-                                readonly property string gameLine: ColUi.completionLine(modelData)
-                                readonly property string bigKey: "held-" + String(modelData.holding || "")
-                                readonly property bool bigOpen: root.colBigKey !== "" && root.colBigKey === bigKey
-                                Layout.fillWidth: true
-                                spacing: 8
+                        // A grid of picture cards (0.8.1): wraps to two a row in a narrow window. A card
+                        // opens the copy's item view.
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 12
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 12
-
-                                    ColThumbCanvas {
-                                        side: 56
-                                        pixels: root.cidArtCache[heldCard.picUri] || null
-                                        fallbackLabel: Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            cursorShape: Qt.PointingHandCursor
-                                            enabled: heldCard.picUri.indexOf("cid://") === 0
-                                            onClicked: root.toggleBigArt(heldCard.bigKey, heldCard.picUri)
-                                        }
-                                    }
+                            Repeater {
+                                model: root.heldCopies
+                                delegate: Rectangle {
+                                    id: heldCard
+                                    required property var modelData
+                                    // A per-copy collection shows this copy's own picture (uri#N); a Completion
+                                    // copy the picture on its note (0.8.1).
+                                    readonly property string picUri: ColUi.heldCopyPicture(modelData)
+                                    readonly property string gameLine: ColUi.completionShortLine(modelData)
+                                    width: 136
+                                    implicitHeight: heldCardCol.implicitHeight + 16
+                                    radius: 6
+                                    color: heldCardArea.containsMouse ? look.raised : look.slate
+                                    border.width: 1
+                                    border.color: heldCardArea.containsMouse ? look.brass : look.line
 
                                     ColumnLayout {
-                                        Layout.fillWidth: true
+                                        id: heldCardCol
+                                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 }
                                         spacing: 3
+
+                                        ColThumbCanvas {
+                                            side: 120
+                                            pixels: root.cidArtCache[heldCard.picUri] || null
+                                            fallbackLabel: Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
+                                        }
 
                                         Text {
                                             textFormat: Text.PlainText
                                             Layout.fillWidth: true
-                                            text: ColUi.cleanText(modelData.name, ColUi.MAX_NAME_BYTES) + (Number(modelData.copy_number || 0) > 0 ? " · #" + String(modelData.copy_number) : "")
+                                            Layout.topMargin: 3
+                                            text: ColUi.copyTitle(modelData)
                                             color: look.ink
                                             font.family: look.sans
-                                            font.pixelSize: look.px(15)
+                                            font.pixelSize: look.px(14)
                                             font.weight: Font.DemiBold
                                             wrapMode: Text.Wrap
                                         }
 
-                                        // A Completion copy's run (0.8.1): character, score, time and lives
-                                        // lost, under the copy's name so it reads as part of this copy.
+                                        // A Completion copy's run (0.8.1): score and time, under the copy's
+                                        // name; its item view has the character and lives lost too.
                                         Text {
                                             textFormat: Text.PlainText
                                             visible: heldCard.gameLine !== ""
                                             Layout.fillWidth: true
                                             text: heldCard.gameLine
-                                            color: look.ink
+                                            color: look.dim
                                             font.family: look.sans
-                                            font.pixelSize: look.px(14)
+                                            font.pixelSize: look.px(12)
                                             wrapMode: Text.Wrap
-                                        }
-
-                                        RowLayout {
-                                            spacing: 8
-                                            Text {
-                                                textFormat: Text.PlainText
-                                                text: "Holding " + ColUi.shortAccount(modelData.holding)
-                                                color: look.dim
-                                                font.family: look.mono
-                                                font.pixelSize: look.px(13)
-                                            }
-                                            Link {
-                                                look: root.look
-                                                text: root.copyFeedbackFor === ("holding-" + modelData.holding) ? "Copied." : "Copy"
-                                                onPressed: root.copyToClipboard(String(modelData.holding || ""), "holding-" + modelData.holding)
-                                            }
                                         }
 
                                         Text {
                                             textFormat: Text.PlainText
                                             visible: modelData.unchecked === true
                                             Layout.fillWidth: true
-                                            text: "Could not be checked just now. Press Refresh to try again."
+                                            text: ColUi.UNCHECKED_LINE
                                             color: look.brass
                                             font.family: look.sans
-                                            font.pixelSize: look.px(13)
-                                            wrapMode: Text.Wrap
-                                        }
-
-                                        Text {
-                                            textFormat: Text.PlainText
-                                            visible: Number(modelData.copy_number || 0) > 0 && !!root.cidArtCache[heldCard.picUri] && root.cidArtCache[heldCard.picUri].isList === true
-                                            Layout.fillWidth: true
-                                            text: "This copy's own picture · click it to see it bigger"
-                                            color: look.dim
-                                            font.family: look.sans
-                                            font.pixelSize: look.px(13)
+                                            font.pixelSize: look.px(12)
                                             wrapMode: Text.Wrap
                                         }
                                     }
-                                }
 
-                                // Big view of this copy's picture (up to 480 px).
-                                ColThumbCanvas {
-                                    visible: heldCard.bigOpen
-                                    side: Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, heldCard.width))
-                                    pixels: heldCard.bigOpen ? (root.cidBigCache[heldCard.picUri] || null) : null
-                                    fallbackLabel: root.cidBigError !== "" ? "Could not load" : "Loading…"
                                     MouseArea {
+                                        id: heldCardArea
                                         anchors.fill: parent
+                                        hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.toggleBigArt("", "")
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: "Open " + ColUi.copyTitle(heldCard.modelData)
+                                        onClicked: root.openCopyView(heldCard.modelData.holding, "copies")
                                     }
-                                }
-
-                                Text {
-                                    textFormat: Text.PlainText
-                                    visible: heldCard.bigOpen
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    readonly property var big: heldCard.bigOpen ? (root.cidBigCache[heldCard.picUri] || null) : null
-                                    text: root.cidBigError !== "" && big === null
-                                        ? root.cidBigError
-                                        : (big ? ("Copy #" + String(modelData.copy_number || "") + " · " + big.sourceWidth + " × " + big.sourceHeight + " px · click the picture to close") : "Loading the picture from LEZ…")
-                                    color: root.cidBigError !== "" && big === null ? look.brass : look.dim
-                                    font.family: look.sans
-                                    font.pixelSize: look.px(13)
                                 }
                             }
                         }
@@ -4511,7 +5407,8 @@ Item {
 
                 // Your Finisher claims: how each run you sent from LNS Browser ended, with Try again.
                 Rectangle {
-                    visible: root.finClaims.length > 0
+                    // Only the claims still to follow or retry: a landed one is in Your copies (0.8.1).
+                    visible: root.colListShown && root.finClaimsShown.length > 0
                     Layout.fillWidth: true
                     implicitHeight: finClaimsCol.implicitHeight + 28
                     radius: 8
@@ -4526,7 +5423,7 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
-                            text: FinUi.claimsHeading(root.finClaims)
+                            text: FinUi.claimsHeading(root.finClaimsShown)
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(18)
@@ -4534,7 +5431,7 @@ Item {
                         }
 
                         Repeater {
-                            model: root.finClaims
+                            model: root.finClaimsShown
                             delegate: ColumnLayout {
                                 id: finClaimRow
                                 required property var modelData
@@ -4651,7 +5548,7 @@ Item {
                 // Add a collection (room entrants only)
                 Rectangle {
                     id: addCard
-                    visible: root.roomEntered
+                    visible: root.colListShown && root.roomEntered
                     Layout.fillWidth: true
                     implicitHeight: addCardCol.implicitHeight + 28
                     radius: 8
@@ -5377,6 +6274,7 @@ Item {
 
                 // Listed collections (visible to everyone; verified on chain)
                 Rectangle {
+                    visible: root.colListShown
                     Layout.fillWidth: true
                     implicitHeight: listCardCol.implicitHeight + 28
                     radius: 8
@@ -5514,9 +6412,19 @@ Item {
                                 Layout.fillWidth: true
                                 implicitHeight: colRow.implicitHeight + 20 + (bigOpen ? bigArtCol.implicitHeight + 12 : 0)
                                 radius: 6
-                                color: look.slate
+                                color: colRowArea.containsMouse ? look.raised : look.slate
                                 border.width: 1
                                 border.color: modelData.isYours ? look.brass : look.line
+
+                                // A press on the row opens its collection view (0.8.1). Under the row's
+                                // own picture, links and Claim, which keep their presses.
+                                MouseArea {
+                                    id: colRowArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.openCollectionView(colCard.modelData.config)
+                                }
 
                                 // Narrow: your copy's line and Claim go under the picture and name.
                                 GridLayout {
@@ -5657,6 +6565,14 @@ Item {
                                             font.family: look.sans
                                             font.pixelSize: look.px(14)
                                             wrapMode: Text.Wrap
+                                        }
+
+                                        Link {
+                                            look: root.look
+                                            Layout.topMargin: 4
+                                            text: "View collection"
+                                            font.pixelSize: look.px(14)
+                                            onPressed: root.openCollectionView(colCard.modelData.config)
                                         }
                                     }
 
