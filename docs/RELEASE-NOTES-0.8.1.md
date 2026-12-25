@@ -31,12 +31,13 @@ mint v4, a new program on the official 0.4.1 testnet: see
   Continue and claim from the finish screen: your NFT holding is kept, so it isn't paid for
   again."
 - **Your copies.** A Completion copy shows its character's own picture (a 384 × 384 picture on
-  ChunkTech, loaded like per-copy pictures) and, under it, its run, e.g. "Elf · Score 9,970 ·
-  Time 8:32.25 · 0 lives lost". A copy whose note is missing or can't be read shows the
-  collection's picture and no game lines.
-- **Your claims.** A Completion claim shows under the claims card as "You hold Completion NFT #1."
-  and the like; the card's heading reads "Your game NFT claims" once one is listed ("Your Finisher
-  claims" otherwise, as before).
+  ChunkTech, loaded like per-copy pictures) and its score and time, e.g. "Score 9,970 · 8:32.25";
+  its item view has the character and lives lost too (see "Item and collection views" below). A
+  copy whose note is missing or can't be read shows the collection's picture and no game lines.
+- **Your claims.** The claims card lists the claims still under way, waiting, refused or failed
+  (with Try again and the proving tools as before); a claim that landed leaves the card, since its
+  copy is in Your copies. The card's heading reads "Your game NFT claims" while a Completion claim
+  is listed ("Your Finisher claims" otherwise), and the card hides when no claim is left.
 - **Collections.** The Completion collection lists right after the game's Finisher collection,
   with "Finish Santa Run without Continue in LNS Browser to earn one" where Claim would be.
 - The intent's answer is unchanged: `{ok, state, message, replay_cid, number}`, `ok: false` only
@@ -67,8 +68,31 @@ collection's own row that button is Claim: the 0.8.0 known limit). The other cla
 that said "Press Try again" now say "Claim again in a minute" or "Claiming again checks the
 chain for this claim first", which fits both the row's Claim button and the banner.
 
-In Your copies, a Completion copy's character, score, time and lives lost now sit under the
-copy's name, beside its picture.
+## Item and collection views
+
+- **Your copies** is a grid of picture cards ("Santa Run Completion · #4", and for a Completion
+  copy "Score 9,840 · 8:41.62"), two a row in a narrow window. "Could not be checked just now"
+  stays on a copy it applies to. A card opens the copy's item view.
+- **Item view.** The copy's picture, big: a Completion copy's pixel art at its own 384 px (192 in
+  a narrow window), scaled by whole steps so every pixel stays sharp; creators' pictures stay
+  smooth. Then its name and number, its Character, Score, Time and Lives lost, and what it is for
+  (finishing the game, or finishing it without Continue, checked by replaying the run). A copy
+  with a picture of its own says so. A folded **Details** holds the holding, the collection and
+  the run record, each with Copy, and "Printed in block N". Back returns to Your copies.
+- **Collection view.** A press on a collection's row (or its "View collection" link) opens it;
+  the row's own picture and Claim keep their presses. It shows the picture, name, creator,
+  description, how to earn one or Claim, how many are printed and which copies you hold, then
+  its printed copies:
+  - a game's **Completion collection**: the referee's list of printed copies, read when the view
+    opens and on Refresh only. Each card has its number, character, score and time, and "Printed
+    to" the account it was printed to (a copy can change hands, so it never says owner). Your own
+    copies are marked "Yours". Sort by Score (high first), Time (fastest first) or Number. If the
+    list can't be read, your own copies show with a line saying so, and Refresh asks again;
+  - a **one-picture-per-copy** collection: every copy's own picture, #1 to #N, marked Printed or
+    Not printed yet;
+  - any other collection: your copies and the printed count.
+  Cards show 12 at a time ("Show 12 more"), and their pictures load one after another. Back
+  returns to the list where it was.
 
 ## Core
 
@@ -83,10 +107,24 @@ copy's name, beside its picture.
   `earlier_clean`) and `clean_run`. The start takes `nft` from the sheet and starts only that
   one; anything else is refused before anything is paid. Saved claims and their views gain
   `completion` / `nft`.
+- `finisher("copies")` with `{"game_id": "<32 hex>"}` reads the referee's list of a game's
+  printed Completion copies (`GET <faucet>/finisher/copies?game=<id>`, the same address rules and
+  time limits as the games list). The answer is checked as a whole (version 1, the game asked,
+  `nft` completion, a base58 collection, at most 1,000,000,000 printed and 1,000 listed) and copy
+  by copy (number 1 to printed, a base58 holding, the character, picture, score, time and lives
+  lost by the note's rules); a copy that fails is left out and counted in `dropped`. It answers
+  `{ok, game_id, collection, printed, copies: [{number, holding, character, picture, score,
+  time, time_ms, lives_lost}], dropped}` with numbers as strings, `{ok: true, copies: [], none:
+  true}` when the referee has no list for the game (404), and `{ok: false, message}` otherwise.
 - New stub modes for the render checks: `completion-copy`, `completion-sheet`,
-  `completion-continue`.
+  `completion-continue`, and for the views `copies-grid`, `copy-view`, `copy-view-finisher`,
+  `collection-view-completion`, `collection-view-percopy`, `collection-view-nolist`,
+  `collection-view-other`.
 
 ## Known limits
+
+- The collection view's list is the referee's: a copy that changed hands still shows the account
+  it was printed to, and "Yours" marks only copies whose holding you hold.
 
 - A run that used Continue and then started again from level 1 earns the Finisher NFT here,
   though the referee would take it for the Completion NFT: without replaying the run, Logos

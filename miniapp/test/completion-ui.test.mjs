@@ -150,7 +150,8 @@ test('claim rows and list rows name the Completion NFT', () => {
   assert.equal(FinUi.claimsHeading(null), 'Your Finisher claims');
   assert.equal(FinUi.claimsHeading([{ title: 'Gauntlet Run' }, { title: 'Santa Run', completion: true }]), 'Your game NFT claims');
   assert.equal(FinUi.claimsHeading([{ completion: 'true' }]), 'Your Finisher claims');
-  assert.ok(MAIN_QML.includes('text: FinUi.claimsHeading(root.finClaims)'));
+  // 0.8.1: the heading names the rows that show (a landed claim is in Your copies instead).
+  assert.ok(MAIN_QML.includes('text: FinUi.claimsHeading(root.finClaimsShown)'));
   assert.equal(FinUi.finishToEarnLine('Santa Run', true), 'Finish Santa Run without Continue in LNS Browser to earn one');
   assert.equal(FinUi.finishToEarnLine('Santa Run'), 'Finish Santa Run in LNS Browser to earn one');
   const raw = JSON.parse(Stub.createStubBridge('completion-sheet').callModule('logos_pioneers_core', 'collections_list', [])).collections;
@@ -192,7 +193,8 @@ test('a Completion copy shows its own picture and its run: character, score, tim
   assert.equal(ColUi.heldCopyPicture({ uri: 'cid://zX', copy_number: 0, records_copies: true }), 'cid://zX#0');
   assert.equal(ColUi.completionLine({ uri: 'cid://zX', copy_number: 3 }), '');
   assert.ok(MAIN_QML.includes('readonly property string picUri: ColUi.heldCopyPicture(modelData)'));
-  assert.ok(MAIN_QML.includes('readonly property string gameLine: ColUi.completionLine(modelData)'));
+  // 0.8.1: the grid card has the short run line; the item view the labelled values.
+  assert.ok(MAIN_QML.includes('readonly property string gameLine: ColUi.completionShortLine(modelData)'));
   // The run line sits in the copy's text column, right under its name (0.8.1 review).
   assert.ok(/font\.weight: Font\.DemiBold\n\s*wrapMode: Text\.Wrap\n\s*\}\n\n\s*\/\/ A Completion copy's run[^\n]*\n[^\n]*\n\s*Text \{\n\s*textFormat: Text\.PlainText\n\s*visible: heldCard\.gameLine !== ""/.test(MAIN_QML));
   assert.ok(MAIN_QML.includes('ensureCidThumb(ColUi.heldCopyPicture(heldCopies[j]))'));
