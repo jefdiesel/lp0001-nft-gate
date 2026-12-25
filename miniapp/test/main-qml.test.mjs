@@ -875,11 +875,14 @@ test('0.7.2: a claim that stops after paying answers ok: true working, re-reads 
   startClaim(f);
   const words = FinUi.HOLDING_STOPPED_LINE;
   f.m.pollFinisherJob();
+  // The core's answer drops "Nothing was paid for it." once anything was paid (0.7.2d).
+  const paidWords = "The network didn't answer while opening your NFT holding. Try again. Go on from Logos Pioneers → Collections: nothing is paid twice.";
   f.h.take('job').reply({ ok: true, state: 'failed', error: words, result: { game_id: FIN_QUOTE.game_id, can_retry: true, replay_cid: 'zrun',
-    answer: { ok: true, state: 'working', message: words + ' Go on from Logos Pioneers → Collections: nothing is paid twice.', replay_cid: 'zrun', number: '' } } });
+    answer: { ok: true, state: 'working', message: paidWords, replay_cid: 'zrun', number: '' } } });
   const a = f.answers[0].data;
   assert.deepEqual([a.ok, a.state, a.replay_cid], [true, 'working', 'zrun']);
-  assert.ok(a.message.startsWith(words));
+  assert.equal(a.message, paidWords);
+  assert.ok(!a.message.includes('Nothing was paid'));
   assert.equal(f.m.finLine, words);
   assert.ok(!/helper|status None/.test(f.m.finLine));
   // The sheet stays for Try again, with what it costs now and what the account holds now.
@@ -1121,7 +1124,7 @@ test('0.7.2c: a sheet answered ok: false ends, so a later Claim can never pay un
   openSheet(d);
   d.h.clock.now += FinUi.ANSWER_BY_MS + 1;
   d.m.finisherAnswerDeadline();
-  assert.deepEqual([d.answers[0].data.state, d.m.finIntent.done, d.m.finLine], ['cancelled', true, FinUi.SHEET_WAITED_LINE]);
+  assert.deepEqual([d.answers[0].data.state, d.m.finIntent.done, d.m.finIntent.line], ['cancelled', true, FinUi.SHEET_WAITED_LINE]);
   // Answered working (paid in part): the sheet goes on.
   const w = finMain();
   openSheet(w);
@@ -1138,12 +1141,35 @@ test('0.7.2c: a quote the core never answered still says working for a game paid
     answer: { ok: true, state: 'working', message: FinUi.LEFT_PAID_LINE, replay_cid: 'zrun', number: '' } }];
   f.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
   f.h.take('finisher', 'quote').reply(null);
+  // The saved claims are read again first (0.7.2d); no answer to that either: the ones last read decide.
+  assert.equal(f.answers.length, 0, 'not answered before the claims are read');
+  assert.equal(f.m.finAnswerWaiting, true, 'no Close meanwhile');
+  f.h.take('finisher', 'claims').reply(null);
   assert.deepEqual([f.answers[0].data.ok, f.answers[0].data.state, f.answers[0].data.replay_cid], [true, 'working', 'zrun']);
-  // Nothing paid: refused as before.
+  // Nothing paid (the claims read say so): refused as before.
   const g = finMain();
   g.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
   g.h.take('finisher', 'quote').reply(null);
+  g.h.take('finisher', 'claims').reply({ ok: true, claims: [] });
   assert.deepEqual([g.answers[0].data.ok, g.answers[0].data.state], [false, 'refused']);
+  // Neither the quote nor the claims answered, none ever read: it may have been paid for, so
+  // never refused.
+  const u = finMain();
+  u.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  u.h.take('finisher', 'quote').reply(null);
+  u.h.take('finisher', 'claims').reply(null);
+  assert.deepEqual([u.answers[0].data.ok, u.answers[0].data.state, u.answers[0].data.message], [true, 'working', FinUi.UNSURE_LINE]);
+  // The core's own "working" for a paid game: the sheet shows it too.
+  const w = finMain();
+  w.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  w.h.take('finisher', 'quote').reply({ ok: false, message: 'Could not reach the list.', answer: { ok: true, state: 'working', message: FinUi.LEFT_PAID_LINE, replay_cid: 'zrun', number: '' } });
+  assert.deepEqual([w.answers[0].data.state, w.m.finIntent.line, w.m.finIntent.problem], ['working', FinUi.LEFT_PAID_LINE, 'Could not reach the list.']);
+  // A refusal the core gave itself is answered as it is, at once.
+  const r = finMain();
+  r.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  r.h.take('finisher', 'quote').reply({ ok: false, message: 'No.', answer: { ok: false, state: 'refused', message: 'No.', replay_cid: '', number: '' } });
+  assert.deepEqual([r.answers[0].data.ok, r.answers[0].data.state, r.h.waiting('finisher')], [false, 'refused', 0]);
+  assert.equal(r.m.finIntent.line, '', 'a refusal shows its reason only');
 });
 
 test('0.7.2c: a run that cannot be read, of a game paid for in part, still answers working', () => {
@@ -1234,4 +1260,152 @@ test('0.7.2: a request that arrives while an older quote is out is quoted when t
   mine.reply(FIN_QUOTE);
   assert.equal(f.m.finIntent.id, 'req-9');
   assert.ok(f.m.finSheet, 'the newer request has its sheet');
+});
+
+// ── Second round of Finisher fixes (0.7.2d) ────────────────────────────────
+
+test('0.7.2d: a sheet with no price answers from the saved claims, and has no Close until then', () => {
+  const p = Stub.stubFinisherParams('finisher-too-long');
+  const f = finMain();
+  f.m.finisherIntentArrived('req-1', p, 'LNS Browser');
+  assert.equal(f.m.finAnswerWaiting, true);
+  // Close at once while the core is busy: nothing is answered yet, and the sheet stays.
+  f.m.closeFinisherSheet();
+  assert.equal(f.answers.length, 0);
+  assert.equal(f.m.finIntent.id, 'req-1');
+  assert.ok(MAIN_QML.includes('visible: !root.finClaimBusy && !root.finQuoting && !root.finAnswerWaiting && !finSheetCard.showsCost'));
+  assert.ok(MAIN_QML.includes('visible: root.finQuoting || root.finAnswerWaiting'));
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [{ game_id: p.game_id, title: 'Gauntlet Run', state: '', replay_cid: 'zrun',
+    answer: { ok: true, state: 'working', message: FinUi.LEFT_PAID_LINE, replay_cid: 'zrun', number: '' } }] });
+  assert.deepEqual([f.answers[0].data.ok, f.answers[0].data.state], [true, 'working']);
+  assert.equal(f.m.finAnswerWaiting, false);
+  assert.equal(f.m.finIntent.title, 'Gauntlet Run', 'named from its saved claim');
+  // The sheet says what LNS Browser hears, under the reason the run can't be used.
+  assert.deepEqual([f.m.finIntent.line, f.m.finIntent.done], [FinUi.LEFT_PAID_LINE, false]);
+  assert.match(f.m.finIntent.problem, /over the 65,536/);
+  f.m.closeFinisherSheet();
+  assert.equal(f.m.finIntent, null);
+  assert.equal(f.answers.length, 1, 'answered once');
+  // The core never answers and no claims were ever read: never refused.
+  const g = finMain();
+  g.m.finisherIntentArrived('req-1', p, 'LNS Browser');
+  g.h.take('finisher', 'claims').reply(null);
+  assert.deepEqual([g.answers[0].data.ok, g.answers[0].data.state, g.answers[0].data.message], [true, 'working', FinUi.UNSURE_LINE]);
+  // At 9 minutes with the claims still out: never "cancelled" for a game that may be paid for.
+  const d = finMain();
+  d.m.finisherIntentArrived('req-1', p, 'LNS Browser');
+  d.h.clock.now += FinUi.ANSWER_BY_MS + 1;
+  d.m.finisherAnswerDeadline();
+  assert.deepEqual([d.answers[0].data.ok, d.answers[0].data.state], [true, 'working']);
+  d.h.take('finisher', 'claims').reply({ ok: true, claims: [] });
+  assert.equal(d.answers.length, 1, 'answered once');
+  // Landed already: the sheet ends with its own state, named from the referee's list.
+  const l = finMain();
+  l.m.finisherIntentArrived('req-1', p, 'LNS Browser');
+  l.h.take('finisher', 'claims').reply({ ok: true, titles: { [p.game_id]: 'Gauntlet Run' }, claims: [{ game_id: p.game_id, state: 'landed', number: 2,
+    answer: { ok: true, state: 'landed', message: 'You hold it.', replay_cid: 'zrun', number: '2' } }] });
+  assert.deepEqual([l.answers[0].data.state, l.m.finIntent.done, l.m.finIntent.line], ['landed', true, 'You hold it.']);
+  assert.equal(l.m.finIntent.title, 'Gauntlet Run');
+  assert.equal(FinUi.knownTitle([], { [p.game_id]: 'Sky‮ Run' }, p.game_id.toUpperCase()), 'Sky Run');
+  assert.equal(FinUi.knownTitle(null, null, p.game_id), '');
+});
+
+test('0.7.2d: an ended sheet keeps its own line while another game is tried again', () => {
+  const f = finMain();
+  openSheet(f);
+  startClaim(f);
+  const words = "Could not reach the referee's list of games. Check your connection and try again.";
+  f.m.pollFinisherJob();
+  f.h.take('job').reply({ ok: true, state: 'failed', error: words, result: { game_id: FIN_QUOTE.game_id, can_retry: true,
+    answer: { ok: false, state: 'refused', message: words, replay_cid: '', number: '' } } });
+  assert.deepEqual([f.m.finIntent.done, f.m.finIntent.line, f.m.finIntent.lineTone], [true, words, 'bad']);
+  while (f.h.waiting('finisher') > 0) f.h.take('finisher').reply({ ok: true, claims: [] });
+  // Game B tried again from its row: the ended sheet for A stays with A's line.
+  const B = '00112233445566778899aabbccddeeff';
+  f.m.retryFinisherClaim(B);
+  assert.ok(f.m.finIntent, "another game's ended sheet stays");
+  f.h.take('start').reply({ ok: true, job_id: 'job-b' });
+  assert.equal(f.m.finIntent.line, words);
+  f.m.pollFinisherJob();
+  const verified = 'Verified. Your Finisher NFT is on its way.';
+  f.h.take('job').reply({ ok: true, state: 'done', words: verified, result: { state: 'verified', number: 0 } });
+  assert.deepEqual([f.m.finIntent.line, f.m.finIntent.lineTone], [words, 'bad'], "never B's line");
+  assert.equal(f.m.finLine, verified, "B's row has its line");
+  assert.equal(f.answers.length, 1, 'A answered once');
+  // A watch landing B never writes on A's sheet either.
+  f.m.showSheetLine(B, 'You hold it.', 'good');
+  assert.equal(f.m.finIntent.line, words);
+  assert.ok(MAIN_QML.includes('text: finSheetCard.line'));
+  assert.ok(MAIN_QML.includes('label: finSheetCard.lineTone === "bad" ? "Try again" : "Claim"'));
+});
+
+test('0.7.2d: a claim the referee lost is watched again from Check now and the list, until Try again shows', () => {
+  const A = 'fe1ceb2d5b6231c208f69ac7aabaf102';
+  const lost = { game_id: A, state: 'verified', number: 2, lost: true };
+  // Watched once this session, and its watch ended: the list still says lost, so it is watched again.
+  const f = finMain();
+  f.m.watchFinisherGame(A);
+  f.h.clock.now += FinUi.POLL_FOR_MS + 1;
+  f.m.watchFinisherCopy();
+  assert.equal(f.m.finWatching(A), false);
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [lost] });
+  assert.equal(f.m.finWatching(A), true, 'a lost claim is watched again');
+  // Each turn of the watch asks the core, which sends it again and gives up after about 9 minutes.
+  f.m.watchFinisherCopy();
+  assert.equal(JSON.parse(f.h.take('finisher', 'status').args[1]).game_id, A);
+  // Check now on it while not watched: its status says lost, so it is watched again.
+  const g = finMain();
+  g.m.finWatchedOnce = { [A]: true };
+  g.m.checkFinisherNow(A);
+  g.h.take('finisher', 'status').reply({ ok: true, claim: lost });
+  assert.equal(g.m.finWatching(A), true);
+  g.h.take('finisher', 'claims').reply({ ok: true, claims: [lost] });
+  assert.equal(g.m.finWatchCount, 1);
+  // One on its way and not lost is still watched once a session.
+  const h = finMain();
+  h.m.finWatchedOnce = { [A]: true };
+  h.m.takeFinisherClaims([{ game_id: A, state: 'verified', number: 2 }]);
+  assert.equal(h.m.finWatching(A), false);
+  // The core gave up: no longer on its way, so no watch; the row offers Try again.
+  h.m.takeFinisherClaims([{ game_id: A, state: '', can_retry: true, message: FinUi.REFEREE_UNREACHABLE_LINE }]);
+  assert.equal(h.m.finWatching(A), false);
+});
+
+test('0.7.2d: Get test LEZ on the sheet asks the faucet as the first steps do, by the initial key', () => {
+  const KEY = '02' + 'ab'.repeat(32);
+  const short = { ...FIN_QUOTE, balance: '1200000', enough: false };
+  const ask = (props) => {
+    const f = finMain({ faucetUrl: 'https://faucet.example/faucet/pioneers', builtinPublicAccount: FIN_QUOTE.account,
+      builtinPublicInitialKey: KEY, ...props });
+    f.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+    f.h.take('finisher', 'quote').reply(short);
+    assert.equal(f.m.finSheet.needsMore, true);
+    f.m.finisherFaucet();
+    const call = f.h.take('faucet');
+    return { f, call, sent: JSON.parse(call.args[0]) };
+  };
+  const a = ask({});
+  assert.equal(a.sent.account, KEY, 'an account never used on chain is paid by its initial key');
+  assert.equal(a.sent.account, Ui.defaultFaucetAccount(false, FIN_QUOTE.account, KEY, FIN_QUOTE.account), 'as the first steps name it');
+  assert.equal(a.sent.url, 'https://faucet.example/faucet/pioneers');
+  a.call.reply({ ok: false, error: 'The faucet is busy. Try again shortly.' });
+  assert.equal(a.f.m.finFaucetLine, 'The faucet is busy. Try again shortly.');
+  // With Names Wallet connected the sheet still pays from the main Pioneers account.
+  const n = ask({ usingNamesWallet: true, activePublicAccount: 'Public/9xNamesWalletAccountNotTheSheets' });
+  assert.equal(n.sent.account, KEY);
+  // The app doesn't know the sheet's account yet: the core pays it by its own default.
+  const u = ask({ builtinPublicAccount: '', builtinPublicInitialKey: '' });
+  assert.equal(u.sent.account, undefined);
+  // The account known but not its key: never the plain account (the failing case), the core's default.
+  const k = ask({ builtinPublicInitialKey: '' });
+  assert.equal(k.sent.account, undefined);
+  // The core names the account with its prefix: still the same account, asked by its key.
+  const pre = ask({ builtinPublicAccount: 'Public/' + FIN_QUOTE.account });
+  assert.equal(pre.sent.account, KEY);
+  assert.ok(!MAIN_QML.includes('account: finSheet.account'));
+});
+
+test("0.7.2d: a sheet that finishes an earlier run's upload says so", () => {
+  const sheet = FinUi.sheetModel({ ...FIN_QUOTE, finish_earlier: true, costs: { storage: '3100000', holding: '0', total: '3100000' } });
+  assert.equal(sheet.lines[0].value, 'about 3,100,000 LEZ at most, to finish storing your earlier run');
 });

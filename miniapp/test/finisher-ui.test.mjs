@@ -276,7 +276,7 @@ test('Main.qml serves the intent once, answers by 9 minutes, and never in a stub
   assert.ok(main.includes('FinUi.ANSWER_BY_MS'));
   assert.ok(main.includes('"start", ["finisher_claim", JSON.stringify(args)]'));
   assert.ok(main.includes('"finisher", ["quote", JSON.stringify(finIntent.params)]'));
-  assert.ok(main.includes('label: root.finLineTone === "bad" ? "Try again" : "Claim"'));
+  assert.ok(main.includes('label: finSheetCard.lineTone === "bad" ? "Try again" : "Claim"'));
   assert.ok(main.includes('busyLabel: "Claiming…"'));
 });
 

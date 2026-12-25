@@ -1694,7 +1694,7 @@ export function createStubBridge(mode) {
                     finJob.words = STUB_HOLDING_STOPPED
                     finJob.error = STUB_HOLDING_STOPPED
                     finJob.result = { game_id: STUB_GAME_ID, code: "", replay_cid: STUB_LIST_CID, holding: STUB_FIN_HOLD,
-                        can_retry: true, answer: stubAnswer(true, "working", STUB_HOLDING_STOPPED + " Go on from Logos Pioneers → Collections: nothing is paid twice.", STUB_LIST_CID) }
+                        can_retry: true, answer: stubAnswer(true, "working", STUB_HOLDING_STOPPED.replace(" Nothing was paid for it.", "") + " Go on from Logos Pioneers → Collections: nothing is paid twice.", STUB_LIST_CID) }
                     state.finClaims = [finClaim({ holding_open: false, can_retry: true, message: STUB_HOLDING_STOPPED })]
                 } else if (state.mode === "finisher-ended") {
                     // The referee's list could not be read before anything was paid: refused, so
@@ -1762,7 +1762,10 @@ export function createStubBridge(mode) {
                 })
             }
             if (fop === "claims") {
-                return JSON.stringify({ ok: true, claims: state.finClaims })
+                // The referee's names for the games it last listed (0.7.2).
+                var ftitles = {}
+                ftitles[STUB_GAME_ID] = "Gauntlet Run"
+                return JSON.stringify({ ok: true, claims: state.finClaims, titles: ftitles })
             }
             if (fop === "balance") {
                 return JSON.stringify({ ok: true, account: STUB_PUB, balance: String(state.pubBal || "0") })

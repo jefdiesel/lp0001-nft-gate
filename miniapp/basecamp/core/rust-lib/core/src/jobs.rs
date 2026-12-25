@@ -3588,6 +3588,14 @@ where
     Some(number)
 }
 
+/// Whether the claim's holding owns its copy on chain now (recorded as landed then, under "Your
+/// copies"): one read of the holding, whatever the claim's saved state (0.7.2: a copy printed
+/// after its claim was marked lost is found too).
+fn copy_in_holding(data_dir: &Path, cfg: &NetworkConfig, game_id: &str) -> bool {
+    let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
+    land_finisher_copy(data_dir, cfg, game_id, view).is_some()
+}
+
 /// Saves an accepted claim (and records the copy if it landed) and returns the plain line.
 fn accept_claim(
     data_dir: &Path,
@@ -3693,6 +3701,36 @@ fn refuse_start_for(data_dir: &Path, game_id: &str, words: &str) -> Value {
     refused
 }
 
+/// Whether a run handed over now finishes the earlier run's unconfirmed upload instead of being
+/// stored itself ([`finisher::finishes_earlier_upload`], with that run's record still on disk).
+/// The quote and the start decide it the same way.
+fn finishes_earlier_upload(
+    data_dir: &Path,
+    saved: Option<&FinisherClaim>,
+    req: &finisher::FinishRequest,
+) -> bool {
+    saved.is_some_and(|c| {
+        finisher::finishes_earlier_upload(c, req) && finisher::stored_run_is(data_dir, c)
+    })
+}
+
+/// The game's name as last known before its list is read: its saved claim's, else the
+/// referee's last list (0.7.2: the sheet's headline names the game when it is known).
+fn known_game_title(
+    data_dir: &Path,
+    saved: Option<&FinisherClaim>,
+    game_id: &str,
+) -> Option<String> {
+    saved
+        .map(|c| c.title.clone())
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            finisher::remembered_game_name(data_dir, game_id)
+                .map(|(_, title)| title)
+                .filter(|t| !t.is_empty())
+        })
+}
+
 /// A saved claim the referee already accepted: `{ok: true, already, answer}`.
 fn already_start(c: &FinisherClaim) -> Value {
     let view = finisher::claim_view(c);
@@ -3779,6 +3817,11 @@ fn start_finisher_claim(
                 return spent;
             }
             Plan::Claim { reuse_replay, .. } => {
+                // An earlier run whose record was being stored, never confirmed, is finished
+                // instead (0.7.2): its record and upload progress stay, so what it sent is
+                // checked on chain and never paid for twice.
+                let reuse_replay =
+                    reuse_replay || finishes_earlier_upload(&store.data_dir, saved.as_ref(), &req);
                 if !reuse_replay {
                     // The same run handed over again keeps its upload's progress: what was sent
                     // is checked on chain, never paid twice (0.7.2).
@@ -4020,8 +4063,10 @@ fn run_finisher_claim_job(
         Err(_) => return fail("", finisher::GAMES_UNREACHABLE_WORDS.to_owned()),
     };
     finisher::remember_game_names(&dir, &games);
+    // Not listed just now (a list read just after the referee restarted can be short): Try again
+    // later. Only the referee's own refusal of the claim ends it for good (0.7.2).
     let Some(game) = games.into_iter().find(|g| g.game_id == game_id) else {
-        return fail("NOT_ALLOWED_GAME", finisher::NOT_A_GAME_WORDS.to_owned());
+        return fail("", finisher::GAME_NOT_LISTED_WORDS.to_owned());
     };
     // The run record's own root, exactly as the referee lists it, before anything is paid
     // (0.7.2). A run record already stored was checked before it was paid for.
@@ -4057,6 +4102,11 @@ fn run_finisher_claim_job(
     //    (an answer lost last time): nothing to pay.
     if let Some(held) = held_copy_of(&dir, &col.config) {
         record_held_as_landed(&dir, game_id, &held, &game_title);
+        return finish_finisher_job(store, id, game_id);
+    }
+    // Printed into the open holding already, also after its claim was marked lost (0.7.2): the
+    // chain says so before anyone is asked.
+    if claim.holding_open && copy_in_holding(&dir, cfg, game_id) {
         return finish_finisher_job(store, id, game_id);
     }
     if !claim.holding.is_empty() {
@@ -4143,9 +4193,20 @@ fn run_finisher_claim_job(
             .map(|a| a.public)
             .unwrap_or_default();
         let nonce_before = read_nonce_within(&cfg.rpc, &payer, holding_step.for_read());
-        // No time left to send in: nothing went out.
+        // A send from an earlier try may still land (0.7.2): then nothing sent now doesn't mean
+        // nothing was paid for the holding.
+        let earlier_send = claim.holding_maybe_sent;
+        // No time left to send in: nothing went out now.
         if holding_step.for_helper().is_zero() {
-            return fail("", HOLDING_NO_ANSWER_UNPAID_WORDS.to_owned());
+            return fail(
+                "",
+                if earlier_send {
+                    HOLDING_NO_ANSWER_MAYBE_WORDS
+                } else {
+                    HOLDING_NO_ANSWER_UNPAID_WORDS
+                }
+                .to_owned(),
+            );
         }
         let send_limit = holding_step.for_helper();
         let out = wallet::holding_open(
@@ -4161,7 +4222,10 @@ fn run_finisher_claim_job(
         let may_have_sent = out.may_have_sent();
         let opened_tx = match out.result {
             Ok(res) => Some(res["tx"].as_str().unwrap_or_default().to_owned()),
-            Err(CliError::NotSeenYet { .. }) => return fail("", HOLDING_NOT_SEEN_WORDS.to_owned()),
+            Err(CliError::NotSeenYet { .. }) => {
+                save_claim(&dir, game_id, |c| c.holding_maybe_sent = true);
+                return fail("", HOLDING_NOT_SEEN_WORDS.to_owned());
+            }
             Err(e) => {
                 // The chain decides the words (0.7.2): an open holding means it worked. Read
                 // within what is left of the step; unread is "may have gone out".
@@ -4182,6 +4246,13 @@ fn run_finisher_claim_job(
                     )
                 })
                 .unwrap_or(HoldingAfter::Unknown);
+                let after = match after {
+                    HoldingAfter::NothingPaid if earlier_send => HoldingAfter::Unknown,
+                    other => other,
+                };
+                if after == HoldingAfter::Unknown {
+                    save_claim(&dir, game_id, |c| c.holding_maybe_sent = true);
+                }
                 if after != HoldingAfter::Open {
                     return fail("", holding_failure_words(&e, out.stopped, after));
                 }
@@ -4231,6 +4302,10 @@ fn run_finisher_claim_job(
                 } = finisher::get_status(&cfg.faucet_url, game_id, &holding)
                 {
                     accept_claim(&dir, cfg, game_id, &state, number, &message);
+                    return finish_finisher_job(store, id, game_id);
+                }
+                // The referee lost its record of a copy it printed: the chain still shows it.
+                if copy_in_holding(&dir, cfg, game_id) {
                     return finish_finisher_job(store, id, game_id);
                 }
             }
@@ -4292,11 +4367,17 @@ pub fn finisher_quote(
     }
     let req = match finisher::check_finish_params(params) {
         Ok(r) => r,
-        // A run that can't be read, of a game paid for in part: still "working" (0.7.2).
+        // A run that can't be read, of a game paid for in part: still "working" (0.7.2). The
+        // sheet names the game when it is known.
         Err(e) => {
             let mut refused = refuse(&e);
-            let asked = refuse_start_for(data_dir, &normal_game_id(&params["game_id"]), &e);
+            let game_id = normal_game_id(&params["game_id"]);
+            let asked = refuse_start_for(data_dir, &game_id, &e);
             refused["answer"] = asked["answer"].clone();
+            let saved = load_claim(data_dir, &game_id);
+            if let Some(t) = known_game_title(data_dir, saved.as_ref(), &game_id) {
+                refused["title"] = json!(t);
+            }
             return refused;
         }
     };
@@ -4326,17 +4407,9 @@ pub fn finisher_quote(
     if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
         return already_quote(c, &c.shown_title());
     }
-    // The game's name as the referee last listed it, for a refusal before its list is read
-    // (0.7.2: the sheet's headline names the game when it is known).
-    let known_title = saved
-        .as_ref()
-        .map(|c| c.title.clone())
-        .filter(|t| !t.is_empty())
-        .or_else(|| {
-            finisher::remembered_game_name(data_dir, &req.game_id)
-                .map(|(_, title)| title)
-                .filter(|t| !t.is_empty())
-        });
+    // The game's name as the referee last listed it, for a refusal before its list is read.
+    let known_title = known_game_title(data_dir, saved.as_ref(), &req.game_id);
+    let paid_before = saved.as_ref().is_some_and(finisher::anything_started);
     // Anything paid for this game's claim before (this run's record, an earlier run's, or the
     // holding): never answered as refused, whatever run is handed over now (0.7.2).
     let refuse = |words: &str| {
@@ -4357,7 +4430,12 @@ pub fn finisher_quote(
     };
     finisher::remember_game_names(data_dir, &games);
     let Some(game) = games.iter().find(|g| g.game_id == req.game_id) else {
-        return refuse(finisher::NOT_A_GAME_WORDS);
+        // A game something was paid for was listed then: not listed just now (0.7.2).
+        return refuse(if paid_before {
+            finisher::GAME_NOT_LISTED_WORDS
+        } else {
+            finisher::NOT_A_GAME_WORDS
+        });
     };
     // The game's name as the referee lists it, never the asking app's words (0.7.2).
     let title = game.shown_title();
@@ -4379,6 +4457,14 @@ pub fn finisher_quote(
     // A copy of this collection already under "Your copies": landed, nothing to pay.
     if let Some(held) = held_copy_of(data_dir, &col.config) {
         record_held_as_landed(data_dir, &req.game_id, &held, &title);
+        if let Some(c) = load_claim(data_dir, &req.game_id) {
+            return already_quote(&c, &title);
+        }
+    }
+    // Printed into the open holding already, also after its claim was marked lost (0.7.2).
+    if saved.as_ref().is_some_and(|c| c.holding_open)
+        && copy_in_holding(data_dir, cfg, &req.game_id)
+    {
         if let Some(c) = load_claim(data_dir, &req.game_id) {
             return already_quote(&c, &title);
         }
@@ -4428,15 +4514,33 @@ pub fn finisher_quote(
     };
     let balance = collections::read_native_balance(&cfg.rpc, &accounts.public).ok();
     let holding_open = saved.as_ref().is_some_and(|c| c.holding_open);
-    let (storage, holding_fee) =
-        finisher::estimate_costs(req.replay.len() as u64, reuse_replay, holding_open);
+    // An earlier run's unconfirmed upload is finished instead of this run being stored (0.7.2):
+    // it costs at most what storing that run's record costs.
+    let finish_earlier = !reuse_replay && finishes_earlier_upload(data_dir, saved.as_ref(), &req);
+    let replay_bytes = if finish_earlier {
+        std::fs::metadata(finisher::replay_path(data_dir, &req.game_id))
+            .map(|m| m.len())
+            .unwrap_or(req.replay.len() as u64)
+    } else {
+        req.replay.len() as u64
+    };
+    let (storage, holding_fee) = finisher::estimate_costs(replay_bytes, reuse_replay, holding_open);
     let total = storage + holding_fee;
     // Paid for in part already (any run's record of this game, or its holding): leaving the
     // sheet answers "working" too, so LNS Browser never pays twice (0.7.2: judged per game).
     let left_answer = saved
         .as_ref()
         .filter(|c| finisher::anything_started(c))
-        .map(|c| finisher::claim_answer(c, finisher::LEFT_PAID_WORDS));
+        .map(|c| {
+            // An earlier run refused for good has no Try again: this run is claimed from LNS
+            // Browser again (0.7.2).
+            let words = if finisher::can_retry(c) {
+                finisher::LEFT_PAID_WORDS
+            } else {
+                finisher::LEFT_NEW_RUN_WORDS
+            };
+            finisher::claim_answer(c, words)
+        });
     json!({
         "ok": true,
         "already": false,
@@ -4454,9 +4558,10 @@ pub fn finisher_quote(
             "total": total.to_string()
         },
         "reuse_replay": reuse_replay,
+        "finish_earlier": finish_earlier,
         "reuse_holding": reuse_holding,
         "replay_chars": req.replay_chars,
-        "replay_bytes": req.replay.len(),
+        "replay_bytes": replay_bytes,
         "collection": {
             "config": col.config,
             "definition": col.definition,
@@ -4645,6 +4750,8 @@ pub fn finisher_claims(data_dir: &Path) -> Value {
     });
     json!({
         "ok": true,
-        "claims": claims.iter().map(finisher::claim_view).collect::<Vec<_>>()
+        "claims": claims.iter().map(finisher::claim_view).collect::<Vec<_>>(),
+        // The referee's names for the games it listed, for a sheet refused before its quote.
+        "titles": finisher::remembered_titles(data_dir)
     })
 }

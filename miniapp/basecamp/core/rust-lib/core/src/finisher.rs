@@ -59,6 +59,9 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const NOT_A_GAME_WORDS: &str =
     "This game doesn't give a Finisher NFT, so there is nothing to claim.";
+/// The referee's list lacks a game this claim was started for (0.7.2): only its own refusal of
+/// a claim (NOT_ALLOWED_GAME) ends a claim for good, never one short list.
+pub const GAME_NOT_LISTED_WORDS: &str = "The referee's list doesn't show this game just now. Press Try again in Logos Pioneers → Collections in a few minutes: your run is kept.";
 pub const WRONG_ROOT_WORDS: &str = "This copy of the game isn't one the referee knows. Open the game by its LNS name in LNS Browser and finish it there.";
 pub const GAMES_UNREACHABLE_WORDS: &str =
     "Could not reach the referee's list of games. Check your connection and try again.";
@@ -72,6 +75,9 @@ pub const ALREADY_WORKING_WORDS: &str =
 /// A sheet left (Cancel, Close, unanswered) for a claim already paid for in part (0.7.2).
 /// Judged per game (0.7.2): an earlier run's stored run record counts too.
 pub const LEFT_PAID_WORDS: &str = "Your claim is waiting in Logos Pioneers: part of it is already paid for. Go on from Logos Pioneers → Collections: nothing is paid twice.";
+/// Leaving the sheet for a new run of a game whose earlier run the referee refused for good
+/// (0.7.2): there is no Try again in Collections for it, so the words say how to claim with it.
+pub const LEFT_NEW_RUN_WORDS: &str = "You left before claiming with this run, so nothing more was paid. To claim with it, press claim again on the game's finish screen in LNS Browser.";
 /// The referee no longer has an accepted claim, and it can't be sent again by itself (0.7.2).
 pub const CLAIM_LOST_WORDS: &str = "The referee no longer has your claim. Press Try again: your run record and NFT holding are already paid for, so nothing is paid again.";
 /// A claim the referee lost, sent again for [`GIVE_UP_AFTER`] without the referee taking it back
@@ -615,6 +621,10 @@ pub struct FinisherClaim {
     pub holding_open: bool,
     #[serde(default)]
     pub holding_tx: String,
+    /// A send opening the holding may have gone out and was never seen in a block (0.7.2): it
+    /// may still land, so a later try that sends nothing never says nothing was paid for it.
+    #[serde(default)]
+    pub holding_maybe_sent: bool,
     /// The referee was asked at least once.
     #[serde(default)]
     pub submitted: bool,
@@ -714,24 +724,65 @@ impl FinisherLocalState {
 /// The referee's names for its games, as last read from its list (`finisher/games.json`), so a
 /// claim saved before the job reads the list again is named by the referee too (0.7.2).
 const GAME_NAMES_FILE: &str = "games.json";
+/// Most game names kept from the referee's lists (the newest list's always among them).
+const MAX_REMEMBERED_GAMES: usize = 4 * MAX_FINISHER_GAMES;
 
-/// Keeps the referee's name and title of each listed game.
+/// Keeps the referee's name and title of each listed game, beside the names it gave before (a
+/// short list just after a restart forgets no name, 0.7.2).
 pub fn remember_game_names(data_dir: &Path, games: &[FinisherGame]) {
-    let names: serde_json::Map<String, Value> = games
-        .iter()
-        .map(|g| {
-            (
-                g.game_id.clone(),
-                json!({ "name": g.name, "title": g.title }),
-            )
-        })
-        .collect();
     let path = data_dir.join(FINISHER_DIR).join(GAME_NAMES_FILE);
+    // The quote and a claim job may both write it: one at a time.
+    let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut names = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    for g in games {
+        names.insert(
+            g.game_id.clone(),
+            json!({ "name": g.name, "title": g.title }),
+        );
+    }
+    // Kept small: games the newest list leaves out go first.
+    let listed: std::collections::HashSet<&str> =
+        games.iter().map(|g| g.game_id.as_str()).collect();
+    let extra: Vec<String> = names
+        .keys()
+        .filter(|id| !listed.contains(id.as_str()))
+        .cloned()
+        .collect();
+    let over = names.len().saturating_sub(MAX_REMEMBERED_GAMES);
+    for id in extra.iter().take(over) {
+        names.remove(id);
+    }
     if let Ok(bytes) = serde_json::to_vec_pretty(&Value::Object(names)) {
-        // The quote and a claim job may both write it: one at a time.
-        let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = write_private_atomic(&path, &bytes);
     }
+}
+
+/// Each remembered game's title (or name), by game id: what a sheet with no price calls the game
+/// before its quote (0.7.2).
+pub fn remembered_titles(data_dir: &Path) -> serde_json::Map<String, Value> {
+    let Some(all) = std::fs::read_to_string(data_dir.join(FINISHER_DIR).join(GAME_NAMES_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+    else {
+        return serde_json::Map::new();
+    };
+    all.iter()
+        .filter_map(|(id, g)| {
+            let title = clean_text(param_str(g, "title"), MAX_TEXT_CHARS);
+            let shown = if title.is_empty() {
+                clean_text(param_str(g, "name"), MAX_TEXT_CHARS)
+            } else {
+                title
+            };
+            (is_hex32(id) && !shown.is_empty()).then(|| (id.clone(), json!(shown)))
+        })
+        .take(MAX_REMEMBERED_GAMES)
+        .collect()
 }
 
 /// The referee's `(name, title)` for a game, from the list it last gave.
@@ -755,6 +806,28 @@ pub fn replay_path(data_dir: &Path, game_id: &str) -> PathBuf {
 
 pub fn upload_progress_path(data_dir: &Path, game_id: &str) -> PathBuf {
     game_dir(data_dir, game_id).join("upload-progress.json")
+}
+
+/// An earlier run whose run record was being stored, never confirmed, when `req` (another run of
+/// the same game, naming the same root) is handed over (0.7.2). Its record may be on chain and
+/// paid for already, so it is finished instead of a second record being paid for: any won run
+/// of the game earns the copy. The same root means it passes the referee's root check as `req`
+/// just did. Its run record must also still be on disk ([`stored_run_is`]).
+pub fn finishes_earlier_upload(c: &FinisherClaim, req: &FinishRequest) -> bool {
+    c.upload_started
+        && c.replay_cid.is_empty()
+        && !c.accepted()
+        && !replay_is_spent(&c.last_code)
+        && !c.replay_sha256.is_empty()
+        && c.replay_sha256 != req.replay_sha256
+        && !c.replay_root.is_empty()
+        && c.replay_root == req.replay_root
+}
+
+/// Whether `finisher/<game_id>/replay.json` holds the run record `c` was saved for.
+pub fn stored_run_is(data_dir: &Path, c: &FinisherClaim) -> bool {
+    std::fs::read(replay_path(data_dir, &c.game_id))
+        .is_ok_and(|bytes| hex::encode(Sha256::digest(&bytes)) == c.replay_sha256)
 }
 
 /// What a new hand-over of a run means for this game's saved claim.
@@ -902,7 +975,28 @@ pub fn saved_answer(c: &FinisherClaim) -> Option<Value> {
         let words = accepted_words(&c.shown_title(), &c.state, Some(c.number));
         return Some(claim_answer(c, &words));
     }
-    anything_started(c).then(|| claim_answer(c, LEFT_PAID_WORDS))
+    anything_started(c).then(|| claim_answer(c, &waiting_words(c)))
+}
+
+/// The words for a claim paid for in part that waits (asked while busy): it goes on
+/// from Logos Pioneers → Collections, unless Try again can't work there (the referee refused
+/// that run for good), when its own reason says what to do (0.7.2).
+pub fn waiting_words(c: &FinisherClaim) -> String {
+    if can_retry(c) || c.message.trim().is_empty() {
+        LEFT_PAID_WORDS.to_owned()
+    } else {
+        c.message.clone()
+    }
+}
+
+/// Words that say "Nothing was paid", for an answer once something was paid for the game's claim
+/// (0.7.2): they speak of one step at most, so the sentence goes.
+fn without_nothing_paid(words: &str) -> String {
+    let mut out = words.to_owned();
+    for said in ["Nothing was paid for it.", "Nothing was paid."] {
+        out = out.replace(said, "");
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The answer for a saved claim, with `message` as its words: its own state once the referee
@@ -914,6 +1008,8 @@ pub fn claim_answer(c: &FinisherClaim, message: &str) -> Value {
         return answer(true, &c.state, message, &c.replay_cid, number);
     }
     if anything_started(c) {
+        let message = without_nothing_paid(message);
+        let message = message.as_str();
         let words = if !can_retry(c) || message.contains("Logos Pioneers → Collections") {
             message.to_owned()
         } else if says_nothing_paid_twice(message) {

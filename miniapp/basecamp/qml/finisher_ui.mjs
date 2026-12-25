@@ -68,6 +68,9 @@ export var SHEET_WAITED_LINE = "Logos Pioneers waited 9 minutes for you to press
 // LNS Browser hears one answer per request, so this sheet can't claim any more (0.7.2).
 export var ENDED_LINE = "Nothing was paid, and this request has ended. To claim, press claim again on the game's finish screen in LNS Browser."
 export var FAUCET_SENT_LINE = "Test LEZ is on its way. Claim turns on by itself once it arrives."
+// A request answered before Logos Pioneers could read its saved claims (the core didn't answer):
+// part of it may have been paid for, so it is never told "refused" (0.7.2).
+export var UNSURE_LINE = "Logos Pioneers couldn't check this claim just now. If you claimed it before, it goes on from Logos Pioneers → Collections: nothing is paid twice."
 export var SHEET_WHERE_LINE = "Your NFT goes to a new account in this Pioneers wallet and shows under Your copies."
 
 // Right-to-left and other direction controls (U+061C, U+200E/F, U+202A-E, U+2066-9): a title
@@ -209,6 +212,10 @@ export function sheetModel(quote, liveBalance) {
     var lines = []
     if (q.reuse_replay === true) {
         lines.push({ label: "Run record", value: "already stored: nothing to pay" })
+    } else if (q.finish_earlier === true) {
+        // An earlier run of this game was being stored: that one is finished, never a second
+        // record paid for (0.7.2).
+        lines.push({ label: "Run record", value: "about " + lez(storage) + " at most, to finish storing your earlier run" })
     } else {
         lines.push({ label: "Run record", value: "about " + lez(storage) + " to store it (" + plainCount(q.replay_bytes) + " bytes)" })
     }
@@ -302,6 +309,21 @@ export function claimRow(c) {
         // Its last check got no answer: Check now shows even while it is watched (0.7.2).
         unreachable: x.unreachable === true && (state === "verified" || state === "sent")
     }
+}
+
+// The game's name from the core's claims reply (0.7.2): its saved claim's title, else the
+// referee's last list (`titles`, by game id); "" when neither names it. For the headline of a
+// sheet refused before its quote.
+export function knownTitle(claims, titles, gameId) {
+    var g = String(gameId || "").trim().toLowerCase()
+    if (g === "") return ""
+    var list = Array.isArray(claims) ? claims : []
+    for (var i = 0; i < list.length; i++) {
+        var c = list[i] || {}
+        if (String(c.game_id || "").toLowerCase() === g && typeof c.title === "string" && c.title !== "") return shownText(c.title, 64)
+    }
+    var t = titles && typeof titles === "object" ? titles[g] : ""
+    return typeof t === "string" ? shownText(t, 64) : ""
 }
 
 // What a game's saved claim answers while Logos Pioneers is busy with another sheet or claim
