@@ -4757,8 +4757,21 @@ fn claim_fixture(label: &str, owned_at_start: bool, mode: &str) -> ClaimFixture 
     let landed_bg = landed.clone();
     let hold_bg = hold.clone();
     let copy_bytes = encode_test_nft_copy(&def, true);
+    // Every transaction asked about is in block 77 once `<dir>/tx-in-block` exists.
+    let in_block_bg = dir.join("tx-in-block");
     let rpc = spawn_http_server(move |_path, body| {
         let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        if req["method"] == "getTransaction" {
+            let result = if in_block_bg.exists() {
+                json!([{}, 77])
+            } else {
+                Value::Null
+            };
+            return (
+                200,
+                json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string(),
+            );
+        }
         let p = &req["params"][0];
         let key = (
             p["account_id"].as_str().unwrap_or("").to_owned(),
@@ -6870,6 +6883,116 @@ fn a_collection_claim_without_the_prover_is_refused_before_anything_is_sent() {
     assert_eq!(job["state"], "done", "{job}");
     assert_eq!(job["result"]["prover_missing"], Value::Null, "{job}");
     assert_eq!(fx.helper_runs().matches("collection-claim").count(), 1);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// `collections_state` names the collections whose claim was sent and isn't seen on chain yet,
+/// as long as a new Claim would only follow it (the app then keeps their Claim on without the
+/// proving tools, 0.8.0). Reading it sends nothing, asks nothing of the faucet and never checks,
+/// closes or records the claim itself; following the claim's job (as the app does) shows a
+/// claim that was in a block without a copy, after which it is no longer named.
+#[cfg(unix)]
+#[test]
+fn collections_state_names_sent_claims_that_claim_would_only_follow() {
+    use crate::jobs::{JobRecord, JobStore};
+    let sent = |core: &mut PioneersCore| -> Value {
+        let st: Value = serde_json::from_str(&core.collections_state()).unwrap();
+        assert_eq!(st["ok"], true, "{st}");
+        st["sent_claims"].clone()
+    };
+    let unseen = |fx: &ClaimFixture, id: &str, tx: Option<String>, updated_ms: u64| JobRecord {
+        id: id.to_owned(),
+        op: "collection_claim".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "claiming".to_owned(),
+        words: String::new(),
+        tx,
+        block: None,
+        result: json!({
+            "config": fx.cfg_id, "definition": fx.def, "name": "Faces",
+            "uri": LIST_CID_A, "holding": fx.hold
+        }),
+        error: None,
+        started_ms: updated_ms,
+        updated_ms,
+    };
+
+    // Sent just now: named, with its job. Nothing else happens.
+    let fx = claim_fixture("col-sent-claims", false, "ok");
+    fx.r0vm_installed(false);
+    let now = crate::jobs::now_ms();
+    JobStore::load(fx.dir.clone()).insert(unseen(
+        &fx,
+        "col-claim-sent",
+        Some(TEST_TX.to_owned()),
+        now,
+    ));
+    let mut core = fx.core();
+    assert_eq!(
+        sent(&mut core),
+        json!([{ "config": fx.cfg_id, "job_id": "col-claim-sent" }])
+    );
+    let job: Value = serde_json::from_str(&core.job("col-claim-sent")).unwrap();
+    assert_eq!(job["state"], "not_seen_yet", "{job}");
+    assert_eq!(fx.faucet_claims.load(Ordering::Relaxed), 0);
+    assert_eq!(fx.helper_runs(), "", "no helper run");
+    // Its job, read as the app follows it, finds it in a block with no copy: it says so and is
+    // no longer named (Claim then waits for the proving tools like any new claim).
+    std::fs::write(fx.dir.join("tx-in-block"), "").unwrap();
+    let job: Value = serde_json::from_str(&core.job("col-claim-sent")).unwrap();
+    assert_eq!(job["state"], "failed", "{job}");
+    assert!(
+        job["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("was in block 77 but no copy reached your account"),
+        "{job}"
+    );
+    assert_eq!(sent(&mut core), json!([]));
+    assert_eq!(fx.helper_runs(), "", "no helper run");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+
+    // Sent long ago with its holding still empty: a new claim would be needed (and the proving
+    // tools for it), so it isn't named. Nor is one without a hash, nor one that stopped.
+    let fx = claim_fixture("col-sent-claims-old", false, "ok");
+    fx.r0vm_installed(false);
+    let store = JobStore::load(fx.dir.clone());
+    store.insert(unseen(
+        &fx,
+        "col-claim-old-sent",
+        Some(TEST_TX.to_owned()),
+        1,
+    ));
+    let mut core = fx.core();
+    assert_eq!(sent(&mut core), json!([]));
+    store.insert(unseen(
+        &fx,
+        "col-claim-old-sent",
+        None,
+        crate::jobs::now_ms(),
+    ));
+    let mut core = fx.core();
+    assert_eq!(sent(&mut core), json!([]), "no hash: nothing was sent");
+    store.insert(fx.earlier_attempt("failed", crate::jobs::now_ms()));
+    let mut core = fx.core();
+    assert_eq!(sent(&mut core), json!([]));
+    assert_eq!(fx.helper_runs(), "");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+
+    // Landed meanwhile: recorded in the copies, and not named.
+    let fx = claim_fixture("col-sent-claims-landed", true, "ok");
+    fx.r0vm_installed(false);
+    JobStore::load(fx.dir.clone()).insert(unseen(
+        &fx,
+        "col-claim-landed",
+        Some(TEST_TX.to_owned()),
+        crate::jobs::now_ms(),
+    ));
+    let mut core = fx.core();
+    let st: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(st["sent_claims"], json!([]), "{st}");
+    assert_eq!(st["copies"][0]["holding"], fx.hold.as_str(), "{st}");
+    assert_eq!(fx.helper_runs(), "");
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 

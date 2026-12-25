@@ -23,7 +23,8 @@ colours, traits and drawings are ours, made for Logos Pioneers.
   mix always looks the same.
 - **Picture.** Each grid pixel becomes a 10 × 10 block (nearest-neighbour, no smoothing): a
   240 × 240 indexed PNG of about **550 bytes** (at most about 700 in tests, always under 4 KB).
-  The faucet pays for storing up to 100 pictures, so a set is 1 to 100 portraits.
+  The faucet can pay for storing up to 100 pictures (a Pioneers account that already holds
+  enough pays itself), so a set is 1 to 100 portraits.
 
 There are 10 × 10 × 12 × 8 × 7 × 9 = **604,800** different mixes, and every one draws a different picture (a core test draws them all: no trait ever hides another completely). A portrait's rarity is the
 product of its six chances; the large view says "About 1 in N portraits has this exact mix".

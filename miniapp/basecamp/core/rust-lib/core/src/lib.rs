@@ -674,8 +674,9 @@ impl PioneersCore {
             .to_string()
     }
 
-    /// Returns this wallet's held copies (each re-checked on chain via `getAccountView`) and any
-    /// resumable `pending_create` state.
+    /// Returns this wallet's held copies (each re-checked on chain via `getAccountView`), any
+    /// resumable `pending_create` state, and `sent_claims`: the collections whose claim was sent
+    /// and isn't seen on chain yet, which Claim follows instead of claiming again (0.8.0).
     pub fn collections_state(&mut self) -> String {
         // A claim that landed after the app stopped following it shows here too (0.7.1).
         let rpc_url = self.cfg.rpc.trim().to_owned();
@@ -685,7 +686,14 @@ impl PioneersCore {
                     collections::read_actor_state(&rpc_url, a, p)
                 });
         }
-        collections::load_verified_local_state(&self.data_dir, &self.cfg).to_string()
+        let mut state = collections::load_verified_local_state(&self.data_dir, &self.cfg);
+        // Following one sends nothing, so without the proving tools the app keeps its Claim on.
+        state["sent_claims"] = Value::Array(self.jobs.sent_claims_with(
+            &self.cfg.nft_program,
+            jobs::now_ms(),
+            |a, p| collections::read_actor_state(&rpc_url, a, p),
+        ));
+        state.to_string()
     }
 
     /// Finisher NFTs (0.7.2), owner only. `op`:

@@ -170,6 +170,37 @@ impl JobStore {
             .cloned()
     }
 
+    /// The collections with a claim that was sent and isn't seen on chain yet, which a new Claim
+    /// would only follow: [`find_not_seen_claim`](Self::find_not_seen_claim)'s claim, while
+    /// [`unseen_claim_gate`] still holds it. `{config, job_id}` each. Following one (reading its
+    /// job) sends nothing and needs no proving tools, so the app offers it without them (0.8.0).
+    /// Read only: nothing is checked on the sequencer, closed or recorded here.
+    pub fn sent_claims_with<F>(&self, nft_program: &str, now: u64, mut view: F) -> Vec<Value>
+    where
+        F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+    {
+        let configs: std::collections::BTreeSet<String> = {
+            let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .values()
+                .filter(|j| j.op == "collection_claim" && j.state == "not_seen_yet")
+                .filter_map(|j| j.result["config"].as_str())
+                .filter(|c| !c.trim().is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut out = Vec::new();
+        for config in configs {
+            let Some(job) = self.find_not_seen_claim(&config) else {
+                continue;
+            };
+            if unseen_claim_gate(&job, now, nft_program, &mut view) == UnseenClaim::Hold {
+                out.push(json!({ "config": config, "job_id": job.id }));
+            }
+        }
+        out
+    }
+
     /// Earlier claims of collection `config` (any state, `except` left out) that saved their
     /// holding before sending: newest first, one per holding.
     pub fn claim_attempts(&self, config: &str, except: &str) -> Vec<JobRecord> {

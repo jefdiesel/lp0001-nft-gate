@@ -40,7 +40,8 @@ test('counts: a whole number from 1 to 100', () => {
   for (const bad of ['', '0', '101', '-1', '1.5', '12a', '1e2', '9999999', ' ', null]) {
     assert.equal(PortUi.validateCount(bad).ok, false, JSON.stringify(bad));
   }
-  assert.match(PortUi.COUNT_HINT, /faucet pays for storing up to 100 pictures/);
+  // The faucet pays only when the Pioneers account can't (the add form says who pays), 0.8.0.
+  assert.equal(PortUi.COUNT_HINT, '1 to 100. The faucet can pay for storing up to 100 pictures.');
 });
 
 test('a random seed: 8 unambiguous letters and digits, and a valid seed', () => {
@@ -169,6 +170,8 @@ test('words: plain lines, one picture per copy, and the faucet limit', () => {
   assert.equal(PortUi.groupDigits('12a'), '');
   assert.equal(PortUi.groupDigits('99999999999999999999'), '99,999,999,999,999,999,999');
   assert.match(PortUi.HANDOFF_LINE, /one copy's own picture/);
+  assert.match(PortUi.HANDOFF_LINE, /The faucet can pay for storing them\. You check the form, which says who pays, and approve/);
+  for (const line of [PortUi.COUNT_HINT, PortUi.HANDOFF_LINE]) assert.ok(!/faucet pays/.test(line), line);
   assert.match(PortUi.handoffDoneLine(12), /^Opened Add a collection with 12 pictures/);
 });
 

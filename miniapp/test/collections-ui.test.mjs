@@ -209,8 +209,8 @@ test('Status lines, creator formatting, and resumable create summaries', () => {
   assert.equal(ColUi.formatCreator(addr, {}), '4dpBX5…S4BH');
 });
 
-test('StubModule supports all 16 Collections render states and interactive create/claim jobs', () => {
-  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 16);
+test('StubModule supports all 19 Collections render states and interactive create/claim jobs', () => {
+  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 19);
   for (const mode of ColUi.COLLECTION_STUB_MODES) {
     assert.equal(ColUi.isCollectionStubMode(mode), true, mode);
     const bridge = Stub.createStubBridge(mode);
@@ -219,7 +219,9 @@ test('StubModule supports all 16 Collections render states and interactive creat
     assert.equal(st.version, '0.6.0');
 
     const list = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_list', []));
-    assert.equal(list.ok, true, `collections_list in ${mode}`);
+    // "claim-refused-prover" shows a list that could not be loaded.
+    assert.equal(list.ok, mode !== 'claim-refused-prover', `collections_list in ${mode}`);
+    if (!list.ok) continue;
 
     const colSt = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_state', []));
     assert.equal(colSt.ok, true, `collections_state in ${mode}`);
@@ -437,7 +439,8 @@ test('0.8.0: Add collection, Resume and Claim wait for the proving tools: words,
   const core = readFileSync(new URL('../basecamp/core/rust-lib/core/src/jobs.rs', import.meta.url), 'utf8');
   const inCore = (line) => core.includes(JSON.stringify(line).replace(/\\u2192/g, '→'));
   const call = (b, method, args) => JSON.parse(b.callModule(Ui.CORE_MODULE, method, args));
-  assert.deepEqual(ColUi.COLLECTION_NO_PROVER_MODES, ['add-form-prover', 'add-resume-prover', 'collections-prover']);
+  assert.deepEqual(ColUi.COLLECTION_NO_PROVER_MODES, ['add-form-prover', 'add-resume-prover', 'collections-prover',
+    'collections-sent-prover', 'add-error-prover', 'claim-refused-prover']);
   for (const mode of ColUi.COLLECTION_NO_PROVER_MODES) {
     assert.ok(ColUi.isCollectionStubMode(mode), mode);
     const b = Stub.createStubBridge(mode);
@@ -445,7 +448,11 @@ test('0.8.0: Add collection, Resume and Claim wait for the proving tools: words,
     assert.equal(st.prover.ready, false, mode);
     assert.equal(st.prover.install_configured, true, mode);
     assert.equal(st.room.entered, true, mode);
-    const claim = call(b, 'start', ['collection_claim', JSON.stringify({ config: list.collections[1].config })]);
+    assert.deepEqual(call(b, 'collections_state', []).sent_claims, mode === 'collections-sent-prover'
+      ? [{ config: list.collections[1].config, job_id: 'col-claim-sent' }] : [], mode);
+    // A collection with no claim sent (Midnight Relay's was, in "collections-sent-prover").
+    const target = mode === 'collections-sent-prover' ? list.collections[0] : list.collections[1];
+    const claim = call(b, 'start', ['collection_claim', JSON.stringify({ config: target.config })]);
     assert.deepEqual([claim.ok, claim.prover_missing, claim.helper_outdated], [false, true, false], mode);
     assert.ok(inCore(claim.error), claim.error);
     assert.match(claim.error, /Nothing was sent\./);
@@ -469,4 +476,61 @@ test('0.8.0: Add collection, Resume and Claim wait for the proving tools: words,
   assert.equal(call(resume, 'status', []).prover.ready, true);
   assert.equal(call(resume, 'start', ['collection_create', JSON.stringify({ resume: true })]).ok, true);
   assert.equal(call(Stub.createStubBridge('collections-list-3'), 'status', []).prover.ready, true, 'the other screens have them');
+});
+
+test('0.8.0 review: a claim already sent is followed without the proving tools; the Try again lines name Try again', () => {
+  const bare = '8pen1bv4Fbw6rQGmh87iV9hHJmbWWWLJr4qPfZ9iz6yN';
+  const sent = ColUi.sentClaimsFrom({ ok: true, sent_claims: [{ config: 'Public/' + bare, job_id: ' j1 ' }, { config: '', job_id: 'x' }, { config: 'A', job_id: '' }, null, 'x'] });
+  assert.deepEqual(sent, [{ config: bare, job_id: 'j1' }]);
+  assert.deepEqual(ColUi.sentClaimsFrom({ ok: true }), [], 'an older core names none');
+  assert.deepEqual(ColUi.sentClaimsFrom(null), []);
+  assert.equal(ColUi.sentClaimJob(sent, bare), 'j1');
+  assert.equal(ColUi.sentClaimJob(sent, 'Public/' + bare), 'j1');
+  assert.equal(ColUi.sentClaimJob(sent, 'Other'), '');
+  assert.equal(ColUi.sentClaimJob(sent, ''), '');
+  assert.equal(ColUi.sentClaimJob(null, bare), '');
+  assert.deepEqual(ColUi.withoutSentClaim(sent, 'Public/' + bare), []);
+  assert.deepEqual(ColUi.withoutSentClaim(sent, 'Other'), sent);
+  assert.deepEqual(ColUi.withoutSentClaim(null, bare), []);
+  // A Claim waits only while the tools aren't ready and no claim of its collection was sent.
+  assert.equal(ColUi.claimWaitsForProver({ config: bare }, true, sent), false);
+  assert.equal(ColUi.claimWaitsForProver({ config: 'Other' }, true, sent), true);
+  assert.equal(ColUi.claimWaitsForProver({ config: 'Other' }, false, sent), false);
+  assert.equal(ColUi.claimWaitsForProver(null, true, sent), true);
+  assert.equal(ColUi.claimWaitsForProver({ config: bare }, true, []), true);
+
+  // The stub screen: Midnight Relay's claim was sent; Orbit Postcards' Claim waits.
+  const b = Stub.createStubBridge('collections-sent-prover');
+  const call = (method, args) => JSON.parse(b.callModule(Ui.CORE_MODULE, method, args));
+  const list = call('collections_list', []);
+  const state = call('collections_state', []);
+  const merged = ColUi.mergeCollectionsList(list.collections, state.copies, '').items;
+  const shown = merged.filter((c) => ColUi.showsClaim(c, true)).map((c) => c.name);
+  assert.deepEqual(shown, ['Midnight Relay', 'Orbit Postcards']);
+  const sentHere = ColUi.sentClaimsFrom(state);
+  assert.deepEqual(sentHere, [{ config: bare, job_id: 'col-claim-sent' }]);
+  assert.equal(ColUi.anyClaimWaits(merged, true, true, sentHere), true, 'Orbit Postcards waits');
+  assert.equal(ColUi.anyClaimWaits(merged.filter((c) => c.name !== 'Orbit Postcards'), true, true, sentHere), false, 'only the one that follows');
+  assert.equal(ColUi.anyClaimWaits(merged, true, false, sentHere), false, 'ready: nothing waits');
+  assert.equal(ColUi.anyClaimWaits(merged, false, true, []), false, 'never before the copies were read');
+  // Its start follows the sent claim, as the core does; a new claim is refused.
+  const followed = call('start', ['collection_claim', JSON.stringify({ config: bare })]);
+  assert.deepEqual([followed.ok, followed.job_id], [true, 'col-claim-sent']);
+  assert.equal(call('job', ['col-claim-sent']).state, 'not_seen_yet');
+  const orbit = merged.find((c) => c.name === 'Orbit Postcards');
+  assert.equal(call('start', ['collection_claim', JSON.stringify({ config: orbit.config })]).prover_missing, true);
+
+  // The words.
+  assert.equal(ColUi.SENT_CLAIM_LINE, "Your claim was sent but isn't on chain yet. Claim checks it; nothing is sent again.");
+  assert.equal(ColUi.SENT_CLAIM_CHECK_LINE, 'Checking your claim on chain…');
+  assert.equal(ColUi.proverWaitLine('add', true, false, 'Try again'),
+    "Adding a collection needs Logos Pioneers' proving tools, which aren't installed yet. Install them here: Try again turns on by itself once they're ready.");
+  assert.equal(ColUi.proverWaitLine('claim', true, true, 'Try again'),
+    "Claiming a copy needs Logos Pioneers' proving tools, which need an update. Update them here: Try again turns on by itself once they're ready.");
+  assert.equal(ColUi.proverWaitLine('claim', false, false, 'Try again'), ColUi.proverWaitLine('claim', false, false));
+  assert.equal(ColUi.proverWaitLine('add', true, false, ''), ColUi.proverWaitLine('add', true, false));
+  assert.equal(ColUi.proverWaitLine('add', true, false, null), ColUi.proverWaitLine('add', true, false));
+  for (const line of [ColUi.SENT_CLAIM_LINE, ColUi.SENT_CLAIM_CHECK_LINE]) {
+    assert.ok(!/helper|status|None|rpc|r0vm|RISC|undefined|job/i.test(line), line);
+  }
 });

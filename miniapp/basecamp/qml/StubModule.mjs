@@ -67,7 +67,13 @@ var FINISHER_MODES = ["finisher-list", "finisher-sheet", "finisher-sheet-short",
 var FINISHER_NO_PROVER_MODES = ["finisher-sheet-prover", "finisher-retry-prover"]
 // "add-form-prover" / "add-resume-prover" / "collections-prover" (0.8.0): Collections screens
 // without the proving tools; the stub's start refuses a create or claim with the core's words.
-var COLLECTION_NO_PROVER_MODES = ["add-form-prover", "add-resume-prover", "collections-prover"]
+// "collections-sent-prover": Midnight Relay's claim was sent and isn't on chain yet (its Claim
+// follows it). "add-error-prover": an add went wrong and the form is closed.
+// "claim-refused-prover": a claim refusal above a list that could not be loaded.
+var COLLECTION_NO_PROVER_MODES = ["add-form-prover", "add-resume-prover", "collections-prover",
+    "collections-sent-prover", "add-error-prover", "claim-refused-prover"]
+// The claim of "collections-sent-prover" that was sent and isn't seen on chain yet.
+var STUB_SENT_CLAIM_JOB = "col-claim-sent"
 // The core's words (jobs.rs) when it refuses a collection step for want of the proving tools.
 var STUB_CREATE_PROVER = "Logos Pioneers' proving tools aren't installed, so the collection can't be added. Nothing was paid or sent. Install them, then press Add collection in Logos Pioneers → Collections."
 var STUB_RESUME_PROVER = "Logos Pioneers' proving tools aren't installed, so the collection can't be added. Nothing was paid or sent. Install them, then press Resume in Logos Pioneers → Collections."
@@ -951,6 +957,12 @@ function stubPortraitPreview(portrait) {
     return { width: side, height: side, rgba_b64: b64encode(out) }
 }
 
+// "claim-refused-prover" (0.8.0): the collection whose claim the banner above the list refused
+// (the list itself could not be loaded).
+export function stubRefusedClaimItem() {
+    return { config: STUB_COL_CFG_2, definition: STUB_COL_DEF_2, name: "Midnight Relay" }
+}
+
 export function createStubBridge(mode) {
     var m = String(mode || "empty")
     var entries = initialRoomEntries(m)
@@ -1017,7 +1029,7 @@ export function createStubBridge(mode) {
             listed_at: "2026-12-20T12:00:00Z"
         }
     ]
-    if (m === "add-done") {
+    if (m === "add-done" || m === "collections-sent-prover") {
         initialCollections = initialCollections.concat([{
             config: STUB_COL_CFG_NEW,
             definition: STUB_COL_DEF_NEW,
@@ -1215,7 +1227,24 @@ export function createStubBridge(mode) {
         connected: m !== "empty",
         requests: {},
         jobs: {},
+        // collections_state sent_claims (0.8.0).
+        sentClaims: [],
         seq: 1
+    }
+    if (m === "collections-sent-prover") {
+        state.sentClaims = [{ config: STUB_COL_CFG_2, job_id: STUB_SENT_CLAIM_JOB }]
+        state.jobs[STUB_SENT_CLAIM_JOB] = {
+            ok: true,
+            id: STUB_SENT_CLAIM_JOB,
+            op: "collection_claim",
+            state: "not_seen_yet",
+            step: "claiming",
+            words: "The app restarted after sending a transaction. Checking the chain before doing anything else.",
+            tx: STUB_TX,
+            block: null,
+            result: { config: STUB_COL_CFG_2, definition: STUB_COL_DEF_2, name: "Midnight Relay", uri: STUB_ART_CID, holding: STUB_HOLDING_2 },
+            error: null
+        }
     }
     if (isAddAdopted) {
         state.jobs["collection_create-adopted"] = {
@@ -1644,8 +1673,16 @@ export function createStubBridge(mode) {
                 })
             }
             // Without the proving tools the core refuses a create or claim at its start (0.8.0):
-            // nothing is asked, saved or sent. A Resume with only its listing left goes on.
+            // nothing is asked, saved or sent (a claim already sent is followed first, as in the
+            // core). A Resume with only its listing left goes on.
             if (!state.proverReady && op === "collection_claim") {
+                var sentArgs = {}
+                try { sentArgs = JSON.parse(String(a[1] || "{}")) } catch (eSa) { sentArgs = {} }
+                for (var si = 0; si < state.sentClaims.length; si++) {
+                    if (state.sentClaims[si].config === sentArgs.config) {
+                        return JSON.stringify({ ok: true, job_id: state.sentClaims[si].job_id, reused_not_seen_yet: true })
+                    }
+                }
                 return JSON.stringify({ ok: false, prover_missing: true, helper_outdated: false, error: STUB_CLAIM_PROVER })
             }
             if (!state.proverReady && op === "collection_create") {
@@ -1853,6 +1890,8 @@ export function createStubBridge(mode) {
             return JSON.stringify({ ok: false, error: "Unknown finisher operation." })
         }
         if (method === "collections_list") {
+            // "claim-refused-prover": the list can't be loaded (as when the chain isn't answering).
+            if (state.mode === "claim-refused-prover") return JSON.stringify({ ok: false })
             return JSON.stringify({
                 ok: true,
                 collections: state.collections,
@@ -1879,7 +1918,8 @@ export function createStubBridge(mode) {
             return JSON.stringify({
                 ok: true,
                 copies: state.heldCopies,
-                pending_create: state.pendingCreate
+                pending_create: state.pendingCreate,
+                sent_claims: state.sentClaims
             })
         }
         if (method === "clear_pending_create") {

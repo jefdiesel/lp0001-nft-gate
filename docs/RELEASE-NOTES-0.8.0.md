@@ -10,8 +10,8 @@ a collection with one picture per copy. See [PORTRAITS.md](PORTRAITS.md) for how
 and the full rarity table.
 
 - **Seed and count.** The tab opens with a random seed (e.g. `K7QH-2MXA`). Type your own, or
-  press **Shuffle** for a new one. Choose 1 to 100 portraits (the faucet pays for storing up to
-  100 pictures) and press **Generate**. The same seed always gives the same portraits, and no
+  press **Shuffle** for a new one. Choose 1 to 100 portraits (the faucet can pay for storing up
+  to 100 pictures) and press **Generate**. The same seed always gives the same portraits, and no
   two portraits in a set look the same.
 - **Six traits.** Kind (six skin tones, Robot, Stone, Skeleton, Lantern spirit), background,
   hair or hat (including a Pioneer hat, Lamp helmet, Node crown and Head lantern), eyes, mouth
@@ -40,16 +40,25 @@ Add collection, Resume and Claim now wait until Logos Pioneers' proving tools ar
 with an Install proving tools button beside them, and the core refuses them before anything is
 paid or sent (this fixes the 0.7.2 known limit).
 
+- A collection whose claim was sent but isn't on chain yet keeps its Claim on without the tools:
+  it checks that claim (and says if it landed or failed) and never sends a second one.
+- Try again in Add a collection, with the form closed, and Try again above the list say why they
+  wait, with Install proving tools beside them.
+- The Try again buttons in Add a collection also stay off while a claim runs, like Resume.
+- The Portraits tab says the faucet *can* pay for storing the pictures: a Pioneers account that
+  already holds enough pays itself, as the form says.
+
 ## Core
 
 Three new owner-only methods: `portraits_generate`, `portraits_replace` and `portraits_save`
-(see PORTRAITS.md). Saved pictures live under the core's data folder in `portraits/`. A saved
+(see PORTRAITS.md). `collections_state` also lists `sent_claims` (`{config, job_id}`): the
+collections whose claim was sent and isn't seen on chain yet, which Claim follows. Saved pictures live under the core's data folder in `portraits/`. A saved
 folder stays while an unfinished collection still reads from it; older ones go on the next save.
 
 ## Known limits
 
 - The trait-count list is not on chain: mint v2 (one picture per copy) has no description field.
-- A set of more than 100 portraits isn't offered, because the faucet pays for up to 100 pictures.
+- A set of more than 100 portraits isn't offered, because the faucet can pay for up to 100 pictures.
 - The seed and each portrait's traits are not on chain either; only the pictures are.
 - Storing the pictures takes a while: each is stored on its own. A set of 100 took 6 hours on
   testnet 0.4.1 (2026-12-24, about 3.5 minutes a picture), then a few minutes to create and list

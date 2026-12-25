@@ -440,13 +440,19 @@ test('review #44: a refresh asks for the list and the copies before any status',
 });
 
 test('review #44: the Claim button stays short while the banner says the rest', () => {
-  const label = (line) => {
+  const label = (line, jobId = '', sent = []) => {
     const expr = /busyLabel: (root\.colClaimLine .*)/.exec(MAIN_QML)[1];
-    return new Function('root', 'ColUi', `return ${expr}`)({ colClaimLine: line }, ColUi);
+    return new Function('root', 'ColUi', 'modelData', `return ${expr}`)({ colClaimLine: line, colClaimJobId: jobId, colSentClaims: sent }, ColUi, { config: 'Cfg2' });
   };
   assert.equal(label(ColUi.LOST_CLAIM_LINE), 'Checking…');
   assert.equal(label('Sent. Waiting for the chain to show it…'), 'Claiming…');
   assert.equal(label(''), 'Claiming…');
+  // 0.8.0: following this collection's claim that was already sent is checking, not claiming.
+  const sent = [{ config: 'Cfg2', job_id: 'col-claim-sent' }];
+  assert.equal(label('Sent. Waiting for the chain to show it…', 'col-claim-sent', sent), 'Checking…');
+  assert.equal(label(ColUi.SENT_CLAIM_CHECK_LINE, 'col-claim-sent', sent), 'Checking…');
+  assert.equal(label('Claiming…', 'col-claim-new', sent), 'Claiming…');
+  assert.equal(label('Claiming…', '', [{ config: 'Cfg2', job_id: '' }]), 'Claiming…');
   assert.ok(MAIN_QML.includes('text: root.colClaimLine\n'));
 });
 
@@ -1689,8 +1695,8 @@ test('0.8.0: without the proving tools Add collection waits beside its line and 
   assert.ok(form.includes('visible: root.addFormProverShown && root.installLine !== ""'));
   assert.equal((form.match(/strong: true/g) || []).length, 1, 'only Add collection is the primary');
   // The form's Try again waits too, and the one above the form.
-  assert.match(ADD_CARD, /label: root\.pendingCreate !== null \? "Resume" : "Try again"\n\s+enabledNow: !root\.addProverWaiting/);
-  assert.match(ADD_CARD, /label: "Try again"\n(\s+\/\/[^\n]*\n)+\s+enabledNow: !root\.addProverWaiting\n\s+onPressed: \{\n\s+if \(root\.pendingCreate !== null\) root\.startResumeCreate\(\)\n/);
+  assert.match(ADD_CARD, /label: root\.pendingCreate !== null \? "Resume" : "Try again"\n\s+enabledNow: !root\.colClaimBusy && !root\.addProverWaiting\n/);
+  assert.match(ADD_CARD, /label: "Try again"\n(\s+\/\/[^\n]*\n)+\s+enabledNow: !root\.colClaimBusy && !root\.addProverWaiting\n\s+onPressed: \{\n\s+if \(root\.pendingCreate !== null\) root\.startResumeCreate\(\)\n/);
 });
 
 test('0.8.0: Add collection gates on the core prover check alone, Names Wallet or not, never before a status', () => {
@@ -1742,7 +1748,7 @@ test('0.8.0: Resume waits for the proving tools only while the collection still 
   assert.ok(box.includes('text: ColUi.proverWaitLine("resume", root.proverInstallConfigured, root.helperOutdated)'));
   assert.equal((box.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2);
   assert.ok(box.includes('visible: root.addProverWaiting && root.installLine !== ""'));
-  assert.equal((ADD_CARD.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 4, 'one line and its buttons per place');
+  assert.equal((ADD_CARD.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 6, 'one line and its buttons per place');
 });
 
 test('0.8.0: Claim waits for the proving tools, also with Names Wallet; the list offers them once', () => {
@@ -1775,10 +1781,12 @@ test('0.8.0: Claim waits for the proving tools, also with Names Wallet; the list
   refreshedList(out, list, state, false);
   assert.equal(out.main.claimProverShown, false);
 
-  // Each row's Claim (and the Try again above the list) stays off; one line for the whole list.
-  assert.ok(MAIN_QML.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !root.colProverWaiting\n                                            onPressed: root.startCollectionClaim(modelData)'));
-  assert.ok(MAIN_QML.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !root.colProverWaiting\n                                onPressed: root.startCollectionClaim(root.colClaimLastItem)'));
-  assert.ok(MAIN_QML.includes('readonly property bool claimProverShown: colProverWaiting && roomEntered && ColUi.anyShowsClaim(mergedCollections, heldCopiesKnown)\n'));
+  // Each row's Claim (and the Try again above the list) stays off, unless that collection's
+  // claim was already sent; one line for the whole list.
+  assert.ok(MAIN_QML.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !ColUi.claimWaitsForProver(modelData, root.colProverWaiting, root.colSentClaims)\n                                            onPressed: root.startCollectionClaim(modelData)'));
+  assert.ok(MAIN_QML.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !root.colClaimRetryWaits\n                                onPressed: root.startCollectionClaim(root.colClaimLastItem)'));
+  assert.ok(MAIN_QML.includes('readonly property bool colClaimRetryWaits: ColUi.claimWaitsForProver(colClaimLastItem, colProverWaiting, colSentClaims)\n'));
+  assert.ok(MAIN_QML.includes('readonly property bool claimProverShown: colProverWaiting && roomEntered && ColUi.anyClaimWaits(mergedCollections, heldCopiesKnown, colProverWaiting, colSentClaims)\n'));
   const before = LIST_CARD.slice(0, LIST_CARD.indexOf('Repeater {'));
   assert.ok(before.includes('text: ColUi.proverWaitLine("claim", root.proverInstallConfigured, root.helperOutdated)'));
   assert.equal((before.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2, 'Install and Update, once above the rows');
@@ -1850,4 +1858,195 @@ test('0.8.0: a create or claim whose send failed for want of the proving tools r
     assert.equal(c.main.colClaimBusy, false);
     assert.equal(c.waiting('status'), reads, JSON.stringify(result));
   }
+});
+
+// ── 0.8.0 review: a claim already sent, and the Try again buttons, without the proving tools ──
+
+const HELD_CHECK_FAILED = 'Could not check your copy of this collection on chain. Nothing was sent. Try again in a minute.';
+const REVERTED = 'The claim of Midnight Relay was in block 77 but no copy reached your account (the last copies may have been taken). Press Try again: it uses the same account, so it can never make a second copy.';
+
+// Midnight Relay's claim was sent and isn't on chain yet; Orbit Postcards' Claim waits.
+function sentListed() {
+  const bridge = Stub.createStubBridge('collections-sent-prover');
+  const list = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_list', []));
+  const state = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_state', []));
+  return { list, state };
+}
+
+function sentMain(props = {}) {
+  const { list, state } = sentListed();
+  const h = loadMain({ ...NO_PROVER, roomEntered: true, ...props });
+  refreshedList(h, list, state, props.proverReady === true);
+  const relay = h.main.mergedCollections.find((c) => c.name === 'Midnight Relay');
+  const orbit = h.main.mergedCollections.find((c) => c.name === 'Orbit Postcards');
+  return { h, m: h.main, list, state, relay, orbit };
+}
+
+test('0.8.0 review: without the proving tools a claim already sent keeps its Claim on; it reads that claim, never starts one', () => {
+  const { h, m, state, relay, orbit } = sentMain();
+  assert.deepEqual(state.sent_claims, [{ config: relay.config, job_id: 'col-claim-sent' }]);
+  assert.equal(m.colProverWaiting, true);
+  assert.equal(ColUi.claimWaitsForProver(relay, m.colProverWaiting, m.colSentClaims), false, "Relay's Claim is on");
+  assert.equal(ColUi.claimWaitsForProver(orbit, m.colProverWaiting, m.colSentClaims), true, "Orbit's waits");
+  assert.equal(m.claimProverShown, true, 'the list says why, once, for Orbit');
+  // Pressed: it says so at once and reads the sent claim's job. Nothing starts.
+  m.startCollectionClaim(relay);
+  assert.equal(m.colClaimBusy, true);
+  assert.equal(m.colClaimLine, ColUi.SENT_CLAIM_CHECK_LINE);
+  assert.equal(m.colClaimConfig, relay.config);
+  assert.equal(m.colClaimJobId, 'col-claim-sent');
+  m.pollCollectionClaimJob();
+  h.take('job', 'col-claim-sent').reply({ ok: true, state: 'not_seen_yet', words: '', result: { config: relay.config } });
+  assert.equal(m.colClaimLine, 'Sent. Waiting for the chain to show it…');
+  assert.equal(m.colClaimBusy, true);
+  // Still not shown after the wait: it says so, and the list is read again (has a new claim come
+  // due, which needs the tools?).
+  h.clock.now += 16 * 60 * 1000;
+  m.pollCollectionClaimJob();
+  h.take('job', 'col-claim-sent').reply({ ok: true, state: 'not_seen_yet', words: '', result: { config: relay.config } });
+  assert.equal(m.colClaimBusy, false);
+  assert.match(m.colClaimError, /^The claim was sent but the chain hasn't shown it yet\. Try again later/);
+  const { list } = sentListed();
+  answerRefresh(h, list, { ...state, sent_claims: [] });
+  while (h.waiting('status') > 0) h.take('status').reply(proverStatus(false));
+  assert.deepEqual(m.colSentClaims, []);
+  assert.equal(ColUi.claimWaitsForProver(relay, m.colProverWaiting, m.colSentClaims), true, 'a new claim waits for the tools');
+  assert.equal(h.waiting('start'), 0, 'nothing started, nothing asked of the faucet');
+  m.startCollectionClaim(relay);
+  assert.equal(h.waiting('start'), 0);
+  assert.equal(h.waiting('job'), 0);
+});
+
+test('0.8.0 review: following a claim already sent shows that it landed, or that no copy came, without the proving tools', () => {
+  // Landed: its copy shows (the list is read again).
+  const a = sentMain();
+  a.m.startCollectionClaim(a.relay);
+  a.m.pollCollectionClaimJob();
+  a.h.take('job', 'col-claim-sent').reply({ ok: true, state: 'done', words: 'You hold copy #2 of Midnight Relay.', result: { config: a.relay.config, copy_number: 2 } });
+  assert.equal(a.m.colClaimBusy, false);
+  assert.equal(a.m.colClaimLine, 'You hold copy #2 of Midnight Relay.');
+  assert.equal(a.m.colClaimError, '');
+  assert.equal(a.h.waiting('collections_list'), 1);
+  assert.equal(a.h.waiting('start'), 0);
+
+  // In a block with no copy: its words show, and its Claim (Try again) then waits for the tools,
+  // beside the list's line and Install button.
+  const r = sentMain();
+  r.m.startCollectionClaim(r.relay);
+  r.m.pollCollectionClaimJob();
+  r.h.take('job', 'col-claim-sent').reply({ ok: true, state: 'failed', error: REVERTED, words: REVERTED, result: { config: r.relay.config, holding: 'H' } });
+  assert.equal(r.m.colClaimBusy, false);
+  assert.equal(r.m.colClaimError, REVERTED);
+  assert.equal(r.m.colClaimRefused, true);
+  assert.deepEqual(r.m.colSentClaims, []);
+  assert.equal(ColUi.claimWaitsForProver(r.relay, r.m.colProverWaiting, r.m.colSentClaims), true);
+  assert.equal(r.m.claimProverShown, true);
+  r.m.startCollectionClaim(r.relay);
+  assert.equal(r.h.waiting('start'), 0, 'a new claim waits for the tools');
+  assert.equal(r.h.waiting('job'), 0);
+});
+
+test('0.8.0 review: with the proving tools, or with nothing sent, Claim works as before', () => {
+  // Ready: the core's start follows the sent claim itself.
+  const ready = sentMain({ proverReady: true });
+  assert.equal(ready.m.colProverWaiting, false);
+  ready.m.startCollectionClaim(ready.relay);
+  assert.deepEqual(JSON.parse(ready.h.take('start', 'collection_claim').args[1]), { config: ready.relay.config });
+  assert.equal(ready.m.colClaimLine, 'Asking the faucet…');
+  // Nothing sent: Orbit's Claim starts nothing and reads the tools' state again.
+  const off = sentMain();
+  off.m.startCollectionClaim(off.orbit);
+  assert.equal(off.m.colClaimBusy, false);
+  assert.equal(off.h.waiting('start'), 0);
+  assert.equal(off.h.waiting('job'), 0);
+  assert.equal(off.h.waiting('status'), 1);
+  // A collections_state that fails keeps the sent claims already known.
+  off.h.take('status').reply(proverStatus(false));
+  off.m.refreshCollections(null);
+  off.h.take('collections_list').reply(sentListed().list);
+  off.h.take('collections_state').reply({ ok: false, error: 'busy' });
+  assert.deepEqual(off.m.colSentClaims, [{ config: off.relay.config, job_id: 'col-claim-sent' }]);
+
+  // Each row: the line under a collection whose claim was sent, while the tools aren't ready.
+  const row = MAIN_QML.slice(MAIN_QML.indexOf('id: colCard'), MAIN_QML.indexOf('id: bigArtCol'));
+  assert.ok(row.includes('readonly property bool followsSent: root.colProverWaiting && root.roomEntered\n'));
+  assert.ok(row.includes('&& ColUi.showsClaim(modelData, root.heldCopiesKnown) && ColUi.sentClaimJob(root.colSentClaims, modelData.config) !== ""\n'));
+  assert.match(row, /visible: colCard\.followsSent && colCard\.claimNote === ""\n(\s+[^\n]*\n){2}\s+text: ColUi\.SENT_CLAIM_LINE\n/);
+  assert.ok(MAIN_QML.includes('colSentClaims = ColUi.sentClaimsFrom(stRes)\n'));
+});
+
+test('0.8.0 review: the Try again above a closed Add form waits beside its own line and Install button', () => {
+  const h = loadMain({ ...NO_PROVER, addError: ColUi.CREATE_NOT_STARTED_LINE, addFormOpen: false });
+  const m = h.main;
+  assert.equal(m.addProverWaiting, true);
+  assert.equal(m.addErrorProverShown, true);
+  // One line per card: with the form open the form's own line shows, with an unfinished
+  // collection its box; and none without an error or while adding.
+  m.addFormOpen = true;
+  assert.deepEqual([m.addErrorProverShown, m.addFormProverShown], [false, true]);
+  m.addFormOpen = false;
+  m.pendingCreate = { name: 'Orbit Postcards', step: 'upload', config: null };
+  assert.equal(m.addErrorProverShown, false);
+  m.pendingCreate = null;
+  m.addBusy = true;
+  assert.equal(m.addErrorProverShown, false);
+  m.addBusy = false;
+  m.addError = '';
+  assert.equal(m.addErrorProverShown, false);
+  m.addError = ColUi.CREATE_NOT_STARTED_LINE;
+  // Ready: no line, Try again on.
+  installThere(h, true);
+  assert.deepEqual([m.addProverWaiting, m.addErrorProverShown], [false, false]);
+
+  // Right under that Try again: the line naming it, Install and Update, and the install's words.
+  const top = ADD_CARD.slice(ADD_CARD.indexOf('visible: root.addError !== "" && !root.addShownAtForm'), ADD_CARD.indexOf('visible: root.addFormOpen || root.addBusy'));
+  assert.ok(top.includes('text: ColUi.proverWaitLine("add", root.proverInstallConfigured, root.helperOutdated, "Try again")'));
+  assert.equal((top.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2);
+  assert.ok(top.includes('visible: root.addErrorProverShown && root.proverInstallConfigured && !root.helperOutdated'));
+  assert.ok(top.includes('visible: root.addErrorProverShown && root.proverInstallConfigured && root.helperOutdated'));
+  assert.ok(top.includes('visible: root.addErrorProverShown && root.installLine !== ""'));
+  assert.ok(top.indexOf('label: "Try again"') < top.indexOf('root.addErrorProverShown'), 'under the Try again row');
+  assert.ok(MAIN_QML.includes('readonly property bool addErrorProverShown: addFormProverShown && !addFormOpen && addError !== ""\n'));
+});
+
+test('0.8.0 review: the claim refusal above the list says why its Try again waits when the list does not', () => {
+  const { list, state } = listed();
+  const h = loadMain({ ...NO_PROVER, roomEntered: true });
+  const m = h.main;
+  // The list could not be loaded: no Claim button shows, so the list has no line.
+  m.refreshCollections(null);
+  h.take('collections_list').reply({ ok: false });
+  h.take('collections_state').reply(state);
+  while (h.waiting('status') > 0) h.take('status').reply(proverStatus(false));
+  m.colClaimRefused = true;
+  m.colClaimError = HELD_CHECK_FAILED;
+  m.colClaimLastItem = { config: list.collections[1].config, name: 'Midnight Relay' };
+  assert.deepEqual([m.colClaimInList, m.claimProverShown, m.colClaimRetryWaits], [false, false, true]);
+  assert.equal(m.claimBannerProverShown, true);
+  // Pressed anyway: nothing starts; the tools' state is read again.
+  m.startCollectionClaim(m.colClaimLastItem);
+  assert.equal(h.waiting('start'), 0);
+  assert.equal(h.waiting('status'), 1);
+  h.take('status').reply(proverStatus(false));
+  m.colClaimRefused = true;
+  m.colClaimError = HELD_CHECK_FAILED;
+  // Its claim was already sent: Try again follows it, so no line.
+  m.colSentClaims = [{ config: list.collections[1].config, job_id: 'col-claim-sent' }];
+  assert.deepEqual([m.colClaimRetryWaits, m.claimBannerProverShown], [false, false]);
+  m.colSentClaims = [];
+  // A Claim in the list: the list's own line says it, once.
+  answerRefreshed(h, list, state);
+  while (h.waiting('status') > 0) h.take('status').reply(proverStatus(false));
+  m.colClaimConfig = '';
+  assert.deepEqual([m.claimProverShown, m.claimBannerProverShown], [true, false]);
+  // Ready: no line.
+  installThere(h, true);
+  assert.deepEqual([m.colClaimRetryWaits, m.claimBannerProverShown], [false, false]);
+
+  const banner = MAIN_QML.slice(MAIN_QML.indexOf('id: faucetRefusedCol'), MAIN_QML.indexOf('// Claim progress or confirmation line'));
+  assert.ok(banner.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !root.colClaimRetryWaits'));
+  assert.ok(banner.includes('text: ColUi.proverWaitLine("claim", root.proverInstallConfigured, root.helperOutdated, "Try again")'));
+  assert.equal((banner.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2);
+  assert.ok(banner.includes('visible: root.claimBannerProverShown && root.installLine !== ""'));
+  assert.ok(banner.indexOf('label: "Try again"') < banner.indexOf('visible: root.claimBannerProverShown'), 'under Try again');
 });

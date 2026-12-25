@@ -30,9 +30,9 @@ export var PORTRAIT_STUB_MODES = [
 ]
 
 export var INTRO_LINE = "Make a set of 24 × 24 pixel portraits from a seed, then turn them into a collection with one picture per copy. Logos Pioneers draws them itself: the same seed always gives the same portraits, and no two in a set look the same."
-export var COUNT_HINT = "1 to 100. The faucet pays for storing up to 100 pictures."
+export var COUNT_HINT = "1 to 100. The faucet can pay for storing up to 100 pictures."
 export var EMPTY_LINE = "No portraits yet. Press Generate to draw them."
-export var HANDOFF_LINE = "Each portrait becomes one copy's own picture: copy 1 gets #1, copy 2 gets #2, and so on. The faucet pays for storing them. You check the form and approve on the Collections tab, as with any collection."
+export var HANDOFF_LINE = "Each portrait becomes one copy's own picture: copy 1 gets #1, copy 2 gets #2, and so on. The faucet can pay for storing them. You check the form, which says who pays, and approve on the Collections tab, as with any collection."
 export var NOT_ENTERED_LINE = "Making a collection is for Pioneers who entered the room. Enter the room first; your portraits stay here."
 export var PENDING_LINE = "Finish or discard the collection you started first (Collections tab, Add a collection)."
 export var BUSY_ADD_LINE = "A collection is being added right now. Wait for it to finish, then try again."

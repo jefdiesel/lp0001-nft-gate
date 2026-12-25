@@ -48,10 +48,16 @@ export var COLLECTION_STUB_MODES = [
     "add-adopted",
     "add-form-prover",
     "add-resume-prover",
-    "collections-prover"
+    "collections-prover",
+    "collections-sent-prover",
+    "add-error-prover",
+    "claim-refused-prover"
 ]
-// The same screens without the proving tools (0.8.0): Add collection, Resume and Claim wait.
-export var COLLECTION_NO_PROVER_MODES = ["add-form-prover", "add-resume-prover", "collections-prover"]
+// The same screens without the proving tools (0.8.0): Add collection, Resume and Claim wait. Also
+// a claim already sent, which Claim follows ("collections-sent-prover"), and the Try again of an
+// add with the form closed ("add-error-prover") or of a claim above the list ("claim-refused-prover").
+export var COLLECTION_NO_PROVER_MODES = ["add-form-prover", "add-resume-prover", "collections-prover",
+    "collections-sent-prover", "add-error-prover", "claim-refused-prover"]
 
 export function isCollectionStubMode(mode) {
     var m = String(mode || "")
@@ -361,13 +367,15 @@ var PROVER_NEEDS = { add: "Adding a collection", resume: "Finishing this collect
 var PROVER_BUTTON = { add: "Add collection", resume: "Resume", claim: "Claim" }
 
 // The line beside Add collection ("add"), an unfinished collection's Resume ("resume") or the
-// list's Claim buttons ("claim") while they wait for the proving tools.
-export function proverWaitLine(kind, installConfigured, helperOutdated) {
+// list's Claim buttons ("claim") while they wait for the proving tools. `button` names the
+// button beside it when that is another one (a "Try again").
+export function proverWaitLine(kind, installConfigured, helperOutdated, button) {
     var k = Object.prototype.hasOwnProperty.call(PROVER_NEEDS, String(kind)) ? String(kind) : "add"
+    var b = typeof button === "string" && button !== "" ? button : PROVER_BUTTON[k]
     var needs = PROVER_NEEDS[k] + " needs Logos Pioneers' proving tools, which "
     if (installConfigured !== true) return needs + "aren't installed, and their download isn't set up on this network yet."
-    if (helperOutdated === true) return needs + "need an update. Update them here: " + PROVER_BUTTON[k] + " turns on by itself once they're ready."
-    return needs + "aren't installed yet. Install them here: " + PROVER_BUTTON[k] + " turns on by itself once they're ready."
+    if (helperOutdated === true) return needs + "need an update. Update them here: " + b + " turns on by itself once they're ready."
+    return needs + "aren't installed yet. Install them here: " + b + " turns on by itself once they're ready."
 }
 
 // Whether adding a collection (no unfinished one) or resuming this unfinished one still sends
@@ -383,6 +391,65 @@ export function anyShowsClaim(items, copiesKnown) {
     var list = Array.isArray(items) ? items : []
     for (var i = 0; i < list.length; i++) {
         if (showsClaim(list[i], copiesKnown)) return true
+    }
+    return false
+}
+
+// ── A claim already sent (0.8.0) ──
+// collections_state's `sent_claims` ({config, job_id} each): the collections whose claim was sent
+// and isn't seen on chain yet, which a new Claim would only follow. Following one reads its job
+// (the core checks it on chain) and sends nothing, so it needs no proving tools: without them,
+// their Claim follows that job instead of waiting.
+export var SENT_CLAIM_LINE = "Your claim was sent but isn't on chain yet. Claim checks it; nothing is sent again."
+export var SENT_CLAIM_CHECK_LINE = "Checking your claim on chain…"
+
+// The sent claims of a collections_state reply (none when it names none).
+export function sentClaimsFrom(res) {
+    var list = res && Array.isArray(res.sent_claims) ? res.sent_claims : []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+        var s = list[i]
+        if (!s || typeof s !== "object") continue
+        var config = stripPrefix(s.config)
+        var job = String(s.job_id || "").trim()
+        if (config !== "" && job !== "") out.push({ config: config, job_id: job })
+    }
+    return out
+}
+
+// The job of the claim of `config` that was sent and isn't seen on chain yet ("" when none).
+export function sentClaimJob(sent, config) {
+    var c = stripPrefix(config)
+    var list = Array.isArray(sent) ? sent : []
+    if (c === "") return ""
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && stripPrefix(list[i].config) === c) return String(list[i].job_id || "")
+    }
+    return ""
+}
+
+// `sent` without the claim of `config` (its job ended: it is no longer waiting for the chain).
+export function withoutSentClaim(sent, config) {
+    var c = stripPrefix(config)
+    var list = Array.isArray(sent) ? sent : []
+    var out = []
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && stripPrefix(list[i].config) !== c) out.push(list[i])
+    }
+    return out
+}
+
+// Whether the Claim (or the Try again) of collection `item` waits for the proving tools: they
+// aren't ready and no claim of it was sent (one that was is followed instead).
+export function claimWaitsForProver(item, proverWaiting, sent) {
+    return proverWaiting === true && sentClaimJob(sent, item ? item.config : "") === ""
+}
+
+// Whether any listed collection shows a Claim button that waits for the proving tools.
+export function anyClaimWaits(items, copiesKnown, proverWaiting, sent) {
+    var list = Array.isArray(items) ? items : []
+    for (var i = 0; i < list.length; i++) {
+        if (showsClaim(list[i], copiesKnown) && claimWaitsForProver(list[i], proverWaiting, sent)) return true
     }
     return false
 }
