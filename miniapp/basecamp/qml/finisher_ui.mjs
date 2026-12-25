@@ -70,14 +70,14 @@ export var SHEET_NOTE_LINE = "The referee replays your run with its own copy of 
 // Completion NFTs (0.8.1): a game may also have one, printed only for a run with no Continue.
 export var COMPLETION_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game without Continue, the referee prints your Completion NFT at no cost, with your character, score and time on it."
 // Why the sheet offers the NFT it does (the quote's `reason`).
-export var REASON_CONTINUE_LINE = "This run used Continue, so it earns the Finisher NFT. Finish without Continue for the Completion NFT."
+export var REASON_CONTINUE_LINE = "This run used Continue, so it earns the Finisher NFT. For the Completion NFT, finish without Continue: when your lives run out, start again from level 1."
 export var REASON_UPGRADE_LINE = "You hold this game's Finisher NFT. This run used no Continue, so it earns the Completion NFT too."
 export var REASON_EARLIER_FINISHER_LINE = "Your Finisher NFT claim for this game is already under way, so this claim goes on with it. Once it is in, finish again without Continue for the Completion NFT."
 export var REASON_STORED_EARLIER_LINE = "An earlier run of this game is already stored, so this claim goes on with it for the Finisher NFT. Once that is in, finish again without Continue for the Completion NFT."
 export var REASON_EARLIER_CLEAN_LINE = "An earlier run of this game with no Continue is already stored, so this claim goes on with it for the Completion NFT."
 // The core's words (finisher.rs) when the referee still found Continue in a run sent for the
 // Completion NFT: nothing more is paid, and the holding stays.
-export var USED_CONTINUE_LINE = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid, and your stored run record is kept. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again."
+export var USED_CONTINUE_LINE = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid, and your stored run record is kept. Finish the game again without Continue, starting again from level 1 when your lives run out, and claim from its finish screen: your NFT holding is kept, so it isn't paid for again."
 
 // "Finisher" or "Completion" (0.8.1).
 export function nftWord(completion) {

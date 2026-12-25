@@ -17,8 +17,9 @@ mint v4, a new program on the official 0.4.1 testnet: see
   before anything is paid. If the game has a Completion NFT and no step of the run used Continue,
   the sheet offers the **Completion NFT** ("Claim your Completion NFT for Santa Run"). Otherwise
   it offers the Finisher NFT, as in 0.8.0. A run with Continue gets one more line: "This run used
-  Continue, so it earns the Finisher NFT. Finish without Continue for the Completion NFT." The
-  sheet never offers both, and a run that already earned an NFT is never claimed again.
+  Continue, so it earns the Finisher NFT. For the Completion NFT, finish without Continue: when
+  your lives run out, start again from level 1." Starting again from level 1 is not a Continue.
+  The sheet never offers both, and a run that already earned an NFT is never claimed again.
 - **Holding the Finisher NFT already?** A new run with no Continue is offered the Completion
   NFT, in a new claim with its own NFT holding: "You hold this game's Finisher NFT. This run used
   no Continue, so it earns the Completion NFT too." A held Completion NFT is final: later runs
@@ -43,17 +44,19 @@ mint v4, a new program on the official 0.4.1 testnet: see
 
 ## How "no Continue" is checked
 
-A run record's `runs` list holds `[input, count]` steps. The referee's engine counts a continue
-for input bit 512 (continue in this level) and bit 1024 (start over from level 1), each at game
-over. Logos Pioneers treats any step with either bit, and any `runs` list it can't read, as a run
-with Continue. That is stricter than the referee (a marker pressed while not at game over counts
-here), so a run Pioneers calls clean is clean for the referee too.
+A run record's `runs` list holds `[input, count]` steps. Input bit 512 is Continue (go on in
+this level) and bit 1024 is a start over from level 1; the game acts on either only at game
+over. The referee refuses the Completion NFT when a Continue it acted on comes after the latest
+start over, and it counts the run's score, time and lives lost from that start over. Which
+markers took effect shows only by replaying the run, so Logos Pioneers treats any step with bit
+512, and any `runs` list it can't read, as a run with Continue, and a start over never clears
+it. A start over alone is clean. So a run Pioneers calls clean is clean for the referee too.
 
 If the referee still finds Continue (`USED_CONTINUE`), nothing more is paid and the holding is
 kept: "The referee found that this run used Continue, so it can't earn the Completion NFT.
 Nothing more was paid, and your stored run record is kept. Finish the game again without
-Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for
-again."
+Continue, starting again from level 1 when your lives run out, and claim from its finish
+screen: your NFT holding is kept, so it isn't paid for again."
 
 ## Collections
 
@@ -79,6 +82,9 @@ collection's own row that button is Claim: the 0.8.0 known limit).
 
 ## Known limits
 
+- A run that used Continue and then started again from level 1 earns the Finisher NFT here,
+  though the referee would take it for the Completion NFT: without replaying the run, Logos
+  Pioneers can't tell which markers the game acted on.
 - A held Completion NFT is final for that game: a later run, even one with Continue, answers
   that you have it. The referee would print that run a Finisher NFT in a new holding, but
   Logos Pioneers doesn't open one.

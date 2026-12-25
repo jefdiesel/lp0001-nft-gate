@@ -63,7 +63,7 @@ test('the sheet says which NFT it offers, and why a run with Continue gets the F
   const cont = FinUi.sheetModel({ ...base, nft: 'finisher', completion: false, reason: 'continue' });
   assert.equal(cont.title, 'Claim your Finisher NFT for Santa Run');
   assert.equal(cont.completion, false);
-  assert.equal(cont.reasonLine, 'This run used Continue, so it earns the Finisher NFT. Finish without Continue for the Completion NFT.');
+  assert.equal(cont.reasonLine, 'This run used Continue, so it earns the Finisher NFT. For the Completion NFT, finish without Continue: when your lives run out, start again from level 1.');
   assert.equal(cont.noteLine, FinUi.SHEET_NOTE_LINE);
   // Only one NFT is ever offered: the title names it, the lines never offer the other.
   for (const s of [cmp, cont]) {

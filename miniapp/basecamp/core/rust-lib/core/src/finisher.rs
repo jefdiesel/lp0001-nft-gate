@@ -147,7 +147,7 @@ pub fn number_in(message: &str) -> Option<u64> {
 /// The referee found Continue in a run sent for a Completion NFT (0.8.1: Logos Pioneers checks
 /// the run first, so this should not come back). Nothing more is paid; the holding stays for a
 /// run without Continue.
-pub const USED_CONTINUE_WORDS: &str = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid, and your stored run record is kept. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again.";
+pub const USED_CONTINUE_WORDS: &str = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid, and your stored run record is kept. Finish the game again without Continue, starting again from level 1 when your lives run out, and claim from its finish screen: your NFT holding is kept, so it isn't paid for again.";
 
 /// One plain sentence for each referee error code. `number` is the copy already held, if known;
 /// `completion`: the claim is for the Completion NFT (0.8.1), else the Finisher NFT.
@@ -255,10 +255,12 @@ pub struct FinishRequest {
     pub clean_run: bool,
 }
 
-/// The `runs` markers the referee's engine counts as a continue: 512 "continue in this level" and
-/// 1024 "start over from level 1", each at game over (core.c applies them through
-/// `hsim_world_continue`, which counts both). A run with either earns no Completion NFT.
-pub const CONTINUE_MARKERS: u64 = 512 | 1024;
+/// The `runs` marker for Continue: 512 "continue in this level", acted on only at game over. The
+/// referee refuses a Completion NFT when a Continue it acted on comes after the latest start over
+/// from level 1 (1024): a start over is clean. Which markers took effect shows only by replaying
+/// the run, so here any 512 at all counts as Continue, and a 1024 never clears one: a run called
+/// clean here is clean for the referee too.
+pub const CONTINUE_MARKERS: u64 = 512;
 
 /// Whether a run record's `runs` show no Continue: every entry is `[input, count]` with a whole
 /// input of 0 to 2047 (JSON `514.0` is 514, as the referee reads it), and no input carries a
@@ -1086,7 +1088,7 @@ pub fn estimate_costs(replay_bytes: u64, reuse_replay: bool, holding_open: bool)
 
 /// A run with Continue handed over while this game's claim for the Completion NFT waits with its
 /// holding opened (or maybe opened) for it: it can't go with that claim.
-pub const CONTINUE_WAITS_WORDS: &str = "This run used Continue, so it can't go on with your claim for this game's Completion NFT. Finish without Continue and claim from the finish screen: your NFT holding is kept, so it isn't paid for again.";
+pub const CONTINUE_WAITS_WORDS: &str = "This run used Continue, so it can't go on with your claim for this game's Completion NFT. Finish without Continue, starting again from level 1 when your lives run out, and claim from the finish screen: your NFT holding is kept, so it isn't paid for again.";
 /// A claim for the Completion NFT whose game the referee's list no longer shows with one.
 pub const COMPLETION_NOT_LISTED_WORDS: &str = "The referee's list doesn't show this game's Completion NFT just now. Press Try again in Logos Pioneers → Collections in a few minutes: your run is kept.";
 /// A run that already earned this game an NFT here (one run earns one NFT).

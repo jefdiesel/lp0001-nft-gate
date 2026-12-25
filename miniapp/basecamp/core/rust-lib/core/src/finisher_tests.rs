@@ -3121,12 +3121,26 @@ fn a_run_with_continue_never_counts_as_one_without() {
         no_continue(&json!({ "runs": [[256, 1], [258, 1], [2.0, 4]] })),
         "256 is not a continue"
     );
-    for c in [512, 513, 514, 1024, 1026, 1536, 2047] {
+    for c in [512, 513, 514, 1536, 2047] {
         assert!(
             !no_continue(&json!({ "runs": [[2, 10], [c, 1], [0, 3]] })),
             "{c}"
         );
     }
+    // A start over from level 1 (1024) is clean, as for the referee; it never clears a Continue,
+    // before it or after it.
+    for c in [1024, 1026, 1025] {
+        assert!(
+            no_continue(&json!({ "runs": [[2, 10], [c, 1], [0, 3]] })),
+            "{c}"
+        );
+    }
+    assert!(!no_continue(
+        &json!({ "runs": [[2, 10], [512, 1], [0, 3], [1024, 1], [2, 5]] })
+    ));
+    assert!(!no_continue(
+        &json!({ "runs": [[2, 10], [1024, 1], [0, 3], [512, 1], [2, 5]] })
+    ));
     assert!(
         !no_continue(&json!({ "runs": [[514.0, 1]] })),
         "514.0 is 514"

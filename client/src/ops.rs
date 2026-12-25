@@ -30,7 +30,8 @@ use mint_core::{
     config_pda, config_seed, copy_pda, copy_seed, definition_pda, definition_seed, master_pda,
     master_seed,
     nft_wire::{MetadataStandard, NftMetadata},
-    CopyRecordV2, MintMessage, MintMessageV3, MintMessageV4, MintState, MintStateV3, MAX_DESCRIPTION_LEN, MAX_NOTE_LEN,
+    CopyRecordV2, MintMessage, MintMessageV3, MintMessageV4, MintState, MintStateV3,
+    MAX_DESCRIPTION_LEN, MAX_NOTE_LEN,
 };
 use nft_core::NftState;
 use program_loader_core::LoaderActorState as _;
@@ -2798,7 +2799,10 @@ pub async fn claim_collection_copy(
 
     if let Some(note) = &params.note {
         if note.len() > MAX_NOTE_LEN {
-            bail!("The note is {} bytes; the most is {MAX_NOTE_LEN}.", note.len());
+            bail!(
+                "The note is {} bytes; the most is {MAX_NOTE_LEN}.",
+                note.len()
+            );
         }
         if !is_v3 {
             bail!("Only a mint v4 collection's copies carry a note.");
