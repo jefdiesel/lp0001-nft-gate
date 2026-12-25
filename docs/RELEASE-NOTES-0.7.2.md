@@ -63,8 +63,8 @@ except `ok` is a string, and `number` is the copy number or "".
 - A claim the referee accepted and then lost no longer shows "on its way" for ever. The same
   stored run record and the same NFT holding are sent again, and nothing new is paid. If the
   referee refuses it then, the claim says why, with Try again.
-- Every claim on its way is checked, not only the latest one, for 15 minutes after it was sent
-  or after Check now.
+- Every claim on its way is checked, not only the latest one: for 15 minutes after it was sent,
+  and for 15 minutes again each time Logos Pioneers is opened.
 - Leaving the claim sheet (Cancel, Close, or no press for 9 minutes) answers "working", not
   "cancelled", when the run record or NFT holding was already paid for.
 - The sheet's buttons wrap on a narrow window, so Cancel stays on screen at 390 px.
@@ -167,6 +167,9 @@ except `ok` is a string, and `number` is the copy number or "".
   Logos Pioneers uses Names Wallet). The Finisher claim already checks.
 - After those 15 minutes, a claim on its way is looked at only when you press Check now, once per
   press, so a copy that landed can still read "on its way" until then.
+- Proving tools that are installed but broken (they answer with the right version, yet can't
+  run) are not recognised: storing the run record then says the network didn't answer, and Try
+  again says the same. Nothing is paid. Install the proving tools again from a claim sheet.
 - When opening the NFT holding fails, the sheet says "Nothing was paid for it" about the holding;
   a run record already stored was paid for and is kept for Try again.
 - Get test LEZ on the claim sheet is the first steps' faucet, which gives each account its Logos
