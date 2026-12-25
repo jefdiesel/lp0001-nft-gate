@@ -3928,7 +3928,7 @@ Item {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
                             // The referee's name for the game (from the core's reply), never the asking app's words.
-                            text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle(root.finIntent !== null ? root.finIntent.title : "")
+                            text: root.finSheet !== null ? root.finSheet.title : FinUi.checkingTitle(root.finIntent !== null ? root.finIntent.title : "")
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(18)

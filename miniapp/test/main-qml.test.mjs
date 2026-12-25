@@ -1211,8 +1211,11 @@ test('0.7.2: the sheet names the game as the referee does, and the asking app wi
   assert.equal(FinUi.claimRow({ title: '‮evil' }).title, 'evil');
   assert.equal(FinUi.sheetTitle(''), 'Claim your Finisher NFT for this game');
   // Before the quote, the headline never shows the asking app's title: only the core's.
-  assert.ok(MAIN_QML.includes('text: root.finSheet !== null ? root.finSheet.title : FinUi.sheetTitle(root.finIntent !== null ? root.finIntent.title : "")'));
-  assert.ok(!/sheetTitle\([^)]*params\.title/.test(MAIN_QML));
+  // Before the run is read the title names no NFT (0.8.1): Finisher or Completion isn't known yet.
+  assert.ok(MAIN_QML.includes('text: root.finSheet !== null ? root.finSheet.title : FinUi.checkingTitle(root.finIntent !== null ? root.finIntent.title : "")'));
+  assert.equal(FinUi.checkingTitle('Gauntlet‮nur‬ Run'), 'Claim your NFT for Gauntletnur Run');
+  assert.equal(FinUi.checkingTitle(''), 'Claim your NFT for this game');
+  assert.ok(!/(sheetTitle|checkingTitle)\([^)]*params\.title/.test(MAIN_QML));
   // The sheet's buttons wrap on a narrow window.
   assert.ok(/Wraps on narrow windows \(390 px[^\n]*\n\s*Flow \{\n\s*visible: finSheetCard\.showsCost/.test(MAIN_QML));
 });

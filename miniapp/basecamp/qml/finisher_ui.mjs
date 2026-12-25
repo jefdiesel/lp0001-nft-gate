@@ -228,6 +228,12 @@ export function sheetTitle(title, completion) {
     return "Claim your " + nftWord(completion) + " NFT for " + (t !== "" ? t : "this game")
 }
 
+// The sheet's title before the run is read (0.8.1): which NFT it earns isn't known yet.
+export function checkingTitle(title) {
+    var t = shownText(title, 64)
+    return "Claim your NFT for " + (t !== "" ? t : "this game")
+}
+
 function plainCount(n) {
     return formatNumber(Math.max(0, Math.floor(Number(n) || 0)))
 }

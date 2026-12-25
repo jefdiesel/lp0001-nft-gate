@@ -19,7 +19,8 @@ mint v4, a new program on the official 0.4.1 testnet: see
   it offers the Finisher NFT, as in 0.8.0. A run with Continue gets one more line: "This run used
   Continue, so it earns the Finisher NFT. For the Completion NFT, finish without Continue: when
   your lives run out, start again from level 1." Starting again from level 1 is not a Continue.
-  The sheet never offers both, and a run that already earned an NFT is never claimed again.
+  While the run is being read, the sheet's title names no NFT yet ("Claim your NFT for Santa
+  Run"). The sheet never offers both, and a run that already earned an NFT is never claimed again.
 - **Holding the Finisher NFT already?** A new run with no Continue is offered the Completion
   NFT, in a new claim with its own NFT holding: "You hold this game's Finisher NFT. This run used
   no Continue, so it earns the Completion NFT too." A held Completion NFT is final: later runs
