@@ -287,6 +287,10 @@ enum AppCommand {
         /// to show a refusal on chain.
         #[arg(long, hide = true)]
         allow_revert: bool,
+        /// Mint v4: the text this copy's record keeps (at most 1,024 bytes). Give it for every
+        /// v4 collection, even empty; a v3 collection refuses it.
+        #[arg(long)]
+        note: Option<String>,
     },
 }
 
@@ -1022,6 +1026,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             force_fallback,
             record_copy,
             allow_revert,
+            note,
         } => {
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
@@ -1052,6 +1057,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     force_fallback,
                     record_copy,
                     allow_revert,
+                    note: note.map(String::into_bytes),
                 },
             )
             .await?;

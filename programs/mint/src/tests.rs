@@ -32,7 +32,7 @@ pub(crate) const SALT: [u8; 32] = [0x77; 32];
 pub(crate) struct TestChain {
     pub(crate) accounts: BTreeMap<AccountId, AccountData>,
     pub(crate) admitted: BTreeSet<AccountId>,
-    /// The mint program's handler: v1/v2 (`mint`) or v3 (`mint_v3`).
+    /// The mint program's handler: v1/v2 (`mint`), v3 (`mint_v3`) or v4 (`mint_v4`).
     mint_handler: fn(&ReceiveInput) -> Response,
 }
 
@@ -44,6 +44,11 @@ impl TestChain {
     /// A chain whose `MINT_PROGRAM` runs the mint v3 handler.
     pub(crate) fn new_v3() -> Self {
         Self::with_handler(crate::mint_v3::handle_message)
+    }
+
+    /// A chain whose `MINT_PROGRAM` runs the mint v4 handler.
+    pub(crate) fn new_v4() -> Self {
+        Self::with_handler(crate::mint_v4::handle_message)
     }
 
     fn with_handler(mint_handler: fn(&ReceiveInput) -> Response) -> Self {

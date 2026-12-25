@@ -408,3 +408,107 @@ pub enum MintInternalV3 {
     /// Sent by the v3 claim from the config actor to `copy_pda(config, holding)`.
     RecordCopy { holding: AccountId, number: u64 },
 }
+
+// ---------------------------------------------------------------------------------------------
+// Mint v4: the minter writes a note on each copy
+// ---------------------------------------------------------------------------------------------
+//
+// Below the v3 items for the same reason v3 sits below v2: no earlier line moves. A v4 config is
+// a [`MintStateV3`] (same layout, same version byte); only the claim and the copy record differ.
+
+/// State version byte for [`CopyRecordV2`] (mint v4).
+pub const COPY_RECORD_V2_VERSION: u8 = 2;
+/// Longest note on a copy, in bytes.
+pub const MAX_NOTE_LEN: usize = 1024;
+
+/// A mint v4 copy's record, stored at `copy_pda(config, holding)` when the copy is printed and
+/// never changed after. The fields up to `number` are laid out as in [`CopyRecord`].
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct CopyRecordV2 {
+    pub version: u8,
+    pub config: AccountId,
+    pub holding: AccountId,
+    /// 1-based: the collection's `minted` count right after this claim.
+    pub number: u64,
+    /// What the minter wrote about this copy, at most [`MAX_NOTE_LEN`] bytes. The program gives
+    /// it no meaning; readers must treat it as untrusted bytes. Empty without a minter.
+    pub note: Vec<u8>,
+}
+
+impl CopyRecordV2 {
+    /// `None` for an empty account, bytes that don't decode, or another record version.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        borsh::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|r| r.version == COPY_RECORD_V2_VERSION)
+    }
+
+    /// Reads a copy record of any mint program version: a v2/v3 record has an empty note.
+    #[must_use]
+    pub fn decode_any(bytes: &[u8]) -> Option<Self> {
+        match bytes.first() {
+            Some(&COPY_RECORD_V2_VERSION) => Self::decode(bytes),
+            Some(&COPY_RECORD_VERSION) => CopyRecord::decode(bytes).map(|r| Self {
+                version: r.version,
+                config: r.config,
+                holding: r.holding,
+                number: r.number,
+                note: Vec::new(),
+            }),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        borsh::to_vec(self).expect("borsh serialization is infallible")
+    }
+}
+
+/// Root messages of the mint v4 program. `Init` has the same wire bytes as
+/// [`MintMessageV3::Init`]; `Claim` adds `note` after `to`.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum MintMessageV4 {
+    /// As [`MintMessageV3::Init`].
+    Init {
+        salt: [u8; 32],
+        name: String,
+        printable_supply: u128,
+        metadata: nft_wire::NftMetadata,
+        price: u128,
+        treasury: AccountId,
+        minter: Option<AccountId>,
+        description: String,
+    },
+    /// As [`MintMessageV3::Claim`], plus the `note` kept in the copy's record. Refused when the
+    /// note is over [`MAX_NOTE_LEN`] bytes, or not empty in a collection with no minter.
+    Claim {
+        payer: AccountId,
+        to: AccountId,
+        note: Vec<u8>,
+    },
+}
+
+/// Internal messages sent only between actors of the mint v4 program.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum MintInternalV4 {
+    InitConfig {
+        staging: AccountId,
+        salt: [u8; 32],
+        name: String,
+        printable_supply: u128,
+        metadata: nft_wire::NftMetadata,
+        price: u128,
+        treasury: AccountId,
+        minter: Option<AccountId>,
+        description: String,
+    },
+    /// Sent by the v4 claim from the config actor to `copy_pda(config, holding)`.
+    RecordCopy {
+        holding: AccountId,
+        number: u64,
+        note: Vec<u8>,
+    },
+}
