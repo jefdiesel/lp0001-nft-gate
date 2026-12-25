@@ -2386,6 +2386,6 @@ mod tests {
             .err()
             .expect("--version should exit with DisplayVersion");
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(err.to_string(), "pioneers-cli 0.3.1\n");
+        assert_eq!(err.to_string(), "pioneers-cli 0.3.2\n");
     }
 }
