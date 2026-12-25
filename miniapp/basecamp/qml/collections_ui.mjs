@@ -526,7 +526,7 @@ export function completionLine(copy) {
 
 // ── Item and collection views (0.8.1) ──
 
-// The run on a card: "Score 9,970 · 8:36.30" ("" when it has no readable note).
+// The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note).
 export function completionShortLine(copy) {
     var note = completionNote(copy)
     return note ? runShortLine(note.score, note.time) : ""

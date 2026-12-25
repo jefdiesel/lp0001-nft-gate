@@ -31,7 +31,7 @@ mint v4, a new program on the official 0.4.1 testnet: see
   Continue and claim from the finish screen: your NFT holding is kept, so it isn't paid for
   again."
 - **Your copies.** A Completion copy shows its character's own picture (a 384 × 384 picture on
-  ChunkTech, loaded like per-copy pictures) and its score and time, e.g. "Score 9,970 · 8:32.25";
+  ChunkTech, loaded like per-copy pictures) and its score and time, e.g. "Score 9,840 · 8:41.62";
   its item view has the character and lives lost too (see "Item and collection views" below). A
   copy whose note is missing or can't be read shows the collection's picture and no game lines.
 - **Your claims.** The claims card lists the claims still under way, waiting, refused or failed

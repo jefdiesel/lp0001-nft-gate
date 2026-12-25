@@ -1649,8 +1649,8 @@ Item {
                 refreshCollections(function() {
                     if (Stub.stubViewHolding(stubMode) !== "") openCopyView(Stub.stubViewHolding(stubMode), "copies")
                     else if (Stub.stubViewConfig(stubMode) !== "") openCollectionView(Stub.stubViewConfig(stubMode))
-                    // The Finisher copy's screen shows its Details unfolded (the Completion one folded).
-                    if (stubMode === "copy-view-finisher" && typeof copyViewDetails !== "undefined") copyViewDetails.open = true
+                    // The Completion copy's screen shows its Details unfolded (the Finisher one folded).
+                    if (stubMode === "copy-view" && typeof copyViewDetails !== "undefined") copyViewDetails.open = true
                 })
             } else if (ColUi.isCollectionStubMode(stubMode)) {
                 activeTab = ColUi.TAB_COLLECTIONS

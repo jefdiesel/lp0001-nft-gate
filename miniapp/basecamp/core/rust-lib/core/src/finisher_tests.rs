@@ -3897,8 +3897,8 @@ fn printed_copies_keep_only_well_formed_entries() {
             json!(collections::NOTE_MAX_SCORE + 1),
         ),
         ("negative score", "score", json!(-5)),
-        ("fractional score", "score", json!(9970.5)),
-        ("score as text", "score", json!("9970")),
+        ("fractional score", "score", json!(9000.5)),
+        ("score as text", "score", json!("9000")),
         ("huge score", "score", json!(1e30)),
         (
             "time past the cap",
