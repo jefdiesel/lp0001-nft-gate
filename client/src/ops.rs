@@ -30,7 +30,7 @@ use mint_core::{
     config_pda, config_seed, copy_pda, copy_seed, definition_pda, definition_seed, master_pda,
     master_seed,
     nft_wire::{MetadataStandard, NftMetadata},
-    CopyRecord, MintMessage, MintMessageV3, MintState, MintStateV3, MAX_DESCRIPTION_LEN,
+    CopyRecordV2, MintMessage, MintMessageV3, MintMessageV4, MintState, MintStateV3, MAX_DESCRIPTION_LEN, MAX_NOTE_LEN,
 };
 use nft_core::NftState;
 use program_loader_core::LoaderActorState as _;
@@ -2105,6 +2105,9 @@ pub struct CollectionClaimParams {
     /// Test only: send the claim even when its simulation reverts (it pays its fee), to show a
     /// refusal on chain. The result then has `reverted: true` and the simulated reason.
     pub allow_revert: bool,
+    /// `Some`: the mint program is v4, and this note goes into the copy's record (it may be
+    /// empty). The config does not tell v4 from v3, so the caller has to know.
+    pub note: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2793,6 +2796,15 @@ pub async fn claim_collection_copy(
         }
     }
 
+    if let Some(note) = &params.note {
+        if note.len() > MAX_NOTE_LEN {
+            bail!("The note is {} bytes; the most is {MAX_NOTE_LEN}.", note.len());
+        }
+        if !is_v3 {
+            bail!("Only a mint v4 collection's copies carry a note.");
+        }
+    }
+
     let expected_cfg = config_pda(&params.mint_program, &state.salt, &state.staging);
     if expected_cfg != cfg {
         bail!("Account {cfg} is not a valid config PDA of this mint program.");
@@ -2863,11 +2875,18 @@ pub async fn claim_collection_copy(
             .without_authorization(),
         );
     }
-    // Same bytes as `MintMessageV3::Claim`.
-    let bytes = borsh::to_vec(&MintMessage::Claim {
-        payer: params.payer,
-        to: holding,
-    })?;
+    let bytes = match params.note {
+        Some(note) => borsh::to_vec(&MintMessageV4::Claim {
+            payer: params.payer,
+            to: holding,
+            note,
+        })?,
+        // Same bytes as `MintMessageV3::Claim`.
+        None => borsh::to_vec(&MintMessage::Claim {
+            payer: params.payer,
+            to: holding,
+        })?,
+    };
 
     let mut two_signer = true;
     let mut move_fee_paid: u128 = 0;
@@ -3207,9 +3226,9 @@ pub async fn open_holding(
     })
 }
 
-/// The copy number in a v2 copy record, if the record is for this collection and holding.
+/// The copy number in a copy record of any mint version, if the record is for this collection and holding.
 pub fn copy_number_from_record(raw: &[u8], config: &AccountId, holding: &AccountId) -> Option<u64> {
-    let rec = CopyRecord::decode(raw)?;
+    let rec = CopyRecordV2::decode_any(raw)?;
     (rec.config == *config && rec.holding == *holding && rec.number > 0).then_some(rec.number)
 }
 
@@ -3641,7 +3660,7 @@ mod tests {
         let cfg = AccountId::new([1; 32]);
         let hold = AccountId::new([2; 32]);
         let other = AccountId::new([3; 32]);
-        let raw = CopyRecord {
+        let raw = mint_core::CopyRecord {
             version: mint_core::COPY_RECORD_VERSION,
             config: cfg,
             holding: hold,
