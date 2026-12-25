@@ -89,7 +89,7 @@ chain for this claim first", which fits both the row's Claim button and the bann
     copies are marked "Yours". Sort by Score (high first), Time (fastest first) or Number. If the
     list can't be read, your own copies show with a line saying so, and Refresh asks again;
   - a **one-picture-per-copy** collection: every copy's own picture, #1 to #N, marked Printed or
-    Not printed yet;
+    Not printed yet, under the heading "Copies";
   - any other collection: your copies and the printed count.
   Cards show 12 at a time ("Show 12 more"), and their pictures load one after another. Back
   returns to the list where it was.
@@ -125,7 +125,6 @@ chain for this claim first", which fits both the row's Claim button and the bann
 
 - The collection view's list is the referee's: a copy that changed hands still shows the account
   it was printed to, and "Yours" marks only copies whose holding you hold.
-
 - A run that used Continue and then started again from level 1 earns the Finisher NFT here,
   though the referee would take it for the Completion NFT: without replaying the run, Logos
   Pioneers can't tell which markers the game acted on.

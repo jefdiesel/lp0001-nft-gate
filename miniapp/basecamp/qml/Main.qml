@@ -5001,7 +5001,7 @@ Item {
 
                             Text {
                                 textFormat: Text.PlainText
-                                text: root.colViewKind === "other" ? "Your copies" : "Printed copies"
+                                text: root.colViewKind === "other" ? "Your copies" : (root.colViewKind === "percopy" ? "Copies" : "Printed copies")
                                 color: look.ink
                                 font.family: look.sans
                                 font.pixelSize: look.px(18)
