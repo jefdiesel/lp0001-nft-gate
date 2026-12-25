@@ -59,3 +59,6 @@ unfinished collection still reads from it; older ones go on the next save.
 - Storing the pictures takes a while: each is stored on its own. A set of 100 took 6 hours on
   testnet 0.4.1 (2026-12-24, about 3.5 minutes a picture), then a few minutes to create and list
   the collection. Keep Basecamp open until it says the collection is listed.
+- A claim cut off by closing Basecamp before it was sent through comes back as stopped. Its Try
+  again waits for the proving tools like any new claim; Refresh still finds a copy that landed,
+  and nothing is sent twice.
