@@ -573,6 +573,18 @@ mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
 echo "$sub $replay" >> "{log}"
 mode=$(cat "{dir}/holding-mode" 2>/dev/null)
 acct_mode=$(cat "{dir}/new-account-mode" 2>/dev/null)
+chunk_mode=$(cat "{dir}/chunk-mode" 2>/dev/null)
+# The two failures seen live (0.7.2) when a send is simulated without RISC Zero's prover 3.1.0:
+# none at all, and an older one (its message spans several lines).
+no_r0vm="Failed to execute program: No such file or directory (os error 2)"
+old_r0vm="Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate.
+Do one of the following to fix this issue:
+
+* Run cargo risczero install
+
+risc0-zkvm version: 3.1.0
+r0vm server version: 3.0.5"
+revert="The transaction reverts when simulated and would still pay its fee, so it was not sent"
 # A helper that announces its sends (0.7.2); "hang-old" plays one from before.
 [ "$mode" = "hang-old" ] || echo "SENDS_MARKED 1" >&2
 case "$sub" in
@@ -583,9 +595,16 @@ case "$sub" in
       hang) exec sleep 30 ;;
     esac
     echo '{{"account":"Public/{HOLD}"}}' ;;
-  chunk-upload) echo '{{"cid":"cid://{REPLAY_CID}","stored_size":300,"pieces":1}}' ;;
+  chunk-upload)
+    case "$chunk_mode" in
+      no-r0vm) echo "FAILED: ChunkTech piece 0 send failed: $revert: $no_r0vm" >&2; exit 1 ;;
+      old-r0vm) echo "FAILED: ChunkTech piece 0 send failed: $revert: $old_r0vm" >&2; exit 1 ;;
+    esac
+    echo '{{"cid":"cid://{REPLAY_CID}","stored_size":300,"pieces":1}}' ;;
   holding-open)
     case "$mode" in
+      no-r0vm) echo "FAILED: $revert: $no_r0vm" >&2; exit 1 ;;
+      old-r0vm) echo "FAILED: $revert: $old_r0vm" >&2; exit 1 ;;
       hang|hang-old) exec sleep 30 ;;
       hang-bump) touch "{dir}/nonce-bumped"; exec sleep 30 ;;
       hang-sent) echo "SENDING_TX {tx}" >&2; exec sleep 30 ;;
@@ -635,6 +654,22 @@ impl Fixture {
     /// How the fake helper's `new-public-account` behaves next ("" = at once, "slow", "hang").
     fn new_account_mode(&self, mode: &str) {
         std::fs::write(self.dir.join("new-account-mode"), mode).unwrap();
+    }
+
+    /// How the fake helper's `chunk-upload` behaves next ("" = it stores the run record,
+    /// "no-r0vm" / "old-r0vm" = its first send's simulation fails for want of the prover).
+    fn chunk_mode(&self, mode: &str) {
+        std::fs::write(self.dir.join("chunk-mode"), mode).unwrap();
+    }
+
+    /// Takes RISC Zero's prover away (the fake r0vm beside the helper), or puts it back.
+    fn r0vm_installed(&self, installed: bool) {
+        let r0vm = self.dir.join("fake-bin").join("r0vm");
+        if installed {
+            write_exec(&r0vm, "#!/bin/sh\necho 'r0vm 3.1.0'\n");
+        } else {
+            let _ = std::fs::remove_file(r0vm);
+        }
     }
 
     /// Whether the referee's games list leaves the game out (a 200 answer without it).
@@ -1936,6 +1971,10 @@ fn failure_words_say_nothing_is_paid_twice_once_and_bad_request_has_try_again() 
         crate::jobs::HOLDING_FAILED_WORDS,
         crate::jobs::HOLDING_FAILED_MAYBE_WORDS,
         crate::jobs::NEW_ACCOUNT_FAILED_WORDS,
+        crate::jobs::PROVER_MISSING_PAID_WORDS,
+        crate::jobs::UPLOAD_PROVER_WORDS,
+        crate::jobs::HOLDING_PROVER_WORDS,
+        crate::jobs::HOLDING_PROVER_MAYBE_WORDS,
         finisher::NO_ANSWER_WORDS,
         finisher::CLAIM_LOST_WORDS,
         finisher::REFEREE_UNREACHABLE_WORDS,
@@ -2164,6 +2203,8 @@ fn answers_after_paying_never_say_nothing_was_paid_and_a_spent_claim_gives_its_r
         crate::jobs::HOLDING_NO_ANSWER_UNPAID_WORDS,
         crate::jobs::HOLDING_FAILED_WORDS,
         crate::jobs::HOLDING_SHORT_WORDS,
+        crate::jobs::HOLDING_PROVER_WORDS,
+        crate::jobs::PROVER_MISSING_WORDS,
         finisher::REPLAY_ROOT_FORM_WORDS,
     ] {
         let a = finisher::claim_answer(&paid, words);
@@ -2283,4 +2324,266 @@ fn remembered_game_names_are_merged_and_kept_small() {
         assert!(list.iter().all(|g| titles.contains_key(&g.game_id)));
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── The prover (r0vm) before anything is paid (0.7.2e) ──────────────────────
+
+/// RISC Zero's dev mode or a prover named from outside changes what counts as installed: the
+/// prover tests below only run without them (they never set either, as tests run in parallel).
+fn prover_env_is_set() -> bool {
+    std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1")
+        || std::env::var_os("RISC0_SERVER_PATH").is_some_and(|p| !p.is_empty())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claim_without_the_prover_stops_before_anything_is_paid_and_goes_on_once_installed() {
+    if prover_env_is_set() {
+        eprintln!("skipped: RISC0_DEV_MODE or RISC0_SERVER_PATH is set");
+        return;
+    }
+    let fx = fixture("no-prover");
+    let mut core = fx.core();
+    let run = replay_text(GAME, ROOT, "WON");
+    fx.r0vm_installed(false);
+    assert_eq!(
+        call(&mut core, "quote", &params(&run))["ok"],
+        true,
+        "the sheet still shows its price"
+    );
+
+    // No r0vm at all: nothing is stored, nothing is opened, and LNS Browser hears "refused".
+    let started = start(&mut core, &params(&run));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(job["error"], crate::jobs::PROVER_MISSING_WORDS, "{job}");
+    assert_plain(crate::jobs::PROVER_MISSING_WORDS);
+    assert_eq!(job["result"]["prover_missing"], true, "{job}");
+    assert_eq!(job["result"]["can_retry"], true, "{job}");
+    let answer = &job["result"]["answer"];
+    assert_eq!(ok_state(answer), (json!(false), json!("refused")), "{job}");
+    assert_eq!(answer["message"], crate::jobs::PROVER_MISSING_WORDS);
+    assert_eq!(answer["replay_cid"], "");
+    assert_eq!(answer["number"], "");
+    assert_eq!(
+        (
+            fx.runs("chunk-upload"),
+            fx.runs("holding-open"),
+            fx.runs("new-public-account")
+        ),
+        (0, 0, 0),
+        "nothing sent"
+    );
+    let c = saved(&fx.dir, GAME);
+    assert!(
+        !c.upload_started && !c.holding_maybe_sent && !c.submitted,
+        "{c:?}"
+    );
+    assert!(!finisher::anything_started(&c));
+    let r = row(&mut core, GAME);
+    assert_eq!(r["can_retry"], true, "{r}");
+    assert_eq!(r["message"], crate::jobs::PROVER_MISSING_WORDS, "{r}");
+    assert!(r["answer"].is_null(), "nothing paid: {r}");
+
+    // Another version of r0vm (3.0.5) is no better: still nothing sent.
+    write_exec(
+        &fx.dir.join("fake-bin").join("r0vm"),
+        "#!/bin/sh\necho 'r0vm 3.0.5'\n# an older prover\n",
+    );
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["error"], crate::jobs::PROVER_MISSING_WORDS, "{job}");
+    assert_eq!(job["result"]["answer"]["state"], "refused", "{job}");
+    assert_eq!(fx.runs("chunk-upload") + fx.runs("holding-open"), 0);
+
+    // Installed: Try again stores the run, opens the holding and asks the referee (busy).
+    fx.r0vm_installed(true);
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    assert_eq!(job["result"]["prover_missing"], false, "{job}");
+    assert_eq!((fx.runs("chunk-upload"), fx.runs("holding-open")), (1, 1));
+    assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
+
+    // All paid for, only the referee left: no prover needed, so it ends without one.
+    fx.r0vm_installed(false);
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["result"]["answer"]["state"], "verified", "{job}");
+    assert_eq!(
+        (fx.runs("chunk-upload"), fx.runs("holding-open")),
+        (1, 1),
+        "nothing paid twice"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_claim_paid_in_part_without_the_prover_stays_working_and_sends_nothing() {
+    if prover_env_is_set() {
+        eprintln!("skipped: RISC0_DEV_MODE or RISC0_SERVER_PATH is set");
+        return;
+    }
+    let fx = fixture("no-prover-paid");
+    let mut core = fx.core();
+    quick_limits(&mut core);
+    let run = replay_text(GAME, ROOT, "WON");
+    // The run record is stored; opening the holding fails before anything goes out.
+    fx.holding_mode("timeout");
+    let started = start(&mut core, &params(&run));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(
+        job["error"],
+        crate::jobs::HOLDING_NO_ANSWER_UNPAID_WORDS,
+        "{job}"
+    );
+    assert_eq!((fx.runs("chunk-upload"), fx.runs("holding-open")), (1, 1));
+
+    // The prover goes away: Try again sends nothing, and LNS Browser still hears "working".
+    fx.holding_mode("");
+    fx.r0vm_installed(false);
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(
+        job["error"],
+        crate::jobs::PROVER_MISSING_PAID_WORDS,
+        "{job}"
+    );
+    assert!(!crate::jobs::PROVER_MISSING_PAID_WORDS.contains("Nothing was paid"));
+    assert_plain(crate::jobs::PROVER_MISSING_PAID_WORDS);
+    assert_eq!(job["result"]["prover_missing"], true, "{job}");
+    assert_eq!(job["result"]["can_retry"], true, "{job}");
+    let answer = &job["result"]["answer"];
+    assert_eq!(ok_state(answer), (json!(true), json!("working")), "{job}");
+    assert_eq!(answer["replay_cid"], REPLAY_CID);
+    let m = answer["message"].as_str().unwrap();
+    assert_eq!(m.matches("paid twice").count(), 1, "{m}");
+    assert_eq!(
+        (fx.runs("chunk-upload"), fx.runs("holding-open")),
+        (1, 1),
+        "nothing sent"
+    );
+    assert!(!saved(&fx.dir, GAME).holding_maybe_sent);
+    // A new start of the same run (from LNS Browser) is the same: working, nothing sent.
+    let started = start(&mut core, &params(&run));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(
+        job["error"],
+        crate::jobs::PROVER_MISSING_PAID_WORDS,
+        "{job}"
+    );
+    assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
+    assert_eq!(fx.runs("chunk-upload") + fx.runs("holding-open"), 2);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_helper_without_the_prover_gets_proving_tools_words_not_try_again_in_a_minute() {
+    // The r0vm beside the helper passes the check, but the helper's own run can't use it (as when
+    // an older r0vm on PATH is what the helper finds).
+    let fx = fixture("helper-no-prover");
+    let mut core = fx.core();
+    quick_limits(&mut core);
+    let run = replay_text(GAME, ROOT, "WON");
+    for (mode, label) in [("no-r0vm", "none"), ("old-r0vm", "an older one")] {
+        fx.chunk_mode(mode);
+        let started = start(&mut core, &params(&run));
+        let job = wait_job(&mut core, &started);
+        assert_eq!(
+            job["error"],
+            crate::jobs::UPLOAD_PROVER_WORDS,
+            "{label}: {job}"
+        );
+        assert_eq!(job["result"]["prover_missing"], true, "{job}");
+        assert_eq!(job["result"]["can_retry"], true, "{job}");
+        // Storing had started: maybe paid, so "working".
+        assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
+        assert!(saved(&fx.dir, GAME).upload_started);
+    }
+    assert_eq!(fx.runs("holding-open"), 0);
+    fx.chunk_mode("");
+    for (mode, label) in [("no-r0vm", "none"), ("old-r0vm", "an older one")] {
+        fx.holding_mode(mode);
+        let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+        let job = wait_job(&mut core, &started);
+        // Nothing went out (no send line, the nonce did not move): said so for the holding.
+        assert_eq!(
+            job["error"],
+            crate::jobs::HOLDING_PROVER_WORDS,
+            "{label}: {job}"
+        );
+        assert_eq!(job["result"]["prover_missing"], true, "{job}");
+        let m = job["result"]["answer"]["message"].as_str().unwrap();
+        assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
+        assert!(!m.contains("Nothing was paid"), "{m}");
+        assert!(!saved(&fx.dir, GAME).holding_maybe_sent);
+    }
+    assert_eq!(
+        fx.runs("chunk-upload"),
+        3,
+        "stored once after the two failures"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn prover_failures_map_to_proving_tools_words_and_keep_the_maybe_sent_logic() {
+    use crate::jobs::{holding_failure_words, upload_failure_words, HoldingAfter};
+    use crate::wallet::CliError;
+    let none = CliError::Failed("ChunkTech piece 0 send failed: The transaction reverts when simulated and would still pay its fee, so it was not sent: Failed to execute program: No such file or directory (os error 2)".to_owned());
+    let old_one_line = CliError::Failed("The transaction reverts when simulated and would still pay its fee, so it was not sent: Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate. Do one of the following to fix this issue: risc0-zkvm version: 3.1.0 r0vm server version: 3.0.5".to_owned());
+    // Only the last line of a message on several lines reaches the core.
+    let old_last_line = CliError::Failed("r0vm server version: 3.0.5".to_owned());
+    for e in [&none, &old_one_line, &old_last_line] {
+        assert_eq!(
+            upload_failure_words(e, false),
+            crate::jobs::UPLOAD_PROVER_WORDS
+        );
+        assert_eq!(
+            holding_failure_words(e, false, HoldingAfter::NothingPaid),
+            crate::jobs::HOLDING_PROVER_WORDS
+        );
+        assert_eq!(
+            holding_failure_words(e, false, HoldingAfter::Unknown),
+            crate::jobs::HOLDING_PROVER_MAYBE_WORDS
+        );
+        // Stopped at its limit: still the network's words, as before.
+        assert_eq!(
+            upload_failure_words(e, true),
+            crate::jobs::UPLOAD_NO_ANSWER_WORDS
+        );
+        assert_eq!(
+            holding_failure_words(e, true, HoldingAfter::Unknown),
+            crate::jobs::HOLDING_NO_ANSWER_MAYBE_WORDS
+        );
+    }
+    // A program that failed for another reason keeps its words.
+    let other = CliError::Failed("Failed to execute program: guest panicked".to_owned());
+    assert_eq!(
+        upload_failure_words(&other, false),
+        crate::jobs::UPLOAD_FAILED_WORDS
+    );
+    assert_eq!(
+        holding_failure_words(&other, false, HoldingAfter::NothingPaid),
+        crate::jobs::HOLDING_FAILED_WORDS
+    );
+    let gone = CliError::Failed("No such file or directory (os error 2)".to_owned());
+    assert_eq!(
+        upload_failure_words(&gone, false),
+        crate::jobs::UPLOAD_FAILED_WORDS
+    );
+    // The maybe-sent words never say nothing was paid.
+    for w in [
+        crate::jobs::UPLOAD_PROVER_WORDS,
+        crate::jobs::HOLDING_PROVER_MAYBE_WORDS,
+        crate::jobs::PROVER_MISSING_PAID_WORDS,
+    ] {
+        assert!(!w.contains("Nothing was paid"), "{w}");
+        assert_plain(w);
+    }
+    assert_plain(crate::jobs::HOLDING_PROVER_WORDS);
 }

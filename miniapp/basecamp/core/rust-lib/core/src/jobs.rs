@@ -3375,7 +3375,7 @@ pub fn new_job_id(prefix: &str) -> String {
 // ── Finisher NFTs (0.7.2) ────────────────────────────────────────────────────
 
 use crate::finisher::{self, FinisherClaim, FinisherLocalState, Plan, RefereeReply};
-use crate::prover::{helper_supports_finisher, FINISHER_HELPER_MESSAGE};
+use crate::prover::{has_prover, helper_supports_finisher, FINISHER_HELPER_MESSAGE};
 
 /// How often a sent holding is offered to the referee again when it says it can't see it yet.
 const NO_HOLDING_RETRIES: usize = 3;
@@ -3405,6 +3405,29 @@ pub const HOLDING_SHORT_MAYBE_WORDS: &str = "Your Pioneers account may not hold 
 pub const HOLDING_FAILED_WORDS: &str =
     "Could not open your NFT holding. Nothing was paid for it. Try again in a minute.";
 pub const HOLDING_FAILED_MAYBE_WORDS: &str = "Could not finish opening your NFT holding. Press Try again in a minute: the holding is checked first, so it is never paid for twice.";
+/// The prover (r0vm) isn't in place, so no send can be made (0.7.2: each public send is
+/// simulated with it first), and nothing was ever paid for this game's claim.
+pub const PROVER_MISSING_WORDS: &str = "Logos Pioneers' proving tools aren't installed, so the claim can't be sent. Nothing was paid. Install them, then press Try again in Logos Pioneers → Collections.";
+/// The same once something was paid for this game's claim before.
+pub const PROVER_MISSING_PAID_WORDS: &str = "Logos Pioneers' proving tools aren't installed, so the claim can't go on. Install them, then press Try again in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice.";
+/// Storing the run record failed because the helper's prover is missing or another version.
+pub const UPLOAD_PROVER_WORDS: &str = "Logos Pioneers' proving tools are missing or out of date, so your run record can't be stored. Install them, then press Try again in Logos Pioneers → Collections: what was sent is checked first, so nothing is paid twice.";
+/// Opening the holding failed for the same reason, and nothing went out for it.
+pub const HOLDING_PROVER_WORDS: &str = "Logos Pioneers' proving tools are missing or out of date, so your NFT holding can't be opened. Nothing was paid for it. Install them, then press Try again in Logos Pioneers → Collections: nothing is paid twice.";
+/// The same when a send for the holding may have gone out (an earlier try, or unread).
+pub const HOLDING_PROVER_MAYBE_WORDS: &str = "Logos Pioneers' proving tools are missing or out of date, so your NFT holding can't be opened. Install them, then press Try again in Logos Pioneers → Collections: the holding is checked first, so it is never paid for twice.";
+
+/// Whether a claim's words say its proving tools are missing (the job's `prover_missing`).
+fn says_prover_missing(words: &str) -> bool {
+    [
+        PROVER_MISSING_WORDS,
+        PROVER_MISSING_PAID_WORDS,
+        UPLOAD_PROVER_WORDS,
+        HOLDING_PROVER_WORDS,
+        HOLDING_PROVER_MAYBE_WORDS,
+    ]
+    .contains(&words)
+}
 
 /// How long each paid Finisher step may run before Logos Pioneers stops it (0.7.2: a helper
 /// once waited 15 minutes on a sequencer that never answered). The helper itself gives up on a
@@ -3667,6 +3690,8 @@ fn fail_finisher_job(store: &JobStore, id: &str, game_id: &str, code: &str, word
         ..Default::default()
     });
     let answer = finisher::claim_answer(&c, &words);
+    // The app reads the proving tools' state again on this, so the sheet offers to install them.
+    let prover_missing = says_prover_missing(&words);
     fail_job(
         store,
         id,
@@ -3677,6 +3702,7 @@ fn fail_finisher_job(store: &JobStore, id: &str, game_id: &str, code: &str, word
             "replay_cid": c.replay_cid,
             "holding": c.holding,
             "can_retry": finisher::claim_view(&c)["can_retry"],
+            "prover_missing": prover_missing,
             "answer": answer
         }),
     );
@@ -3949,7 +3975,7 @@ impl HoldingStep {
 
 /// What the chain says after opening a holding did not end cleanly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HoldingAfter {
+pub(crate) enum HoldingAfter {
     /// The holding is open for this collection: the step worked.
     Open,
     /// Nothing went out: the helper never reached a send and the main account's nonce did not
@@ -4002,18 +4028,34 @@ fn sounds_unreachable(raw: &str) -> bool {
         || l.contains("could not reach")
 }
 
+/// Whether a helper's failure line says RISC Zero's prover could not run when a send was
+/// simulated: not there ("No such file or directory") or another version than the helper's
+/// (0.7.2: both seen live, and Try again could never work). RISC Zero's version message spans
+/// several lines, and only the last line reaches here when it isn't on one line: "r0vm server
+/// version: …".
+fn sounds_prover_missing(raw: &str) -> bool {
+    let l = raw.to_ascii_lowercase();
+    (l.contains("failed to execute program")
+        && (l.contains("no such file or directory") || l.contains("r0vm")))
+        || l.contains("r0vm server version")
+        || l.contains("r0vm server is not compatible")
+}
+
 /// The plain words for a holding-open that did not end cleanly (never the helper's own text).
-fn holding_failure_words(e: &CliError, stopped: bool, after: HoldingAfter) -> String {
+pub(crate) fn holding_failure_words(e: &CliError, stopped: bool, after: HoldingAfter) -> String {
     let raw = e.message();
     if raw == wallet::HELPER_BUSY_WORDS {
         return wallet::HELPER_BUSY_WORDS.to_owned();
     }
+    let prover = !stopped && sounds_prover_missing(raw);
     match after {
+        HoldingAfter::NothingPaid if prover => HOLDING_PROVER_WORDS.to_owned(),
         HoldingAfter::NothingPaid if stopped || sounds_unreachable(raw) => {
             HOLDING_NO_ANSWER_UNPAID_WORDS.to_owned()
         }
         HoldingAfter::NothingPaid if sounds_short(raw) => HOLDING_SHORT_WORDS.to_owned(),
         HoldingAfter::NothingPaid => HOLDING_FAILED_WORDS.to_owned(),
+        _ if prover => HOLDING_PROVER_MAYBE_WORDS.to_owned(),
         _ if stopped || sounds_unreachable(raw) => HOLDING_NO_ANSWER_MAYBE_WORDS.to_owned(),
         _ if sounds_short(raw) => HOLDING_SHORT_MAYBE_WORDS.to_owned(),
         _ => HOLDING_FAILED_MAYBE_WORDS.to_owned(),
@@ -4021,10 +4063,12 @@ fn holding_failure_words(e: &CliError, stopped: bool, after: HoldingAfter) -> St
 }
 
 /// The plain words for a run record upload that did not end cleanly.
-fn upload_failure_words(e: &CliError, stopped: bool) -> String {
+pub(crate) fn upload_failure_words(e: &CliError, stopped: bool) -> String {
     let raw = e.message();
     if raw == wallet::HELPER_BUSY_WORDS {
         wallet::HELPER_BUSY_WORDS.to_owned()
+    } else if !stopped && sounds_prover_missing(raw) {
+        UPLOAD_PROVER_WORDS.to_owned()
     } else if stopped || sounds_unreachable(raw) {
         UPLOAD_NO_ANSWER_WORDS.to_owned()
     } else if sounds_short(raw) {
@@ -4120,6 +4164,23 @@ fn run_finisher_claim_job(
             accept_claim(&dir, cfg, game_id, &state, number, &message);
             return finish_finisher_job(store, id, game_id);
         }
+    }
+
+    // Storing the run record and opening the holding are public sends, and the helper simulates
+    // each with RISC Zero's prover first (0.7.2: without it every send failed, so Try again never
+    // worked). Checked as the app's "proving tools ready" is (skipped in RISC0_DEV_MODE=1),
+    // before anything can be paid. A claim that only waits for the referee needs no prover.
+    let sends_left = finisher::root_key(&claim.replay_cid).is_empty() || !claim.holding_open;
+    if sends_left && !has_prover(&dir, cfg, helper_override) {
+        let paid_before = load_claim(&dir, game_id)
+            .as_ref()
+            .is_some_and(finisher::anything_started);
+        let words = if paid_before {
+            PROVER_MISSING_PAID_WORDS
+        } else {
+            PROVER_MISSING_WORDS
+        };
+        return fail("", words.to_owned());
     }
 
     // 3. The run record on ChunkTech (kept: a retry never stores it twice).

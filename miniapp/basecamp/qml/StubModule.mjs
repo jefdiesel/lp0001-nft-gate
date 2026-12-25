@@ -60,7 +60,11 @@ var STUB_FIN_DESCRIPTION = "For everyone who finishes Gauntlet Run (lns://gauntl
 var FINISHER_MODES = ["finisher-list", "finisher-sheet", "finisher-sheet-short", "finisher-claiming",
     "finisher-accepted", "finisher-landed", "finisher-refused", "finisher-too-long", "finisher-retry",
     "finisher-duplicate", "finisher-stopped", "finisher-root-refused", "finisher-ended", "finisher-already",
-    "finisher-unreachable"]
+    "finisher-unreachable", "finisher-sheet-prover", "finisher-retry-prover"]
+// "finisher-sheet-prover" / "finisher-retry-prover" (0.7.2e): the proving tools aren't installed.
+var FINISHER_NO_PROVER_MODES = ["finisher-sheet-prover", "finisher-retry-prover"]
+// The core's words for a run record whose first send failed for want of the prover (before 0.7.2e).
+var STUB_UPLOAD_FAILED = "Could not store your run record just now. Press Try again in a minute: what was sent is checked first, so nothing is paid twice."
 // The core's words for the 0.7.2 states (the same sentences as jobs.rs and finisher.rs).
 var STUB_HOLDING_STOPPED = "The network didn't answer while opening your NFT holding. Nothing was paid for it. Try again."
 var STUB_ROOT_FORM = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen."
@@ -1045,6 +1049,10 @@ export function createStubBridge(mode) {
     if (m === "finisher-retry") {
         initialFinClaims = [finClaim({ code: "BUSY", can_retry: true,
             message: "The referee is busy. Press Try again in Logos Pioneers → Collections in a minute." })]
+    } else if (m === "finisher-retry-prover") {
+        // Storing its run record had started (so maybe paid): nothing stored, no holding yet.
+        initialFinClaims = [finClaim({ replay_cid: "", holding: "", holding_open: false, can_retry: true,
+            message: STUB_UPLOAD_FAILED, answer: stubAnswer(true, "working", STUB_UPLOAD_FAILED, "") })]
     } else if (m === "finisher-landed" || m === "finisher-already") {
         initialFinClaims = [finClaim({ state: "landed", number: 2,
             message: "Your Finisher NFT #2 for Gauntlet Run is in Logos Pioneers → Collections." })]
@@ -1134,7 +1142,7 @@ export function createStubBridge(mode) {
         deployed: m !== "not_deployed",
         syncing: m === "syncing",
         helperOutdated: isToolsOutdated,
-        proverReady: m !== "prover_missing" && !isToolsOutdated,
+        proverReady: m !== "prover_missing" && FINISHER_NO_PROVER_MODES.indexOf(m) < 0 && !isToolsOutdated,
         faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
         faucetCustom: false,
         faucetClaimed: m === "funded" || isClaimRunning || isClaimedLike || isEnteredLike,

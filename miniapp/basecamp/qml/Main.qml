@@ -322,6 +322,16 @@ Item {
     // Checking and has no Close, so leaving it can never answer before that.
     readonly property bool finAnswerWaiting: finIntent !== null && finIntent.answered !== true && !finIntent.quote && String(finIntent.problem || "") !== ""
     readonly property bool finShortWaiting: finIntent !== null && finSheet !== null && finSheet.needsMore === true && !finClaimBusy && finIntent.done !== true && String(finIntent.problem || "") === ""
+    // The sheet's claim still sends something and the proving tools aren't ready (0.7.2e): Claim
+    // waits for them, and the sheet offers to install them. The core's own check decides (status
+    // prover.ready), with Names Wallet too: a Finisher claim always runs on the Pioneers helper and
+    // wallet. Never before a status was read. Installing pays nothing, so it never counts as paid.
+    readonly property bool finProverWaiting: finSheet !== null && coreAnswered && !proverReady && finIntent.done !== true && String(finIntent.problem || "") === "" && FinUi.sheetNeedsProver(finSheet)
+    // The game whose Try again in "Your Finisher claims" waited for the proving tools ("" when
+    // none): its line says so while they aren't ready.
+    property string finRetryProverGame: ""
+    // A Try again there needs the proving tools and they aren't ready: the card offers them.
+    readonly property bool finClaimsNeedProver: coreAnswered && !proverReady && FinUi.anyClaimNeedsProver(finClaims)
     readonly property var addNameCheck: ColUi.validateCollectionName(addName)
     readonly property var addCopiesCheck: ColUi.validateCopies(addCopies)
     readonly property var addFormCheck: ColUi.validateAddForm(addFormOptions())
@@ -716,10 +726,12 @@ Item {
         if (!it || it.answered === true || Date.now() - it.received < FinUi.ANSWER_BY_MS) return
         // Only this request's own claim counts (a Try again of another game may run meanwhile).
         var ownClaim = finClaimBusy && finJobGame !== "" && finJobGame === String(it.params.game_id || "").toLowerCase()
+        // A sheet that waited for the proving tools (installing them or not) paid nothing for them.
+        var waited = finProverWaiting ? FinUi.SHEET_WAITED_PROVER_LINE : FinUi.SHEET_WAITED_LINE
         if (ownClaim) answerFinisher(true, FinUi.TIMED_OUT_LINE, "", FinUi.STATE_WORKING)
-        else answerFinisherLeft(FinUi.SHEET_WAITED_LINE)
+        else answerFinisherLeft(waited)
         // Answered "cancelled": the sheet ends and says why (one answer per request).
-        if (finIntent && finIntent.answeredOk === false) finPatch({ line: FinUi.SHEET_WAITED_LINE, lineTone: "bad" })
+        if (finIntent && finIntent.answeredOk === false) finPatch({ line: waited, lineTone: "bad" })
     }
 
     // The core's answer for leaving this sheet when its claim was paid for in part already
@@ -981,11 +993,14 @@ Item {
             var first = !finIntent.quote
             finPatch({ quote: res, problem: "" })
             if (first) showFinisherSheet()
+            // Claim waits for the proving tools: their state is read again once (they may have
+            // been installed meanwhile, by Names Wallet for one), so Claim turns on if they are.
+            if (finProverWaiting) refreshCoreStatus(null)
         }, FinUi.QUOTE_TIMEOUT_MS)
     }
 
     function approveFinisher() {
-        if (!finIntent || !finIntent.quote || finClaimBusy || finIntent.done === true) return
+        if (!finIntent || !finIntent.quote || finClaimBusy || finIntent.done === true || finProverWaiting) return
         startFinisherJob(finIntent.params, String(finIntent.params.game_id || "").toLowerCase(), true)
     }
 
@@ -1009,6 +1024,15 @@ Item {
     // Try again from "Your Finisher claims": the core reuses the stored run and the open holding.
     function retryFinisherClaim(gameId) {
         if (finClaimBusy || !gameId) return
+        // It still sends something and the proving tools aren't ready (0.7.2e): no job (it could
+        // only fail), its line says so, and their state is read again.
+        var asked = String(gameId).toLowerCase()
+        if (coreAnswered && !proverReady && FinUi.claimNeedsProver(FinUi.findClaim(finClaims, asked))) {
+            finRetryProverGame = asked
+            refreshCoreStatus(null)
+            return
+        }
+        finRetryProverGame = ""
         // A sheet for this game that has ended (answered, nothing more to claim on it) goes: its
         // "request has ended" would sit beside this claim's progress (0.7.2).
         if (finIntent && finIntent.done === true && finIntent.answered === true
@@ -1090,6 +1114,10 @@ Item {
                 finClaimBusy = false
                 finJobId = ""
                 showFinLine(finJobGame, String(job.error || job.words || "Could not claim."), "bad")
+                // Stopped for want of the proving tools: their state is read again, so the sheet
+                // and the claims offer to install them (the Pioneers wallet's balance check below
+                // reads it already).
+                if (result.prover_missing === true && usingNamesWallet) refreshCoreStatus(null)
                 var forSheet = finIntent && finSheetGame() === finJobGame
                 if (forSheet) {
                     // A run the referee turned down can't be tried again: the sheet only closes.
@@ -1480,6 +1508,8 @@ Item {
                 refreshCollections(function() {
                     var m = stubMode
                     if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry" || m === "finisher-unreachable") return
+                    // Try again on a claim stopped at its run record, with the proving tools not installed.
+                    if (m === "finisher-retry-prover") { retryFinisherClaim(Stub.stubFinisherParams(m).game_id); return }
                     finisherIntentArrived("stub-request-1", Stub.stubFinisherParams(m), "LNS Browser")
                     if (m === "finisher-claiming" || m === "finisher-accepted" || m === "finisher-refused"
                         || m === "finisher-duplicate" || m === "finisher-stopped" || m === "finisher-ended") approveFinisher()
@@ -3578,6 +3608,53 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
+                        // The proving tools aren't ready (0.7.2e): Claim waits, and they install here.
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.showsCost && root.finProverWaiting
+                            Layout.fillWidth: true
+                            text: FinUi.proverSheetLine(root.proverInstallConfigured, root.helperOutdated)
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: finSheetCard.showsCost && root.finProverWaiting && root.proverInstallConfigured && !root.helperOutdated
+                            label: "Install proving tools"
+                            busyLabel: "Installing…"
+                            working: root.installingProver
+                            changes: true
+                            busy: root.anyBusy
+                            enabledNow: !root.finClaimBusy
+                            onPressed: root.startInstallProver()
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: finSheetCard.showsCost && root.finProverWaiting && root.proverInstallConfigured && root.helperOutdated
+                            label: "Update proving tools"
+                            busyLabel: "Updating…"
+                            working: root.installingProver
+                            changes: true
+                            busy: root.anyBusy
+                            enabledNow: !root.finClaimBusy
+                            onPressed: root.startInstallProver()
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.showsCost && root.finProverWaiting && root.installLine !== ""
+                            Layout.fillWidth: true
+                            text: root.installLine
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
                         // Wraps on narrow windows (390 px with Get test LEZ and Check again).
                         Flow {
                             visible: finSheetCard.showsCost
@@ -3590,7 +3667,7 @@ Item {
                                 label: finSheetCard.lineTone === "bad" ? "Try again" : "Claim"
                                 busyLabel: "Claiming…"
                                 working: root.finClaimBusy
-                                enabledNow: !root.finClaimBusy && !root.finQuoting && root.finSheet !== null && !root.finSheet.needsMore
+                                enabledNow: !root.finClaimBusy && !root.finQuoting && root.finSheet !== null && !root.finSheet.needsMore && !root.finProverWaiting
                                 onPressed: root.approveFinisher()
                             }
                             Action {
@@ -3936,6 +4013,8 @@ Item {
                                 required property var modelData
                                 readonly property var row: FinUi.claimRow(modelData)
                                 readonly property bool mine: root.finJobGame !== "" && root.finJobGame === row.gameId
+                                // Its Try again waited for the proving tools, which still aren't ready (0.7.2e).
+                                readonly property bool proverWait: !root.proverReady && root.finRetryProverGame !== "" && root.finRetryProverGame === String(row.gameId).toLowerCase()
                                 Layout.fillWidth: true
                                 spacing: 4
 
@@ -3953,8 +4032,9 @@ Item {
                                 Text {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
-                                    text: finClaimRow.mine && root.finClaimBusy && root.finLine !== "" ? root.finLine : finClaimRow.row.line
-                                    color: finClaimRow.row.tone === "good" ? look.good : (finClaimRow.row.tone === "pending" ? look.brass : look.dim)
+                                    text: finClaimRow.proverWait ? FinUi.proverRetryLine(finClaimRow.modelData)
+                                        : (finClaimRow.mine && root.finClaimBusy && root.finLine !== "" ? root.finLine : finClaimRow.row.line)
+                                    color: finClaimRow.proverWait ? look.brass : (finClaimRow.row.tone === "good" ? look.good : (finClaimRow.row.tone === "pending" ? look.brass : look.dim))
                                     font.family: look.sans
                                     font.pixelSize: look.px(13)
                                     wrapMode: Text.Wrap
@@ -3988,6 +4068,55 @@ Item {
                                     onPressed: root.retryFinisherClaim(finClaimRow.row.gameId)
                                 }
                             }
+                        }
+
+                        // Try again on a claim that still sends something needs the proving tools
+                        // (0.7.2e): offered here, also with Names Wallet (the Your Pioneer tab
+                        // doesn't show them then). An open sheet offers them itself.
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.finClaimsNeedProver && !root.finProverWaiting
+                            Layout.fillWidth: true
+                            text: FinUi.claimsProverLine(root.proverInstallConfigured, root.helperOutdated)
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.finClaimsNeedProver && !root.finProverWaiting && root.proverInstallConfigured && !root.helperOutdated
+                            label: "Install proving tools"
+                            busyLabel: "Installing…"
+                            working: root.installingProver
+                            changes: true
+                            busy: root.anyBusy
+                            enabledNow: !root.finClaimBusy
+                            onPressed: root.startInstallProver()
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.finClaimsNeedProver && !root.finProverWaiting && root.proverInstallConfigured && root.helperOutdated
+                            label: "Update proving tools"
+                            busyLabel: "Updating…"
+                            working: root.installingProver
+                            changes: true
+                            busy: root.anyBusy
+                            enabledNow: !root.finClaimBusy
+                            onPressed: root.startInstallProver()
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.finClaimsNeedProver && !root.finProverWaiting && root.installLine !== ""
+                            Layout.fillWidth: true
+                            text: root.installLine
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
                         }
                     }
                 }

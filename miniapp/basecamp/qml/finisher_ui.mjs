@@ -36,7 +36,9 @@ export var FINISHER_STUB_MODES = [
     "finisher-root-refused",
     "finisher-ended",
     "finisher-already",
-    "finisher-unreachable"
+    "finisher-unreachable",
+    "finisher-sheet-prover",
+    "finisher-retry-prover"
 ]
 
 export function isFinisherStubMode(mode) {
@@ -72,6 +74,73 @@ export var FAUCET_SENT_LINE = "Test LEZ is on its way. Claim turns on by itself 
 // part of it may have been paid for, so it is never told "refused" (0.7.2).
 export var UNSURE_LINE = "Logos Pioneers couldn't check this claim just now. If you claimed it before, it goes on from Logos Pioneers → Collections: nothing is paid twice."
 export var SHEET_WHERE_LINE = "Your NFT goes to a new account in this Pioneers wallet and shows under Your copies."
+
+// The proving tools (0.7.2e): the Pioneers helper simulates each public send with RISC Zero's
+// prover before it goes out, so storing the run record and opening the holding need them, with
+// Names Wallet too (a Finisher claim always runs on the Pioneers helper and wallet).
+export var PROVER_SHEET_LINE = "This claim needs Logos Pioneers' proving tools, which aren't installed yet. Install them here: Claim turns on by itself once they're ready."
+export var PROVER_SHEET_UPDATE_LINE = "This claim needs Logos Pioneers' proving tools, which need an update. Update them here: Claim turns on by itself once they're ready."
+export var PROVER_SHEET_NO_DOWNLOAD_LINE = "This claim needs Logos Pioneers' proving tools, which aren't installed, and their download isn't set up on this network yet."
+export var CLAIMS_PROVER_LINE = "Try again needs Logos Pioneers' proving tools, which aren't installed yet. Install them here, then press Try again."
+export var CLAIMS_PROVER_UPDATE_LINE = "Try again needs Logos Pioneers' proving tools, which need an update. Update them here, then press Try again."
+export var CLAIMS_PROVER_NO_DOWNLOAD_LINE = "Try again needs Logos Pioneers' proving tools, which aren't installed, and their download isn't set up on this network yet."
+export var SHEET_WAITED_PROVER_LINE = "Logos Pioneers waited 9 minutes for its proving tools, so nothing was claimed."
+// The core's words (jobs.rs) for a claim that can't go on without them.
+export var PROVER_MISSING_LINE = "Logos Pioneers' proving tools aren't installed, so the claim can't be sent. Nothing was paid. Install them, then press Try again in Logos Pioneers → Collections."
+export var PROVER_MISSING_PAID_LINE = "Logos Pioneers' proving tools aren't installed, so the claim can't go on. Install them, then press Try again in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice."
+
+// The sheet's line while Claim waits for the proving tools.
+export function proverSheetLine(installConfigured, helperOutdated) {
+    if (installConfigured !== true) return PROVER_SHEET_NO_DOWNLOAD_LINE
+    return helperOutdated === true ? PROVER_SHEET_UPDATE_LINE : PROVER_SHEET_LINE
+}
+
+// "Your Finisher claims"' line while a Try again there waits for them.
+export function claimsProverLine(installConfigured, helperOutdated) {
+    if (installConfigured !== true) return CLAIMS_PROVER_NO_DOWNLOAD_LINE
+    return helperOutdated === true ? CLAIMS_PROVER_UPDATE_LINE : CLAIMS_PROVER_LINE
+}
+
+// Whether claiming from this sheet still sends something (a run record to store, a holding to
+// open): only then does it need the proving tools. Nothing to pay: the referee alone is asked.
+export function sheetNeedsProver(sheet) {
+    return !!sheet && (Number(sheet.total) || 0) > 0
+}
+
+// The saved claim of `gameId` in the core's claims list, or null.
+export function findClaim(claims, gameId) {
+    var list = Array.isArray(claims) ? claims : []
+    var g = String(gameId || "").trim().toLowerCase()
+    if (g === "") return null
+    for (var i = 0; i < list.length; i++) {
+        var c = list[i] || {}
+        if (String(c.game_id || "").toLowerCase() === g) return c
+    }
+    return null
+}
+
+// Whether Try again on a saved claim still sends something: its run record isn't stored or its
+// holding isn't open. Not known (no saved claim): it may.
+export function claimNeedsProver(claim) {
+    if (!claim || typeof claim !== "object") return true
+    return String(claim.replay_cid || "") === "" || claim.holding_open !== true
+}
+
+// Whether any claim in the list offers a Try again that needs the proving tools.
+export function anyClaimNeedsProver(claims) {
+    var list = Array.isArray(claims) ? claims : []
+    for (var i = 0; i < list.length; i++) {
+        if (claimRow(list[i]).canRetry && claimNeedsProver(list[i])) return true
+    }
+    return false
+}
+
+// The line on a claim whose Try again waits for the proving tools: the core's words for it,
+// with "Nothing was paid" only when nothing was.
+export function proverRetryLine(claim) {
+    var c = claim || {}
+    return savedAnswer([c], c.game_id) !== null ? PROVER_MISSING_PAID_LINE : PROVER_MISSING_LINE
+}
 
 // Right-to-left and other direction controls (U+061C, U+200E/F, U+202A-E, U+2066-9): a title
 // or app name with them could show reversed or run into the words around it (0.7.2).

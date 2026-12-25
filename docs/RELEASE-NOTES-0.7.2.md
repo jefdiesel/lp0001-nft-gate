@@ -103,6 +103,9 @@ except `ok` is a string, and `number` is the copy number or "".
   referee refused for good answers with its own reason, since Try again can't help there, and
   leaving the sheet for a newer run of that game says to claim again from the finish screen. An
   NFT holding whose send may still land is never called unpaid on a later try.
+- A Finisher claim needs the proving tools, also with Names Wallet. Without them Claim stays off
+  and the sheet offers to install them; Claim turns on once they're ready. A claim or Try again
+  without them pays nothing and says to install them, no longer "Try again in a minute" for ever.
 - The claim sheet's cost line covers each transaction's fee reserve, which is lower than before:
   a claim with a 15,633-byte run record and a new holding now shows about 2.1M LEZ (it reserves
   about 1.0M and pays about 0.5M).

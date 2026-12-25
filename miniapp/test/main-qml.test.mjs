@@ -745,7 +745,8 @@ test('review #39: on a narrow window the add button stays short and its card tit
 import * as FinUi from '../basecamp/qml/finisher_ui.mjs';
 
 function finMain(props = {}) {
-  const h = loadMain({ stubMode: '', collectionsLoaded: true, ...props });
+  // The proving tools are ready unless a test says otherwise (0.7.2e: Claim waits for them).
+  const h = loadMain({ stubMode: '', collectionsLoaded: true, proverReady: true, ...props });
   const answers = [];
   h.main.respondIntent = (id, data) => { answers.push({ id, data }); h.main.finLastAnswer = data; };
   return { h, m: h.main, answers };
@@ -1445,4 +1446,180 @@ test('0.7.2: a page opened again goes on with the room proof already being made'
 test('0.7.2: a refused entry is not shown as posted', () => {
   const parts = Ui.enterParts({ proofReq: null, callReq: { state: 'failed', phase: 'post', error: "It wasn't posted." } });
   assert.deepEqual(parts.map((p) => p.state), ['done', 'failed', 'waiting']);
+});
+
+// ── Finisher NFTs: the proving tools before anything is paid (0.7.2e) ────────
+
+const NO_PROVER = { coreAnswered: true, proverReady: false, proverInstallConfigured: true, helperAutoTried: true };
+const proverStatus = (ready) => ({ ok: true, prover: { ready, install_configured: true, helper_outdated: false,
+  message: ready ? 'Prover installed and ready.' : "The proving tools aren't installed yet. Install them once before claiming or proving." } });
+
+test('0.7.2e: without the proving tools Claim waits on the sheet, which installs them, and turns on once they are ready', () => {
+  const f = finMain(NO_PROVER);
+  openSheet(f);
+  assert.equal(f.m.finProverWaiting, true);
+  assert.equal(FinUi.proverSheetLine(f.m.proverInstallConfigured, f.m.helperOutdated), FinUi.PROVER_SHEET_LINE);
+  // Their state is read again once (they may have been installed meanwhile): still not.
+  f.h.take('status').reply(proverStatus(false));
+  assert.equal(f.m.finProverWaiting, true);
+  // Claim does nothing: no job, nothing paid, nothing answered.
+  f.m.approveFinisher();
+  assert.equal(f.h.waiting('start'), 0);
+  assert.equal(f.m.finClaimBusy, false);
+  // Install on the sheet: it says so at once, and it is not a claim.
+  f.m.startInstallProver();
+  assert.equal(f.m.installingProver, true);
+  assert.equal(f.m.installLine, 'Checking the proving tools…');
+  const install = f.h.take('start', 'install');
+  assert.equal(JSON.parse(install.args[1]).helper_only, undefined, 'the prover too');
+  install.reply({ ok: true, job_id: 'install-1' });
+  assert.equal(f.m.installJobId, 'install-1');
+  f.m.pollInstallJob();
+  f.h.take('job').reply({ ok: true, state: 'running', words: "Downloading RISC Zero's prover…" });
+  assert.equal(f.m.installLine, "Downloading RISC Zero's prover…");
+  assert.equal(f.m.finProverWaiting, true);
+  assert.equal(f.m.finClaimBusy, false);
+  assert.equal(f.m.finShortWaiting, false, 'installing never reads the balance as if short');
+  assert.equal(f.answers.length, 0, 'installing answers nothing');
+  f.m.pollInstallJob();
+  f.h.take('job').reply({ ok: true, state: 'done', words: 'Proving tools installed.' });
+  assert.equal(f.m.installingProver, false);
+  f.h.take('status').reply(proverStatus(true));
+  // Ready: Claim turns on by itself (no new quote needed) and claims.
+  assert.equal(f.m.proverReady, true);
+  assert.equal(f.m.finProverWaiting, false);
+  assert.equal(f.h.waiting('finisher'), 0);
+  f.m.approveFinisher();
+  const started = f.h.take('start');
+  assert.equal(started.args[0], 'finisher_claim');
+  assert.equal(f.m.finClaimBusy, true);
+
+  // The sheet's Claim and install buttons.
+  assert.ok(MAIN_QML.includes('enabledNow: !root.finClaimBusy && !root.finQuoting && root.finSheet !== null && !root.finSheet.needsMore && !root.finProverWaiting'));
+  assert.ok(MAIN_QML.includes('visible: finSheetCard.showsCost && root.finProverWaiting && root.proverInstallConfigured && !root.helperOutdated'));
+  assert.ok(MAIN_QML.includes('visible: finSheetCard.showsCost && root.finProverWaiting && root.proverInstallConfigured && root.helperOutdated'));
+  assert.ok(MAIN_QML.includes('visible: finSheetCard.showsCost && root.finProverWaiting && root.installLine !== ""'));
+  assert.ok(MAIN_QML.includes('text: FinUi.proverSheetLine(root.proverInstallConfigured, root.helperOutdated)'));
+  const sheet = MAIN_QML.slice(MAIN_QML.indexOf('id: finSheetCard'), MAIN_QML.indexOf('// Wraps on narrow windows (390 px'));
+  assert.equal((sheet.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2, 'Install and Update on the sheet');
+  assert.ok(sheet.includes('label: "Install proving tools"') && sheet.includes('label: "Update proving tools"'));
+});
+
+test('0.7.2e: the sheet gates on the core prover check alone, Names Wallet or not, and only when it sends something', () => {
+  // Names Wallet in use: a Finisher claim still runs on the Pioneers helper, so it still waits.
+  const n = finMain({ ...NO_PROVER, usingNamesWallet: true });
+  openSheet(n);
+  assert.equal(n.m.finProverWaiting, true);
+  n.m.approveFinisher();
+  assert.equal(n.h.waiting('start'), 0);
+  // Ready with Names Wallet: claims.
+  const r = finMain({ usingNamesWallet: true, coreAnswered: true });
+  openSheet(r);
+  assert.equal(r.m.finProverWaiting, false);
+  r.m.approveFinisher();
+  assert.equal(r.h.take('start').args[0], 'finisher_claim');
+  // Nothing left to send (run record stored, holding open): only the referee, no prover needed.
+  const z = finMain(NO_PROVER);
+  z.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  z.h.take('finisher', 'quote').reply({ ...FIN_QUOTE, reuse_replay: true, costs: { storage: '0', holding: '0', total: '0' } });
+  assert.equal(z.m.finProverWaiting, false);
+  assert.equal(z.h.waiting('status'), 0);
+  z.m.approveFinisher();
+  assert.equal(z.h.take('start').args[0], 'finisher_claim');
+  // No status read yet: nothing is known, so nothing waits (the core checks again).
+  const u = finMain({ coreAnswered: false, proverReady: false });
+  openSheet(u);
+  assert.equal(u.m.finProverWaiting, false);
+  // The words when the download isn't set up, or the helper needs an update.
+  assert.equal(FinUi.proverSheetLine(false, false), FinUi.PROVER_SHEET_NO_DOWNLOAD_LINE);
+  assert.equal(FinUi.proverSheetLine(true, true), FinUi.PROVER_SHEET_UPDATE_LINE);
+  assert.ok(MAIN_QML.includes('readonly property bool finProverWaiting: finSheet !== null && coreAnswered && !proverReady'));
+  assert.ok(!/finProverWaiting:[^\n]*usingNamesWallet/.test(MAIN_QML));
+});
+
+test('0.7.2e: a sheet waiting for the proving tools answers cancelled at 9 minutes, also while they install', () => {
+  const f = finMain(NO_PROVER);
+  openSheet(f);
+  f.h.take('status').reply(proverStatus(false));
+  f.m.startInstallProver();
+  f.h.take('start', 'install').reply({ ok: true, job_id: 'install-1' });
+  f.h.clock.now += FinUi.ANSWER_BY_MS + 1;
+  f.m.finisherAnswerDeadline();
+  assert.equal(f.answers.length, 1);
+  assert.deepEqual([f.answers[0].data.ok, f.answers[0].data.state, f.answers[0].data.message],
+    [false, 'cancelled', FinUi.SHEET_WAITED_PROVER_LINE]);
+  assert.deepEqual([f.m.finIntent.done, f.m.finIntent.line], [true, FinUi.SHEET_WAITED_PROVER_LINE]);
+  // Paid for in part before: leaving answers "working", installing or not.
+  const paid = { ok: true, state: 'working', message: FinUi.LEFT_PAID_LINE, replay_cid: 'zrun', number: '' };
+  const w = finMain(NO_PROVER);
+  w.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
+  w.h.take('finisher', 'quote').reply({ ...FIN_QUOTE, left_answer: paid });
+  w.m.startInstallProver();
+  w.h.clock.now += FinUi.ANSWER_BY_MS + 1;
+  w.m.finisherAnswerDeadline();
+  assert.deepEqual([w.answers[0].data.ok, w.answers[0].data.state], [true, 'working']);
+  // A sheet that never waited for them keeps its own line.
+  const d = finMain();
+  openSheet(d);
+  d.h.clock.now += FinUi.ANSWER_BY_MS + 1;
+  d.m.finisherAnswerDeadline();
+  assert.equal(d.answers[0].data.message, FinUi.SHEET_WAITED_LINE);
+});
+
+test('0.7.2e: Try again in Your Finisher claims waits for the proving tools when it still sends something', () => {
+  const A = 'fe1ceb2d5b6231c208f69ac7aabaf102';
+  const B = '00112233445566778899aabbccddeeff';
+  const C = 'aabbccddeeff00112233445566778899';
+  const upload = 'Could not store your run record just now. Press Try again in a minute: what was sent is checked first, so nothing is paid twice.';
+  const needs = { game_id: A, state: '', replay_cid: '', holding: '', holding_open: false, can_retry: true, message: upload,
+    answer: { ok: true, state: 'working', message: upload, replay_cid: '', number: '' } };
+  const refereeOnly = { game_id: B, state: '', replay_cid: 'zrun', holding: 'H', holding_open: true, can_retry: true, code: 'BUSY',
+    message: 'The referee is busy.', answer: { ok: true, state: 'working', message: 'x', replay_cid: 'zrun', number: '' } };
+  const unpaid = { game_id: C, state: '', replay_cid: '', holding: '', holding_open: false, can_retry: true,
+    message: FinUi.PROVER_MISSING_LINE, answer: null };
+  const f = finMain(NO_PROVER);
+  f.m.takeFinisherClaims([needs, refereeOnly, unpaid]);
+  assert.equal(f.m.finClaimsNeedProver, true, 'the card offers the proving tools');
+  // Try again on a claim that still stores its run record: no job, its line says why.
+  f.m.retryFinisherClaim(A);
+  assert.equal(f.h.waiting('start'), 0, 'nothing started');
+  assert.equal(f.m.finClaimBusy, false);
+  assert.equal(f.m.finRetryProverGame, A);
+  assert.equal(f.h.waiting('status'), 1, 'their state is read again');
+  assert.equal(FinUi.proverRetryLine(needs), FinUi.PROVER_MISSING_PAID_LINE, 'paid in part: never "Nothing was paid"');
+  assert.equal(FinUi.proverRetryLine(unpaid), FinUi.PROVER_MISSING_LINE);
+  // A claim that only waits for the referee needs no prover: it goes on.
+  f.m.retryFinisherClaim(B);
+  const b = f.h.take('start');
+  assert.deepEqual(JSON.parse(b.args[1]), { game_id: B, resume: 'true' });
+  assert.equal(f.m.finRetryProverGame, '');
+  b.reply({ ok: false, error: 'No.' });
+  // Installed: the same Try again starts the claim, and the line is its own again.
+  f.h.take('status').reply(proverStatus(true));
+  assert.equal(f.m.finClaimsNeedProver, false);
+  f.m.retryFinisherClaim(A);
+  assert.deepEqual(JSON.parse(f.h.take('start').args[1]), { game_id: A, resume: 'true' });
+  // The row's line and the card's install button.
+  assert.ok(MAIN_QML.includes('readonly property bool proverWait: !root.proverReady && root.finRetryProverGame !== ""'));
+  assert.ok(MAIN_QML.includes('text: finClaimRow.proverWait ? FinUi.proverRetryLine(finClaimRow.modelData)'));
+  const card = MAIN_QML.slice(MAIN_QML.indexOf('text: "Your Finisher claims"'), MAIN_QML.indexOf('// Add a collection (room entrants only)'));
+  assert.equal((card.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2, 'Install and Update in the card');
+  assert.ok(card.includes('visible: root.finClaimsNeedProver && !root.finProverWaiting && root.installLine !== ""'));
+});
+
+test('0.7.2e: a claim stopped for want of the proving tools reads their state again, with Names Wallet too', () => {
+  const f = finMain({ usingNamesWallet: true, walletConnected: false, coreAnswered: true, helperAutoTried: true });
+  openSheet(f);
+  startClaim(f);
+  f.m.pollFinisherJob();
+  const words = FinUi.PROVER_MISSING_LINE;
+  f.h.take('job').reply({ ok: true, state: 'failed', error: words, result: { game_id: FIN_QUOTE.game_id, can_retry: true, prover_missing: true,
+    answer: { ok: false, state: 'refused', message: words, replay_cid: '', number: '' } } });
+  assert.deepEqual([f.answers[0].data.ok, f.answers[0].data.state, f.answers[0].data.message], [false, 'refused', words]);
+  assert.equal(f.h.waiting('status'), 1);
+  f.h.take('status').reply(proverStatus(false));
+  assert.equal(f.m.proverReady, false);
+  // Its row then offers the proving tools.
+  f.m.takeFinisherClaims([{ game_id: FIN_QUOTE.game_id, state: '', replay_cid: '', holding_open: false, can_retry: true, message: words, answer: null }]);
+  assert.equal(f.m.finClaimsNeedProver, true);
 });
