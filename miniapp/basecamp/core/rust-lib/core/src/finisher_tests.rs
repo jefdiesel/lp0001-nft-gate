@@ -3186,7 +3186,10 @@ fn a_run_with_continue_never_counts_as_one_without() {
     };
     let won = |replay: &str| {
         let mut run: Value = serde_json::from_str(replay).unwrap();
-        assert!(run.get("end").is_none(), "the test runs stop before the win");
+        assert!(
+            run.get("end").is_none(),
+            "the test runs stop before the win"
+        );
         run["end"] = json!({ "status": "WON" });
         run.to_string()
     };
