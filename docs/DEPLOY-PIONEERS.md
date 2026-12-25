@@ -295,7 +295,8 @@ Known limits:
 
 Mint v3 plus a note: the minter may write up to 1,024 bytes on each copy it prints, kept in that
 copy's record. A separate immutable program; mint v1, v2 and v3 are unchanged. Source:
-`programs/mint/src/mint_v4.rs` (branch `mint-v4-notes`), guest bin `lp0001-mint-v4`.
+`programs/mint/src/mint_v4.rs` (in this repo since Logos Pioneers 0.8.1), guest bin
+`lp0001-mint-v4`.
 
 | What | Value (official LEZ v0.4.1 testnet) |
 |---|---|

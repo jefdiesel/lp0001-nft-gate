@@ -1,6 +1,7 @@
 # Logos Pioneers 0.8.1: release notes
 
-App 0.8.1, core `logos_pioneers_core` 0.6.1, helper `pioneers-cli` 0.3.1 (the same file as 0.7.2).
+App 0.8.1, core `logos_pioneers_core` 0.6.1, helper `pioneers-cli` 0.3.2 (adds
+`collection-claim --note` for mint v4; a mint v2 or v3 claim sends the same bytes as 0.3.1).
 Built on 0.8.0: everything in its notes still applies.
 
 ## Completion NFTs
@@ -50,8 +51,9 @@ here), so a run Pioneers calls clean is clean for the referee too.
 
 If the referee still finds Continue (`USED_CONTINUE`), nothing more is paid and the holding is
 kept: "The referee found that this run used Continue, so it can't earn the Completion NFT.
-Nothing more was paid, and your stored run record is kept. Finish the game again without Continue and claim from its finish screen:
-your NFT holding is kept, so it isn't paid for again."
+Nothing more was paid, and your stored run record is kept. Finish the game again without
+Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for
+again."
 
 ## Collections
 
@@ -77,6 +79,9 @@ collection's own row that button is Claim: the 0.8.0 known limit).
 
 ## Known limits
 
+- A held Completion NFT is final for that game: a later run, even one with Continue, answers
+  that you have it. The referee would print that run a Finisher NFT in a new holding, but
+  Logos Pioneers doesn't open one.
 - Logos Pioneers doesn't claim on mint v4 itself: a v4 collection that isn't the referee's
   shows Claim, and the claim is refused before anything is sent.
 - An earlier run of the game that is already stored goes on (it was paid for), even when the run
