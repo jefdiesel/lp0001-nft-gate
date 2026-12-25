@@ -124,8 +124,9 @@ except `ok` is a string, and `number` is the copy number or "".
   Pioneers tab, so the Enter button stays off.
 - If an entry is not on chain 60 minutes after it went out, the page says so (NOT_LANDED) and
   offers Try again. An entry that reverted while Logos Pioneers was closed shows the reason.
-- If the Logos Pioneers page is closed while the room proof is being made, opening it again goes
-  on with that proof and enters the room with the note typed before, without a new press.
+- If the Logos Pioneers page is closed while the room proof is being made, or the entry step
+  stopped before its send, opening it again goes on with that proof and enters the room with the
+  note typed before, without a new press. Only the entry's fee is paid; the proof is not paid again.
 - A new room proof request uses an earlier unused proof when there is one, and waits while an
   earlier proof is sent and not yet in a block. A sent proof that never lands ends at its expiry,
   or after 60 minutes.
@@ -157,8 +158,11 @@ except `ok` is a string, and `number` is the copy number or "".
   also held for 60 minutes before a new one is offered.
 - An answer lost while the proof itself is sent, or quitting Basecamp just after the proof went
   out, can still cost a second proof. The same holds for the move to private and the NFT claim.
-- After a refused entry, or one whose place was taken by another transaction, Try again makes and
-  pays for a new proof.
+- After a refused entry, one whose place was taken by another transaction, one that never landed
+  or one that reverted, Try again makes and pays for a new proof (and its move to private).
+- Creating a collection, claiming a copy and storing pictures in Collections need the proving
+  tools too, but are not held back without them yet: they stop with an error that doesn't name
+  the tools. Install them on the Your Pioneer tab first. The Finisher claim already checks.
 - Get test LEZ on the claim sheet is the first steps' faucet, which gives each account its Logos
   Pioneers funds once. An account that already had them is told so by the faucet and needs LEZ
   from elsewhere; a room entrant usually has enough left for a claim.
