@@ -1,4 +1,4 @@
-# Logos Pioneers 0.8.0: release notes (draft)
+# Logos Pioneers 0.8.0: release notes
 
 App 0.8.0, core `logos_pioneers_core` 0.6.0, helper `pioneers-cli` 0.3.1 (the same file as 0.7.2).
 Built on 0.7.2: everything in its notes still applies.
@@ -60,5 +60,9 @@ unfinished collection still reads from it; older ones go on the next save.
   testnet 0.4.1 (2026-12-24, about 3.5 minutes a picture), then a few minutes to create and list
   the collection. Keep Basecamp open until it says the collection is listed.
 - A claim cut off by closing Basecamp before it was sent through comes back as stopped. Its Try
-  again waits for the proving tools like any new claim; Refresh still finds a copy that landed,
-  and nothing is sent twice.
+  again waits for the proving tools like any new claim; Refresh still finds a copy that landed.
+  Try again reuses the same holding, so it can never make a second copy.
+- When a claim was in a block but no copy came, its words say "Press Try again"; in the
+  collection's own row that button is called Claim.
+- An app asking Logos Pioneers to enter the room is not checked for the proving tools first (as in
+  0.7.2): without them the entry fails with the helper's own words, and nothing is sent.
