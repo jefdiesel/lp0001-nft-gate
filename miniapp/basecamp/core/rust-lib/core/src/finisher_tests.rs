@@ -3170,7 +3170,9 @@ fn a_run_with_continue_never_counts_as_one_without() {
     let cont = finisher::check_finish_params(&params(&continued_run())).unwrap();
     assert!(!cont.clean_run);
 
-    // Santa Run as LNS Browser recorded it: once finished without Continue, once with.
+    // Santa Run as recorded, cut off long before the win (public test data must not be a run
+    // the referee would print for): once without Continue, once with it. Cut off, the run
+    // can't be claimed; marked as won, it hands over like a finished one.
     let santa = |replay: &str| {
         let run: Value = serde_json::from_str(replay).unwrap();
         json!({
@@ -3182,9 +3184,17 @@ fn a_run_with_continue_never_counts_as_one_without() {
             "replay": replay
         })
     };
-    let req = finisher::check_finish_params(&santa(SANTA_CLEAN)).unwrap();
+    let won = |replay: &str| {
+        let mut run: Value = serde_json::from_str(replay).unwrap();
+        assert!(run.get("end").is_none(), "the test runs stop before the win");
+        run["end"] = json!({ "status": "WON" });
+        run.to_string()
+    };
+    let cut = finisher::check_finish_params(&santa(SANTA_CLEAN)).unwrap_err();
+    assert!(cut.contains("did not finish"), "{cut}");
+    let req = finisher::check_finish_params(&santa(&won(SANTA_CLEAN))).unwrap();
     assert!(req.clean_run, "the clean Santa Run");
-    let req = finisher::check_finish_params(&santa(SANTA_CONTINUED)).unwrap();
+    let req = finisher::check_finish_params(&santa(&won(SANTA_CONTINUED))).unwrap();
     assert!(!req.clean_run, "the Santa Run with Continue");
     assert!(finisher::replay_text_has_no_continue(SANTA_CLEAN));
     assert!(!finisher::replay_text_has_no_continue(SANTA_CONTINUED));
