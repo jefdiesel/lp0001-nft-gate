@@ -179,7 +179,7 @@ pub const NOTE_MAX_SCORE: u64 = i32::MAX as u64;
 pub const NOTE_MAX_TIME_MS: u64 = 2 * 60 * 60 * 1000;
 /// Most lives (left, or lost) a note may give.
 pub const NOTE_MAX_LIVES: u64 = 100_000;
-const NOTE_MAX_CHARACTER_CHARS: usize = 40;
+pub(crate) const NOTE_MAX_CHARACTER_CHARS: usize = 40;
 const NOTE_MAX_GAME_CHARS: usize = 64;
 const NOTE_MAX_CID_CHARS: usize = 128;
 
@@ -202,7 +202,7 @@ pub struct CompletionNote {
     pub replay: String,
 }
 
-fn note_text(v: &Value, max_chars: usize) -> Option<String> {
+pub(crate) fn note_text(v: &Value, max_chars: usize) -> Option<String> {
     let raw = v.as_str()?;
     if raw.chars().count() > max_chars {
         return None;
@@ -212,7 +212,7 @@ fn note_text(v: &Value, max_chars: usize) -> Option<String> {
 }
 
 /// A note's `cid://…`: written with `cid://`, at most 128 characters, and a ChunkTech CID.
-fn note_cid(v: &Value) -> Option<String> {
+pub(crate) fn note_cid(v: &Value) -> Option<String> {
     let raw = v.as_str()?;
     if raw.len() > NOTE_MAX_CID_CHARS || !raw.starts_with("cid://") {
         return None;
@@ -222,7 +222,7 @@ fn note_cid(v: &Value) -> Option<String> {
 }
 
 /// A whole number from 0 to `cap` (JSON floats, negatives, strings and bigger numbers are not).
-fn note_number(v: &Value, cap: u64) -> Option<u64> {
+pub(crate) fn note_number(v: &Value, cap: u64) -> Option<u64> {
     v.as_u64().filter(|n| *n <= cap)
 }
 

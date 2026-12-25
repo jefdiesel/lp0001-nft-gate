@@ -3789,3 +3789,404 @@ fn an_upgrade_stopped_before_paying_never_offers_a_second_finisher_nft() {
     );
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
+
+// ── The referee's list of printed copies (0.8.1) ──────────────────────────────
+// Made-up ids, pictures and runs: only the shape is the live answer's.
+
+const COPIES_GAME: &str = "0123456789abcdef0123456789abcdef";
+
+fn fake_id(n: u8) -> String {
+    bs58::encode([n; 32]).into_string()
+}
+
+fn fake_cid(n: u8) -> String {
+    format!("cid://{}", crate::art::encode_cid(&[n; 32]))
+}
+
+fn copy_row(number: u64, n: u8) -> Value {
+    json!({ "number": number, "holding": fake_id(n), "character": "Elf", "picture": fake_cid(n),
+        "score": 9000 + number, "time_ms": 500_000 + number * 1_250, "lives_lost": number % 2 })
+}
+
+fn changed(mut v: Value, change: impl FnOnce(&mut Value)) -> Value {
+    change(&mut v);
+    v
+}
+
+fn copies_body(copies: Vec<Value>) -> Value {
+    json!({ "version": 1, "game": COPIES_GAME, "collection": fake_id(0x5c), "nft": "completion",
+        "printed": 5, "copies": copies })
+}
+
+#[test]
+fn printed_copies_keep_only_well_formed_entries() {
+    let max = finisher::parse_copies(
+        &copies_body(vec![changed(copy_row(5, 0x25), |c| {
+            c["score"] = json!(collections::NOTE_MAX_SCORE);
+            c["time_ms"] = json!(collections::NOTE_MAX_TIME_MS);
+            c["lives_lost"] = json!(collections::NOTE_MAX_LIVES);
+        })]),
+        COPIES_GAME,
+    )
+    .unwrap();
+    assert_eq!(max.copies.len(), 1, "the caps themselves are fine");
+    assert_eq!(max.copies[0].view()["time"], "120:00.00");
+
+    let mut rows = vec![
+        copy_row(1, 0x21),
+        changed(copy_row(2, 0x22), |c| {
+            c["character"] = json!("Mrs.\u{202E} Claus\u{7}")
+        }),
+    ];
+    let bad: Vec<(&str, Value)> = vec![
+        ("number 0", json!(0)),
+        ("number past printed", json!(6)),
+        ("number negative", json!(-1)),
+        ("number fractional", json!(2.5)),
+        ("number as text", json!("3")),
+    ]
+    .into_iter()
+    .map(|(w, v)| (w, changed(copy_row(3, 0x23), |c| c["number"] = v)))
+    .collect();
+    let mut hostile = bad;
+    for (what, field, v) in [
+        (
+            "prefixed holding",
+            "holding",
+            json!(format!("Public/{}", fake_id(0x23))),
+        ),
+        ("short holding", "holding", json!("abc")),
+        (
+            "holding of 45",
+            "holding",
+            json!(format!("{}2", fake_id(0x23))),
+        ),
+        (
+            "holding outside base58",
+            "holding",
+            json!(format!("0OIl{}", &fake_id(0x23)[4..])),
+        ),
+        ("holding of 33 bytes", "holding", json!("z".repeat(44))),
+        ("holding as a number", "holding", json!(7)),
+        ("empty character", "character", json!("")),
+        (
+            "direction-only character",
+            "character",
+            json!("\u{202E}\u{200F}"),
+        ),
+        ("long character", "character", json!("E".repeat(41))),
+        (
+            "bare picture",
+            "picture",
+            json!(fake_cid(0x23).trim_start_matches("cid://")),
+        ),
+        (
+            "web picture",
+            "picture",
+            json!("https://example.com/elf.png"),
+        ),
+        ("bad picture", "picture", json!("cid://0OIl+/=")),
+        (
+            "long picture",
+            "picture",
+            json!(format!("cid://{}", "z".repeat(200))),
+        ),
+        (
+            "score past the cap",
+            "score",
+            json!(collections::NOTE_MAX_SCORE + 1),
+        ),
+        ("negative score", "score", json!(-5)),
+        ("fractional score", "score", json!(9970.5)),
+        ("score as text", "score", json!("9970")),
+        ("huge score", "score", json!(1e30)),
+        (
+            "time past the cap",
+            "time_ms",
+            json!(collections::NOTE_MAX_TIME_MS + 1),
+        ),
+        (
+            "lives lost past the cap",
+            "lives_lost",
+            json!(collections::NOTE_MAX_LIVES + 1),
+        ),
+    ] {
+        hostile.push((what, changed(copy_row(3, 0x23), |c| c[field] = v)));
+    }
+    for field in [
+        "number",
+        "holding",
+        "character",
+        "picture",
+        "score",
+        "time_ms",
+        "lives_lost",
+    ] {
+        hostile.push((
+            field,
+            changed(copy_row(3, 0x23), |c| {
+                c.as_object_mut().unwrap().remove(field);
+            }),
+        ));
+    }
+    hostile.push(("same number", copy_row(1, 0x29)));
+    hostile.push(("same holding", copy_row(4, 0x21)));
+    for v in [json!(7), json!(null), json!("copy"), json!([1, 2])] {
+        hostile.push(("not an object", v));
+    }
+    let count = hostile.len();
+    for (what, v) in hostile {
+        let one = finisher::parse_copies(
+            &copies_body(vec![copy_row(1, 0x21), v.clone()]),
+            COPIES_GAME,
+        )
+        .unwrap();
+        assert_eq!((one.copies.len(), one.dropped), (1, 1), "{what}: {v}");
+        rows.push(v);
+    }
+    let list = finisher::parse_copies(&copies_body(rows), COPIES_GAME).unwrap();
+    assert_eq!(list.dropped, count, "{list:?}");
+    assert_eq!(list.printed, 5);
+    assert_eq!(list.collection, fake_id(0x5c));
+    assert_eq!(
+        list.copies.iter().map(|c| c.number).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(
+        list.copies[1].character, "Mrs. Claus",
+        "direction and control characters go"
+    );
+    assert_eq!(list.copies[0].picture, fake_cid(0x21));
+    let shown = list.copies[0].view();
+    assert_eq!(
+        shown,
+        json!({ "number": "1", "holding": fake_id(0x21), "character": "Elf", "picture": fake_cid(0x21),
+            "score": "9001", "time": "8:21.25", "time_ms": "501250", "lives_lost": "1" })
+    );
+}
+
+#[test]
+fn a_copies_list_that_fails_a_check_as_a_whole_is_not_read() {
+    let good = copies_body(vec![copy_row(1, 0x21)]);
+    assert!(finisher::parse_copies(&good, COPIES_GAME).is_ok());
+    let mut cases: Vec<(&str, Value)> = Vec::new();
+    for (what, field, v) in [
+        ("version 2", "version", json!(2)),
+        ("version as text", "version", json!("1")),
+        ("version 1.5", "version", json!(1.5)),
+        (
+            "another game",
+            "game",
+            json!("00112233445566778899aabbccddeeff"),
+        ),
+        (
+            "the game in capitals",
+            "game",
+            json!(COPIES_GAME.to_uppercase()),
+        ),
+        ("a Finisher list", "nft", json!("finisher")),
+        (
+            "prefixed collection",
+            "collection",
+            json!(format!("Public/{}", fake_id(0x5c))),
+        ),
+        ("short collection", "collection", json!("abc")),
+        ("collection as a number", "collection", json!(5)),
+        (
+            "printed past the cap",
+            "printed",
+            json!(finisher::MAX_PRINTED + 1),
+        ),
+        ("printed negative", "printed", json!(-1)),
+        ("printed as text", "printed", json!("5")),
+        (
+            "copies not a list",
+            "copies",
+            json!({ "1": copy_row(1, 0x21) }),
+        ),
+    ] {
+        cases.push((what, changed(good.clone(), |b| b[field] = v)));
+    }
+    for field in ["version", "game", "nft", "collection", "printed", "copies"] {
+        cases.push((
+            field,
+            changed(good.clone(), |b| {
+                b.as_object_mut().unwrap().remove(field);
+            }),
+        ));
+    }
+    let too_many: Vec<Value> = (0..=finisher::MAX_LISTED_COPIES)
+        .map(|i| copy_row(1, (i % 200) as u8))
+        .collect();
+    cases.push((
+        "over 1,000 copies",
+        changed(copies_body(too_many), |b| b["printed"] = json!(5000)),
+    ));
+    cases.push(("a list", json!([good.clone()])));
+    cases.push(("text", json!("copies")));
+    for (what, body) in cases {
+        assert!(
+            finisher::parse_copies(&body, COPIES_GAME).is_err(),
+            "{what}"
+        );
+    }
+    // Exactly 1,000 entries and the most printed are read.
+    let thousand: Vec<Value> = (1..=finisher::MAX_LISTED_COPIES as u64)
+        .map(|i| {
+            changed(copy_row(i, 0x21), |c| {
+                c["holding"] = json!(bs58::encode(i.to_le_bytes().repeat(4)).into_string())
+            })
+        })
+        .collect();
+    let list = finisher::parse_copies(
+        &changed(copies_body(thousand), |b| {
+            b["printed"] = json!(finisher::MAX_PRINTED)
+        }),
+        COPIES_GAME,
+    )
+    .unwrap();
+    assert_eq!((list.copies.len(), list.dropped), (1000, 0));
+    // None printed yet: an empty list.
+    let empty = finisher::parse_copies(
+        &changed(copies_body(vec![]), |b| b["printed"] = json!(0)),
+        COPIES_GAME,
+    )
+    .unwrap();
+    assert!(empty.copies.is_empty());
+    // A copy can't be numbered when none were printed.
+    let none = finisher::parse_copies(
+        &changed(copies_body(vec![copy_row(1, 0x21)]), |b| {
+            b["printed"] = json!(0)
+        }),
+        COPIES_GAME,
+    )
+    .unwrap();
+    assert_eq!((none.copies.len(), none.dropped), (0, 1));
+}
+
+#[test]
+fn the_copies_op_asks_the_referee_and_answers_in_plain_words() {
+    const MISSING: &str = "11111111111111111111111111111111";
+    const BROKEN: &str = "22222222222222222222222222222222";
+    const DOWN: &str = "33333333333333333333333333333333";
+    let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let body = copies_body(vec![
+        copy_row(1, 0x21),
+        copy_row(2, 0x22),
+        copy_row(9, 0x23),
+    ]);
+    let referee = spawn_http_server(move |path, _| {
+        seen.lock().unwrap().push(path.to_owned());
+        if path.ends_with(&format!("/finisher/copies?game={COPIES_GAME}")) {
+            return (200, body.to_string());
+        }
+        if path.ends_with(&format!("?game={MISSING}")) {
+            return (404, json!({ "error": "no such game" }).to_string());
+        }
+        if path.ends_with(&format!("?game={BROKEN}")) {
+            return (200, "{\"version\":1,".to_owned());
+        }
+        if path.ends_with(&format!("?game={DOWN}")) {
+            return (503, "busy".to_owned());
+        }
+        (500, String::new())
+    });
+    let dir = temp_dir("copies-op");
+    let faucet = format!("{}/faucet/pioneers", referee.url);
+    let mut core =
+        PioneersCore::with_config(dir.clone(), test_cfg("http://127.0.0.1:9", &faucet), None);
+
+    // The game id is asked for in lowercase, at the referee's own route.
+    let ok = call(
+        &mut core,
+        "copies",
+        &json!({ "game_id": COPIES_GAME.to_uppercase() }),
+    );
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(
+        asked.lock().unwrap().clone(),
+        vec![format!(
+            "/faucet/pioneers/finisher/copies?game={COPIES_GAME}"
+        )]
+    );
+    assert_eq!(ok["game_id"], COPIES_GAME);
+    assert_eq!(ok["collection"], fake_id(0x5c));
+    assert_eq!(ok["printed"], "5");
+    assert_eq!(ok["dropped"], "1", "copy #9 of 5 printed is left out");
+    let copies = ok["copies"].as_array().unwrap();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[1]["number"], "2");
+    assert_eq!(copies[1]["time"], "8:22.50");
+    assert_eq!(copies[1]["score"], "9002");
+    assert!(ok.get("none").is_none());
+
+    // None listed for the game (or an older referee): an empty list, not an error.
+    let none = call(&mut core, "copies", &json!({ "game_id": MISSING }));
+    assert_eq!(
+        none,
+        json!({ "ok": true, "game_id": MISSING, "copies": [], "none": true })
+    );
+    // An answer that can't be read, and a referee that is down: plain words, ok false.
+    let broken = call(&mut core, "copies", &json!({ "game_id": BROKEN }));
+    assert_eq!(
+        broken,
+        json!({ "ok": false, "message": finisher::COPIES_UNREADABLE_WORDS })
+    );
+    let down = call(&mut core, "copies", &json!({ "game_id": DOWN }));
+    assert_eq!(
+        down,
+        json!({ "ok": false, "message": finisher::COPIES_UNREACHABLE_WORDS })
+    );
+    let mut away = PioneersCore::with_config(
+        dir.clone(),
+        test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers"),
+        None,
+    );
+    let unreachable = call(&mut away, "copies", &json!({ "game_id": COPIES_GAME }));
+    assert_eq!(unreachable["message"], finisher::COPIES_UNREACHABLE_WORDS);
+
+    // A bad game id is never sent anywhere.
+    let before = asked.lock().unwrap().len();
+    for bad in [
+        json!({}),
+        json!({ "game_id": "nothex" }),
+        json!({ "game_id": format!("{COPIES_GAME}0") }),
+        json!({ "game_id": "0123456789abcdef0123456789abcde/" }),
+        json!({ "game_id": 7 }),
+    ] {
+        let r = call(&mut core, "copies", &bad);
+        assert_eq!(
+            r,
+            json!({ "ok": false, "message": finisher::COPIES_BAD_GAME_WORDS }),
+            "{bad}"
+        );
+    }
+    assert_eq!(asked.lock().unwrap().len(), before);
+    // No faucet set up: its own words.
+    let mut unset =
+        PioneersCore::with_config(dir.clone(), test_cfg("http://127.0.0.1:9", ""), None);
+    let r = call(&mut unset, "copies", &json!({ "game_id": COPIES_GAME }));
+    assert_eq!(
+        r,
+        json!({ "ok": false, "message": "The faucet isn't set up yet." })
+    );
+    // Another app can't ask.
+    let other: Value = serde_json::from_str(&core.finisher(
+        &Caller::App("someone_else".to_owned()),
+        "copies",
+        &json!({ "game_id": COPIES_GAME }).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(other["ok"], false);
+    // The unknown-op words name the new op.
+    let unknown = call(&mut core, "nope", &json!({}));
+    assert!(
+        unknown["error"]
+            .as_str()
+            .unwrap()
+            .contains("balance, or copies"),
+        "{unknown}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
