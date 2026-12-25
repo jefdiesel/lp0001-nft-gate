@@ -147,7 +147,7 @@ pub fn number_in(message: &str) -> Option<u64> {
 /// The referee found Continue in a run sent for a Completion NFT (0.8.1: Logos Pioneers checks
 /// the run first, so this should not come back). Nothing more is paid; the holding stays for a
 /// run without Continue.
-pub const USED_CONTINUE_WORDS: &str = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again.";
+pub const USED_CONTINUE_WORDS: &str = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid, and your stored run record is kept. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again.";
 
 /// One plain sentence for each referee error code. `number` is the copy already held, if known;
 /// `completion`: the claim is for the Completion NFT (0.8.1), else the Finisher NFT.

@@ -77,7 +77,7 @@ export var REASON_STORED_EARLIER_LINE = "An earlier run of this game is already 
 export var REASON_EARLIER_CLEAN_LINE = "An earlier run of this game with no Continue is already stored, so this claim goes on with it for the Completion NFT."
 // The core's words (finisher.rs) when the referee still found Continue in a run sent for the
 // Completion NFT: nothing more is paid, and the holding stays.
-export var USED_CONTINUE_LINE = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again."
+export var USED_CONTINUE_LINE = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid, and your stored run record is kept. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again."
 
 // "Finisher" or "Completion" (0.8.1).
 export function nftWord(completion) {
@@ -390,6 +390,15 @@ export function stepLine(step, words) {
 export function acceptedState(state) {
     var s = String(state || "")
     return s === "verified" || s === "sent" || s === "landed"
+}
+
+// The heading over the saved claims: as in 0.8.0, unless one is for a Completion NFT (0.8.1).
+export function claimsHeading(claims) {
+    var list = Array.isArray(claims) ? claims : []
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].completion === true) return "Your game NFT claims"
+    }
+    return "Your Finisher claims"
 }
 
 // One saved claim as a row in "Your Finisher claims".

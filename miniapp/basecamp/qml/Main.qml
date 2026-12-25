@@ -4515,7 +4515,7 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
-                            text: "Your Finisher claims"
+                            text: FinUi.claimsHeading(root.finClaims)
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(18)

@@ -325,7 +325,7 @@ and writes the run on it (note v1, JSON): `{"v":1, "game", "character", "picture
 |---|---|
 | Config | `7AqYKzSyprCQsza39wT2vbMsUthP7MDEvvWWuQyJKT7Y` |
 | Definition (collection id) | `GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo` |
-| Minter = treasury | referee `2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD` |
+| Minter | referee `2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD` |
 | Price / supply | 0 / 100,000 copies (printable supply 100,001) |
 | Picture | `cid://zz3MgqSM55yNC17GLjvRzmeErPk7aSLj8hv5ngWbck32EKQxWGEQt` |
 | Description | "For finishing Santa Run (lns://santarun) on three lives, with no Continue. Each copy keeps its character, score and time, checked by replaying the run." |

@@ -3699,3 +3699,66 @@ fn the_live_santa_run_row_lists_its_completion_nft() {
         Some(g.roots[0].as_str())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn an_upgrade_stopped_before_paying_never_offers_a_second_finisher_nft() {
+    let fx = fixture("cmp-upgrade-stopped");
+    fx.flag("games-completion", true);
+    let mut core = fx.core_v4();
+    let cont = continued_run();
+    let job = start_and_wait(&mut core, &with_nft(&params(&cont), "finisher"));
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    let job = start_and_wait(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    assert_eq!(job["state"], "done", "{job}");
+    fx.print_copy();
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["claim"]["state"], "landed", "{st}");
+    let paid = (fx.runs("chunk-upload"), fx.runs("new-public-account"));
+
+    // The Completion NFT is started for a clean run, then stops before anything is paid
+    // (the referee's list no longer shows it): the game's slot now holds that new claim.
+    fx.flag("games-completion", false);
+    let clean = replay_text(GAME, ROOT, "WON");
+    let job = start_and_wait(&mut core, &with_nft(&params(&clean), "completion"));
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(job["error"], finisher::COMPLETION_NOT_LISTED_WORDS, "{job}");
+    assert_eq!(
+        (fx.runs("chunk-upload"), fx.runs("new-public-account")),
+        paid
+    );
+    assert!(saved(&fx.dir, GAME).completion);
+
+    // Another run with Continue: the Finisher NFT is held, so it answers "already" and opens
+    // no second holding.
+    fx.flag("games-completion", true);
+    let cont2 = replay_with_runs(json!([[2, 90], [514, 1], [6, 25]]));
+    let q = call(&mut core, "quote", &params(&cont2));
+    assert_eq!(q["already"], true, "{q}");
+    assert_eq!(
+        q["message"],
+        "You already have this game's Finisher NFT (#2)."
+    );
+    let again = start(&mut core, &with_nft(&params(&cont2), "finisher"));
+    assert!(again["already"].is_object(), "{again}");
+    assert_eq!(
+        (fx.runs("chunk-upload"), fx.runs("new-public-account")),
+        paid
+    );
+    let c = saved(&fx.dir, GAME);
+    assert!(!c.completion && c.accepted(), "{c:?}");
+    // The run that earned it is still known; the stopped clean run never earned anything, so
+    // it is still offered the Completion NFT.
+    use sha2::Digest;
+    let cont_sha = hex::encode(sha2::Sha256::digest(cont.as_bytes()));
+    assert!(c.earned(&cont_sha), "{c:?}");
+    let q = call(&mut core, "quote", &params(&cont));
+    assert_eq!(q["already"], true, "{q}");
+    let q = call(&mut core, "quote", &params(&clean));
+    assert_eq!(q["already"], false, "{q}");
+    assert_eq!(
+        (q["nft"].clone(), q["reason"].clone()),
+        (json!("completion"), json!("upgrade"))
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}

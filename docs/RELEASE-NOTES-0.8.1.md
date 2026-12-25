@@ -31,6 +31,9 @@ mint v4, a new program on the official 0.4.1 testnet: see
   ChunkTech, loaded like per-copy pictures) and, under it, its run, e.g. "Elf · Score 9,970 ·
   Time 8:32.25 · 0 lives lost". A copy whose note is missing or can't be read shows the
   collection's picture and no game lines.
+- **Your claims.** A Completion claim shows under the claims card as "You hold Completion NFT #1."
+  and the like; the card's heading reads "Your game NFT claims" once one is listed ("Your Finisher
+  claims" otherwise, as before).
 - **Collections.** The Completion collection lists right after the game's Finisher collection,
   with "Finish Santa Run without Continue in LNS Browser to earn one" where Claim would be.
 - The intent's answer is unchanged: `{ok, state, message, replay_cid, number}`, `ok: false` only
@@ -47,7 +50,7 @@ here), so a run Pioneers calls clean is clean for the referee too.
 
 If the referee still finds Continue (`USED_CONTINUE`), nothing more is paid and the holding is
 kept: "The referee found that this run used Continue, so it can't earn the Completion NFT.
-Nothing more was paid. Finish the game again without Continue and claim from its finish screen:
+Nothing more was paid, and your stored run record is kept. Finish the game again without Continue and claim from its finish screen:
 your NFT holding is kept, so it isn't paid for again."
 
 ## Collections

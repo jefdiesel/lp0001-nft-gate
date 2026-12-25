@@ -144,6 +144,13 @@ test('claim rows and list rows name the Completion NFT', () => {
   assert.equal(FinUi.claimRow({ title: 'Santa Run', state: 'sent', completion: true, unreachable: true }).line,
     'Verified, but the referee couldn\'t be reached just now to say where your Completion NFT is. Press Check now in a few minutes.');
   assert.equal(FinUi.claimRow({ title: 'Gauntlet Run', state: 'landed', number: '2' }).line, 'You hold Finisher NFT #2.');
+  // The card's heading names Finisher claims as before, and both kinds once a Completion claim is listed.
+  assert.equal(FinUi.claimsHeading([{ title: 'Gauntlet Run' }]), 'Your Finisher claims');
+  assert.equal(FinUi.claimsHeading([]), 'Your Finisher claims');
+  assert.equal(FinUi.claimsHeading(null), 'Your Finisher claims');
+  assert.equal(FinUi.claimsHeading([{ title: 'Gauntlet Run' }, { title: 'Santa Run', completion: true }]), 'Your game NFT claims');
+  assert.equal(FinUi.claimsHeading([{ completion: 'true' }]), 'Your Finisher claims');
+  assert.ok(MAIN_QML.includes('text: FinUi.claimsHeading(root.finClaims)'));
   assert.equal(FinUi.finishToEarnLine('Santa Run', true), 'Finish Santa Run without Continue in LNS Browser to earn one');
   assert.equal(FinUi.finishToEarnLine('Santa Run'), 'Finish Santa Run in LNS Browser to earn one');
   const raw = JSON.parse(Stub.createStubBridge('completion-sheet').callModule('logos_pioneers_core', 'collections_list', [])).collections;

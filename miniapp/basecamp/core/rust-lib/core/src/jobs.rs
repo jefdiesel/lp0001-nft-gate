@@ -3713,6 +3713,17 @@ fn record_held_as_landed(
             game_id: game_id.to_owned(),
             ..Default::default()
         });
+        // A claim for the other NFT with nothing paid yet (0.8.1): its run didn't earn this copy,
+        // so it isn't kept as the copy's run; the runs that earned an NFT are.
+        if c.completion != completion && !finisher::anything_started(c) {
+            *c = FinisherClaim {
+                game_id: c.game_id.clone(),
+                name: c.name.clone(),
+                title: c.title.clone(),
+                earned_runs: std::mem::take(&mut c.earned_runs),
+                ..Default::default()
+            };
+        }
         c.state = finisher::STATE_LANDED.to_owned();
         c.completion = completion;
         if number > 0 {
