@@ -47,8 +47,9 @@ core refuses them before anything is paid or sent (this fixes the 0.7.2 known li
 
 Three new owner-only methods: `portraits_generate`, `portraits_replace` and `portraits_save`
 (see PORTRAITS.md). `collections_state` also lists `sent_claims` (`{config, job_id}`): the
-collections whose claim was sent and isn't seen on chain yet, which Claim follows. Saved pictures live under the core's data folder in `portraits/`. A saved
-folder stays while an unfinished collection still reads from it; older ones go on the next save.
+collections whose claim was sent and isn't seen on chain yet, which Claim follows. Saved
+pictures live under the core's data folder in `portraits/`. A saved folder stays while an
+unfinished collection still reads from it; older ones go on the next save.
 
 ## Known limits
 
