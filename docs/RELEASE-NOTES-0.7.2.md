@@ -74,7 +74,8 @@ except `ok` is a string, and `number` is the copy number or "".
   Cancel no longer says nothing was paid.
 - A request that arrives while another claim runs or another sheet is open answers that game's
   own state (landed, or working if paid); only a game with nothing paid is told to wait.
-- A claim the referee lost and can't be reached for: after about 9 minutes of resends the claim
+- A claim the referee lost and can't be reached for is sent again every few minutes while Logos
+  Pioneers is open, also after Check now or a restart. After about 9 minutes of resends the claim
   says the referee couldn't be reached and offers Try again, which pays nothing new.
 - The "not enough LEZ" sheet reads the balance every 12 seconds and turns Claim on by itself
   once the faucet's LEZ arrives.
@@ -82,6 +83,26 @@ except `ok` is a string, and `number` is the copy number or "".
   or use Try again on the claim in Collections.
 - Opening the NFT holding gives up within 5 minutes on a silent network, the new account and the
   wallet's wait included.
+- Get test LEZ on the claim sheet asks the faucet the way the first steps do, by the main
+  account's initial key, so it works for an account never used on chain.
+- A finished sheet for one game no longer shows another game's progress when that game is tried
+  again from Collections.
+- A request whose run can't be read, or whose sheet the core didn't answer in time, waits for
+  the saved claims before it answers. Its sheet says "Checking this run…" and has no Close until
+  then. If the saved claims can't be read either, the answer is "working", never a refusal.
+- A refused sheet names the game when Logos Pioneers knows it. A game that already landed ends
+  the sheet with its own state.
+- A games list from the referee that leaves a game out, as just after it restarts, no longer ends
+  a paid claim for good. The claim says to press Try again in a few minutes, and the stored run
+  record is kept.
+- A new run handed over while an earlier run's record was still being stored finishes storing
+  that record. It doesn't pay for a second one: the sheet says "at most" what is left.
+- A copy the referee printed after its claim was marked lost is found in the NFT holding on
+  chain, so the claim shows as landed with nothing paid or sent.
+- Answers to LNS Browser for a game paid for in part never say "Nothing was paid". A claim the
+  referee refused for good answers with its own reason, since Try again can't help there, and
+  leaving the sheet for a newer run of that game says to claim again from the finish screen. An
+  NFT holding whose send may still land is never called unpaid on a later try.
 - The claim sheet's cost line covers each transaction's fee reserve, which is lower than before:
   a claim with a 15,633-byte run record and a new holding now shows about 2.1M LEZ (it reserves
   about 1.0M and pays about 0.5M).
@@ -109,7 +130,17 @@ except `ok` is a string, and `number` is the copy number or "".
   estimate leaves out that 3M; a claim short of it stops after the run record is stored, and Try
   again after a top-up reuses the record.
 - A referee that never answers keeps a claim marked verified, with Check now but no Try again.
-  Only a referee that says it lost the claim leads to Try again.
+  Only a referee that says it lost the claim leads to Try again. A lost claim is sent again only
+  while Logos Pioneers is open.
+- A run record's last part (its manifest) that lands more than 2 minutes after it was sent may
+  be stored a second time by Try again: the upload checks the chain for it only within that time.
+  This upload code is shared with pictures and art lists and changes in a later helper.
+- A new run that names a different copy of the game (another root) while an earlier run's record
+  is still being stored is stored as its own record. What the earlier upload sent is not reused.
+- When a new run finishes an earlier run's upload, the referee judges the earlier run. If it
+  refuses that run, claiming with the new run again pays for the new run's record.
+- A game the referee really removes from its list stops each Try again at the list, with "doesn't
+  show this game just now", rather than with the referee's own refusal.
 - An entry that never left the computer, because the connection failed right at the send, is
   also held for 60 minutes before a new one is offered.
 - An answer lost while the proof, the move to private or the NFT claim is being sent still ends
