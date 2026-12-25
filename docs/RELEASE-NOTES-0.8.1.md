@@ -67,6 +67,10 @@ collection's own row that button is Claim: the 0.8.0 known limit). The other cla
 that said "Press Try again" now say "Claim again in a minute" or "Claiming again checks the
 chain for this claim first", which fits both the row's Claim button and the banner.
 
+A claim now waits up to 8 minutes by itself for each of its sends to reach a block (it was 3).
+On a busy testnet a send took a little over 3 minutes, so a claim stopped twice with "Press Try
+again" although nothing was wrong.
+
 In Your copies, a Completion copy's character, score, time and lives lost now sit under the
 copy's name, beside its picture.
 

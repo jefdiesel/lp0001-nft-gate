@@ -3604,11 +3604,15 @@ pub struct StepLimits {
 
 impl Default for StepLimits {
     fn default() -> Self {
+        // 0.8.1: on a busy testnet a sent transaction took a little over 3 minutes to reach a
+        // block, so each of a claim's two sends stopped with "Press Try again". The helper now
+        // keeps checking a sent transaction for 8 minutes by itself, and each step's limit is
+        // above that.
         Self {
-            holding_open: Duration::from_secs(5 * 60),
-            upload_base: Duration::from_secs(5 * 60),
+            holding_open: Duration::from_secs(12 * 60),
+            upload_base: Duration::from_secs(10 * 60),
             upload_per_piece: Duration::from_secs(3 * 60),
-            tx_wait: Duration::from_secs(3 * 60),
+            tx_wait: Duration::from_secs(8 * 60),
         }
     }
 }
