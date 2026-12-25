@@ -365,6 +365,7 @@ impl PioneersCore {
                 "mint_program": self.cfg.mint_program,
                 "mint_program_v2": self.cfg.mint_program_v2,
                 "mint_program_v3": self.cfg.mint_program_v3,
+                "mint_program_v4": self.cfg.mint_program_v4,
                 "mint_salt": self.cfg.mint_salt,
                 "mint_staging": self.cfg.mint_staging,
                 "mint_config": self.cfg.mint_config,

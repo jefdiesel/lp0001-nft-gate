@@ -290,3 +290,48 @@ Known limits:
   73k gas). Normal claims are not affected: they are measured.
 - On the M2, referee commands need `RISC0_SERVER_PATH=~/lez-chain/referee-bin/r0vm` (r0vm 3.1.0);
   the M2's own `~/lez-chain/bin/r0vm` is 3.0.5.
+
+## Mint v4 (the minter writes a note on each copy), deployed 2026-12-25
+
+Mint v3 plus a note: the minter may write up to 1,024 bytes on each copy it prints, kept in that
+copy's record. A separate immutable program; mint v1, v2 and v3 are unchanged. Source:
+`programs/mint/src/mint_v4.rs` (branch `mint-v4-notes`), guest bin `lp0001-mint-v4`.
+
+| What | Value (official LEZ v0.4.1 testnet) |
+|---|---|
+| Program | `2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9` (immutable) |
+| ImageID | `6567f765000c0e2fe11578d52fcbde1b9189346c3355007772f3d16a34f1aee3` |
+| Packaged binary sha256 | `4527a6cc5999e1d09182c699bc0e1e560e3b4c3da7aa9fb43107f97a4612abd8` |
+| Built from | commit `c0cd331e4ae0af55e07c13b95cad3cc2d77116c6`, `LP0001_NFT_PROGRAM` = `DCRRy1…mw6w` |
+
+- Config state: mint v3's layout and version byte (**3**), so only the program id tells a v4
+  config from a v3 one. Logos Pioneers 0.8.1 reads configs under v4 too (`mint_program_v4` in
+  `config.rs`, `mintProgramV4` in `networks.mjs`; empty means v4 is off).
+- `Claim { payer, to, note }`: the note must be empty without a minter. Copy record version **2**:
+  `{version u8 = 2, config [32], holding [32], number u64 LE, note Vec<u8>}` (u32 LE length, at
+  most 1,024 bytes) at the same `copy_pda(config, holding)` as v2/v3.
+- Logos Pioneers never claims on v4 itself (its helper sends v3's claim): a v4 collection's Claim
+  is refused before anything is sent.
+- Deployed by `~/lp0001-official/official-deploy-mint-v4.sh` on the mbp (ids in
+  `mint-v4-ids.env` there).
+
+### First v4 collection: Santa Run Completion (2026-12-25)
+
+The referee prints a copy only for a run that finished Santa Run on three lives with no Continue,
+and writes the run on it (note v1, JSON): `{"v":1, "game", "character", "picture": "cid://…",
+"score", "time_ms", "lives", "lives_lost", "replay": "cid://…"}`.
+
+| What | Value |
+|---|---|
+| Config | `7AqYKzSyprCQsza39wT2vbMsUthP7MDEvvWWuQyJKT7Y` |
+| Definition (collection id) | `GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo` |
+| Minter = treasury | referee `2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD` |
+| Price / supply | 0 / 100,000 copies (printable supply 100,001) |
+| Picture | `cid://zz3MgqSM55yNC17GLjvRzmeErPk7aSLj8hv5ngWbck32EKQxWGEQt` |
+| Description | "For finishing Santa Run (lns://santarun) on three lives, with no Continue. Each copy keeps its character, score and time, checked by replaying the run." |
+| Copy #1 | holding `AwtAn33aoRQbNjT4CMHc7djkzpJ6QUq1srjj4CjcJLUv`, record `FoeenCGEUsYcKgqRmnJ3WHZd4TtdjTDXor98Caxm2GiR` (318 bytes, a 241-byte note: Elf, 9,970 points, 8:32.25, no lives lost) |
+| Santa Run's Finisher collection (v3) | config `9yjzHJBrrmurM22tvVG7NGAZYsh28yxd1zKhaHDDf5vX`, definition `r5ZgjoemqKexyehEA8FxJUuG3yByHAP7Rqhz7YKi29g` |
+
+The referee's games list names it on the game's row: `"completion": {"mint_program": "2FrbT6…",
+"collection": "GMXMrz…", "config": "7AqYKz…", "rule": "three-lives"}`. Logos Pioneers uses it only
+when `mint_program` is its own `mint_program_v4`.

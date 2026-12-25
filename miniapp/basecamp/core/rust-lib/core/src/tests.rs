@@ -265,6 +265,8 @@ pub(crate) fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
         mint_program_v2: String::new(),
         // Mint v3 likewise (0.7.2 Finisher collections).
         mint_program_v3: String::new(),
+        // Mint v4 likewise (0.8.1 Completion collections).
+        mint_program_v4: String::new(),
         mint_salt: "01".repeat(32),
         mint_staging: TEST_PUB.to_owned(),
         room_program: TEST_ROOM.to_owned(),
@@ -1563,7 +1565,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.6.0");
+    assert_eq!(MODULE_VERSION, "0.6.1");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -6948,6 +6950,14 @@ fn collections_state_names_sent_claims_that_claim_would_only_follow() {
             .contains("was in block 77 but no copy reached your account"),
         "{job}"
     );
+    // Its words fit both buttons that claim again: Try again above, Claim in the row (0.8.1).
+    let error = job["error"].as_str().unwrap_or_default();
+    assert!(
+        error
+            .ends_with("Claiming again uses the same account, so it can never make a second copy."),
+        "{job}"
+    );
+    assert!(!error.contains("Press Try again"), "{job}");
     assert_eq!(sent(&mut core), json!([]));
     assert_eq!(fx.helper_runs(), "", "no helper run");
     let _ = std::fs::remove_dir_all(&fx.dir);

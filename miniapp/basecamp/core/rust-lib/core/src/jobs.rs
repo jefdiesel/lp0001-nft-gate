@@ -370,7 +370,7 @@ impl JobStore {
                     Ok(collections::HoldingCheck::OwnsCopy) => {}
                     Ok(_) => {
                         let words = format!(
-                            "The claim of {} was in block {block_id} but no copy reached your account (the last copies may have been taken). Press Try again: it uses the same account, so it can never make a second copy.",
+                            "The claim of {} was in block {block_id} but no copy reached your account (the last copies may have been taken). Claiming again uses the same account, so it can never make a second copy.",
                             copy.name
                         );
                         self.update(id, |rec| {
@@ -1661,6 +1661,7 @@ pub(crate) fn late_claim_record(job: &JobRecord, tx: &str, block: u64) -> Option
         block,
         mint_program: r["mint_program"].as_str().unwrap_or_default().to_owned(),
         records_copies: r["records_copies"].as_bool().unwrap_or(false),
+        ..Default::default()
     })
 }
 
@@ -3254,8 +3255,10 @@ fn run_collection_claim_job(
         }
     };
     // A collection with a minter (mint v3: Finisher NFTs) is printed by its minter only: refused
-    // here, before the faucet is asked or anything is sent.
-    if !verified.minter.is_empty() {
+    // here, before the faucet is asked or anything is sent. Mint v4 (0.8.1: Completion NFTs)
+    // takes a claim this app doesn't send, so its collections are never claimed here either.
+    let mint_v4 = cfg.mint_program_v4.trim();
+    if !verified.minter.is_empty() || (!mint_v4.is_empty() && verified.mint_program == mint_v4) {
         fail_job(
             store,
             id,
@@ -3427,6 +3430,7 @@ fn run_collection_claim_job(
                 block,
                 mint_program: verified.mint_program.clone(),
                 records_copies: verified.records_copies,
+                ..Default::default()
             };
             let _ = CollectionsLocalState::update(&store.data_dir, |st| st.record_copy(rec));
 
@@ -3527,7 +3531,7 @@ pub fn new_job_id(prefix: &str) -> String {
 
 // ── Finisher NFTs (0.7.2) ────────────────────────────────────────────────────
 
-use crate::finisher::{self, FinisherClaim, FinisherLocalState, Plan, RefereeReply};
+use crate::finisher::{self, FinisherClaim, FinisherLocalState, KindChoice, Plan, RefereeReply};
 use crate::prover::{has_prover, helper_supports_finisher, FINISHER_HELPER_MESSAGE};
 
 /// How often a sent holding is offered to the referee again when it says it can't see it yet.
@@ -3540,6 +3544,8 @@ pub const REPLAY_GONE_WORDS: &str =
     "The run record for this claim is gone. Finish the game again in LNS Browser and claim from the finish screen.";
 pub const COLLECTION_CHECK_WORDS: &str =
     "The Finisher collection could not be checked on chain just now. Try again in a minute.";
+pub const COMPLETION_CHECK_WORDS: &str =
+    "The Completion collection could not be checked on chain just now. Try again in a minute.";
 pub const NEW_ACCOUNT_FAILED_WORDS: &str =
     "Could not make an account for your NFT just now. Nothing was paid for it. Try again in a minute.";
 pub const UPLOAD_NO_ANSWER_WORDS: &str = "The network didn't answer while storing your run record. Press Try again in Logos Pioneers → Collections in a minute: what was sent is checked first, so nothing is paid twice.";
@@ -3687,15 +3693,28 @@ fn held_copy_of(data_dir: &Path, config: &str) -> Option<HeldCopyRecord> {
 }
 
 /// Saves a game whose copy this wallet already holds as landed, without asking anyone.
-fn record_held_as_landed(data_dir: &Path, game_id: &str, held: &HeldCopyRecord, title: &str) {
+/// `completion`: the copy is of the game's Completion collection (0.8.1).
+fn record_held_as_landed(
+    data_dir: &Path,
+    game_id: &str,
+    held: &HeldCopyRecord,
+    title: &str,
+    completion: bool,
+) {
     let number = held.copy_number;
-    let words = finisher::refusal_words("ALREADY_CLAIMED", "", Some(number).filter(|n| *n > 0));
+    let words = finisher::refusal_words(
+        "ALREADY_CLAIMED",
+        "",
+        Some(number).filter(|n| *n > 0),
+        completion,
+    );
     let _ = FinisherLocalState::update_claim(data_dir, game_id, |slot| {
         let c = slot.get_or_insert_with(|| FinisherClaim {
             game_id: game_id.to_owned(),
             ..Default::default()
         });
         c.state = finisher::STATE_LANDED.to_owned();
+        c.completion = completion;
         if number > 0 {
             c.number = number;
         }
@@ -3732,9 +3751,19 @@ where
     if !copy.owned || copy.definition_id != c.definition {
         return None;
     }
-    let mint_v3 = cfg.mint_program_v3.trim().to_owned();
-    let number =
-        collections::read_copy_number_with(&mint_v3, &c.config, &c.holding, &mut view).unwrap_or(0);
+    // The claim's own mint program: v4 for a Completion copy, whose record also keeps the
+    // referee's note (0.8.1).
+    let mint = if c.completion {
+        cfg.mint_program_v4.trim().to_owned()
+    } else {
+        cfg.mint_program_v3.trim().to_owned()
+    };
+    let record = collections::read_copy_record_with(&mint, &c.config, &c.holding, &mut view);
+    let number = record.as_ref().map(|(n, _)| *n).unwrap_or(0);
+    let (note_hex, note_read) = match (&record, c.completion) {
+        (Some((_, note)), true) => (hex::encode(note), true),
+        _ => (String::new(), false),
+    };
     let rec = HeldCopyRecord {
         config: c.config.clone(),
         definition: c.definition.clone(),
@@ -3748,8 +3777,10 @@ where
         copy_number: number,
         tx: String::new(),
         block: 0,
-        mint_program: mint_v3,
+        mint_program: mint,
         records_copies: true,
+        note_hex,
+        note_read,
     };
     let _ = CollectionsLocalState::update(data_dir, |st| st.record_copy(rec));
     let title = c.shown_title();
@@ -3759,7 +3790,7 @@ where
             c.number = number;
         }
         c.last_code = String::new();
-        c.message = finisher::accepted_words(&title, "landed", Some(c.number));
+        c.message = finisher::accepted_words(&title, "landed", Some(c.number), c.completion);
     });
     Some(number)
 }
@@ -3798,7 +3829,7 @@ fn accept_claim(
         c.last_code = String::new();
         c.lost_ms = 0;
         c.unreachable_ms = 0;
-        c.message = finisher::accepted_words(&title, &c.state, Some(c.number));
+        c.message = finisher::accepted_words(&title, &c.state, Some(c.number), c.completion);
         c.note = if state == "landed" {
             String::new()
         } else {
@@ -3914,7 +3945,7 @@ fn known_game_title(
 fn already_start(c: &FinisherClaim) -> Value {
     let view = finisher::claim_view(c);
     let words = if c.message.is_empty() {
-        finisher::accepted_words(&c.shown_title(), &c.state, Some(c.number))
+        finisher::accepted_words(&c.shown_title(), &c.state, Some(c.number), c.completion)
     } else {
         c.message.clone()
     };
@@ -3983,7 +4014,32 @@ fn start_finisher_claim(
             Ok(r) => r,
             Err(e) => return refuse_start_for(&store.data_dir, &asked_game, &e),
         };
-        let saved = load_claim(&store.data_dir, &req.game_id);
+        let mut saved = load_claim(&store.data_dir, &req.game_id);
+        // The NFT the sheet offered (0.8.1: its quote said "completion" or "finisher"). The
+        // start decides again from the same facts and starts only that one.
+        let want_completion = args["nft"].as_str() == Some("completion");
+        if want_completion && cfg.mint_program_v4.trim().is_empty() {
+            return refuse_start_for(
+                &store.data_dir,
+                &req.game_id,
+                finisher::COMPLETION_OFF_WORDS,
+            );
+        }
+        // A holding opened (or maybe opened) for one NFT keeps the claim on it.
+        if saved
+            .as_ref()
+            .is_some_and(|c| !c.accepted() && c.holding_bound() && c.completion != want_completion)
+        {
+            return refuse_start_for(&store.data_dir, &req.game_id, finisher::CLAIM_CHANGED_WORDS);
+        }
+        // A landed Finisher NFT and a new run without Continue: a new claim, for the Completion
+        // NFT, keeping the runs that earned one (one run earns one NFT).
+        if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
+            if !(want_completion && may_upgrade(&cfg, c, &req)) {
+                return already_start(c);
+            }
+            saved = Some(finisher::fresh_after_landed(c));
+        }
         match finisher::plan_claim(saved.as_ref(), &req) {
             Plan::Accepted(c) => return already_start(&c),
             // This run was spent (the referee refused it after it was paid for): not refused
@@ -4001,6 +4057,28 @@ fn start_finisher_claim(
                 // checked on chain and never paid for twice.
                 let reuse_replay =
                     reuse_replay || finishes_earlier_upload(&store.data_dir, saved.as_ref(), &req);
+                let stored_clean = saved
+                    .as_ref()
+                    .is_some_and(|c| finisher::stored_run_clean(&store.data_dir, c));
+                match finisher::choose_kind(
+                    want_completion,
+                    saved.as_ref(),
+                    &req,
+                    reuse_replay,
+                    stored_clean,
+                ) {
+                    KindChoice::Claim { completion, .. } if completion == want_completion => {}
+                    KindChoice::Refuse(words) => {
+                        return refuse_start_for(&store.data_dir, &req.game_id, &words)
+                    }
+                    _ => {
+                        return refuse_start_for(
+                            &store.data_dir,
+                            &req.game_id,
+                            finisher::CLAIM_CHANGED_WORDS,
+                        )
+                    }
+                }
                 if !reuse_replay {
                     // The same run handed over again keeps its upload's progress: what was sent
                     // is checked on chain, never paid twice (0.7.2).
@@ -4024,6 +4102,7 @@ fn start_finisher_claim(
                     }
                 }
                 let mut claim = finisher::claim_for(saved.as_ref(), &req, reuse_replay);
+                claim.completion = want_completion;
                 // Named as the referee lists the game (the list the quote just read), never by
                 // the asking app (0.7.2).
                 if let Some((name, title)) =
@@ -4254,8 +4333,17 @@ fn run_finisher_claim_job(
         return;
     };
 
+    // The claim's NFT (0.8.1): its Completion one only for a run without Continue.
+    let completion = claim.completion;
+    if completion && cfg.mint_program_v4.trim().is_empty() {
+        return fail("", finisher::COMPLETION_OFF_WORDS.to_owned());
+    }
+    if completion && !finisher::stored_run_clean(&dir, &claim) {
+        return fail("", finisher::CONTINUE_WAITS_WORDS.to_owned());
+    }
+
     // 1. The game (the referee's list) and its collection (on chain).
-    let games = match finisher::get_games(&cfg.faucet_url) {
+    let games = match finisher::get_games(&cfg.faucet_url, cfg.mint_program_v4.trim()) {
         Ok(g) => g,
         Err(_) => return fail("", finisher::GAMES_UNREACHABLE_WORDS.to_owned()),
     };
@@ -4279,9 +4367,24 @@ fn run_finisher_claim_job(
             None => return fail("", finisher::WRONG_ROOT_WORDS.to_owned()),
         },
     };
+    // Not listed with its Completion collection just now: Try again later (never a Finisher
+    // claim instead: the sheet offered the Completion NFT).
+    if completion && game.completion.is_none() {
+        return fail("", finisher::COMPLETION_NOT_LISTED_WORDS.to_owned());
+    }
     let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
-    let Ok(col) = collections::verify_finisher_game_with(cfg, &game, view) else {
-        return fail("", COLLECTION_CHECK_WORDS.to_owned());
+    let checked = if completion {
+        collections::verify_completion_game_with(cfg, &game, view)
+    } else {
+        collections::verify_finisher_game_with(cfg, &game, view)
+    };
+    let Ok(col) = checked else {
+        let words = if completion {
+            COMPLETION_CHECK_WORDS
+        } else {
+            COLLECTION_CHECK_WORDS
+        };
+        return fail("", words.to_owned());
     };
     let game_title = game.shown_title();
     save_claim(&dir, game_id, |c| {
@@ -4298,7 +4401,7 @@ fn run_finisher_claim_job(
     // 2. A copy this wallet already holds, or a claim the referee already has for this holding
     //    (an answer lost last time): nothing to pay.
     if let Some(held) = held_copy_of(&dir, &col.config) {
-        record_held_as_landed(&dir, game_id, &held, &game_title);
+        record_held_as_landed(&dir, game_id, &held, &game_title, completion);
         return finish_finisher_job(store, id, game_id);
     }
     // Printed into the open holding already, also after its claim was marked lost (0.7.2): the
@@ -4523,7 +4626,10 @@ fn run_finisher_claim_job(
                     return finish_finisher_job(store, id, game_id);
                 }
             }
-            fail(&code, finisher::refusal_words(&code, &message, None));
+            fail(
+                &code,
+                finisher::refusal_words(&code, &message, None, completion),
+            );
         }
         RefereeReply::NotFound | RefereeReply::NoAnswer(_) => {
             fail("", finisher::NO_ANSWER_WORDS.to_owned())
@@ -4534,11 +4640,16 @@ fn run_finisher_claim_job(
 /// An `already` quote: what the person reads and the answer for LNS Browser.
 fn already_quote(c: &FinisherClaim, title: &str) -> Value {
     let message = if c.state == finisher::STATE_LANDED {
-        finisher::refusal_words("ALREADY_CLAIMED", "", Some(c.number).filter(|n| *n > 0))
+        finisher::refusal_words(
+            "ALREADY_CLAIMED",
+            "",
+            Some(c.number).filter(|n| *n > 0),
+            c.completion,
+        )
     } else if c.state == finisher::STATE_WORKING {
         finisher::ALREADY_WORKING_WORDS.to_owned()
     } else {
-        finisher::accepted_words(title, &c.state, Some(c.number))
+        finisher::accepted_words(title, &c.state, Some(c.number), c.completion)
     };
     let answer = if c.state == finisher::STATE_WORKING {
         finisher::answer(
@@ -4560,8 +4671,21 @@ fn already_quote(c: &FinisherClaim, title: &str) -> Value {
         "number": c.number,
         "replay_cid": c.replay_cid,
         "message": message,
+        "nft": c.nft_word(),
+        "completion": c.completion,
         "answer": answer
     })
+}
+
+/// Whether a landed Finisher claim makes way for a Completion claim of `req` (0.8.1): the run
+/// shows no Continue, never earned this game an NFT here, and the network has mint v4. The
+/// games list then says whether the game offers one.
+fn may_upgrade(cfg: &NetworkConfig, c: &FinisherClaim, req: &finisher::FinishRequest) -> bool {
+    c.state == finisher::STATE_LANDED
+        && !c.completion
+        && req.clean_run
+        && !cfg.mint_program_v4.trim().is_empty()
+        && !c.earned(&req.replay_sha256)
 }
 
 /// `finisher("quote", params)`: checks a handed-over run and says what claiming it costs, before
@@ -4617,8 +4741,12 @@ pub fn finisher_quote(
     }
     // Accepted already (landed, or on its way): whatever this run is, nothing is paid, and the
     // network isn't needed to say so (0.7.2: a finished game always answers with its state and
-    // copy number).
-    if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
+    // copy number). A landed Finisher NFT and a run without Continue may still earn the game's
+    // Completion NFT (0.8.1): the games list says whether it has one.
+    if let Some(c) = saved
+        .as_ref()
+        .filter(|c| c.accepted() && !may_upgrade(cfg, c, &req))
+    {
         return already_quote(c, &c.shown_title());
     }
     // The game's name as the referee last listed it, for a refusal before its list is read.
@@ -4638,12 +4766,19 @@ pub fn finisher_quote(
         }
         r
     };
-    let games = match finisher::get_games(&cfg.faucet_url) {
+    let games = match finisher::get_games(&cfg.faucet_url, cfg.mint_program_v4.trim()) {
         Ok(g) => g,
-        Err(_) => return refuse(finisher::GAMES_UNREACHABLE_WORDS),
+        // A landed Finisher NFT stands whatever the list says.
+        Err(_) => match saved.as_ref().filter(|c| c.accepted()) {
+            Some(c) => return already_quote(c, &c.shown_title()),
+            None => return refuse(finisher::GAMES_UNREACHABLE_WORDS),
+        },
     };
     finisher::remember_game_names(data_dir, &games);
     let Some(game) = games.iter().find(|g| g.game_id == req.game_id) else {
+        if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
+            return already_quote(c, &c.shown_title());
+        }
         // A game something was paid for was listed then: not listed just now (0.7.2).
         return refuse(if paid_before {
             finisher::GAME_NOT_LISTED_WORDS
@@ -4662,21 +4797,95 @@ pub fn finisher_quote(
     if let Some(words) = game.replay_root_refusal(&req.replay_root) {
         return refuse(words);
     }
+    // Which NFT this run is claimed for (0.8.1), decided before anything is paid: the game's
+    // Completion NFT for a run without Continue, else its Finisher NFT; a holding opened for one
+    // keeps the claim on it.
+    let completion_listed = game.completion.is_some();
+    // A landed Finisher NFT: a run without Continue starts a new claim, for the Completion NFT.
+    let upgrade = saved.as_ref().is_some_and(|c| c.accepted());
+    if upgrade && !completion_listed {
+        if let Some(c) = saved.as_ref() {
+            return already_quote(c, &title);
+        }
+    }
+    let work = if upgrade {
+        saved.as_ref().map(finisher::fresh_after_landed)
+    } else {
+        saved.clone()
+    };
+    let plan = finisher::plan_claim(work.as_ref(), &req);
+    let spent_words = match &plan {
+        Plan::Spent(words) => Some(words.clone()),
+        _ => None,
+    };
+    let (reuse_replay, reuse_holding) = match plan {
+        Plan::Accepted(c) => return already_quote(&c, &title),
+        Plan::Spent(_) => (false, false),
+        Plan::Claim {
+            reuse_replay,
+            reuse_holding,
+        } => (reuse_replay, reuse_holding),
+    };
+    // An earlier run's unconfirmed upload is finished instead of this run being stored (0.7.2):
+    // it costs at most what storing that run's record costs.
+    let finish_earlier = spent_words.is_none()
+        && !reuse_replay
+        && finishes_earlier_upload(data_dir, work.as_ref(), &req);
+    let (completion, reason) = match &spent_words {
+        // A run refused for good: the claim's own NFT, for the checks below.
+        Some(_) => (
+            work.as_ref().is_some_and(|c| c.completion),
+            finisher::REASON_NONE,
+        ),
+        None => {
+            let sends_stored = reuse_replay || finish_earlier;
+            let stored_clean = work
+                .as_ref()
+                .is_some_and(|c| finisher::stored_run_clean(data_dir, c));
+            match finisher::choose_kind(
+                completion_listed,
+                work.as_ref(),
+                &req,
+                sends_stored,
+                stored_clean,
+            ) {
+                // After a landed Finisher NFT, the sheet says this one comes too.
+                KindChoice::Claim {
+                    completion: true, ..
+                } if upgrade => (true, finisher::REASON_UPGRADE),
+                KindChoice::Claim {
+                    completion, reason, ..
+                } => (completion, reason),
+                KindChoice::Refuse(words) => return refuse(&words),
+                KindChoice::Already => match saved.as_ref() {
+                    Some(c) => return already_quote(c, &title),
+                    None => return refuse(finisher::CLAIM_CHANGED_WORDS),
+                },
+            }
+        }
+    };
+    let what = finisher::nft_word(completion);
     let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
-    let Ok(col) = collections::verify_finisher_game_with(cfg, game, view) else {
+    let checked = if completion {
+        collections::verify_completion_game_with(cfg, game, view)
+    } else {
+        collections::verify_finisher_game_with(cfg, game, view)
+    };
+    let Ok(col) = checked else {
         return refuse(&format!(
-            "The Finisher collection for {title} could not be checked on chain just now. Try again in a minute."
+            "The {what} collection for {title} could not be checked on chain just now. Try again in a minute."
         ));
     };
     // A copy of this collection already under "Your copies": landed, nothing to pay.
     if let Some(held) = held_copy_of(data_dir, &col.config) {
-        record_held_as_landed(data_dir, &req.game_id, &held, &title);
+        record_held_as_landed(data_dir, &req.game_id, &held, &title, completion);
         if let Some(c) = load_claim(data_dir, &req.game_id) {
             return already_quote(&c, &title);
         }
     }
     // Printed into the open holding already, also after its claim was marked lost (0.7.2).
-    if saved.as_ref().is_some_and(|c| c.holding_open)
+    if !upgrade
+        && saved.as_ref().is_some_and(|c| c.holding_open)
         && copy_in_holding(data_dir, cfg, &req.game_id)
     {
         if let Some(c) = load_claim(data_dir, &req.game_id) {
@@ -4684,7 +4893,7 @@ pub fn finisher_quote(
         }
     }
     // The referee may have this game's claim for the saved holding already (an answer lost).
-    if let Some(h) = saved
+    if let Some(h) = work
         .as_ref()
         .map(|c| c.holding.clone())
         .filter(|h| !h.is_empty())
@@ -4702,14 +4911,9 @@ pub fn finisher_quote(
             }
         }
     }
-    let (reuse_replay, reuse_holding) = match finisher::plan_claim(saved.as_ref(), &req) {
-        Plan::Accepted(c) => return already_quote(&c, &title),
-        Plan::Spent(words) => return refuse(&words),
-        Plan::Claim {
-            reuse_replay,
-            reuse_holding,
-        } => (reuse_replay, reuse_holding),
-    };
+    if let Some(words) = spent_words {
+        return refuse(&words);
+    }
     // Right after Pioneers opens, the bundled helper and the wallet may still be being set up:
     // the app asks again in a few seconds before it answers LNS Browser (`retry_soon`).
     if !helper_supports_finisher(data_dir, helper_override) {
@@ -4727,10 +4931,7 @@ pub fn finisher_quote(
         }
     };
     let balance = collections::read_native_balance(&cfg.rpc, &accounts.public).ok();
-    let holding_open = saved.as_ref().is_some_and(|c| c.holding_open);
-    // An earlier run's unconfirmed upload is finished instead of this run being stored (0.7.2):
-    // it costs at most what storing that run's record costs.
-    let finish_earlier = !reuse_replay && finishes_earlier_upload(data_dir, saved.as_ref(), &req);
+    let holding_open = work.as_ref().is_some_and(|c| c.holding_open);
     let replay_bytes = if finish_earlier {
         std::fs::metadata(finisher::replay_path(data_dir, &req.game_id))
             .map(|m| m.len())
@@ -4746,6 +4947,11 @@ pub fn finisher_quote(
         .as_ref()
         .filter(|c| finisher::anything_started(c))
         .map(|c| {
+            // A landed Finisher NFT, its game offered a Completion one (0.8.1): leaving answers
+            // with the Finisher NFT, as LNS Browser was told before.
+            if c.accepted() {
+                return finisher::saved_answer(c).unwrap_or(Value::Null);
+            }
             // An earlier run refused for good has no Try again: this run is claimed from LNS
             // Browser again (0.7.2).
             let words = if finisher::can_retry(c) {
@@ -4776,6 +4982,13 @@ pub fn finisher_quote(
         "reuse_holding": reuse_holding,
         "replay_chars": req.replay_chars,
         "replay_bytes": replay_bytes,
+        // Which NFT the claim is for (0.8.1): the start is asked for the same one.
+        "nft": if completion { "completion" } else { "finisher" },
+        "completion": completion,
+        // Why (the app has the words): "" | completion | continue | upgrade |
+        // earlier_finisher | stored_earlier | earlier_clean.
+        "reason": reason,
+        "clean_run": req.clean_run,
         "collection": {
             "config": col.config,
             "definition": col.definition,
@@ -4832,7 +5045,7 @@ pub fn finisher_poll(
                     accept_claim(data_dir, cfg, &game_id, &state, number, &message);
                 }
                 RefereeReply::Refused { code, message, .. } if !c.accepted() => {
-                    let words = finisher::refusal_words(&code, &message, None);
+                    let words = finisher::refusal_words(&code, &message, None, c.completion);
                     save_claim(data_dir, &game_id, |c| {
                         c.last_code = code.clone();
                         c.message = words.clone();
@@ -4947,7 +5160,10 @@ fn resubmit_lost_claim(data_dir: &Path, cfg: &NetworkConfig, game_id: &str, c: &
         // It has it after all: the next status says how it stands.
         RefereeReply::Refused { code, .. } if code == "ALREADY_CLAIMED" => {}
         RefereeReply::Refused { code, message, .. } => {
-            lost(&code, finisher::refusal_words(&code, &message, None));
+            lost(
+                &code,
+                finisher::refusal_words(&code, &message, None, c.completion),
+            );
         }
         // No answer: asked again on the next check.
         RefereeReply::NotFound | RefereeReply::NoAnswer(_) => {}

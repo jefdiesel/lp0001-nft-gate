@@ -313,3 +313,61 @@ export function stubCopyArtPixels(sideArg, copyNumber) {
     cachedCopyBySide[key] = value
     return { ok: true, value: value }
 }
+
+// A Completion copy's own picture (0.8.1 stub): a small elf on a transparent ground, standing in
+// for the referee's 384 × 384 transparent PNG of the character played.
+var STUB_ELF_ROWS = [
+    "................",
+    "........W.......",
+    ".......GG.......",
+    "......GGGG......",
+    ".....GGGGGG.....",
+    "....GGGGGGGG....",
+    ".....SSSSSS.....",
+    "....SSKSSKSS....",
+    "....SSSSSSSS....",
+    ".....SSRRSS.....",
+    "....GGGGGGGG....",
+    "...SGGGYYGGGS...",
+    "...SGGGGGGGGS...",
+    ".....GGGGGG.....",
+    ".....RR..RR.....",
+    "....BBB..BBB...."
+]
+var STUB_ELF_COLOURS = {
+    W: [245, 245, 240], G: [46, 150, 72], S: [240, 200, 160], K: [40, 30, 30],
+    R: [200, 44, 44], Y: [240, 200, 60], B: [110, 66, 30]
+}
+var cachedElfBySide = {}
+
+export function stubCompletionPixels(sideArg) {
+    var parsed = parseSideArg(sideArg)
+    if (!parsed.ok) return { ok: false, error: parsed.error }
+    var side = Math.min(parsed.side, 384)
+    var key = String(side)
+    if (cachedElfBySide[key]) return { ok: true, value: cachedElfBySide[key] }
+    var n = STUB_ELF_ROWS.length
+    var out = new Array(side * side * 4)
+    var dst = 0
+    for (var y = 0; y < side; y++) {
+        var row = STUB_ELF_ROWS[Math.floor(y * n / side)]
+        for (var x = 0; x < side; x++) {
+            var c = STUB_ELF_COLOURS[row.charAt(Math.floor(x * n / side))]
+            out[dst++] = c ? c[0] : 0
+            out[dst++] = c ? c[1] : 0
+            out[dst++] = c ? c[2] : 0
+            out[dst++] = c ? 255 : 0
+        }
+    }
+    var value = {
+        width: side,
+        height: side,
+        rgba_b64: b64encode(out),
+        cid: "zz3MgqSM5AH2jidPakyHUtFB4uzGpsT6sWvjSibMWkRmWpSSY2a9k",
+        mime: "image/png",
+        source: "pinned",
+        source_label: "Completion copy picture (stub)"
+    }
+    cachedElfBySide[key] = value
+    return { ok: true, value: value }
+}

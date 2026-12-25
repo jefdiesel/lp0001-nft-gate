@@ -10,6 +10,11 @@
 //!
 //! What was paid for is saved per game in `finisher_state.json` before the next step starts, so
 //! a retry reuses a stored run record and an opened holding instead of paying again.
+//!
+//! Completion NFTs (0.8.1): a game may also list a Completion collection (mint v4), whose copies
+//! the referee prints only for a run with no Continue, with a note about the run. Which NFT a
+//! claim is for is the collection its holding is opened for; the claim saves it (`completion`).
+//! One run earns one NFT.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -92,26 +97,40 @@ pub const STILL_WORKING_WORDS: &str =
 /// listed root strings exactly, so it would refuse it after the run record was paid for.
 pub const REPLAY_ROOT_FORM_WORDS: &str = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen.";
 
-fn landed_words(title: &str, number: u64) -> String {
-    if number > 0 {
-        format!("Your Finisher NFT #{number} for {title} is in Logos Pioneers → Collections.")
+/// The NFT's name in every sentence: "Finisher" (mint v3) or "Completion" (mint v4, 0.8.1).
+pub fn nft_word(completion: bool) -> &'static str {
+    if completion {
+        "Completion"
     } else {
-        format!("Your Finisher NFT for {title} is in Logos Pioneers → Collections.")
+        "Finisher"
+    }
+}
+
+fn landed_words(title: &str, number: u64, completion: bool) -> String {
+    let what = nft_word(completion);
+    if number > 0 {
+        format!("Your {what} NFT #{number} for {title} is in Logos Pioneers → Collections.")
+    } else {
+        format!("Your {what} NFT for {title} is in Logos Pioneers → Collections.")
     }
 }
 
 /// What the person reads once the referee has accepted (or printed) the claim.
-pub fn accepted_words(title: &str, state: &str, number: Option<u64>) -> String {
+pub fn accepted_words(title: &str, state: &str, number: Option<u64>, completion: bool) -> String {
     let n = number.filter(|n| *n > 0);
     if state == "landed" {
-        return landed_words(title, n.unwrap_or(0));
+        return landed_words(title, n.unwrap_or(0), completion);
     }
+    let what = nft_word(completion);
     match n {
-        Some(n) => format!(
-            "Verified. Your Finisher NFT #{n} is on its way: see Logos Pioneers → Collections."
-        ),
-        None => "Verified. Your Finisher NFT is on its way: see Logos Pioneers → Collections."
-            .to_owned(),
+        Some(n) => {
+            format!(
+                "Verified. Your {what} NFT #{n} is on its way: see Logos Pioneers → Collections."
+            )
+        }
+        None => {
+            format!("Verified. Your {what} NFT is on its way: see Logos Pioneers → Collections.")
+        }
     }
 }
 
@@ -125,16 +144,25 @@ pub fn number_in(message: &str) -> Option<u64> {
     digits.parse().ok().filter(|n| *n > 0)
 }
 
-/// One plain sentence for each referee error code. `number` is the copy already held, if known.
-pub fn refusal_words(code: &str, message: &str, number: Option<u64>) -> String {
+/// The referee found Continue in a run sent for a Completion NFT (0.8.1: Logos Pioneers checks
+/// the run first, so this should not come back). Nothing more is paid; the holding stays for a
+/// run without Continue.
+pub const USED_CONTINUE_WORDS: &str = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again.";
+
+/// One plain sentence for each referee error code. `number` is the copy already held, if known;
+/// `completion`: the claim is for the Completion NFT (0.8.1), else the Finisher NFT.
+pub fn refusal_words(code: &str, message: &str, number: Option<u64>, completion: bool) -> String {
+    let what = nft_word(completion);
     match code {
         "ALREADY_CLAIMED" => match number.or_else(|| number_in(message)) {
-            Some(n) => format!("You already have this game's Finisher NFT (#{n})."),
-            None => "You already have this game's Finisher NFT.".to_owned(),
+            Some(n) => format!("You already have this game's {what} NFT (#{n})."),
+            None => format!("You already have this game's {what} NFT."),
         },
-        "NOT_WON" => "The referee replayed your run and it did not finish the game, so it can't earn a Finisher NFT. Finish the whole game in LNS Browser and claim again.".to_owned(),
+        "NOT_WON" => format!("The referee replayed your run and it did not finish the game, so it can't earn a {what} NFT. Finish the whole game in LNS Browser and claim again."),
         "REPLAY_REFUSED" => "The referee could not use this run record. Play the game again in LNS Browser, finish it, and claim from the finish screen.".to_owned(),
+        "REPLAY_USED" if completion => "This run was already used for an NFT. Finish the game again for a new run.".to_owned(),
         "REPLAY_USED" => "This run was already used for a Finisher NFT. Finish the game again for a new run.".to_owned(),
+        "USED_CONTINUE" => USED_CONTINUE_WORDS.to_owned(),
         "NOT_ALLOWED_GAME" => NOT_A_GAME_WORDS.to_owned(),
         "REPLAY_FETCH" => "The referee could not read your stored run yet. Press Try again in Logos Pioneers → Collections in a minute: your run is kept, so nothing is paid twice.".to_owned(),
         "NO_HOLDING" => "The referee can't see your new NFT holding yet. Press Try again in Logos Pioneers → Collections in a minute.".to_owned(),
@@ -153,11 +181,12 @@ pub fn refusal_words(code: &str, message: &str, number: Option<u64>) -> String {
     }
 }
 
-/// Codes after which this run record can never earn a copy (a new run is needed).
+/// Codes after which this run record can never earn a copy (a new run is needed). USED_CONTINUE
+/// (0.8.1) comes only for a Completion claim, whose holding then waits for a run without Continue.
 pub fn replay_is_spent(code: &str) -> bool {
     matches!(
         code,
-        "NOT_WON" | "REPLAY_REFUSED" | "REPLAY_USED" | "NOT_ALLOWED_GAME"
+        "NOT_WON" | "REPLAY_REFUSED" | "REPLAY_USED" | "NOT_ALLOWED_GAME" | "USED_CONTINUE"
     )
 }
 
@@ -221,6 +250,40 @@ pub struct FinishRequest {
     pub replay: String,
     pub replay_sha256: String,
     pub replay_chars: u64,
+    /// No step of the run used Continue ([`run_has_no_continue`]): only such a run can earn a
+    /// Completion NFT (0.8.1).
+    pub clean_run: bool,
+}
+
+/// The `runs` markers the referee's engine counts as a continue: 512 "continue in this level" and
+/// 1024 "start over from level 1", each at game over (core.c applies them through
+/// `hsim_world_continue`, which counts both). A run with either earns no Completion NFT.
+pub const CONTINUE_MARKERS: u64 = 512 | 1024;
+
+/// Whether a run record's `runs` show no Continue: every entry is `[input, count]` with a whole
+/// input of 0 to 2047 (JSON `514.0` is 514, as the referee reads it), and no input carries a
+/// [`CONTINUE_MARKERS`] bit. A list it can't read counts as one with Continue: such a run can
+/// still earn the Finisher NFT, and the referee refuses it whole if it is malformed.
+pub fn run_has_no_continue(run: &Value) -> bool {
+    let Some(runs) = run.get("runs").and_then(Value::as_array) else {
+        return false;
+    };
+    if runs.is_empty() {
+        return false;
+    }
+    runs.iter().all(|entry| {
+        let Some(pair) = entry.as_array().filter(|p| p.len() == 2) else {
+            return false;
+        };
+        let input = match pair[0].as_u64() {
+            Some(n) => n,
+            None => match pair[0].as_f64() {
+                Some(f) if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= 2047.0 => f as u64,
+                _ => return false,
+            },
+        };
+        input <= 2047 && input & CONTINUE_MARKERS == 0
+    })
 }
 
 fn param_str<'a>(params: &'a Value, key: &str) -> &'a str {
@@ -289,7 +352,15 @@ pub fn check_finish_params(params: &Value) -> Result<FinishRequest, String> {
         replay: replay.to_owned(),
         replay_sha256,
         replay_chars: chars as u64,
+        clean_run: run_has_no_continue(&run),
     })
+}
+
+/// Whether the run record text `replay` shows no Continue (an unreadable one counts as one with).
+pub fn replay_text_has_no_continue(replay: &str) -> bool {
+    serde_json::from_str::<Value>(replay)
+        .ok()
+        .is_some_and(|run| run_has_no_continue(&run))
 }
 
 // ── The referee's list of games ───────────────────────────────────────────────
@@ -305,6 +376,22 @@ pub struct FinisherGame {
     /// Its mint v3 config.
     pub config: String,
     pub minted: u64,
+    /// The game's Completion collection (mint v4, 0.8.1), when the referee lists one under the
+    /// network's mint v4 program: printed only for a run with no Continue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<CompletionGame>,
+}
+
+/// A game's Completion collection as the referee lists it (`completion` on its row, 0.8.1).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompletionGame {
+    /// Its NFT definition.
+    pub collection: String,
+    /// Its mint v4 config.
+    pub config: String,
+    /// The referee's name for its rule ("three-lives"), informational.
+    #[serde(default)]
+    pub rule: String,
 }
 
 impl FinisherGame {
@@ -352,9 +439,38 @@ fn u64_field(v: &Value) -> u64 {
         .unwrap_or(0)
 }
 
+/// A row's `completion` object (0.8.1), kept only when its `mint_program` is the network's mint
+/// v4 program (`mint_v4`, empty: none is) and its two ids parse and are not the Finisher's own.
+/// Anything else leaves the game a plain Finisher game.
+pub fn parse_completion(
+    row: &Value,
+    mint_v4: &str,
+    finisher: (&str, &str),
+) -> Option<CompletionGame> {
+    let c = row.get("completion").filter(|c| c.is_object())?;
+    let want = parse_account_b58(mint_v4).ok()?;
+    let program = parse_account_b58(param_str(c, "mint_program")).ok()?;
+    if program != want {
+        return None;
+    }
+    let collection = parse_account_b58(param_str(c, "collection")).ok()?;
+    let config = parse_account_b58(param_str(c, "config")).ok()?;
+    let (fin_collection, fin_config) = finisher;
+    let ids = [collection.as_str(), config.as_str()];
+    if collection == config || ids.contains(&fin_collection) || ids.contains(&fin_config) {
+        return None;
+    }
+    Some(CompletionGame {
+        collection,
+        config,
+        rule: clean_text(param_str(c, "rule"), 32),
+    })
+}
+
 /// The well-formed entries of a `GET /finisher/games` answer (untrusted: each collection is
-/// still checked on chain before it is shown).
-pub fn parse_games(body: &Value) -> Vec<FinisherGame> {
+/// still checked on chain before it is shown). `mint_v4` is the network's mint v4 program: a
+/// row's `completion` is read only under it ([`parse_completion`]).
+pub fn parse_games(body: &Value, mint_v4: &str) -> Vec<FinisherGame> {
     let Some(list) = body.get("games").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -385,6 +501,7 @@ pub fn parse_games(body: &Value) -> Vec<FinisherGame> {
         if roots.is_empty() {
             continue;
         }
+        let completion = parse_completion(g, mint_v4, (&collection, &config));
         out.push(FinisherGame {
             game_id,
             name: clean_text(param_str(g, "name"), MAX_TEXT_CHARS),
@@ -393,6 +510,7 @@ pub fn parse_games(body: &Value) -> Vec<FinisherGame> {
             collection,
             config,
             minted: u64_field(&g["minted"]),
+            completion,
         });
     }
     out
@@ -412,8 +530,8 @@ fn agent(read: Duration) -> ureq::Agent {
 }
 
 /// `GET <faucet>/finisher/games`. Any failure (an older faucet answers 404/405) is an error the
-/// caller treats as "no Finisher games".
-pub fn get_games(base_url: &str) -> Result<Vec<FinisherGame>, String> {
+/// caller treats as "no Finisher games". `mint_v4`: see [`parse_games`].
+pub fn get_games(base_url: &str, mint_v4: &str) -> Result<Vec<FinisherGame>, String> {
     let url = route(base_url, "/finisher/games")?;
     let resp = agent(GAMES_TIMEOUT).get(&url).call().map_err(|e| match e {
         ureq::Error::Status(code, _) => format!("HTTP {code}"),
@@ -422,7 +540,7 @@ pub fn get_games(base_url: &str) -> Result<Vec<FinisherGame>, String> {
     let body: Value = resp
         .into_json()
         .map_err(|_| "unreadable games list".to_owned())?;
-    Ok(parse_games(&body))
+    Ok(parse_games(&body, mint_v4))
 }
 
 // ── The referee's answers ─────────────────────────────────────────────────────
@@ -645,11 +763,45 @@ pub struct FinisherClaim {
     pub note: String,
     #[serde(default)]
     pub updated_ms: u64,
+    /// The claim is for the game's Completion NFT (mint v4, 0.8.1); false: its Finisher NFT, as
+    /// every claim saved before 0.8.1.
+    #[serde(default)]
+    pub completion: bool,
+    /// Whether the run record saved for this claim shows no Continue (0.8.1); None: not checked
+    /// (saved before 0.8.1), then read from its file when it matters.
+    #[serde(default)]
+    pub clean_run: Option<bool>,
+    /// Runs (SHA-256 of their run records) that already earned this game an NFT here, kept when
+    /// a Completion claim takes the place of a landed Finisher one (0.8.1): never claimed again.
+    #[serde(default)]
+    pub earned_runs: Vec<String>,
 }
+
+/// Most runs kept in [`FinisherClaim::earned_runs`].
+const MAX_EARNED_RUNS: usize = 16;
 
 impl FinisherClaim {
     pub fn accepted(&self) -> bool {
         matches!(self.state.as_str(), "verified" | "sent" | "landed")
+    }
+
+    /// "Finisher" or "Completion".
+    pub fn nft_word(&self) -> &'static str {
+        nft_word(self.completion)
+    }
+
+    /// Whether the run `sha256` earned this game an NFT here already, or is this accepted
+    /// claim's own run (0.8.1: one run earns one NFT).
+    pub fn earned(&self, sha256: &str) -> bool {
+        !sha256.is_empty()
+            && (self.earned_runs.iter().any(|r| r == sha256)
+                || (self.accepted() && self.replay_sha256 == sha256))
+    }
+
+    /// Whether its holding is bound to its collection: opened for it, or a send opening it may
+    /// have gone out. From then on the claim's NFT can't change (0.8.1).
+    pub fn holding_bound(&self) -> bool {
+        !self.holding.is_empty() && (self.holding_open || self.holding_maybe_sent || self.submitted)
     }
 
     pub fn shown_title(&self) -> String {
@@ -830,6 +982,19 @@ pub fn stored_run_is(data_dir: &Path, c: &FinisherClaim) -> bool {
         .is_ok_and(|bytes| hex::encode(Sha256::digest(&bytes)) == c.replay_sha256)
 }
 
+/// Whether the run record saved for `c` shows no Continue (0.8.1): as saved, else (a claim saved
+/// before 0.8.1) read from its file when that is still this claim's run. Unknown: it may have.
+pub fn stored_run_clean(data_dir: &Path, c: &FinisherClaim) -> bool {
+    if let Some(clean) = c.clean_run {
+        return clean;
+    }
+    std::fs::read(replay_path(data_dir, &c.game_id))
+        .ok()
+        .filter(|bytes| hex::encode(Sha256::digest(bytes)) == c.replay_sha256)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|text| replay_text_has_no_continue(&text))
+}
+
 /// What a new hand-over of a run means for this game's saved claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
@@ -859,7 +1024,7 @@ pub fn plan_claim(saved: Option<&FinisherClaim>, req: &FinishRequest) -> Plan {
     }
     let spent = replay_is_spent(&c.last_code);
     if spent && c.replay_sha256 == req.replay_sha256 {
-        return Plan::Spent(refusal_words(&c.last_code, &c.message, None));
+        return Plan::Spent(refusal_words(&c.last_code, &c.message, None, c.completion));
     }
     let reuse_replay =
         !spent && !c.replay_cid.is_empty() && root_key(&c.root) == root_key(&req.root);
@@ -892,6 +1057,7 @@ pub fn claim_for(
         c.replay_sha256 = req.replay_sha256.clone();
         c.replay_chars = req.replay_chars;
         c.replay_cid = String::new();
+        c.clean_run = Some(req.clean_run);
         if !same_run {
             c.upload_started = false;
         }
@@ -914,6 +1080,170 @@ pub fn estimate_costs(replay_bytes: u64, reuse_replay: bool, holding_open: bool)
     };
     let holding = if holding_open { 0 } else { HOLDING_ESTIMATE };
     (storage, holding)
+}
+
+// ── Which NFT a run is claimed for (0.8.1) ──────────────────────────────────
+
+/// A run with Continue handed over while this game's claim for the Completion NFT waits with its
+/// holding opened (or maybe opened) for it: it can't go with that claim.
+pub const CONTINUE_WAITS_WORDS: &str = "This run used Continue, so it can't go on with your claim for this game's Completion NFT. Finish without Continue and claim from the finish screen: your NFT holding is kept, so it isn't paid for again.";
+/// A claim for the Completion NFT whose game the referee's list no longer shows with one.
+pub const COMPLETION_NOT_LISTED_WORDS: &str = "The referee's list doesn't show this game's Completion NFT just now. Press Try again in Logos Pioneers → Collections in a few minutes: your run is kept.";
+/// A run that already earned this game an NFT here (one run earns one NFT).
+pub const RUN_EARNED_WORDS: &str =
+    "This run already earned this game's Finisher NFT. Finish the game again for a new run.";
+/// What was approved on the sheet no longer fits when the claim starts (nothing was paid).
+pub const CLAIM_CHANGED_WORDS: &str = "This claim changed while the sheet was open, so nothing was claimed or paid. Press claim again on the game's finish screen in LNS Browser.";
+/// Completion NFTs need the network's mint v4 program.
+pub const COMPLETION_OFF_WORDS: &str = "Completion NFTs aren't on this network yet.";
+
+/// Why the sheet offers the NFT it does (`reason` in the quote; the app has the words).
+pub const REASON_NONE: &str = "";
+/// No Continue: the Completion NFT.
+pub const REASON_COMPLETION: &str = "completion";
+/// This run used Continue: the Finisher NFT.
+pub const REASON_CONTINUE: &str = "continue";
+/// The game's Finisher NFT is held already, and this run used no Continue: the Completion NFT.
+pub const REASON_UPGRADE: &str = "upgrade";
+/// This run used no Continue, but the game's Finisher claim is already under way with its
+/// holding: it goes on with that claim.
+pub const REASON_EARLIER_FINISHER: &str = "earlier_finisher";
+/// An earlier run of this game is stored already and goes on; it isn't one without Continue (or
+/// wasn't checked), so the claim is for the Finisher NFT.
+pub const REASON_STORED_EARLIER: &str = "stored_earlier";
+/// This run used Continue, but an earlier run without it is stored already and goes on for the
+/// Completion NFT.
+pub const REASON_EARLIER_CLEAN: &str = "earlier_clean";
+
+/// Which NFT a run handed over now is claimed for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KindChoice {
+    /// The saved claim answers by itself (on its way, or landed): nothing new.
+    Already,
+    /// Claim it for the Completion NFT (`completion`) or the Finisher NFT. `fresh`: a new claim
+    /// takes the place of the game's landed Finisher one (its run is kept in `earned_runs`).
+    Claim {
+        completion: bool,
+        reason: &'static str,
+        fresh: bool,
+    },
+    /// Refused before anything is paid: one plain sentence.
+    Refuse(String),
+}
+
+/// Decides which NFT `req` is claimed for, before anything is paid (0.8.1). `has_completion`:
+/// the game offers a Completion NFT (listed under mint v4 and checked on chain). `saved`: this
+/// game's saved claim. `sends_stored`: the claim goes on with the run record already saved for
+/// it (stored, or its unconfirmed upload finished) instead of `req`'s; `stored_clean`: that
+/// record shows no Continue.
+///
+/// - A holding opened (or maybe opened) for one NFT keeps the claim on that NFT. A Completion
+///   one takes only a run without Continue.
+/// - Otherwise the run that is sent decides: no Continue and a Completion collection, the
+///   Completion NFT; else the Finisher NFT.
+/// - A landed Finisher claim makes way for a Completion claim of a new run without Continue; a
+///   landed Completion claim, or one on its way, answers by itself.
+pub fn choose_kind(
+    has_completion: bool,
+    saved: Option<&FinisherClaim>,
+    req: &FinishRequest,
+    sends_stored: bool,
+    stored_clean: bool,
+) -> KindChoice {
+    let clean = req.clean_run;
+    let Some(c) = saved else {
+        let completion = has_completion && clean;
+        let reason = match (has_completion, clean) {
+            (true, true) => REASON_COMPLETION,
+            (true, false) => REASON_CONTINUE,
+            _ => REASON_NONE,
+        };
+        return KindChoice::Claim {
+            completion,
+            reason,
+            fresh: false,
+        };
+    };
+    if c.accepted() {
+        let upgrade = c.state == STATE_LANDED
+            && !c.completion
+            && has_completion
+            && clean
+            && !c.earned(&req.replay_sha256);
+        return if upgrade {
+            KindChoice::Claim {
+                completion: true,
+                reason: REASON_UPGRADE,
+                fresh: true,
+            }
+        } else {
+            KindChoice::Already
+        };
+    }
+    if c.earned_runs.iter().any(|r| *r == req.replay_sha256) {
+        return KindChoice::Refuse(RUN_EARNED_WORDS.to_owned());
+    }
+    let sent_clean = if sends_stored { stored_clean } else { clean };
+    if c.holding_bound() {
+        if !c.completion {
+            let reason = match (has_completion, clean) {
+                (true, true) => REASON_EARLIER_FINISHER,
+                (true, false) => REASON_CONTINUE,
+                _ => REASON_NONE,
+            };
+            return KindChoice::Claim {
+                completion: false,
+                reason,
+                fresh: false,
+            };
+        }
+        if !sent_clean {
+            return KindChoice::Refuse(CONTINUE_WAITS_WORDS.to_owned());
+        }
+        if !has_completion {
+            return KindChoice::Refuse(COMPLETION_NOT_LISTED_WORDS.to_owned());
+        }
+        return KindChoice::Claim {
+            completion: true,
+            reason: if clean {
+                REASON_COMPLETION
+            } else {
+                REASON_EARLIER_CLEAN
+            },
+            fresh: false,
+        };
+    }
+    let completion = has_completion && sent_clean;
+    let reason = match (has_completion, completion, clean) {
+        (false, _, _) => REASON_NONE,
+        (true, true, true) => REASON_COMPLETION,
+        (true, true, false) => REASON_EARLIER_CLEAN,
+        (true, false, true) => REASON_STORED_EARLIER,
+        (true, false, false) => REASON_CONTINUE,
+    };
+    KindChoice::Claim {
+        completion,
+        reason,
+        fresh: false,
+    }
+}
+
+/// The claim a Completion claim of a new run starts from when it takes the place of the game's
+/// landed Finisher claim (0.8.1): only the game's names and the runs that earned an NFT stay.
+pub fn fresh_after_landed(c: &FinisherClaim) -> FinisherClaim {
+    let mut earned = c.earned_runs.clone();
+    if !c.replay_sha256.is_empty() && !earned.contains(&c.replay_sha256) {
+        earned.push(c.replay_sha256.clone());
+    }
+    let over = earned.len().saturating_sub(MAX_EARNED_RUNS);
+    earned.drain(..over);
+    FinisherClaim {
+        game_id: c.game_id.clone(),
+        name: c.name.clone(),
+        title: c.title.clone(),
+        earned_runs: earned,
+        ..Default::default()
+    }
 }
 
 // ── The answer LNS Browser reads ─────────────────────────────────────────────
@@ -972,7 +1302,7 @@ pub fn can_retry(c: &FinisherClaim) -> bool {
 /// game with nothing paid, which may be told to wait).
 pub fn saved_answer(c: &FinisherClaim) -> Option<Value> {
     if c.accepted() {
-        let words = accepted_words(&c.shown_title(), &c.state, Some(c.number));
+        let words = accepted_words(&c.shown_title(), &c.state, Some(c.number), c.completion);
         return Some(claim_answer(c, &words));
     }
     anything_started(c).then(|| claim_answer(c, &waiting_words(c)))
@@ -1047,6 +1377,9 @@ pub fn claim_view(c: &FinisherClaim) -> Value {
         "code": c.last_code,
         "message": c.message,
         "note": if c.state == "landed" { "" } else { c.note.as_str() },
+        // Which NFT the claim is for (0.8.1): "Completion" or "Finisher".
+        "completion": c.completion,
+        "nft": c.nft_word(),
         "can_retry": can_retry(c),
         // On its way, but the referee no longer has it (sent again) or didn't answer the last
         // check (0.7.2).

@@ -10,7 +10,7 @@
 
 import * as Codec from "./pioneers_codec.mjs"
 import * as Verify from "./verify.mjs"
-import { stubArtPixels, stubCopyArtPixels } from "./stub_art_pixels.mjs"
+import { stubArtPixels, stubCompletionPixels, stubCopyArtPixels } from "./stub_art_pixels.mjs"
 import { STUB_PORTRAITS, STUB_PORTRAITS_SEED, STUB_SAVE_12 } from "./stub_portraits.mjs"
 import { b64encode } from "./chunk.mjs"
 
@@ -62,7 +62,28 @@ var STUB_FIN_DESCRIPTION = "For everyone who finishes Gauntlet Run (lns://gauntl
 var FINISHER_MODES = ["finisher-list", "finisher-sheet", "finisher-sheet-short", "finisher-claiming",
     "finisher-accepted", "finisher-landed", "finisher-refused", "finisher-too-long", "finisher-retry",
     "finisher-duplicate", "finisher-stopped", "finisher-root-refused", "finisher-ended", "finisher-already",
-    "finisher-unreachable", "finisher-sheet-prover", "finisher-retry-prover"]
+    "finisher-unreachable", "finisher-sheet-prover", "finisher-retry-prover",
+    "completion-copy", "completion-sheet", "completion-continue"]
+// Completion NFTs (0.8.1), with Santa Run's two collections as on the official testnet:
+// "completion-copy" holds both NFTs (the Completion copy shows the run's character, score, time
+// and lives lost); "completion-sheet" is the sheet for a run without Continue (the Completion
+// NFT); "completion-continue" the sheet for a run with Continue (the Finisher NFT, and why).
+var COMPLETION_MODES = ["completion-copy", "completion-sheet", "completion-continue"]
+var STUB_SANTA_GAME_ID = "dfb2ccd1339fafc10196520a6a6b31a4"
+var STUB_SANTA_ROOT = "zz3MgqSM57PweTLYCumxpZFEA2osLwpd5NpugVF5413CVxDNznaZC"
+var STUB_SANTA_FIN_CFG = "9yjzHJBrrmurM22tvVG7NGAZYsh28yxd1zKhaHDDf5vX"
+var STUB_SANTA_FIN_DEF = "r5ZgjoemqKexyehEA8FxJUuG3yByHAP7Rqhz7YKi29g"
+var STUB_CMP_CFG = "7AqYKzSyprCQsza39wT2vbMsUthP7MDEvvWWuQyJKT7Y"
+var STUB_CMP_DEF = "GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo"
+var STUB_CMP_HOLD = "AwtAn33aoRQbNjT4CMHc7djkzpJ6QUq1srjj4CjcJLUv"
+var STUB_MINT_V4 = "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9"
+var STUB_CMP_PICTURE = "cid://zz3MgqSM5AH2jidPakyHUtFB4uzGpsT6sWvjSibMWkRmWpSSY2a9k"
+var STUB_CMP_DESCRIPTION = "For finishing Santa Run (lns://santarun) on three lives, with no Continue. Each copy keeps its character, score and time, checked by replaying the run."
+var STUB_SANTA_FIN_DESCRIPTION = "For everyone who finishes Santa Run (lns://santarun) in LNS Browser. Copy number = finish order."
+// The core's note view of the live Santa Run Completion copy #1.
+var STUB_CMP_NOTE = { game: "santarun", character: "Elf", picture: STUB_CMP_PICTURE, score: "9970",
+    time: "8:32.25", time_ms: "512250", lives: "9", lives_lost: "0",
+    replay: "cid://zz3MgqSM4yjSNfRrxaXMZxMWBzk9negaamJKbSycaiuzB8C91yQBn" }
 // "finisher-sheet-prover" / "finisher-retry-prover" (0.7.2e): the proving tools aren't installed.
 var FINISHER_NO_PROVER_MODES = ["finisher-sheet-prover", "finisher-retry-prover"]
 // "add-form-prover" / "add-resume-prover" / "collections-prover" (0.8.0): Collections screens
@@ -99,6 +120,19 @@ function stubAnswer(ok, state, message, replayCid, number) {
 // fake intent with them). "finisher-too-long": a run record over 65,536 characters;
 // "finisher-root-refused": a run record naming its game copy as cid://… (refused before paying).
 export function stubFinisherParams(mode) {
+    if (COMPLETION_MODES.indexOf(String(mode)) >= 0) {
+        var santa = {
+            format: "lns-game-replay/1", game_id: STUB_SANTA_GAME_ID,
+            game_sha256: "cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34",
+            root: STUB_SANTA_ROOT, name: "santarun", look: 2, engine: "lns-sim/1", browser: "0.6.4",
+            rate: 60, start: "hub", steps: 30735,
+            // 514: Continue in this level (only the run with Continue has it).
+            runs: String(mode) === "completion-continue" ? [[2, 40], [514, 1], [6, 12], [0, 3]] : [[2, 40], [6, 12], [0, 3]],
+            end: { status: "WON", key: "great-christmas-tree", score: 9970, coins: 97, lives: 9, hash: "d6a9" }
+        }
+        return { version: "1", game_root: "cid://" + STUB_SANTA_ROOT, game_id: STUB_SANTA_GAME_ID,
+            name: "santarun", title: "Santa Run", replay: JSON.stringify(santa) }
+    }
     var run = {
         format: "lns-game-replay/1",
         game_id: STUB_GAME_ID,
@@ -984,6 +1018,7 @@ export function createStubBridge(mode) {
     var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy" || isPortraits
     // Finisher modes: a person who never entered the room finished a game in LNS Browser.
     var isFinisher = FINISHER_MODES.indexOf(m) >= 0
+    var isCompletion = COMPLETION_MODES.indexOf(m) >= 0
     var isClaimRunning = m === "claim_running_shield" || m === "claim_running_prove"
     var isClaimedLike = m === "claimed" || m === "claim_done" || m === "room_closed_share" || m === "room_full" || isColNotEntered
     var isEnteredLike = m === "entered" || m === "entered_pioneer_name" || m === "first_line_done" || m === "entered_copied" || isToolsOutdated || isColEntered
@@ -1080,7 +1115,32 @@ export function createStubBridge(mode) {
             finisher: { game_id: STUB_GAME_ID, name: "gauntletrun", title: "Gauntlet Run" }
         }].concat(initialCollections.slice(0, 2))
     }
+    if (isCompletion) {
+        var santaRow = function(config, def, name, mint, description, completion, minted) {
+            return { config: config, definition: def, master: def, creator: STUB_REFEREE, name: name,
+                uri: STUB_ART_CID, copies: 100000, supply: "100001", minted: minted, sold_out: false,
+                listed_at: "", records_copies: true, mint_program: mint, minter: STUB_REFEREE,
+                description: description,
+                finisher: { game_id: STUB_SANTA_GAME_ID, name: "santarun", title: "Santa Run", completion: completion } }
+        }
+        initialCollections = [
+            santaRow(STUB_SANTA_FIN_CFG, STUB_SANTA_FIN_DEF, "Santa Run Finishers", "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx",
+                STUB_SANTA_FIN_DESCRIPTION, false, 3),
+            santaRow(STUB_CMP_CFG, STUB_CMP_DEF, "Santa Run Completion", STUB_MINT_V4, STUB_CMP_DESCRIPTION, true, 1)
+        ].concat(initialCollections.slice(1, 2))
+    }
     var initialCopies = []
+    if (m === "completion-copy") {
+        initialCopies = [{
+            config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion", uri: STUB_ART_CID,
+            holding: STUB_CMP_HOLD, copy_number: 1, tx: "", block: 0, records_copies: true,
+            completion: STUB_CMP_NOTE, verified_on_chain: true
+        }, {
+            config: STUB_SANTA_FIN_CFG, definition: STUB_SANTA_FIN_DEF, name: "Santa Run Finishers", uri: STUB_ART_CID,
+            holding: STUB_FIN_HOLD, copy_number: 3, tx: "", block: 0, records_copies: true,
+            completion: null, verified_on_chain: true
+        }]
+    }
     if (m === "finisher-landed" || m === "finisher-already") {
         initialCopies = [{
             config: STUB_FIN_CFG,
@@ -1107,7 +1167,12 @@ export function createStubBridge(mode) {
         return c
     }
     var initialFinClaims = []
-    if (m === "finisher-retry") {
+    if (m === "completion-copy") {
+        initialFinClaims = [finClaim({ game_id: STUB_SANTA_GAME_ID, title: "Santa Run", name: "santarun",
+            config: STUB_CMP_CFG, definition: STUB_CMP_DEF, collection_name: "Santa Run Completion",
+            holding: STUB_CMP_HOLD, state: "landed", number: 1, completion: true, nft: "Completion",
+            message: "Your Completion NFT #1 for Santa Run is in Logos Pioneers → Collections." })]
+    } else if (m === "finisher-retry") {
         initialFinClaims = [finClaim({ code: "BUSY", can_retry: true,
             message: "The referee is busy. Press Try again in Logos Pioneers → Collections in a minute." })]
     } else if (m === "finisher-retry-prover") {
@@ -1336,7 +1401,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.6.0",
+                module_version: "0.6.1",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -1345,7 +1410,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.6.0",
+                version: "0.6.1",
                 wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1830,7 +1895,11 @@ export function createStubBridge(mode) {
                         answer: stubAnswer(true, "working", nw, STUB_LIST_CID) }
                     state.finClaims = [finClaim({ code: "NOT_WON", message: nw })]
                 } else {
-                    var vw = "Verified. Your Finisher NFT #2 is on its way: see Logos Pioneers → Collections."
+                    // The NFT the sheet offered (0.8.1).
+                    var sargs = {}
+                    try { sargs = JSON.parse(String(a[1] || "{}")) } catch (eSa) { sargs = {} }
+                    var vw = "Verified. Your " + (sargs.nft === "completion" ? "Completion" : "Finisher")
+                        + " NFT #2 is on its way: see Logos Pioneers → Collections."
                     finJob.state = "done"
                     finJob.step = "done"
                     finJob.words = vw
@@ -1863,6 +1932,25 @@ export function createStubBridge(mode) {
                 var fstorage = 3000000 + 21 * flen
                 var ftotal = fstorage + 2000000
                 var fbal = Number(state.pubBal || 0)
+                if (COMPLETION_MODES.indexOf(state.mode) >= 0) {
+                    // Santa Run, which has both NFTs: a run without Continue is offered the
+                    // Completion NFT; one with Continue the Finisher NFT, and the sheet says why.
+                    var fcmp = state.mode !== "completion-continue"
+                    return JSON.stringify({
+                        ok: true, already: false, game_id: STUB_SANTA_GAME_ID, title: "Santa Run",
+                        name: "santarun", root: String(fargs.game_root || ""), account: STUB_PUB,
+                        balance: String(state.pubBal || "0"), enough: fbal >= ftotal,
+                        costs: { storage: String(fstorage), holding: "2000000", total: String(ftotal) },
+                        reuse_replay: false, reuse_holding: false, replay_chars: flen, replay_bytes: flen,
+                        nft: fcmp ? "completion" : "finisher", completion: fcmp,
+                        reason: fcmp ? "completion" : "continue", clean_run: fcmp,
+                        collection: fcmp
+                            ? { config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion",
+                                uri: STUB_ART_CID, description: STUB_CMP_DESCRIPTION, minted: 1, copies: 100000 }
+                            : { config: STUB_SANTA_FIN_CFG, definition: STUB_SANTA_FIN_DEF, name: "Santa Run Finishers",
+                                uri: STUB_ART_CID, description: STUB_SANTA_FIN_DESCRIPTION, minted: 3, copies: 100000 }
+                    })
+                }
                 return JSON.stringify({
                     // The referee's name for the game (the core never uses the asking app's title).
                     ok: true, already: false, game_id: STUB_GAME_ID, title: "Gauntlet Run",
@@ -1870,6 +1958,7 @@ export function createStubBridge(mode) {
                     balance: String(state.pubBal || "0"), enough: fbal >= ftotal,
                     costs: { storage: String(fstorage), holding: "2000000", total: String(ftotal) },
                     reuse_replay: false, reuse_holding: false, replay_chars: flen, replay_bytes: flen,
+                    nft: "finisher", completion: false, reason: "", clean_run: true,
                     collection: { config: STUB_FIN_CFG, definition: STUB_FIN_DEF, name: "Gauntlet Run Finishers",
                         uri: STUB_ART_CID, description: STUB_FIN_DESCRIPTION, minted: 1, copies: 100000 }
                 })
@@ -1878,6 +1967,7 @@ export function createStubBridge(mode) {
                 // The referee's names for the games it last listed (0.7.2).
                 var ftitles = {}
                 ftitles[STUB_GAME_ID] = "Gauntlet Run"
+                ftitles[STUB_SANTA_GAME_ID] = "Santa Run"
                 return JSON.stringify({ ok: true, claims: state.finClaims, titles: ftitles })
             }
             if (fop === "balance") {
@@ -1933,6 +2023,19 @@ export function createStubBridge(mode) {
             var pxBase = hashAt > 0 ? pxRef.slice(0, hashAt) : pxRef
             var pxCopy = hashAt > 0 ? parseInt(pxRef.slice(hashAt + 1), 10) : 0
             var pxIsList = pxBase === STUB_LIST_CID
+            // A Completion copy's own picture (0.8.1): 384 × 384 with a transparent ground.
+            if (pxBase === STUB_CMP_PICTURE) {
+                var elf = stubCompletionPixels(String(a[1] || "160"))
+                var elfVal = null
+                if (elf.ok === true) {
+                    elfVal = {}
+                    var ek = Object.keys(elf.value)
+                    for (var ei = 0; ei < ek.length; ei++) elfVal[ek[ei]] = elf.value[ek[ei]]
+                    elfVal.source_width = 384
+                    elfVal.source_height = 384
+                }
+                return JSON.stringify({ ok: elf.ok === true, success: elf.ok === true, value: elfVal, error: elf.ok === true ? null : elf.error })
+            }
             // As in the core: #0 on a list = number not known yet, no picture.
             if (pxIsList && hashAt > 0 && pxCopy === 0) {
                 return JSON.stringify({ ok: false, success: false, value: null, error: "This copy's number isn't known yet." })

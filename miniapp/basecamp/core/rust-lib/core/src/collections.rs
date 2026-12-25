@@ -38,6 +38,11 @@ const DOMAIN_MINT_MASTER: &[u8] = b"lp0001/pioneers/mint/master/v1:";
 const DOMAIN_MINT_COPY: &[u8] = b"lp0001/pioneers/mint/copy/v1:";
 const COPY_RECORD_VERSION: u8 = 1;
 const COPY_RECORD_LEN: usize = 1 + 32 + 32 + 8;
+/// Mint v4's copy record ("copy record v2", 0.8.1): the version 1 fields, then the minter's note
+/// (Borsh `Vec<u8>`: u32 LE length, then the bytes).
+const COPY_RECORD_V2_VERSION: u8 = 2;
+/// Longest note on a mint v4 copy, in bytes (the program's `MAX_NOTE_LEN`).
+pub const MAX_COPY_NOTE_BYTES: usize = 1024;
 const DOMAIN_ROOM_ACTOR: &[u8] = b"lp0001/pioneers/room/actor/v1:";
 
 const MINT_STATE_VERSION: u8 = 1;
@@ -112,18 +117,177 @@ pub fn copy_pda(mint_program: &str, config: &str, holding: &str) -> Result<Strin
 }
 
 /// The copy number in a mint v2 copy record (Borsh `{version u8, config, holding, number u64}`),
-/// if the record is for this collection and holding. Anything else is None, never a panic.
+/// if the record is for this collection and holding. Anything else is None, never a panic. A
+/// mint v4 record (version 2) reads the same way, its note left out.
 pub fn decode_copy_record(bytes: &[u8], config: &str, holding: &str) -> Option<u64> {
-    if bytes.len() != COPY_RECORD_LEN || bytes[0] != COPY_RECORD_VERSION {
-        return None;
-    }
+    decode_copy_record_with_note(bytes, config, holding).map(|(number, _)| number)
+}
+
+/// A copy record of mint v2/v3 (version 1, no note) or of mint v4 (version 2: `{version, config,
+/// holding, number u64, note Vec<u8>}`, the note at most [`MAX_COPY_NOTE_BYTES`]) for this
+/// collection and holding: `(number, note)`. The length must be exact; anything else is None.
+pub fn decode_copy_record_with_note(
+    bytes: &[u8],
+    config: &str,
+    holding: &str,
+) -> Option<(u64, Vec<u8>)> {
+    let note = match *bytes.first()? {
+        COPY_RECORD_VERSION if bytes.len() == COPY_RECORD_LEN => Vec::new(),
+        COPY_RECORD_V2_VERSION => {
+            let len_bytes: [u8; 4] = bytes
+                .get(COPY_RECORD_LEN..COPY_RECORD_LEN + 4)?
+                .try_into()
+                .ok()?;
+            let len = u32::from_le_bytes(len_bytes) as usize;
+            if len > MAX_COPY_NOTE_BYTES || bytes.len() != COPY_RECORD_LEN + 4 + len {
+                return None;
+            }
+            bytes[COPY_RECORD_LEN + 4..].to_vec()
+        }
+        _ => return None,
+    };
     let cfg = decode_b58_32(config).ok()?;
     let hold = decode_b58_32(holding).ok()?;
     if bytes[1..33] != cfg || bytes[33..65] != hold {
         return None;
     }
     let number = u64::from_le_bytes(bytes[65..73].try_into().ok()?);
-    (number > 0).then_some(number)
+    (number > 0).then_some((number, note))
+}
+
+/// Reads the copy record `mint_program` keeps for `holding`'s copy of `config`: its number and
+/// note (None if absent or not one).
+pub fn read_copy_record_with<F>(
+    mint_program: &str,
+    config: &str,
+    holding: &str,
+    mut view: F,
+) -> Option<(u64, Vec<u8>)>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let addr = copy_pda(mint_program, config, holding).ok()?;
+    let raw = view(&addr, mint_program).ok()??;
+    decode_copy_record_with_note(&raw, config, holding)
+}
+
+// ── Completion notes (mint v4, 0.8.1) ─────────────────────────────────────────
+
+/// Highest score a note may give (the engine keeps the score in 32 bits).
+pub const NOTE_MAX_SCORE: u64 = i32::MAX as u64;
+/// Longest run a note may give: the referee replays at most 2 hours.
+pub const NOTE_MAX_TIME_MS: u64 = 2 * 60 * 60 * 1000;
+/// Most lives (left, or lost) a note may give.
+pub const NOTE_MAX_LIVES: u64 = 100_000;
+const NOTE_MAX_CHARACTER_CHARS: usize = 40;
+const NOTE_MAX_GAME_CHARS: usize = 64;
+const NOTE_MAX_CID_CHARS: usize = 128;
+
+/// What the referee wrote on a Completion copy (note v1: `{"v":1, "game", "character", "picture",
+/// "score", "time_ms", "lives", "lives_lost", "replay"}`), checked field by field. The note is
+/// untrusted bytes: a note that fails any check shows nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionNote {
+    /// The game's LNS name ("" when the note gives none).
+    pub game: String,
+    /// The character played, as plain text.
+    pub character: String,
+    /// The character's picture: `cid://` and a well-formed ChunkTech CID.
+    pub picture: String,
+    pub score: u64,
+    pub time_ms: u64,
+    pub lives: Option<u64>,
+    pub lives_lost: u64,
+    /// The run record (`cid://…`; "" when the note gives none).
+    pub replay: String,
+}
+
+fn note_text(v: &Value, max_chars: usize) -> Option<String> {
+    let raw = v.as_str()?;
+    if raw.chars().count() > max_chars {
+        return None;
+    }
+    let clean = crate::finisher::clean_text(raw, max_chars);
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// A note's `cid://…`: written with `cid://`, at most 128 characters, and a ChunkTech CID.
+fn note_cid(v: &Value) -> Option<String> {
+    let raw = v.as_str()?;
+    if raw.len() > NOTE_MAX_CID_CHARS || !raw.starts_with("cid://") {
+        return None;
+    }
+    let (_, canonical) = crate::art::decode_cid(raw).ok()?;
+    Some(format!("cid://{canonical}"))
+}
+
+/// A whole number from 0 to `cap` (JSON floats, negatives, strings and bigger numbers are not).
+fn note_number(v: &Value, cap: u64) -> Option<u64> {
+    v.as_u64().filter(|n| *n <= cap)
+}
+
+/// Reads a Completion copy's note (at most [`MAX_COPY_NOTE_BYTES`] of UTF-8 JSON, version 1).
+/// Every field is checked and capped, text loses control and direction characters, and both
+/// CIDs must be well formed; anything that fails gives None.
+pub fn parse_completion_note(bytes: &[u8]) -> Option<CompletionNote> {
+    if bytes.is_empty() || bytes.len() > MAX_COPY_NOTE_BYTES {
+        return None;
+    }
+    let v: Value = serde_json::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    let o = v.as_object()?;
+    if o.get("v")?.as_u64()? != 1 {
+        return None;
+    }
+    let lives = match o.get("lives") {
+        None => None,
+        Some(l) => Some(note_number(l, NOTE_MAX_LIVES)?),
+    };
+    let replay = match o.get("replay") {
+        None => String::new(),
+        Some(r) => note_cid(r)?,
+    };
+    let game = match o.get("game") {
+        None => String::new(),
+        Some(g) => note_text(g, NOTE_MAX_GAME_CHARS)?,
+    };
+    Some(CompletionNote {
+        game,
+        character: note_text(o.get("character")?, NOTE_MAX_CHARACTER_CHARS)?,
+        picture: note_cid(o.get("picture")?)?,
+        score: note_number(o.get("score")?, NOTE_MAX_SCORE)?,
+        time_ms: note_number(o.get("time_ms")?, NOTE_MAX_TIME_MS)?,
+        lives,
+        lives_lost: note_number(o.get("lives_lost")?, NOTE_MAX_LIVES)?,
+        replay,
+    })
+}
+
+/// A run's time as m:ss.cc (`512250` ms is `8:32.25`), as LNS Browser's finish screen shows it.
+pub fn run_time_words(ms: u64) -> String {
+    let hundredths = ms / 10;
+    format!(
+        "{}:{:02}.{:02}",
+        hundredths / 6000,
+        (hundredths / 100) % 60,
+        hundredths % 100
+    )
+}
+
+impl CompletionNote {
+    /// What the app shows: every number as a string (QML has no 64-bit integers).
+    pub fn view(&self) -> Value {
+        json!({
+            "game": self.game,
+            "character": self.character,
+            "picture": self.picture,
+            "score": self.score.to_string(),
+            "time": run_time_words(self.time_ms),
+            "time_ms": self.time_ms.to_string(),
+            "lives": self.lives.map(|l| l.to_string()).unwrap_or_default(),
+            "lives_lost": self.lives_lost.to_string(),
+            "replay": self.replay
+        })
+    }
 }
 
 /// Reads the copy number mint v2 recorded for `holding`'s copy of `config` (None if absent).
@@ -492,6 +656,9 @@ pub struct FinisherInfo {
     pub game_id: String,
     pub name: String,
     pub title: String,
+    /// The game's Completion collection (mint v4, 0.8.1): earned by a run with no Continue.
+    #[serde(default)]
+    pub completion: bool,
 }
 
 /// Refusal for a claim from a collection with a minter (its copies are printed by the minter).
@@ -521,7 +688,10 @@ where
 {
     let ms =
         decode_mint_state(mint_raw)?.ok_or_else(|| "Mint config account is empty.".to_owned())?;
-    let v3 = !cfg.mint_program_v3.trim().is_empty() && mint_prog == cfg.mint_program_v3.trim();
+    // Mint v4 keeps v3's config layout and version byte (0.8.1): the program tells them apart.
+    let v3 = [cfg.mint_program_v3.trim(), cfg.mint_program_v4.trim()]
+        .iter()
+        .any(|m| !m.is_empty() && *m == mint_prog);
     if v3 != (ms.version == MINT_STATE_V3_VERSION) {
         return Err("Mint config layout does not match its mint program.".to_owned());
     }
@@ -561,9 +731,13 @@ fn verified_from(
     listed_at: &str,
 ) -> VerifiedCollection {
     let copies = (ms.supply - 1) as u64;
-    let records_copies = [cfg.mint_program_v2.trim(), cfg.mint_program_v3.trim()]
-        .iter()
-        .any(|m| !m.is_empty() && *m == mint_prog);
+    let records_copies = [
+        cfg.mint_program_v2.trim(),
+        cfg.mint_program_v3.trim(),
+        cfg.mint_program_v4.trim(),
+    ]
+    .iter()
+    .any(|m| !m.is_empty() && *m == mint_prog);
     VerifiedCollection {
         config: config_id,
         mint_program: mint_prog.to_owned(),
@@ -591,30 +765,74 @@ fn verified_from(
 pub fn verify_finisher_game_with<F>(
     cfg: &NetworkConfig,
     game: &crate::finisher::FinisherGame,
+    view: F,
+) -> Result<VerifiedCollection, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    verify_game_collection_with(cfg, game, false, view)
+}
+
+/// Checks a game's Completion collection (0.8.1) as [`verify_finisher_game_with`] checks its
+/// Finisher one, under the mint v4 program.
+pub fn verify_completion_game_with<F>(
+    cfg: &NetworkConfig,
+    game: &crate::finisher::FinisherGame,
+    view: F,
+) -> Result<VerifiedCollection, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    verify_game_collection_with(cfg, game, true, view)
+}
+
+fn verify_game_collection_with<F>(
+    cfg: &NetworkConfig,
+    game: &crate::finisher::FinisherGame,
+    completion: bool,
     mut view: F,
 ) -> Result<VerifiedCollection, String>
 where
     F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
 {
-    let mint_v3 = cfg.mint_program_v3.trim();
-    if mint_v3.is_empty() || cfg.nft_program.trim().is_empty() {
-        return Err("Finisher collections aren't on this network yet.".to_owned());
+    let (mint, config, definition) = if completion {
+        let Some(c) = game.completion.as_ref() else {
+            return Err("This game has no Completion collection.".to_owned());
+        };
+        (
+            cfg.mint_program_v4.trim(),
+            c.config.as_str(),
+            c.collection.as_str(),
+        )
+    } else {
+        (
+            cfg.mint_program_v3.trim(),
+            game.config.as_str(),
+            game.collection.as_str(),
+        )
+    };
+    let what = crate::finisher::nft_word(completion);
+    if mint.is_empty() || cfg.nft_program.trim().is_empty() {
+        return Err(format!("{what} collections aren't on this network yet."));
     }
-    let config_id = parse_account_b58(&game.config)?;
-    let raw = view(&config_id, mint_v3)?
-        .ok_or_else(|| "The Finisher collection was not found on chain.".to_owned())?;
-    let ms = check_mint_state(cfg, &config_id, mint_v3, &raw, &mut view)?;
+    let config_id = parse_account_b58(config)?;
+    let raw = view(&config_id, mint)?
+        .ok_or_else(|| format!("The {what} collection was not found on chain."))?;
+    let ms = check_mint_state(cfg, &config_id, mint, &raw, &mut view)?;
     if ms.minter.is_none() {
-        return Err("This collection has no minter, so it isn't a Finisher collection.".to_owned());
+        return Err(format!(
+            "This collection has no minter, so it isn't a {what} collection."
+        ));
     }
-    if ms.definition != game.collection {
+    if ms.definition != definition {
         return Err("The games list names another collection than its config holds.".to_owned());
     }
-    let mut col = verified_from(cfg, config_id, mint_v3, ms, "");
+    let mut col = verified_from(cfg, config_id, mint, ms, "");
     col.finisher = Some(FinisherInfo {
         game_id: game.game_id.clone(),
         name: game.name.clone(),
         title: game.shown_title(),
+        completion,
     });
     Ok(col)
 }
@@ -642,8 +860,9 @@ where
 
     // A config is a PDA of the mint program that made it, so it has state under one of them.
     let mint_v3 = cfg.mint_program_v3.trim();
+    let mint_v4 = cfg.mint_program_v4.trim();
     let mut found = None;
-    for prog in [mint_v1, mint_v2, mint_v3] {
+    for prog in [mint_v1, mint_v2, mint_v3, mint_v4] {
         if prog.is_empty() || found.is_some() {
             continue;
         }
@@ -837,8 +1056,9 @@ pub fn fetch_and_verify_collections_within(
     let (games_tx, games_rx) = std::sync::mpsc::channel();
     if !cfg.mint_program_v3.trim().is_empty() {
         let games_url = faucet_url.to_owned();
+        let mint_v4 = cfg.mint_program_v4.trim().to_owned();
         std::thread::spawn(move || {
-            let _ = games_tx.send(crate::finisher::get_games(&games_url));
+            let _ = games_tx.send(crate::finisher::get_games(&games_url, &mint_v4));
         });
     } else {
         drop(games_tx);
@@ -864,6 +1084,11 @@ pub fn fetch_and_verify_collections_within(
         .filter_map(|e| e.get("config").and_then(Value::as_str))
         .filter_map(|c| parse_account_b58(c).ok())
         .chain(games.iter().map(|g| g.config.clone()))
+        .chain(
+            games
+                .iter()
+                .filter_map(|g| g.completion.as_ref().map(|c| c.config.clone())),
+        )
         .collect();
     let known = known_mints()
         .lock()
@@ -877,9 +1102,15 @@ pub fn fetch_and_verify_collections_within(
         cached_actor_state(&configs, acct, prog, |a, p| reader.read(a, p))
     };
     let mut check = verify_listed_entries_with(cfg, &entries, &view);
-    // Finisher collections first; one listed in both lists shows once, as a Finisher one.
+    // Finisher collections first, each game's Completion one right after it (0.8.1); one listed
+    // in both lists shows once, as a Finisher one.
     let finishers: Vec<VerifiedCollection> = in_parallel(&games, |g| {
-        verify_finisher_game_with(cfg, g, |a, p| view(a, p)).ok()
+        let mut both = Vec::new();
+        both.extend(verify_finisher_game_with(cfg, g, |a, p| view(a, p)).ok());
+        if g.completion.is_some() {
+            both.extend(verify_completion_game_with(cfg, g, |a, p| view(a, p)).ok());
+        }
+        both
     })
     .into_iter()
     .flatten()
@@ -942,6 +1173,24 @@ pub struct HeldCopyRecord {
     /// one picture per copy (`uri#copy_number`).
     #[serde(default)]
     pub records_copies: bool,
+    /// Mint v4 (0.8.1): the note the minter wrote on this copy, as its copy record has it (hex,
+    /// at most 1,024 bytes). Checked again ([`parse_completion_note`]) each time it is shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note_hex: String,
+    /// Mint v4: the copy record was read for its note. A record never changes once printed, so
+    /// it is read once.
+    #[serde(default)]
+    pub note_read: bool,
+}
+
+impl HeldCopyRecord {
+    /// The checked note of a Completion copy (None: no note, or one that fails a check).
+    pub fn completion_note(&self) -> Option<CompletionNote> {
+        if self.note_hex.is_empty() {
+            return None;
+        }
+        parse_completion_note(&hex::decode(&self.note_hex).ok()?)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1116,6 +1365,9 @@ where
                 "tx": rec.tx,
                 "block": rec.block,
                 "records_copies": rec.records_copies,
+                // A Completion copy's note (0.8.1): its character, picture, score, time and
+                // lives lost; null when it has none or it fails a check.
+                "completion": rec.completion_note().map(|n| n.view()),
                 "verified_on_chain": held,
                 "unchecked": unchecked
             }));
@@ -1158,7 +1410,8 @@ where
 }
 
 /// Fills the copy number of mint v2 copies recorded without one (a claim that landed after the
-/// app stopped waiting) from their on-chain copy records. True if any changed.
+/// app stopped waiting) from their on-chain copy records, and the note of mint v4 copies whose
+/// record wasn't read yet (0.8.1). True if any changed.
 pub fn fill_missing_copy_numbers_with<F>(
     cfg: &NetworkConfig,
     copies: &mut [HeldCopyRecord],
@@ -1168,7 +1421,23 @@ where
     F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
 {
     let mut changed = false;
+    let mint_v4 = cfg.mint_program_v4.trim();
     for rec in copies.iter_mut() {
+        let wants_note =
+            !mint_v4.is_empty() && rec.mint_program.trim() == mint_v4 && !rec.note_read;
+        if wants_note {
+            if let Some((n, note)) =
+                read_copy_record_with(mint_v4, &rec.config, &rec.holding, &mut view)
+            {
+                if rec.copy_number == 0 {
+                    rec.copy_number = n;
+                }
+                rec.note_hex = hex::encode(note);
+                rec.note_read = true;
+                changed = true;
+            }
+            continue;
+        }
         if !rec.records_copies || rec.copy_number != 0 {
             continue;
         }
@@ -1189,15 +1458,22 @@ where
 }
 
 /// Copies the copy numbers found in `found` into `copies` where `copies` still has none (same
-/// collection and holding). Nothing else in `copies` changes.
+/// collection and holding), and a note read for a copy whose note wasn't (0.8.1). Nothing else
+/// in `copies` changes.
 pub fn merge_copy_numbers(copies: &mut [HeldCopyRecord], found: &[HeldCopyRecord]) {
-    for rec in copies.iter_mut().filter(|r| r.copy_number == 0) {
-        if let Some(n) = found
+    for rec in copies.iter_mut() {
+        let Some(f) = found
             .iter()
-            .find(|f| f.config == rec.config && f.holding == rec.holding && f.copy_number != 0)
-            .map(|f| f.copy_number)
-        {
-            rec.copy_number = n;
+            .find(|f| f.config == rec.config && f.holding == rec.holding)
+        else {
+            continue;
+        };
+        if rec.copy_number == 0 && f.copy_number != 0 {
+            rec.copy_number = f.copy_number;
+        }
+        if !rec.note_read && f.note_read {
+            rec.note_hex = f.note_hex.clone();
+            rec.note_read = true;
         }
     }
 }

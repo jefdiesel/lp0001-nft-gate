@@ -216,7 +216,7 @@ test('StubModule supports all 19 Collections render states and interactive creat
     const bridge = Stub.createStubBridge(mode);
     const st = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'status', []));
     assert.equal(st.ok, true);
-    assert.equal(st.version, '0.6.0');
+    assert.equal(st.version, '0.6.1');
 
     const list = JSON.parse(bridge.callModule(Ui.CORE_MODULE, 'collections_list', []));
     // "claim-refused-prover" shows a list that could not be loaded.

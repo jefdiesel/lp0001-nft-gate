@@ -469,6 +469,40 @@ export function heldCopyUri(uri, copyNumber, recordsCopies) {
     return u + "#" + (n < 1 ? 0 : n)
 }
 
+// A Completion copy's note as the core read it (0.8.1: character, picture, score, time, lives
+// lost, every number a string), or null when the copy has none or it failed a check.
+function completionNote(copy) {
+    var n = copy && copy.completion
+    if (!n || typeof n !== "object") return null
+    var character = cleanText(n.character, 40)
+    var score = String(n.score === undefined || n.score === null ? "" : n.score)
+    var lost = String(n.lives_lost === undefined || n.lives_lost === null ? "" : n.lives_lost)
+    var time = String(n.time || "")
+    if (character === "" || !/^[0-9]{1,10}$/.test(score) || !/^[0-9]{1,6}$/.test(lost)
+        || !/^[0-9]{1,3}:[0-5][0-9][.][0-9][0-9]$/.test(time)) return null
+    return { character: character, score: score, time: time, lost: lost, picture: String(n.picture || "") }
+}
+
+// The picture a held copy shows (0.8.1): a Completion copy's own picture from its note (a 384 ×
+// 384 picture on ChunkTech), else as heldCopyUri says. A copy with no readable note shows its
+// collection's picture.
+export function heldCopyPicture(copy) {
+    var c = copy || {}
+    var note = completionNote(c)
+    if (note && /^cid:\/\/[1-9A-HJ-NP-Za-km-z]{20,120}$/.test(note.picture)) return note.picture
+    return heldCopyUri(c.uri, c.copy_number, c.records_copies)
+}
+
+// The game lines under a Completion copy's picture (0.8.1): "Elf · Score 9,970 · Time 8:32.25 ·
+// 0 lives lost". "" when it has no readable note.
+export function completionLine(copy) {
+    var note = completionNote(copy)
+    if (!note) return ""
+    var lost = Number(note.lost)
+    return note.character + " · Score " + formatNumber(note.score) + " · Time " + note.time
+        + " · " + formatNumber(lost) + (lost === 1 ? " life lost" : " lives lost")
+}
+
 export function validateAddForm(opts) {
     var o = opts || {}
     var nameCheck = validateCollectionName(o.name)
@@ -548,11 +582,14 @@ function finisherOf(raw) {
     if (!raw || typeof raw !== "object") return null
     var gameId = String(raw.game_id || "").trim().toLowerCase()
     if (!/^[0-9a-f]{32}$/.test(gameId)) return null
-    return {
+    var info = {
         gameId: gameId,
         name: cleanText(raw.name, 64),
         title: cleanText(raw.title, 64) || cleanText(raw.name, 64)
     }
+    // A game's Completion collection (0.8.1): earned by a run with no Continue.
+    if (raw.completion === true) info.completion = true
+    return info
 }
 
 export function mergeCollectionsList(rawList, heldCopies, ownActor) {

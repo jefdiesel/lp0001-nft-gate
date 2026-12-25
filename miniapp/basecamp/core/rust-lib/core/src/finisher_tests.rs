@@ -35,6 +35,18 @@ const REPLAY_CID: &str = "zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5"
 /// The Gauntlet Run Finishers config (mint v3) and its NFT definition, as read from the
 /// official 0.4.1 testnet on 2026-12-24 (copy #1 printed).
 const FIN_CONFIG_HEX: &str = "0309485618dafee71e5f935ca1ea405e402d360db13d66cf2ed8af4d1481bc314a28700963ecbf73865862f2f392eb032770b6ce136b28ff0a0909f14030b03ea57550e567bbf2def224e81f278d8b12023deead32bc5d7acec4accabb2caec6bb423b4ea0c56ca917f948ea58edbb6ef8a64f4d001a1c5baad6d576f091527f030000000000000000000000000000000019a93817fa9ad190ca897fbbeb45c5c4d520a2e910c081ad0d7ae445b40a99cc160000004761756e746c65742052756e2046696e6973686572733b0000006369643a2f2f7a7a334d6771534d353543537778504b6959336850423533345a5032636e6635534e714b567473736146757a50794e4a6956763970a186010000000000000000000000000001000000000000000119a93817fa9ad190ca897fbbeb45c5c4d520a2e910c081ad0d7ae445b40a99cc66000000466f722065766572796f6e652077686f2066696e6973686573204761756e746c65742052756e20286c6e733a2f2f6761756e746c657472756e2920696e204c4e532042726f777365722e20436f7079206e756d626572203d2066696e697368206f726465722e";
+/// Mint v4 (0.8.1) and the Santa Run Completion collection, as read from the official 0.4.1
+/// testnet on 2026-12-25: its config, NFT definition, the holding that owns copy #1, and that
+/// copy's record (version 2, with the referee's note).
+const MINT_V4: &str = "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9";
+const CMP_CONFIG: &str = "7AqYKzSyprCQsza39wT2vbMsUthP7MDEvvWWuQyJKT7Y";
+const CMP_DEF: &str = "GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo";
+const CMP_HOLD_LIVE: &str = "AwtAn33aoRQbNjT4CMHc7djkzpJ6QUq1srjj4CjcJLUv";
+const CMP_REC_LIVE: &str = "FoeenCGEUsYcKgqRmnJ3WHZd4TtdjTDXor98Caxm2GiR";
+const CMP_CONFIG_HEX: &str = "03a7598b4f840e86622d1187d55bd1d1561aa41a3b00731d4ceb4f65d2ad1197c33a2a74677077eac01baf48e9f057986bc5d4210260f3da2843787e929e356543e4213f759d417d501cab42263075b0bc62ff0bff75d4ccb4200b8fd9575df9a4d2e00418de08687154fd278c671c88e8f9167c5027d0076729a62bd19a1ad97e0000000000000000000000000000000019a93817fa9ad190ca897fbbeb45c5c4d520a2e910c081ad0d7ae445b40a99cc1400000053616e74612052756e20436f6d706c6574696f6e3b0000006369643a2f2f7a7a334d6771534d3535794e433137474c6a76527a6d654572506b3761534c6a386876356e675762636b3332454b51785747455174a186010000000000000000000000000001000000000000000119a93817fa9ad190ca897fbbeb45c5c4d520a2e910c081ad0d7ae445b40a99cc97000000466f722066696e697368696e672053616e74612052756e20286c6e733a2f2f73616e746172756e29206f6e207468726565206c697665732c2077697468206e6f20436f6e74696e75652e204561636820636f7079206b6565707320697473206368617261637465722c2073636f726520616e642074696d652c20636865636b6564206279207265706c6179696e67207468652072756e2e";
+const CMP_DEF_HEX: &str = "001400000053616e74612052756e20436f6d706c6574696f6ea1860100000000000000000000000000003b0000006369643a2f2f7a7a334d6771534d3535794e433137474c6a76527a6d654572506b3761534c6a386876356e675762636b3332454b517857474551742c000000326a41724c6952747078726d4b766377773847634b314e35704b535159783764646655315869757865507944";
+const CMP_HOLD_HEX: &str = "02e4213f759d417d501cab42263075b0bc62ff0bff75d4ccb4200b8fd9575df9a401";
+const CMP_REC_HEX: &str = "025bab3bbc00e98e821226539cedbc67ecd960b7617e85283df35dfe395331d3c393c8670a63790086c5c7fefe22ba5b2f90d3de245e5a61056c31657d29b198570100000000000000f10000007b2276223a312c2267616d65223a2273616e746172756e222c22636861726163746572223a22456c66222c2270696374757265223a226369643a2f2f7a7a334d6771534d354148326a696450616b79485574464234757a47707354367357766a5369624d576b526d57705353593261396b222c2273636f7265223a393937302c2274696d655f6d73223a3531323235302c226c69766573223a392c226c697665735f6c6f7374223a302c227265706c6179223a226369643a2f2f7a7a334d6771534d34796a534e6652727861584d5a784d57427a6b396e656761616d4a4b625379636169757a42384339317951426e227d";
 const FIN_DEF_HEX: &str = "00160000004761756e746c65742052756e2046696e697368657273a1860100000000000000000000000000003b0000006369643a2f2f7a7a334d6771534d353543537778504b6959336850423533345a5032636e6635534e714b567473736146757a50794e4a69567639702c000000326a41724c6952747078726d4b766377773847634b314e35704b535159783764646655315869757865507944";
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -66,6 +78,7 @@ fn game() -> finisher::FinisherGame {
         collection: FIN_DEF.to_owned(),
         config: FIN_CONFIG.to_owned(),
         minted: 1,
+        completion: None,
     }
 }
 
@@ -110,6 +123,14 @@ fn chain_with_finisher() -> Chain {
     m.insert(
         (FIN_DEF.to_owned(), NFT.to_owned()),
         hex::decode(FIN_DEF_HEX).unwrap(),
+    );
+    m.insert(
+        (CMP_CONFIG.to_owned(), MINT_V4.to_owned()),
+        hex::decode(CMP_CONFIG_HEX).unwrap(),
+    );
+    m.insert(
+        (CMP_DEF.to_owned(), NFT.to_owned()),
+        hex::decode(CMP_DEF_HEX).unwrap(),
     );
     // The room account's balance: 50,000,000 LEZ.
     let mut bal = 50_000_000u128.to_le_bytes().to_vec();
@@ -283,12 +304,12 @@ fn games_list_keeps_only_well_formed_entries() {
         { "game_id": "00112233445566778899aabbccddeeff", "roots": [], "collection": FIN_DEF, "config": FIN_CONFIG },
         { "game_id": "00112233445566778899aabbccddeef0", "roots": [ROOT], "collection": "x", "config": FIN_CONFIG }
     ]});
-    let games = finisher::parse_games(&body);
+    let games = finisher::parse_games(&body, "");
     assert_eq!(games.len(), 1);
     assert_eq!(games[0].roots, vec![ROOT.to_owned()]);
     assert_eq!(games[0].minted, 3);
     assert_eq!(games[0].knows_root(&format!("cid://{ROOT}")), Some(ROOT));
-    assert!(finisher::parse_games(&json!({})).is_empty());
+    assert!(finisher::parse_games(&json!({}), "").is_empty());
 }
 
 #[test]
@@ -321,7 +342,7 @@ fn every_referee_answer_reads_as_one_plain_state() {
         } => {
             assert_eq!((code.as_str(), status), ("ALREADY_CLAIMED", 409));
             assert_eq!(
-                finisher::refusal_words(&code, &message, None),
+                finisher::refusal_words(&code, &message, None, false),
                 "You already have this game's Finisher NFT (#4)."
             );
         }
@@ -360,6 +381,7 @@ fn every_referee_answer_reads_as_one_plain_state() {
         "NOT_WON",
         "ALREADY_CLAIMED",
         "REPLAY_USED",
+        "USED_CONTINUE",
         "NO_HOLDING",
         "RATE_LIMITED",
         "BUSY",
@@ -367,17 +389,17 @@ fn every_referee_answer_reads_as_one_plain_state() {
     ];
     let mut seen = std::collections::BTreeSet::new();
     for c in codes {
-        let w = finisher::refusal_words(c, "", Some(3));
+        let w = finisher::refusal_words(c, "", Some(3), false);
         assert!(!w.contains(c), "{c}: {w}");
         assert!(w.ends_with('.'), "{c}: {w}");
         assert!(seen.insert(w), "{c} shares its sentence");
     }
     assert_eq!(
-        finisher::refusal_words("WHATEVER", "Ask again\u{7}", None),
+        finisher::refusal_words("WHATEVER", "Ask again\u{7}", None, false),
         "The referee refused this claim: Ask again"
     );
     assert_eq!(
-        finisher::accepted_words("Gauntlet Run", "verified", Some(12)),
+        finisher::accepted_words("Gauntlet Run", "verified", Some(12), false),
         "Verified. Your Finisher NFT #12 is on its way: see Logos Pioneers → Collections."
     );
 }
@@ -503,19 +525,26 @@ fn fixture(label: &str) -> Fixture {
     let (posts_bg, claims_bg, landed_bg) = (posts.clone(), faucet_claims.clone(), landed.clone());
     // A games list without the game (as just after the referee restarted), while this file exists.
     let unlisted = dir.join("games-unlisted");
+    // The game also lists a Completion collection (0.8.1), as the referee's list_games does.
+    let with_completion = dir.join("games-completion");
+    // The referee finds Continue in the run (USED_CONTINUE), while this file exists.
+    let continued = dir.join("referee-continue");
     let faucet = spawn_http_server(move |path, body| {
         if path.ends_with("/finisher/games") && unlisted.exists() {
             return (200, json!({ "games": [] }).to_string());
         }
         if path.ends_with("/finisher/games") {
-            return (
-                200,
-                json!({ "games": [{
-                    "game_id": GAME, "name": "gauntletrun", "title": "Gauntlet Run",
-                    "roots": [ROOT], "collection": FIN_DEF, "config": FIN_CONFIG, "minted": 1
-                }]})
-                .to_string(),
-            );
+            let mut row = json!({
+                "game_id": GAME, "name": "gauntletrun", "title": "Gauntlet Run",
+                "roots": [ROOT], "collection": FIN_DEF, "config": FIN_CONFIG, "minted": 1
+            });
+            if with_completion.exists() {
+                row["completion"] = json!({
+                    "mint_program": MINT_V4, "collection": CMP_DEF, "config": CMP_CONFIG,
+                    "rule": "three-lives"
+                });
+            }
+            return (200, json!({ "games": [row] }).to_string());
         }
         if path.contains("/finisher/status") {
             let n = posts_bg.load(Ordering::Relaxed);
@@ -540,7 +569,18 @@ fn fixture(label: &str) -> Fixture {
             assert_eq!(sent["game_id"], GAME);
             assert_eq!(sent["root"], ROOT, "the root as the referee lists it");
             assert_eq!(sent["replay_cid"], REPLAY_CID);
-            assert_eq!(sent["account"], HOLD, "the opened holding");
+            // The opened holding (a second one, for a Completion claim after a Finisher one).
+            assert!(
+                sent["account"] == HOLD || sent["account"] == CMP_HOLD_LIVE,
+                "the opened holding: {sent}"
+            );
+            if continued.exists() {
+                posts_bg.fetch_add(1, Ordering::Relaxed);
+                return (
+                    422,
+                    json!({ "ok": false, "code": "USED_CONTINUE", "message": "This run used Continue, so it earns the Finisher NFT, not the Completion NFT." }).to_string(),
+                );
+            }
             let n = posts_bg.fetch_add(1, Ordering::Relaxed);
             if n == 0 {
                 return (
@@ -594,6 +634,7 @@ case "$sub" in
       slow) sleep 1.5 ;;
       hang) exec sleep 30 ;;
     esac
+    if [ -f "{dir}/holding-2" ]; then echo '{{"account":"Public/{hold2}"}}'; exit 0; fi
     echo '{{"account":"Public/{HOLD}"}}' ;;
   chunk-upload)
     case "$chunk_mode" in
@@ -616,6 +657,7 @@ esac
 "#,
             log = log.display(),
             dir = dir.display(),
+            hold2 = CMP_HOLD_LIVE,
             tx = "cd".repeat(32),
         ),
     );
@@ -708,6 +750,61 @@ impl Fixture {
             .lines()
             .filter(|l| l.starts_with(what))
             .count()
+    }
+
+    /// A core with mint v4 on (0.8.1 Completion NFTs).
+    fn core_v4(&self) -> PioneersCore {
+        let faucet = format!("{}/faucet/pioneers", self.faucet.url);
+        let mut cfg = v3_cfg(&self.rpc.url, &faucet);
+        cfg.mint_program_v4 = MINT_V4.to_owned();
+        PioneersCore::with_config(self.dir.clone(), cfg, Some(self.helper.clone()))
+    }
+
+    fn flag(&self, name: &str, on: bool) {
+        let path = self.dir.join(name);
+        if on {
+            std::fs::write(path, "1").unwrap();
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// The referee printed Completion copy #2 into the holding, with the live copy's note.
+    fn print_completion_copy(&self) {
+        let mut copy = vec![2u8];
+        copy.extend_from_slice(&bs58::decode(CMP_DEF).into_vec().unwrap());
+        copy.push(1);
+        let live = hex::decode(CMP_REC_HEX).unwrap();
+        let mut rec = vec![2u8];
+        rec.extend_from_slice(&bs58::decode(CMP_CONFIG).into_vec().unwrap());
+        rec.extend_from_slice(&bs58::decode(HOLD).into_vec().unwrap());
+        rec.extend_from_slice(&2u64.to_le_bytes());
+        rec.extend_from_slice(&live[73..]);
+        let mut chain = self.chain.lock().unwrap();
+        chain.insert((HOLD.to_owned(), NFT.to_owned()), copy);
+        chain.insert(
+            (
+                collections::copy_pda(MINT_V4, CMP_CONFIG, HOLD).unwrap(),
+                MINT_V4.to_owned(),
+            ),
+            rec,
+        );
+        *self.referee_landed.lock().unwrap() = true;
+    }
+
+    /// The referee printed the live Completion copy #1 into the second holding: the very bytes
+    /// read from the testnet.
+    fn print_live_completion_copy(&self) {
+        let mut chain = self.chain.lock().unwrap();
+        chain.insert(
+            (CMP_HOLD_LIVE.to_owned(), NFT.to_owned()),
+            hex::decode(CMP_HOLD_HEX).unwrap(),
+        );
+        chain.insert(
+            (CMP_REC_LIVE.to_owned(), MINT_V4.to_owned()),
+            hex::decode(CMP_REC_HEX).unwrap(),
+        );
+        *self.referee_landed.lock().unwrap() = true;
     }
 
     /// The referee printed copy #2 into the holding.
@@ -1071,7 +1168,7 @@ fn every_answer_has_a_state_and_turns_working_once_anything_was_started() {
     paid.holding_open = true;
     paid.submitted = true;
     paid.last_code = "NOT_WON".to_owned();
-    let words = finisher::refusal_words("NOT_WON", "", None);
+    let words = finisher::refusal_words("NOT_WON", "", None, false);
     let a = finisher::claim_answer(&paid, &words);
     assert_eq!(
         (a["ok"].clone(), a["state"].clone()),
@@ -1323,6 +1420,7 @@ fn a_game_already_held_answers_landed_with_its_number_and_pays_nothing() {
             block: 0,
             mint_program: MINT_V3.to_owned(),
             records_copies: true,
+            ..Default::default()
         })
     });
     let q = call(&mut core, "quote", &params(&run));
@@ -1357,7 +1455,7 @@ fn the_same_run_asked_again_after_it_was_paid_for_is_never_answered_refused() {
     let run = replay_text(GAME, ROOT, "WON");
     let req = finisher::check_finish_params(&params(&run)).unwrap();
     // The referee refused this run after it was stored and the holding opened.
-    let words = finisher::refusal_words("NOT_WON", "", None);
+    let words = finisher::refusal_words("NOT_WON", "", None, false);
     crate::finisher::FinisherLocalState::update_claim(&fx.dir, GAME, |slot| {
         *slot = Some(FinisherClaim {
             game_id: GAME.to_owned(),
@@ -1993,7 +2091,7 @@ fn failure_words_say_nothing_is_paid_twice_once_and_bad_request_has_try_again() 
     bad.holding_open = true;
     bad.submitted = true;
     bad.last_code = "BAD_REQUEST".to_owned();
-    let words = finisher::refusal_words("BAD_REQUEST", "", None);
+    let words = finisher::refusal_words("BAD_REQUEST", "", None, false);
     assert!(words.contains("Try again"), "{words}");
     assert_eq!(finisher::claim_view(&bad)["can_retry"], true);
     let m = finisher::claim_answer(&bad, &words)["message"].clone();
@@ -2232,7 +2330,7 @@ fn answers_after_paying_never_say_nothing_was_paid_and_a_spent_claim_gives_its_r
     paid.holding_open = true;
     paid.submitted = true;
     paid.last_code = "NOT_WON".to_owned();
-    paid.message = finisher::refusal_words("NOT_WON", "", None);
+    paid.message = finisher::refusal_words("NOT_WON", "", None, false);
     assert!(!finisher::can_retry(&paid));
     let a = finisher::saved_answer(&paid).unwrap();
     assert_eq!(ok_state(&a), (json!(true), json!("working")), "{a}");
@@ -2278,7 +2376,7 @@ fn leaving_a_new_run_of_a_game_refused_for_good_says_how_to_claim_with_it() {
         c.holding_open = true;
         c.submitted = true;
         c.last_code = "NOT_WON".to_owned();
-        c.message = finisher::refusal_words("NOT_WON", "", None);
+        c.message = finisher::refusal_words("NOT_WON", "", None, false);
     });
     let q = call(&mut core, "quote", &params(&run_b));
     assert_eq!(q["ok"], true, "run B can still be claimed: {q}");
@@ -2586,4 +2684,1018 @@ fn prover_failures_map_to_proving_tools_words_and_keep_the_maybe_sent_logic() {
         assert_plain(w);
     }
     assert_plain(crate::jobs::HOLDING_PROVER_WORDS);
+}
+
+// ── Completion NFTs (0.8.1) ──────────────────────────────────────────────────
+
+const SANTA_CLEAN: &str = include_str!("testdata/santarun-clean.replay.json");
+const SANTA_CONTINUED: &str = include_str!("testdata/santarun-continued.replay.json");
+const NOTE_PICTURE: &str = "cid://zz3MgqSM5AH2jidPakyHUtFB4uzGpsT6sWvjSibMWkRmWpSSY2a9k";
+const NOTE_REPLAY: &str = "cid://zz3MgqSM4yjSNfRrxaXMZxMWBzk9negaamJKbSycaiuzB8C91yQBn";
+
+/// A won run whose `runs` are `runs`.
+fn replay_with_runs(runs: Value) -> String {
+    let mut v: Value = serde_json::from_str(&replay_text(GAME, ROOT, "WON")).unwrap();
+    v["runs"] = runs;
+    v.to_string()
+}
+
+/// A won run of the game that used Continue once (514 = continue in this level, with a move).
+fn continued_run() -> String {
+    replay_with_runs(json!([[2, 100], [514, 1], [6, 20]]))
+}
+
+fn game_with_completion() -> finisher::FinisherGame {
+    let mut g = game();
+    g.completion = Some(finisher::CompletionGame {
+        collection: CMP_DEF.to_owned(),
+        config: CMP_CONFIG.to_owned(),
+        rule: "three-lives".to_owned(),
+    });
+    g
+}
+
+fn v4_cfg() -> NetworkConfig {
+    let mut cfg = v3_cfg("", "");
+    cfg.mint_program_v4 = MINT_V4.to_owned();
+    cfg
+}
+
+/// Starts a claim and waits for its job.
+fn start_and_wait(core: &mut PioneersCore, args: &Value) -> Value {
+    let started = start(core, args);
+    wait_job(core, &started)
+}
+
+fn with_nft(p: &Value, nft: &str) -> Value {
+    let mut p = p.clone();
+    p["nft"] = json!(nft);
+    p
+}
+
+#[test]
+fn live_completion_config_holding_and_copy_record_decode() {
+    // The config: mint v3's layout and version byte, under the mint v4 program.
+    let ms = collections::decode_mint_state(&hex::decode(CMP_CONFIG_HEX).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(ms.version, 3);
+    assert_eq!(ms.name, "Santa Run Completion");
+    assert_eq!(ms.minter.as_deref(), Some(REFEREE));
+    assert_eq!(ms.treasury, REFEREE);
+    assert_eq!(ms.price, 0);
+    assert_eq!(ms.supply, 100_001);
+    assert_eq!(ms.minted, 1);
+    assert_eq!(
+        ms.description,
+        "For finishing Santa Run (lns://santarun) on three lives, with no Continue. Each copy keeps its character, score and time, checked by replaying the run."
+    );
+
+    // Checked on chain as the game's Completion collection.
+    let chain = chain_with_finisher();
+    let col = collections::verify_completion_game_with(
+        &v4_cfg(),
+        &game_with_completion(),
+        view_of(&chain),
+    )
+    .unwrap();
+    assert_eq!(col.config, CMP_CONFIG);
+    assert_eq!(col.definition, CMP_DEF);
+    assert_eq!(col.mint_program, MINT_V4);
+    assert_eq!(col.minter, REFEREE);
+    assert!(col.records_copies);
+    assert_eq!(col.copies, 100_000);
+    assert_eq!(
+        col.uri,
+        "cid://zz3MgqSM55yNC17GLjvRzmeErPk7aSLj8hv5ngWbck32EKQxWGEQt"
+    );
+    let info = col.finisher.as_ref().unwrap();
+    assert!(info.completion);
+    assert_eq!(info.game_id, GAME);
+    // Its Finisher collection is checked under mint v3, as in 0.8.0.
+    let fin =
+        collections::verify_finisher_game_with(&v4_cfg(), &game_with_completion(), view_of(&chain))
+            .unwrap();
+    assert_eq!(fin.config, FIN_CONFIG);
+    assert!(!fin.finisher.unwrap().completion);
+    // Mint v4 off, or no Completion collection on the game: none.
+    assert!(collections::verify_completion_game_with(
+        &v3_cfg("", ""),
+        &game_with_completion(),
+        view_of(&chain)
+    )
+    .is_err());
+    assert!(collections::verify_completion_game_with(&v4_cfg(), &game(), view_of(&chain)).is_err());
+    // The same bytes under mint v3 are not that config (its PDAs are mint v4's).
+    let mut moved = chain.lock().unwrap().clone();
+    moved.insert(
+        (CMP_CONFIG.to_owned(), MINT_V3.to_owned()),
+        hex::decode(CMP_CONFIG_HEX).unwrap(),
+    );
+    let moved = Arc::new(Mutex::new(moved));
+    let mut as_v3 = game();
+    as_v3.collection = CMP_DEF.to_owned();
+    as_v3.config = CMP_CONFIG.to_owned();
+    assert!(collections::verify_finisher_game_with(&v4_cfg(), &as_v3, view_of(&moved)).is_err());
+
+    // The holding that owns copy #1, and that copy's record (version 2, with its note).
+    let copy = collections::decode_nft_copy(&hex::decode(CMP_HOLD_HEX).unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(copy.owned);
+    assert_eq!(copy.definition_id, CMP_DEF);
+    assert_eq!(
+        collections::copy_pda(MINT_V4, CMP_CONFIG, CMP_HOLD_LIVE).unwrap(),
+        CMP_REC_LIVE
+    );
+    let rec = hex::decode(CMP_REC_HEX).unwrap();
+    let (number, note) =
+        collections::decode_copy_record_with_note(&rec, CMP_CONFIG, CMP_HOLD_LIVE).unwrap();
+    assert_eq!(number, 1);
+    assert_eq!(note.len(), 241);
+    assert_eq!(
+        collections::decode_copy_record(&rec, CMP_CONFIG, CMP_HOLD_LIVE),
+        Some(1)
+    );
+    assert_eq!(
+        collections::decode_copy_record(&rec, CMP_CONFIG, HOLD),
+        None,
+        "another holding"
+    );
+    assert_eq!(
+        collections::decode_copy_record(&rec, FIN_CONFIG, CMP_HOLD_LIVE),
+        None
+    );
+    let mut view = view_of(&chain);
+    chain
+        .lock()
+        .unwrap()
+        .insert((CMP_REC_LIVE.to_owned(), MINT_V4.to_owned()), rec.clone());
+    assert_eq!(
+        collections::read_copy_record_with(MINT_V4, CMP_CONFIG, CMP_HOLD_LIVE, &mut view),
+        Some((1, note.clone()))
+    );
+
+    // The note: Elf, 9,970 points in 8:32.25, no lives lost.
+    let n = collections::parse_completion_note(&note).unwrap();
+    assert_eq!(n.game, "santarun");
+    assert_eq!(n.character, "Elf");
+    assert_eq!(n.picture, NOTE_PICTURE);
+    assert_eq!(n.score, 9970);
+    assert_eq!(n.time_ms, 512_250);
+    assert_eq!(n.lives, Some(9));
+    assert_eq!(n.lives_lost, 0);
+    assert_eq!(n.replay, NOTE_REPLAY);
+    let shown = n.view();
+    assert_eq!(shown["character"], "Elf");
+    assert_eq!(shown["score"], "9970");
+    assert_eq!(shown["time"], "8:32.25");
+    assert_eq!(shown["lives_lost"], "0");
+    assert_eq!(shown["picture"], NOTE_PICTURE);
+
+    // A mint v3 record (version 1) still reads, with no note.
+    let mut v1 = vec![1u8];
+    v1.extend_from_slice(&bs58::decode(FIN_CONFIG).into_vec().unwrap());
+    v1.extend_from_slice(&bs58::decode(HOLD).into_vec().unwrap());
+    v1.extend_from_slice(&2u64.to_le_bytes());
+    assert_eq!(
+        collections::decode_copy_record_with_note(&v1, FIN_CONFIG, HOLD),
+        Some((2, Vec::new()))
+    );
+}
+
+#[test]
+fn mint_v4_is_on_for_the_official_testnet_only_and_off_when_unset() {
+    let cfg = NetworkConfig::default();
+    assert_eq!(cfg.mint_program_v4, MINT_V4);
+    assert_eq!(cfg.mint_program_v3, MINT_V3);
+    assert_ne!(cfg.mint_program_v4, cfg.mint_program_v3);
+    // A network saved without it has it off.
+    let mut saved = serde_json::to_value(&cfg).unwrap();
+    saved.as_object_mut().unwrap().remove("mint_program_v4");
+    let back: NetworkConfig = serde_json::from_value(saved).unwrap();
+    assert_eq!(back.mint_program_v4, "");
+    // Off: no game offers a Completion NFT, and its collection is not checked.
+    let off = finisher::parse_games(
+        &json!({ "games": [{ "game_id": GAME, "roots": [ROOT], "collection": FIN_DEF, "config": FIN_CONFIG,
+            "completion": { "mint_program": MINT_V4, "collection": CMP_DEF, "config": CMP_CONFIG } }]}),
+        &back.mint_program_v4,
+    );
+    assert!(off[0].completion.is_none());
+}
+
+#[test]
+fn run_times_read_as_minutes_seconds_and_hundredths() {
+    for (ms, words) in [
+        (0, "0:00.00"),
+        (9, "0:00.00"),
+        (10, "0:00.01"),
+        (59_999, "0:59.99"),
+        (60_000, "1:00.00"),
+        (512_250, "8:32.25"),
+        (512_259, "8:32.25"),
+        (7_200_000, "120:00.00"),
+    ] {
+        assert_eq!(collections::run_time_words(ms), words, "{ms}");
+    }
+}
+
+/// The live note, changed by `change`, as bytes.
+fn note_bytes(change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let rec = hex::decode(CMP_REC_HEX).unwrap();
+    let mut v: Value = serde_json::from_slice(&rec[77..]).unwrap();
+    change(&mut v);
+    v.to_string().into_bytes()
+}
+
+#[test]
+fn hostile_completion_notes_show_no_game_lines() {
+    let parse = collections::parse_completion_note;
+    assert!(parse(&note_bytes(|_| {})).is_some());
+    // Wrong or missing version.
+    for v in [
+        json!(2),
+        json!(0),
+        json!("1"),
+        json!(1.5),
+        json!(null),
+        json!(true),
+    ] {
+        assert!(
+            parse(&note_bytes(|n| n["v"] = v.clone())).is_none(),
+            "v {v}"
+        );
+    }
+    assert!(parse(&note_bytes(|n| {
+        n.as_object_mut().unwrap().remove("v");
+    }))
+    .is_none());
+    // Each field the app shows is required.
+    for field in ["character", "picture", "score", "time_ms", "lives_lost"] {
+        assert!(
+            parse(&note_bytes(|n| {
+                n.as_object_mut().unwrap().remove(field);
+            }))
+            .is_none(),
+            "{field}"
+        );
+    }
+    // Huge, negative, fractional or written-out numbers.
+    for (field, v) in [
+        ("score", json!(2_147_483_648u64)),
+        ("score", json!(u64::MAX)),
+        ("score", json!(-1)),
+        ("score", json!(9970.5)),
+        ("score", json!(1e30)),
+        ("score", json!("9970")),
+        ("time_ms", json!(7_200_001)),
+        ("time_ms", json!(-5)),
+        ("lives_lost", json!(100_001)),
+        ("lives_lost", json!(0.5)),
+        ("lives", json!(1e300)),
+        ("lives", json!("9")),
+    ] {
+        assert!(
+            parse(&note_bytes(|n| n[field] = v.clone())).is_none(),
+            "{field} {v}"
+        );
+    }
+    let big = br#"{"v":1,"character":"Elf","picture":"cid://zz3MgqSM5AH2jidPakyHUtFB4uzGpsT6sWvjSibMWkRmWpSSY2a9k","score":123456789012345678901234567890,"time_ms":1,"lives_lost":0}"#;
+    assert!(parse(big).is_none(), "a score past u64");
+    // Bad CIDs.
+    for cid in [
+        json!(""),
+        json!("cid://"),
+        json!("cid://0OIl+/="),
+        json!("zz3MgqSM5AH2jidPakyHUtFB4uzGpsT6sWvjSibMWkRmWpSSY2a9k"),
+        json!("https://example.com/elf.png"),
+        json!(format!("cid://{}", "z".repeat(200))),
+        json!(7),
+    ] {
+        assert!(
+            parse(&note_bytes(|n| n["picture"] = cid.clone())).is_none(),
+            "picture {cid}"
+        );
+        assert!(
+            parse(&note_bytes(|n| n["replay"] = cid.clone())).is_none(),
+            "replay {cid}"
+        );
+    }
+    // Text: direction and control characters go; one with nothing left, or too long, is none.
+    let n = parse(&note_bytes(|n| {
+        n["character"] = json!("E\u{202E}l\u{2066}f\u{7}")
+    }))
+    .unwrap();
+    assert_eq!(n.character, "Elf", "{n:?}");
+    assert!(parse(&note_bytes(|n| n["character"] = json!("\u{202E}\u{200F}"))).is_none());
+    assert!(parse(&note_bytes(|n| n["character"] = json!("x".repeat(41)))).is_none());
+    assert!(parse(&note_bytes(|n| n["character"] = json!(["Elf"]))).is_none());
+    assert!(parse(&note_bytes(|n| n["game"] = json!("g".repeat(65)))).is_none());
+    // Not a note at all.
+    for bad in [
+        &b""[..],
+        b"not json",
+        b"{\"v\":1",
+        b"[1,2,3]",
+        b"\"Elf\"",
+        b"\xff\xfe{}",
+        b"null",
+    ] {
+        assert!(parse(bad).is_none(), "{bad:?}");
+    }
+    // Over 1,024 bytes.
+    let long = note_bytes(|n| n["pad"] = json!("x".repeat(1024)));
+    assert!(long.len() > collections::MAX_COPY_NOTE_BYTES);
+    assert!(parse(&long).is_none());
+
+    // Records whose note length lies, or is over the cap.
+    let rec = hex::decode(CMP_REC_HEX).unwrap();
+    let dec = |b: &[u8]| collections::decode_copy_record_with_note(b, CMP_CONFIG, CMP_HOLD_LIVE);
+    assert!(dec(&rec[..rec.len() - 1]).is_none(), "cut short");
+    let mut longer = rec.clone();
+    longer.push(b' ');
+    assert!(dec(&longer).is_none(), "a byte past its note");
+    let mut over = rec[..73].to_vec();
+    over.extend_from_slice(&1025u32.to_le_bytes());
+    over.extend_from_slice(&[b' '; 1025]);
+    assert!(dec(&over).is_none(), "a note over 1,024 bytes");
+    let mut lying = rec[..73].to_vec();
+    lying.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert!(dec(&lying).is_none());
+    assert!(dec(&rec[..75]).is_none(), "no whole length");
+    let mut v3 = rec.clone();
+    v3[0] = 3;
+    assert!(dec(&v3).is_none(), "an unknown record version");
+    let mut v1_long = rec.clone();
+    v1_long[0] = 1;
+    assert!(dec(&v1_long).is_none(), "version 1 has no note");
+    // A copy with a note that fails shows its collection's picture and no game lines.
+    let rec_view = crate::collections::HeldCopyRecord {
+        note_hex: hex::encode(note_bytes(|n| n["score"] = json!(-1))),
+        note_read: true,
+        ..Default::default()
+    };
+    assert!(rec_view.completion_note().is_none());
+    let rec_view = crate::collections::HeldCopyRecord {
+        note_hex: "zz".to_owned(),
+        note_read: true,
+        ..Default::default()
+    };
+    assert!(rec_view.completion_note().is_none());
+}
+
+#[test]
+fn games_list_reads_a_completion_only_under_the_networks_mint_v4() {
+    let body = |c: Value| {
+        json!({ "games": [{
+            "game_id": GAME, "name": "gauntletrun", "title": "Gauntlet Run", "roots": [ROOT],
+            "collection": FIN_DEF, "config": FIN_CONFIG, "minted": 3, "completion": c
+        }]})
+    };
+    let good = json!({ "mint_program": MINT_V4, "collection": CMP_DEF, "config": CMP_CONFIG, "rule": "three-lives" });
+    let games = finisher::parse_games(&body(good.clone()), MINT_V4);
+    assert_eq!(games.len(), 1);
+    assert_eq!(
+        games[0].completion,
+        Some(finisher::CompletionGame {
+            collection: CMP_DEF.to_owned(),
+            config: CMP_CONFIG.to_owned(),
+            rule: "three-lives".to_owned()
+        })
+    );
+    // Without one (an older referee) the game is as in 0.8.0.
+    let plain = finisher::parse_games(
+        &json!({ "games": [{ "game_id": GAME, "roots": [ROOT], "collection": FIN_DEF, "config": FIN_CONFIG }]}),
+        MINT_V4,
+    );
+    assert_eq!(plain.len(), 1);
+    assert!(plain[0].completion.is_none());
+    // Ignored, the game kept: mint v4 off, another program, ids that don't parse or are the
+    // Finisher's own, a completion that isn't an object.
+    let mut ignored = vec![
+        (good.clone(), ""),
+        (good.clone(), "not-an-id"),
+        (good.clone(), MINT_V3),
+    ];
+    for (k, v) in [
+        ("mint_program", json!(MINT_V3)),
+        ("mint_program", json!("")),
+        ("mint_program", json!(null)),
+        ("collection", json!("x")),
+        ("collection", json!(FIN_DEF)),
+        ("collection", json!(CMP_CONFIG)),
+        ("config", json!(FIN_CONFIG)),
+        ("config", json!(FIN_DEF)),
+        ("config", json!(7)),
+    ] {
+        let mut c = good.clone();
+        c[k] = v;
+        ignored.push((c, MINT_V4));
+    }
+    for c in [json!("x"), json!([good.clone()]), json!(null), json!(true)] {
+        ignored.push((c, MINT_V4));
+    }
+    for (c, v4) in ignored {
+        let games = finisher::parse_games(&body(c.clone()), v4);
+        assert_eq!(games.len(), 1, "{c} {v4}");
+        assert!(games[0].completion.is_none(), "{c} {v4}");
+    }
+    // Direction characters in the rule go.
+    let mut odd = good.clone();
+    odd["rule"] = json!("three\u{202E}-lives");
+    assert_eq!(
+        finisher::parse_games(&body(odd), MINT_V4)[0]
+            .completion
+            .as_ref()
+            .unwrap()
+            .rule,
+        "three-lives"
+    );
+}
+
+#[test]
+fn a_run_with_continue_never_counts_as_one_without() {
+    use finisher::run_has_no_continue as no_continue;
+    assert!(no_continue(&json!({ "runs": [[2, 100], [6, 20], [0, 3]] })));
+    assert!(
+        no_continue(&json!({ "runs": [[256, 1], [258, 1], [2.0, 4]] })),
+        "256 is not a continue"
+    );
+    for c in [512, 513, 514, 1024, 1026, 1536, 2047] {
+        assert!(
+            !no_continue(&json!({ "runs": [[2, 10], [c, 1], [0, 3]] })),
+            "{c}"
+        );
+    }
+    assert!(
+        !no_continue(&json!({ "runs": [[514.0, 1]] })),
+        "514.0 is 514"
+    );
+    // A list that can't be read counts as one with Continue.
+    for runs in [
+        json!(null),
+        json!([]),
+        json!("2,100"),
+        json!([[2]]),
+        json!([[2, 1, 3]]),
+        json!([["2", 1]]),
+        json!([[-1, 1]]),
+        json!([[2048, 1]]),
+        json!([[2.5, 1]]),
+        json!([[1e30, 1]]),
+        json!([2, 1]),
+    ] {
+        assert!(!no_continue(&json!({ "runs": runs })), "{runs}");
+    }
+    assert!(!no_continue(&json!({})));
+    assert!(!finisher::replay_text_has_no_continue("not json"));
+
+    // The requests.
+    let clean = finisher::check_finish_params(&params(&replay_text(GAME, ROOT, "WON"))).unwrap();
+    assert!(clean.clean_run);
+    let cont = finisher::check_finish_params(&params(&continued_run())).unwrap();
+    assert!(!cont.clean_run);
+
+    // Santa Run as LNS Browser recorded it: once finished without Continue, once with.
+    let santa = |replay: &str| {
+        let run: Value = serde_json::from_str(replay).unwrap();
+        json!({
+            "version": "1",
+            "game_root": format!("cid://{}", run["root"].as_str().unwrap()),
+            "game_id": run["game_id"],
+            "name": "santarun",
+            "title": "Santa Run",
+            "replay": replay
+        })
+    };
+    let req = finisher::check_finish_params(&santa(SANTA_CLEAN)).unwrap();
+    assert!(req.clean_run, "the clean Santa Run");
+    let req = finisher::check_finish_params(&santa(SANTA_CONTINUED)).unwrap();
+    assert!(!req.clean_run, "the Santa Run with Continue");
+    assert!(finisher::replay_text_has_no_continue(SANTA_CLEAN));
+    assert!(!finisher::replay_text_has_no_continue(SANTA_CONTINUED));
+}
+
+#[test]
+fn which_nft_a_run_is_claimed_for() {
+    use finisher::{choose_kind, KindChoice};
+    let clean = finisher::check_finish_params(&params(&replay_text(GAME, ROOT, "WON"))).unwrap();
+    let cont = finisher::check_finish_params(&params(&continued_run())).unwrap();
+    let claim = |completion, reason| KindChoice::Claim {
+        completion,
+        reason,
+        fresh: false,
+    };
+
+    // Nothing saved: the run decides.
+    assert_eq!(
+        choose_kind(true, None, &clean, false, false),
+        claim(true, finisher::REASON_COMPLETION)
+    );
+    assert_eq!(
+        choose_kind(true, None, &cont, false, false),
+        claim(false, finisher::REASON_CONTINUE)
+    );
+    assert_eq!(
+        choose_kind(false, None, &clean, false, false),
+        claim(false, finisher::REASON_NONE)
+    );
+    assert_eq!(
+        choose_kind(false, None, &cont, false, false),
+        claim(false, finisher::REASON_NONE)
+    );
+
+    // A landed Finisher NFT: a new run without Continue earns the Completion NFT, in a new claim.
+    let landed = FinisherClaim {
+        game_id: GAME.to_owned(),
+        state: "landed".to_owned(),
+        number: 2,
+        holding: HOLD.to_owned(),
+        holding_open: true,
+        submitted: true,
+        replay_sha256: "ab".repeat(32),
+        ..Default::default()
+    };
+    assert_eq!(
+        choose_kind(true, Some(&landed), &clean, false, false),
+        KindChoice::Claim {
+            completion: true,
+            reason: finisher::REASON_UPGRADE,
+            fresh: true
+        }
+    );
+    // Not its own run, not a run with Continue, not with no Completion collection.
+    let mut own = landed.clone();
+    own.replay_sha256 = clean.replay_sha256.clone();
+    assert_eq!(
+        choose_kind(true, Some(&own), &clean, false, false),
+        KindChoice::Already
+    );
+    let mut earned = landed.clone();
+    earned.earned_runs = vec![clean.replay_sha256.clone()];
+    assert_eq!(
+        choose_kind(true, Some(&earned), &clean, false, false),
+        KindChoice::Already
+    );
+    assert_eq!(
+        choose_kind(true, Some(&landed), &cont, false, false),
+        KindChoice::Already
+    );
+    assert_eq!(
+        choose_kind(false, Some(&landed), &clean, false, false),
+        KindChoice::Already
+    );
+    // A landed Completion NFT is final; one on its way answers by itself.
+    let mut done = landed.clone();
+    done.completion = true;
+    assert_eq!(
+        choose_kind(true, Some(&done), &clean, false, false),
+        KindChoice::Already
+    );
+    let mut on_way = landed.clone();
+    on_way.state = "verified".to_owned();
+    assert_eq!(
+        choose_kind(true, Some(&on_way), &clean, false, false),
+        KindChoice::Already
+    );
+
+    // A holding opened (or maybe opened) for the Finisher NFT keeps the claim on it.
+    let bound = FinisherClaim {
+        game_id: GAME.to_owned(),
+        holding: HOLD.to_owned(),
+        holding_open: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        choose_kind(true, Some(&bound), &clean, false, false),
+        claim(false, finisher::REASON_EARLIER_FINISHER)
+    );
+    assert_eq!(
+        choose_kind(true, Some(&bound), &cont, false, false),
+        claim(false, finisher::REASON_CONTINUE)
+    );
+    let mut maybe = bound.clone();
+    maybe.holding_open = false;
+    maybe.holding_maybe_sent = true;
+    assert!(maybe.holding_bound());
+    assert_eq!(
+        choose_kind(true, Some(&maybe), &clean, false, false),
+        claim(false, finisher::REASON_EARLIER_FINISHER)
+    );
+    // One for the Completion NFT takes only a run without Continue.
+    let mut bound_c = bound.clone();
+    bound_c.completion = true;
+    assert_eq!(
+        choose_kind(true, Some(&bound_c), &clean, false, false),
+        claim(true, finisher::REASON_COMPLETION)
+    );
+    assert_eq!(
+        choose_kind(true, Some(&bound_c), &cont, false, false),
+        KindChoice::Refuse(finisher::CONTINUE_WAITS_WORDS.to_owned())
+    );
+    assert_eq!(
+        choose_kind(true, Some(&bound_c), &cont, true, true),
+        claim(true, finisher::REASON_EARLIER_CLEAN),
+        "its stored run without Continue goes on"
+    );
+    assert_eq!(
+        choose_kind(true, Some(&bound_c), &clean, true, false),
+        KindChoice::Refuse(finisher::CONTINUE_WAITS_WORDS.to_owned()),
+        "the run that would be sent is the stored one, with Continue"
+    );
+    assert_eq!(
+        choose_kind(false, Some(&bound_c), &clean, false, false),
+        KindChoice::Refuse(finisher::COMPLETION_NOT_LISTED_WORDS.to_owned())
+    );
+
+    // Nothing bound (a holding made but never opened, or none): the run that is sent decides.
+    let loose = FinisherClaim {
+        game_id: GAME.to_owned(),
+        holding: HOLD.to_owned(),
+        completion: true,
+        ..Default::default()
+    };
+    assert!(!loose.holding_bound());
+    assert_eq!(
+        choose_kind(true, Some(&loose), &cont, false, false),
+        claim(false, finisher::REASON_CONTINUE)
+    );
+    assert_eq!(
+        choose_kind(true, Some(&loose), &clean, true, false),
+        claim(false, finisher::REASON_STORED_EARLIER)
+    );
+    assert_eq!(
+        choose_kind(true, Some(&loose), &cont, true, true),
+        claim(true, finisher::REASON_EARLIER_CLEAN)
+    );
+    // A run that earned this game an NFT here never goes again.
+    let mut after = loose.clone();
+    after.earned_runs = vec![clean.replay_sha256.clone()];
+    assert_eq!(
+        choose_kind(true, Some(&after), &clean, false, false),
+        KindChoice::Refuse(finisher::RUN_EARNED_WORDS.to_owned())
+    );
+
+    // The new claim keeps the game's names and the runs that earned an NFT, nothing paid.
+    let mut named = landed.clone();
+    named.name = "gauntletrun".to_owned();
+    named.title = "Gauntlet Run".to_owned();
+    named.earned_runs = (0..20).map(|i| format!("{i:064}")).collect();
+    let fresh = finisher::fresh_after_landed(&named);
+    assert_eq!(fresh.title, "Gauntlet Run");
+    assert!(!finisher::anything_started(&fresh));
+    assert!(fresh.holding.is_empty() && fresh.state.is_empty() && !fresh.completion);
+    assert_eq!(fresh.earned_runs.len(), 16, "capped");
+    assert_eq!(fresh.earned_runs.last().unwrap(), &landed.replay_sha256);
+    assert!(fresh.earned(&landed.replay_sha256));
+}
+
+#[test]
+fn completion_words_name_the_completion_nft_and_finisher_words_stay() {
+    assert_eq!(
+        finisher::refusal_words("ALREADY_CLAIMED", "", Some(1), true),
+        "You already have this game's Completion NFT (#1)."
+    );
+    assert_eq!(
+        finisher::refusal_words("ALREADY_CLAIMED", "", Some(1), false),
+        "You already have this game's Finisher NFT (#1)."
+    );
+    assert_eq!(
+        finisher::refusal_words("USED_CONTINUE", "Continue was used", None, true),
+        finisher::USED_CONTINUE_WORDS
+    );
+    assert_eq!(
+        finisher::refusal_words("USED_CONTINUE", "", None, false),
+        finisher::USED_CONTINUE_WORDS
+    );
+    assert!(finisher::replay_is_spent("USED_CONTINUE"));
+    assert!(finisher::USED_CONTINUE_WORDS.contains("Nothing more was paid"));
+    assert!(finisher::USED_CONTINUE_WORDS.contains("holding is kept"));
+    assert!(finisher::refusal_words("NOT_WON", "", None, true).contains("a Completion NFT"));
+    assert_eq!(
+        finisher::refusal_words("NOT_WON", "", None, false),
+        "The referee replayed your run and it did not finish the game, so it can't earn a Finisher NFT. Finish the whole game in LNS Browser and claim again."
+    );
+    assert_eq!(
+        finisher::refusal_words("REPLAY_USED", "", None, false),
+        "This run was already used for a Finisher NFT. Finish the game again for a new run."
+    );
+    assert_eq!(
+        finisher::refusal_words("REPLAY_USED", "", None, true),
+        "This run was already used for an NFT. Finish the game again for a new run."
+    );
+    assert_eq!(
+        finisher::accepted_words("Santa Run", "verified", Some(1), true),
+        "Verified. Your Completion NFT #1 is on its way: see Logos Pioneers → Collections."
+    );
+    assert_eq!(
+        finisher::accepted_words("Santa Run", "landed", Some(1), true),
+        "Your Completion NFT #1 for Santa Run is in Logos Pioneers → Collections."
+    );
+    for words in [
+        finisher::USED_CONTINUE_WORDS,
+        finisher::CONTINUE_WAITS_WORDS,
+        finisher::COMPLETION_NOT_LISTED_WORDS,
+        finisher::RUN_EARNED_WORDS,
+        finisher::CLAIM_CHANGED_WORDS,
+        finisher::COMPLETION_OFF_WORDS,
+        crate::jobs::COMPLETION_CHECK_WORDS,
+    ] {
+        assert_plain(words);
+        assert!(words.ends_with('.'), "{words}");
+    }
+    // A Completion claim's view says so; a 0.8.0 one is a Finisher claim.
+    let mut c = FinisherClaim {
+        game_id: GAME.to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(finisher::claim_view(&c)["nft"], "Finisher");
+    c.completion = true;
+    assert_eq!(finisher::claim_view(&c)["nft"], "Completion");
+    assert_eq!(finisher::claim_view(&c)["completion"], true);
+}
+
+#[test]
+fn claims_saved_by_080_load_as_finisher_claims() {
+    let dir = temp_dir("compat080");
+    // As 0.8.0 wrote them: no completion, clean_run or earned_runs.
+    let saved_080 = json!({ "claims": [
+        {
+            "game_id": GAME, "root": ROOT, "name": "gauntletrun", "title": "Gauntlet Run",
+            "config": FIN_CONFIG, "definition": FIN_DEF, "collection_name": "Gauntlet Run Finishers",
+            "uri": "", "replay_root": ROOT, "replay_sha256": "ab".repeat(32), "replay_chars": 300,
+            "replay_cid": REPLAY_CID, "upload_started": true, "paid_earlier": false,
+            "holding": HOLD, "holding_open": true, "holding_tx": "cd".repeat(32),
+            "submitted": true, "state": "landed", "number": 2, "last_code": "", "message": "",
+            "note": "", "updated_ms": 1766570000000u64
+        },
+        { "game_id": OTHER_GAME, "root": ROOT, "holding": HOLD, "holding_maybe_sent": true }
+    ]});
+    std::fs::write(
+        dir.join(finisher::STATE_FILE),
+        serde_json::to_string_pretty(&saved_080).unwrap(),
+    )
+    .unwrap();
+    let st = finisher::FinisherLocalState::load(&dir);
+    let c = st.get(GAME).unwrap();
+    assert_eq!(c.state, "landed");
+    assert!(!c.completion);
+    assert_eq!(c.clean_run, None);
+    assert!(c.earned_runs.is_empty());
+    assert_eq!(finisher::claim_view(c)["nft"], "Finisher");
+    let pending = st.get(OTHER_GAME).unwrap();
+    assert!(!pending.completion);
+    assert!(
+        pending.holding_bound(),
+        "a holding that may have been opened stays its own"
+    );
+    // Its run, read from its file when it matters (none here): it may have used Continue.
+    assert!(!finisher::stored_run_clean(&dir, pending));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_completion_claim_runs_end_to_end_and_shows_the_runs_note() {
+    let fx = fixture("cmp-e2e");
+    fx.flag("games-completion", true);
+    let mut core = fx.core_v4();
+    let run = replay_text(GAME, ROOT, "WON");
+
+    // A run without Continue: the sheet offers the Completion NFT, before anything is paid.
+    let quote = call(&mut core, "quote", &params(&run));
+    assert_eq!(quote["ok"], true, "{quote}");
+    assert_eq!(quote["already"], false, "{quote}");
+    assert_eq!(quote["nft"], "completion", "{quote}");
+    assert_eq!(quote["completion"], true);
+    assert_eq!(quote["reason"], "completion");
+    assert_eq!(quote["collection"]["config"], CMP_CONFIG);
+    assert_eq!(quote["collection"]["name"], "Santa Run Completion");
+    assert!(quote["collection"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("with no Continue"));
+    assert_eq!(
+        fx.runs("chunk-upload") + fx.runs("holding-open"),
+        0,
+        "a quote pays nothing"
+    );
+
+    // Approved for the Completion NFT: stored, opened for the Completion collection, asked.
+    let job = start_and_wait(&mut core, &with_nft(&params(&run), "completion"));
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    let c = saved(&fx.dir, GAME);
+    assert!(c.completion);
+    assert_eq!(c.clean_run, Some(true));
+    assert_eq!(c.config, CMP_CONFIG);
+    assert_eq!(c.definition, CMP_DEF);
+    assert_eq!(row(&mut core, GAME)["nft"], "Completion");
+    let job = start_and_wait(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(
+        job["words"],
+        "Verified. Your Completion NFT #2 is on its way: see Logos Pioneers → Collections."
+    );
+    assert_eq!(fx.runs("chunk-upload"), 1);
+    assert_eq!(fx.runs("holding-open"), 1);
+
+    // Printed: checked on chain under mint v4, with the referee's note.
+    fx.print_completion_copy();
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["claim"]["state"], "landed", "{st}");
+    assert_eq!(st["claim"]["nft"], "Completion", "{st}");
+    let held: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    let copy = &held["copies"][0];
+    assert_eq!(copy["config"], CMP_CONFIG, "{held}");
+    assert_eq!(copy["copy_number"], 2);
+    assert_eq!(copy["verified_on_chain"], true, "{held}");
+    assert_eq!(copy["completion"]["character"], "Elf", "{held}");
+    assert_eq!(copy["completion"]["score"], "9970");
+    assert_eq!(copy["completion"]["time"], "8:32.25");
+    assert_eq!(copy["completion"]["lives_lost"], "0");
+    assert_eq!(copy["completion"]["picture"], NOTE_PICTURE);
+    assert!(
+        copy.get("note_hex").is_none(),
+        "the bytes stay in the core: {copy}"
+    );
+
+    // Another run: already held, nothing paid.
+    let later = call(&mut core, "quote", &params(&run.replace("120", "121")));
+    assert_eq!(later["already"], true, "{later}");
+    assert_eq!(
+        later["message"],
+        "You already have this game's Completion NFT (#2)."
+    );
+    let later = call(&mut core, "quote", &params(&continued_run()));
+    assert_eq!(
+        later["already"], true,
+        "a landed Completion NFT is final: {later}"
+    );
+    assert_eq!(fx.runs("chunk-upload"), 1);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_with_continue_earns_the_finisher_nft_and_one_run_never_earns_both() {
+    let fx = fixture("cmp-continue");
+    fx.flag("games-completion", true);
+    let mut core = fx.core_v4();
+    let cont = continued_run();
+
+    // Continue: the Finisher NFT, and the sheet says why.
+    let quote = call(&mut core, "quote", &params(&cont));
+    assert_eq!(quote["nft"], "finisher", "{quote}");
+    assert_eq!(quote["reason"], "continue");
+    assert_eq!(quote["collection"]["config"], FIN_CONFIG);
+    // Asked for the Completion NFT anyway: refused, nothing paid or sent.
+    let refused = start(&mut core, &with_nft(&params(&cont), "completion"));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"], finisher::CLAIM_CHANGED_WORDS);
+    assert_eq!(
+        ok_state(&refused["answer"]),
+        (json!(false), json!("refused"))
+    );
+    assert_eq!(fx.runs("chunk-upload") + fx.runs("new-public-account"), 0);
+
+    // The Finisher NFT lands.
+    let job = start_and_wait(&mut core, &with_nft(&params(&cont), "finisher"));
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    assert!(!saved(&fx.dir, GAME).completion);
+    let job = start_and_wait(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    assert_eq!(job["state"], "done", "{job}");
+    fx.print_copy();
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["claim"]["state"], "landed", "{st}");
+
+    // The same run again: already, never the Completion NFT too.
+    let again = call(&mut core, "quote", &params(&cont));
+    assert_eq!(again["already"], true, "{again}");
+    assert_eq!(
+        again["message"],
+        "You already have this game's Finisher NFT (#2)."
+    );
+    let again = start(&mut core, &with_nft(&params(&cont), "completion"));
+    assert!(again["already"].is_object(), "{again}");
+
+    // A new run without Continue: the Completion NFT, in a new claim with its own holding.
+    let clean = replay_text(GAME, ROOT, "WON");
+    let up = call(&mut core, "quote", &params(&clean));
+    assert_eq!(up["already"], false, "{up}");
+    assert_eq!(up["nft"], "completion", "{up}");
+    assert_eq!(up["reason"], "upgrade");
+    assert_eq!(up["reuse_holding"], false);
+    assert_eq!(up["costs"]["holding"], "1400000", "a new holding: {up}");
+    // Leaving that sheet answers with the Finisher NFT LNS Browser was told of.
+    assert_eq!(up["left_answer"]["state"], "landed", "{up}");
+    assert_eq!(up["left_answer"]["ok"], true);
+    fx.flag("holding-2", true);
+    let job = start_and_wait(&mut core, &with_nft(&params(&clean), "completion"));
+    assert_eq!(job["state"], "done", "{job}");
+    let c = saved(&fx.dir, GAME);
+    assert!(c.completion);
+    assert_eq!(c.holding, CMP_HOLD_LIVE);
+    assert_eq!(c.earned_runs.len(), 1, "the Finisher's run is kept: {c:?}");
+    assert_eq!(fx.runs("new-public-account"), 2);
+    assert_eq!(fx.runs("holding-open"), 2);
+    fx.print_live_completion_copy();
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["claim"]["state"], "landed", "{st}");
+    assert_eq!(st["claim"]["number"], 1, "the live copy #1: {st}");
+    let held: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    let copies = held["copies"].as_array().unwrap();
+    assert_eq!(copies.len(), 2, "both NFTs: {held}");
+    let cmp = copies.iter().find(|c| c["config"] == CMP_CONFIG).unwrap();
+    assert_eq!(cmp["holding"], CMP_HOLD_LIVE);
+    assert_eq!(cmp["completion"]["time"], "8:32.25", "{cmp}");
+    let fin = copies.iter().find(|c| c["config"] == FIN_CONFIG).unwrap();
+    assert!(fin["completion"].is_null(), "{fin}");
+
+    // The first run once more, and the new one: both are done.
+    for run in [&cont, &clean] {
+        let q = call(&mut core, "quote", &params(run));
+        assert_eq!(q["already"], true, "{q}");
+    }
+    let posts = fx.posts.load(Ordering::Relaxed);
+    let again = start(&mut core, &with_nft(&params(&clean), "completion"));
+    assert!(again["already"].is_object(), "{again}");
+    assert_eq!(fx.posts.load(Ordering::Relaxed), posts, "never asked again");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn continue_found_by_the_referee_pays_nothing_more_and_keeps_the_holding() {
+    let fx = fixture("cmp-used-continue");
+    fx.flag("games-completion", true);
+    fx.flag("referee-continue", true);
+    let mut core = fx.core_v4();
+    let run = replay_text(GAME, ROOT, "WON");
+    let job = start_and_wait(&mut core, &with_nft(&params(&run), "completion"));
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(job["result"]["code"], "USED_CONTINUE", "{job}");
+    assert_eq!(job["error"], finisher::USED_CONTINUE_WORDS, "{job}");
+    // Paid for: never "refused" to LNS Browser; no Try again for this run.
+    assert_eq!(
+        ok_state(&job["result"]["answer"]),
+        (json!(true), json!("working"))
+    );
+    assert_eq!(job["result"]["can_retry"], false, "{job}");
+    let c = saved(&fx.dir, GAME);
+    assert!(c.completion && c.holding_open);
+
+    // The same run again: its refusal, nothing sent.
+    let again = call(&mut core, "quote", &params(&run));
+    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(again["message"], finisher::USED_CONTINUE_WORDS);
+    assert_eq!(again["answer"]["ok"], true, "paid for: {again}");
+    // A run with Continue can't go on with this holding.
+    let cont = call(&mut core, "quote", &params(&continued_run()));
+    assert_eq!(cont["ok"], false, "{cont}");
+    assert_eq!(cont["message"], finisher::CONTINUE_WAITS_WORDS);
+    assert_eq!(cont["answer"]["ok"], true, "{cont}");
+    let refused = start(&mut core, &with_nft(&params(&continued_run()), "finisher"));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"], finisher::CLAIM_CHANGED_WORDS);
+    assert_eq!(refused["answer"]["ok"], true, "{refused}");
+
+    // A new run without Continue goes on with the holding: only its record is paid for.
+    fx.flag("referee-continue", false);
+    let clean = run.replace("120", "122");
+    let q = call(&mut core, "quote", &params(&clean));
+    assert_eq!(q["nft"], "completion", "{q}");
+    assert_eq!(q["costs"]["holding"], "0", "{q}");
+    assert_eq!(q["reuse_holding"], true);
+    let job = start_and_wait(&mut core, &with_nft(&params(&clean), "completion"));
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(fx.runs("chunk-upload"), 2);
+    assert_eq!(fx.runs("new-public-account"), 1);
+    assert_eq!(fx.runs("holding-open"), 1, "opened once");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn the_live_santa_run_row_lists_its_completion_nft() {
+    // GET https://lez.itsremi.app/faucet/pioneers/finisher/games, 2026-12-25 (Santa Run's row).
+    let live = r#"{"games": [{"game_id": "dfb2ccd1339fafc10196520a6a6b31a4", "name": "santarun", "title": "Santa Run", "roots": ["zz3MgqSM57PweTLYCumxpZFEA2osLwpd5NpugVF5413CVxDNznaZC"], "collection": "r5ZgjoemqKexyehEA8FxJUuG3yByHAP7Rqhz7YKi29g", "config": "9yjzHJBrrmurM22tvVG7NGAZYsh28yxd1zKhaHDDf5vX", "minted": 0, "completion": {"mint_program": "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9", "collection": "GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo", "config": "7AqYKzSyprCQsza39wT2vbMsUthP7MDEvvWWuQyJKT7Y", "rule": "three-lives"}}]}"#;
+    let body: Value = serde_json::from_str(live).unwrap();
+    let games = finisher::parse_games(&body, MINT_V4);
+    assert_eq!(games.len(), 1);
+    let g = &games[0];
+    assert_eq!(g.title, "Santa Run");
+    assert_eq!(g.collection, "r5ZgjoemqKexyehEA8FxJUuG3yByHAP7Rqhz7YKi29g");
+    let c = g.completion.as_ref().unwrap();
+    assert_eq!(c.collection, CMP_DEF);
+    assert_eq!(c.config, CMP_CONFIG);
+    assert_eq!(c.rule, "three-lives");
+    // An app with mint v4 off reads the same row as a Finisher game only.
+    assert!(finisher::parse_games(&body, "")[0].completion.is_none());
+    // The real run records hand over for it.
+    let run: Value = serde_json::from_str(SANTA_CLEAN).unwrap();
+    assert_eq!(run["game_id"], g.game_id.as_str());
+    assert_eq!(
+        g.knows_root(run["root"].as_str().unwrap()),
+        Some(g.roots[0].as_str())
+    );
 }

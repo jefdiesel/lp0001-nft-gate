@@ -38,7 +38,11 @@ export var FINISHER_STUB_MODES = [
     "finisher-already",
     "finisher-unreachable",
     "finisher-sheet-prover",
-    "finisher-retry-prover"
+    "finisher-retry-prover",
+    // Completion NFTs (0.8.1).
+    "completion-copy",
+    "completion-sheet",
+    "completion-continue"
 ]
 
 export function isFinisherStubMode(mode) {
@@ -63,6 +67,50 @@ export var STILL_ON_WAY_LINE = "Your Finisher NFT is on its way. It shows here o
 // The core's words when sending a lost claim again gave up (0.7.2).
 export var REFEREE_UNREACHABLE_LINE = "The referee couldn't be reached to take your claim back. Press Try again in a few minutes: your run record and NFT holding are already paid for, so nothing is paid again."
 export var SHEET_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game, the referee prints your Finisher NFT at no cost."
+// Completion NFTs (0.8.1): a game may also have one, printed only for a run with no Continue.
+export var COMPLETION_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game without Continue, the referee prints your Completion NFT at no cost, with your character, score and time on it."
+// Why the sheet offers the NFT it does (the quote's `reason`).
+export var REASON_CONTINUE_LINE = "This run used Continue, so it earns the Finisher NFT. Finish without Continue for the Completion NFT."
+export var REASON_UPGRADE_LINE = "You hold this game's Finisher NFT. This run used no Continue, so it earns the Completion NFT too."
+export var REASON_EARLIER_FINISHER_LINE = "Your Finisher NFT claim for this game is already under way, so this claim goes on with it. Once it is in, finish again without Continue for the Completion NFT."
+export var REASON_STORED_EARLIER_LINE = "An earlier run of this game is already stored, so this claim goes on with it for the Finisher NFT. Once that is in, finish again without Continue for the Completion NFT."
+export var REASON_EARLIER_CLEAN_LINE = "An earlier run of this game with no Continue is already stored, so this claim goes on with it for the Completion NFT."
+// The core's words (finisher.rs) when the referee still found Continue in a run sent for the
+// Completion NFT: nothing more is paid, and the holding stays.
+export var USED_CONTINUE_LINE = "The referee found that this run used Continue, so it can't earn the Completion NFT. Nothing more was paid. Finish the game again without Continue and claim from its finish screen: your NFT holding is kept, so it isn't paid for again."
+
+// "Finisher" or "Completion" (0.8.1).
+export function nftWord(completion) {
+    return completion === true ? "Completion" : "Finisher"
+}
+
+// The sheet's line on what the referee checks.
+export function sheetNoteLine(completion) {
+    return completion === true ? COMPLETION_NOTE_LINE : SHEET_NOTE_LINE
+}
+
+// The sheet's line on why it offers this NFT ("" when its headline says all).
+export function reasonLine(reason) {
+    var r = String(reason || "")
+    if (r === "continue") return REASON_CONTINUE_LINE
+    if (r === "upgrade") return REASON_UPGRADE_LINE
+    if (r === "earlier_finisher") return REASON_EARLIER_FINISHER_LINE
+    if (r === "stored_earlier") return REASON_STORED_EARLIER_LINE
+    if (r === "earlier_clean") return REASON_EARLIER_CLEAN_LINE
+    return ""
+}
+
+// What the start is asked for when the sheet's Claim is pressed: LNS Browser's params and the
+// NFT the sheet offered (0.8.1: the core starts only that one).
+export function startArgs(params, quote) {
+    var p = params || {}
+    var out = {}
+    for (var k in p) {
+        if (Object.prototype.hasOwnProperty.call(p, k)) out[k] = p[k]
+    }
+    out.nft = quote && quote.nft === "completion" ? "completion" : "finisher"
+    return out
+}
 export var CHECKING_LINE = "Checking this run…"
 export var STARTING_LINE = "Starting your claim…"
 export var SHEET_WAITED_LINE = "Logos Pioneers waited 9 minutes for you to press Claim, so nothing was claimed."
@@ -159,10 +207,11 @@ function shownText(text, maxLen) {
     return cleanText(stripBidi(text), maxLen)
 }
 
-// The words on a Finisher collection instead of a Claim button.
-export function finishToEarnLine(title) {
+// The words on a Finisher (or Completion, 0.8.1) collection instead of a Claim button.
+export function finishToEarnLine(title, completion) {
     var t = shownText(title, 64)
-    return "Finish " + (t !== "" ? t : "this game") + " in LNS Browser to earn one"
+    return "Finish " + (t !== "" ? t : "this game") + (completion === true ? " without Continue" : "")
+        + " in LNS Browser to earn one"
 }
 
 // A collection with a minter whose game isn't known (listed by its creator, not by the referee).
@@ -174,9 +223,9 @@ export function askedByLine(requester) {
     return "Asked by " + (r !== "" ? r : "another app") + " in Basecamp"
 }
 
-export function sheetTitle(title) {
+export function sheetTitle(title, completion) {
     var t = shownText(title, 64)
-    return "Claim your Finisher NFT for " + (t !== "" ? t : "this game")
+    return "Claim your " + nftWord(completion) + " NFT for " + (t !== "" ? t : "this game")
 }
 
 function plainCount(n) {
@@ -310,8 +359,13 @@ export function sheetModel(quote, liveBalance) {
     } else if (!known) {
         shortLine = "Could not read your balance just now. If the claim stops for lack of LEZ, get test LEZ and press Try again: nothing is paid twice."
     }
+    var completion = q.nft === "completion"
     return {
-        title: sheetTitle(q.title),
+        title: sheetTitle(q.title, completion),
+        completion: completion,
+        nft: nftWord(completion) + " NFT",
+        reasonLine: reasonLine(q.reason),
+        noteLine: sheetNoteLine(completion),
         account: stripPrefix(q.account),
         accountLine: accountLine,
         lines: lines,
@@ -344,20 +398,21 @@ export function claimRow(c) {
     var title = shownText(x.title, 64) || "this game"
     var state = String(x.state || "")
     var n = Math.max(0, Math.floor(Number(x.number) || 0))
+    var what = nftWord(x.completion === true)
     var line = ""
     var tone = "dim"
     if (state === "landed") {
-        line = n > 0 ? "You hold Finisher NFT #" + n + "." : "You hold its Finisher NFT."
+        line = n > 0 ? "You hold " + what + " NFT #" + n + "." : "You hold its " + what + " NFT."
         tone = "good"
     } else if ((state === "verified" || state === "sent") && x.unreachable === true) {
         // Its last check got no answer: never "on its way" as if all were well (0.7.2).
-        line = "Verified, but the referee couldn't be reached just now to say where your Finisher NFT is. Press Check now in a few minutes."
+        line = "Verified, but the referee couldn't be reached just now to say where your " + what + " NFT is. Press Check now in a few minutes."
         tone = "pending"
     } else if ((state === "verified" || state === "sent") && x.lost === true) {
         line = "Verified, but the referee no longer has your claim. Logos Pioneers is sending it again: nothing is paid again."
         tone = "pending"
     } else if (state === "verified" || state === "sent") {
-        line = n > 0 ? "Verified. Finisher NFT #" + n + " is on its way." : "Verified. Your Finisher NFT is on its way."
+        line = n > 0 ? "Verified. " + what + " NFT #" + n + " is on its way." : "Verified. Your " + what + " NFT is on its way."
         tone = "pending"
     } else {
         line = cleanText(x.message, 300) || "Not finished yet."
@@ -369,6 +424,7 @@ export function claimRow(c) {
     return {
         gameId: String(x.game_id || ""),
         title: title,
+        completion: x.completion === true,
         line: line,
         note: note,
         tone: tone,

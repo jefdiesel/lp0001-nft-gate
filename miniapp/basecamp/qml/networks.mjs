@@ -27,6 +27,8 @@ export var PIONEERS_TESTNET04 = {
     // 0.7.2). The core's config.rs holds the same ids and is what the app reads chains with.
     mintProgramV2: "23eARzbKafnY943Ve2tyQ2rN8UTsn2TFFwsT5aY5836K",
     mintProgramV3: "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx",
+    // Mint v4 (0.8.1): mint v3 plus a note on each copy, written by the minter (Completion NFTs).
+    mintProgramV4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9",
     mintSalt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591",
     mintStaging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r",
     roomProgram: "4TDED2KZZ3tCWF2786uX7hgtUNTfuHpvN3fuav6p1mG2",
@@ -71,6 +73,7 @@ export var NETWORKS = {
         mintProgram: PIONEERS_TESTNET04.mintProgram,
         mintProgramV2: PIONEERS_TESTNET04.mintProgramV2,
         mintProgramV3: PIONEERS_TESTNET04.mintProgramV3,
+        mintProgramV4: PIONEERS_TESTNET04.mintProgramV4,
         mintSalt: PIONEERS_TESTNET04.mintSalt,
         mintStaging: PIONEERS_TESTNET04.mintStaging,
         roomProgram: PIONEERS_TESTNET04.roomProgram,
@@ -98,6 +101,7 @@ export var NETWORKS = {
         mintProgram: "",
         mintProgramV2: "",
         mintProgramV3: "",
+        mintProgramV4: "",
         mintSalt: "",
         mintStaging: "",
         roomProgram: "",
@@ -268,6 +272,7 @@ export function resolveConfig(network, overrides) {
     var mintProgram = String(ov.mintProgram !== undefined && String(ov.mintProgram).trim() !== "" ? ov.mintProgram : (net.mintProgram || "")).trim()
     var mintProgramV2 = String(ov.mintProgramV2 !== undefined && String(ov.mintProgramV2).trim() !== "" ? ov.mintProgramV2 : (net.mintProgramV2 || "")).trim()
     var mintProgramV3 = String(ov.mintProgramV3 !== undefined && String(ov.mintProgramV3).trim() !== "" ? ov.mintProgramV3 : (net.mintProgramV3 || "")).trim()
+    var mintProgramV4 = String(ov.mintProgramV4 !== undefined && String(ov.mintProgramV4).trim() !== "" ? ov.mintProgramV4 : (net.mintProgramV4 || "")).trim()
     var mintSalt = normalizeHex32(ov.mintSalt !== undefined && String(ov.mintSalt).trim() !== "" ? ov.mintSalt : (net.mintSalt || ""))
     var mintStaging = String(ov.mintStaging !== undefined && String(ov.mintStaging).trim() !== "" ? ov.mintStaging : (net.mintStaging || "")).trim()
     var roomProgram = String(ov.roomProgram !== undefined && String(ov.roomProgram).trim() !== "" ? ov.roomProgram : (net.roomProgram || "")).trim()
@@ -308,6 +313,7 @@ export function resolveConfig(network, overrides) {
         mintProgram: mintProgram,
         mintProgramV2: isBase58Id(mintProgramV2) ? mintProgramV2 : "",
         mintProgramV3: isBase58Id(mintProgramV3) ? mintProgramV3 : "",
+        mintProgramV4: isBase58Id(mintProgramV4) ? mintProgramV4 : "",
         mintSalt: mintSalt,
         mintStaging: mintStaging,
         roomProgram: roomProgram,

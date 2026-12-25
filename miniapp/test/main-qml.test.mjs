@@ -1863,7 +1863,7 @@ test('0.8.0: a create or claim whose send failed for want of the proving tools r
 // ── 0.8.0 review: a claim already sent, and the Try again buttons, without the proving tools ──
 
 const HELD_CHECK_FAILED = 'Could not check your copy of this collection on chain. Nothing was sent. Try again in a minute.';
-const REVERTED = 'The claim of Midnight Relay was in block 77 but no copy reached your account (the last copies may have been taken). Press Try again: it uses the same account, so it can never make a second copy.';
+const REVERTED = 'The claim of Midnight Relay was in block 77 but no copy reached your account (the last copies may have been taken). Claiming again uses the same account, so it can never make a second copy.';
 
 // Midnight Relay's claim was sent and isn't on chain yet; Orbit Postcards' Claim waits.
 function sentListed() {

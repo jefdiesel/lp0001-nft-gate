@@ -1055,7 +1055,8 @@ Item {
 
     function approveFinisher() {
         if (!finIntent || !finIntent.quote || finClaimBusy || finIntent.done === true || finProverWaiting) return
-        startFinisherJob(finIntent.params, String(finIntent.params.game_id || "").toLowerCase(), true)
+        // The NFT the sheet offered goes with it (0.8.1): the core starts only that one.
+        startFinisherJob(FinUi.startArgs(finIntent.params, finIntent.quote), String(finIntent.params.game_id || "").toLowerCase(), true)
     }
 
     function cancelFinisher() {
@@ -1562,7 +1563,8 @@ Item {
                 activeTab = ColUi.TAB_COLLECTIONS
                 refreshCollections(function() {
                     var m = stubMode
-                    if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry" || m === "finisher-unreachable") return
+                    if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry" || m === "finisher-unreachable"
+                        || m === "completion-copy") return
                     // Try again on a claim stopped at its run record, with the proving tools not installed.
                     if (m === "finisher-retry-prover") { retryFinisherClaim(Stub.stubFinisherParams(m).game_id); return }
                     finisherIntentArrived("stub-request-1", Stub.stubFinisherParams(m), "LNS Browser")
@@ -2916,7 +2918,7 @@ Item {
                     }
                 }
                 for (var j = 0; j < heldCopies.length; j++) {
-                    ensureCidThumb(ColUi.heldCopyUri(heldCopies[j].uri, heldCopies[j].copy_number, heldCopies[j].records_copies))
+                    ensureCidThumb(ColUi.heldCopyPicture(heldCopies[j]))
                 }
                 if (onDone) onDone()
                 if (waiting.length > 0) {
@@ -3934,6 +3936,18 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
+                        // Why this NFT (0.8.1): a run with Continue earns the Finisher NFT, not the Completion one.
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: finSheetCard.showsCost && root.finSheet.reasonLine !== ""
+                            Layout.fillWidth: true
+                            text: root.finSheet !== null ? root.finSheet.reasonLine : ""
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
                         Text {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
@@ -4030,7 +4044,7 @@ Item {
                             textFormat: Text.PlainText
                             visible: finSheetCard.showsCost
                             Layout.fillWidth: true
-                            text: FinUi.SHEET_NOTE_LINE + " " + FinUi.SHEET_WHERE_LINE
+                            text: (root.finSheet !== null ? root.finSheet.noteLine : FinUi.SHEET_NOTE_LINE) + " " + FinUi.SHEET_WHERE_LINE
                             color: look.dim
                             font.family: look.sans
                             font.pixelSize: look.px(13)
@@ -4361,8 +4375,10 @@ Item {
                             delegate: ColumnLayout {
                                 id: heldCard
                                 required property var modelData
-                                // A per-copy collection shows this copy's own picture (uri#N).
-                                readonly property string picUri: ColUi.heldCopyUri(modelData.uri, modelData.copy_number, modelData.records_copies)
+                                // A per-copy collection shows this copy's own picture (uri#N); a Completion
+                                // copy the picture on its note (0.8.1).
+                                readonly property string picUri: ColUi.heldCopyPicture(modelData)
+                                readonly property string gameLine: ColUi.completionLine(modelData)
                                 readonly property string bigKey: "held-" + String(modelData.holding || "")
                                 readonly property bool bigOpen: root.colBigKey !== "" && root.colBigKey === bigKey
                                 Layout.fillWidth: true
@@ -4437,6 +4453,18 @@ Item {
                                             wrapMode: Text.Wrap
                                         }
                                     }
+                                }
+
+                                // A Completion copy's run (0.8.1): character, score, time and lives lost.
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: heldCard.gameLine !== ""
+                                    Layout.fillWidth: true
+                                    text: heldCard.gameLine
+                                    color: look.ink
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
                                 }
 
                                 // Big view of this copy's picture (up to 480 px).
@@ -5578,7 +5606,7 @@ Item {
                                             visible: String(modelData.minter || "") !== "" && modelData.heldCopy === null
                                             Layout.fillWidth: true
                                             Layout.topMargin: 4
-                                            text: modelData.finisher ? FinUi.finishToEarnLine(modelData.finisher.title) : FinUi.MINTER_ONLY_LINE
+                                            text: modelData.finisher ? FinUi.finishToEarnLine(modelData.finisher.title, modelData.finisher.completion) : FinUi.MINTER_ONLY_LINE
                                             color: look.ink
                                             font.family: look.sans
                                             font.pixelSize: look.px(14)

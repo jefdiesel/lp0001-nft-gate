@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const MODULE_VERSION: &str = "0.6.0";
+pub const MODULE_VERSION: &str = "0.6.1";
 pub const WALLET_SDK_NAME: &str = "names-wallet";
 pub const WALLET_SDK_VERSION: &str = "1.1";
 pub const OWNER_APP: &str = "logos_pioneers";
@@ -169,6 +169,12 @@ pub struct NetworkConfig {
     /// shown.
     #[serde(default)]
     pub mint_program_v3: String,
+    /// Mint v4 (mint v3 plus a note the minter writes on each copy: the Completion NFTs, printed
+    /// by the referee, whose note keeps the run's character, score and time). Like v3, the app
+    /// never creates or claims on it itself. Empty: v4 collections are not shown and no game offers
+    /// a Completion NFT.
+    #[serde(default)]
+    pub mint_program_v4: String,
     #[serde(default)]
     pub mint_salt: String,
     #[serde(default)]
@@ -270,6 +276,9 @@ impl Default for NetworkConfig {
             // Mint v3 (minter-gated claims), deployed immutable on the official 0.4.1 testnet
             // 2026-12-24 (Finisher NFTs).
             mint_program_v3: "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx".to_owned(),
+            // Mint v4 (a note on each copy), deployed on the official 0.4.1 testnet 2026-12-25
+            // (Completion NFTs, Santa Run first).
+            mint_program_v4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9".to_owned(),
             mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591"
                 .to_owned(),
             mint_staging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r".to_owned(),
