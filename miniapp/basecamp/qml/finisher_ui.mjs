@@ -132,6 +132,8 @@ export var PROVER_SHEET_NO_DOWNLOAD_LINE = "This claim needs Logos Pioneers' pro
 export var CLAIMS_PROVER_LINE = "Try again needs Logos Pioneers' proving tools, which aren't installed yet. Install them here, then press Try again."
 export var CLAIMS_PROVER_UPDATE_LINE = "Try again needs Logos Pioneers' proving tools, which need an update. Update them here, then press Try again."
 export var CLAIMS_PROVER_NO_DOWNLOAD_LINE = "Try again needs Logos Pioneers' proving tools, which aren't installed, and their download isn't set up on this network yet."
+// How often an open sheet waiting for the proving tools reads their state again (0.8.1).
+export var PROVER_RECHECK_MS = 15000
 export var SHEET_WAITED_PROVER_LINE = "Logos Pioneers waited 9 minutes for its proving tools, so nothing was claimed."
 // The core's words (jobs.rs) for a claim that can't go on without them.
 export var PROVER_MISSING_LINE = "Logos Pioneers' proving tools aren't installed, so the claim can't be sent. Nothing was paid. Install them, then press Try again in Logos Pioneers → Collections."

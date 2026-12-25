@@ -764,6 +764,16 @@ Item {
         onTriggered: root.checkFinisherShort()
     }
 
+    // While the sheet waits for the proving tools, their state is read again every 15 s (0.8.1):
+    // tools installed by Names Wallet or put in place by hand turn Claim on without a press.
+    Timer {
+        id: finProverRecheckTimer
+        interval: FinUi.PROVER_RECHECK_MS
+        repeat: true
+        running: root.stubMode === "" && root.finProverWaiting && !root.installingProver
+        onTriggered: root.refreshCoreStatus(null)
+    }
+
     // Basecamp gives up on an answer after 10 minutes: answer by 9.
     Timer {
         id: finAnswerByTimer

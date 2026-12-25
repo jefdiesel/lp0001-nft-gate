@@ -1205,6 +1205,11 @@ test('0.7.2c: a sheet with no price is named by the core, never the asking app',
   assert.equal(FinUi.sheetTitle(f.m.finIntent.title), 'Claim your Finisher NFT for Gauntlet Run');
 });
 
+test('0.8.1: a sheet waiting for the proving tools reads their state again every 15 s', () => {
+  assert.equal(FinUi.PROVER_RECHECK_MS, 15000);
+  assert.ok(/id: finProverRecheckTimer\n\s*interval: FinUi\.PROVER_RECHECK_MS\n\s*repeat: true\n\s*running: root\.stubMode === "" && root\.finProverWaiting && !root\.installingProver\n\s*onTriggered: root\.refreshCoreStatus\(null\)/.test(MAIN_QML));
+});
+
 test('0.7.2: the sheet names the game as the referee does, and the asking app without direction controls', () => {
   assert.equal(FinUi.sheetTitle('Gauntlet‮nur‬ Run'), 'Claim your Finisher NFT for Gauntletnur Run');
   assert.equal(FinUi.askedByLine('‏LNS⁦ Browser⁩'), 'Asked by LNS Browser in Basecamp');
