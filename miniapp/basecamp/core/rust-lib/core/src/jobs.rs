@@ -1588,7 +1588,7 @@ pub const FAUCET_FUNDS_WAIT: Duration = Duration::from_secs(180);
 pub const FUNDS_NOT_ARRIVED_CREATE: &str =
     "The test LEZ hasn't arrived yet. Press Resume in a minute.";
 pub const FUNDS_NOT_ARRIVED_CLAIM: &str =
-    "The test LEZ for this claim hasn't arrived yet. Press Try again in a minute.";
+    "The test LEZ for this claim hasn't arrived yet. Claim again in a minute.";
 /// How long a claim the faucet refused with 409 ("already paid") waits for that payout.
 pub const CLAIM_REFUSED_WAIT: Duration = Duration::from_secs(30);
 
@@ -1667,7 +1667,7 @@ pub(crate) fn late_claim_record(job: &JobRecord, tx: &str, block: u64) -> Option
 
 /// A claim interrupted when the app closed, after it saved its holding (it may have sent).
 pub const CLAIM_STOPPED_WORDS: &str =
-    "Stopped when the app closed. Press Try again: it checks the chain for this claim first and never makes a second copy.";
+    "Stopped when the app closed. Claiming again checks the chain for this claim first and never makes a second copy.";
 /// An unseen create send that a newer attempt (Resume or a new create) or Discard took over.
 pub const CREATE_TAKEN_OVER_WORDS: &str =
     "Not seen on chain. The next attempt checks the chain before it sends anything.";
@@ -1676,7 +1676,7 @@ pub const CLAIM_TAKEN_OVER_WORDS: &str =
     "Not seen on chain. A new claim took over, into the same account, so there can't be a second copy.";
 /// The earlier attempt's holding could not be read.
 pub const CLAIM_CHECK_FAILED: &str =
-    "Couldn't check the chain for your earlier claim of this collection, so nothing was sent. Press Try again in a minute.";
+    "Couldn't check the chain for your earlier claim of this collection, so nothing was sent. Claim again in a minute.";
 
 // ── Collections and the proving tools (0.8.0) ────────────────────────────────
 // The helper simulates each public send with RISC Zero's prover (r0vm 3.1.0) before it goes out,

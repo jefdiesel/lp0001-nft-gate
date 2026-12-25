@@ -193,6 +193,8 @@ test('a Completion copy shows its own picture and its run: character, score, tim
   assert.equal(ColUi.completionLine({ uri: 'cid://zX', copy_number: 3 }), '');
   assert.ok(MAIN_QML.includes('readonly property string picUri: ColUi.heldCopyPicture(modelData)'));
   assert.ok(MAIN_QML.includes('readonly property string gameLine: ColUi.completionLine(modelData)'));
+  // The run line sits in the copy's text column, right under its name (0.8.1 review).
+  assert.ok(/font\.weight: Font\.DemiBold\n\s*wrapMode: Text\.Wrap\n\s*\}\n\n\s*\/\/ A Completion copy's run[^\n]*\n[^\n]*\n\s*Text \{\n\s*textFormat: Text\.PlainText\n\s*visible: heldCard\.gameLine !== ""/.test(MAIN_QML));
   assert.ok(MAIN_QML.includes('ensureCidThumb(ColUi.heldCopyPicture(heldCopies[j]))'));
 });
 

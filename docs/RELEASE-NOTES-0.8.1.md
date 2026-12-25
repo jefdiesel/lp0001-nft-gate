@@ -63,7 +63,12 @@ screen: your NFT holding is kept, so it isn't paid for again."
 
 When a claim was in a block but no copy came, its words now end "Claiming again uses the same
 account, so it can never make a second copy." (they said "Press Try again", and in the
-collection's own row that button is Claim: the 0.8.0 known limit).
+collection's own row that button is Claim: the 0.8.0 known limit). The other claim errors
+that said "Press Try again" now say "Claim again in a minute" or "Claiming again checks the
+chain for this claim first", which fits both the row's Claim button and the banner.
+
+In Your copies, a Completion copy's character, score, time and lives lost now sit under the
+copy's name, beside its picture.
 
 ## Core
 

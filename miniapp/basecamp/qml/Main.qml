@@ -4415,6 +4415,19 @@ Item {
                                             wrapMode: Text.Wrap
                                         }
 
+                                        // A Completion copy's run (0.8.1): character, score, time and lives
+                                        // lost, under the copy's name so it reads as part of this copy.
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            visible: heldCard.gameLine !== ""
+                                            Layout.fillWidth: true
+                                            text: heldCard.gameLine
+                                            color: look.ink
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(14)
+                                            wrapMode: Text.Wrap
+                                        }
+
                                         RowLayout {
                                             spacing: 8
                                             Text {
@@ -4453,18 +4466,6 @@ Item {
                                             wrapMode: Text.Wrap
                                         }
                                     }
-                                }
-
-                                // A Completion copy's run (0.8.1): character, score, time and lives lost.
-                                Text {
-                                    textFormat: Text.PlainText
-                                    visible: heldCard.gameLine !== ""
-                                    Layout.fillWidth: true
-                                    text: heldCard.gameLine
-                                    color: look.ink
-                                    font.family: look.sans
-                                    font.pixelSize: look.px(14)
-                                    wrapMode: Text.Wrap
                                 }
 
                                 // Big view of this copy's picture (up to 480 px).
