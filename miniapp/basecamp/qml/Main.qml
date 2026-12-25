@@ -213,6 +213,7 @@ Item {
     // sent_claims, 0.8.0): a new Claim of one only follows that claim, which sends nothing, so
     // without the proving tools its Claim follows it instead of waiting.
     property var colSentClaims: []
+    property string colSettledJobId: ""
     // When a collection step was sent but the chain hasn't shown it yet (job state not_seen_yet):
     // the app keeps checking, slower, instead of offering a retry that could pay or send twice.
     property double colClaimNotSeenSinceMs: 0
@@ -3182,7 +3183,8 @@ Item {
         var st = String(job.state || "")
         if (colClaimBusy || String(job.op || "") !== "collection_claim" || (st !== "failed" && st !== "done")) return
         var cfg = job.result && job.result.config ? String(job.result.config) : ""
-        if (cfg === "") return
+        if (cfg === "" || String(job.id) === colSettledJobId) return
+        colSettledJobId = String(job.id)
         colClaimConfig = cfg
         colClaimName = String((job.result && job.result.name) || "")
         colClaimLastItem = { config: cfg, name: colClaimName }

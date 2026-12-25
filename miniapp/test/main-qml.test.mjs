@@ -2065,12 +2065,23 @@ test('0.8.0 review: a claim a status read finds on chain (after a reopen) says s
   assert.equal(ColUi.claimWaitsForProver(relay, m.colProverWaiting, m.colSentClaims), true);
   assert.equal(m.claimProverShown, true);
   assert.equal(h.waiting('start'), 0);
+  // Dismissed, it stays gone: the next status reads (which don't name it again, or even if one
+  // did) leave it gone.
+  m.colClaimRefused = false; m.colClaimError = '';
+  for (const job of [null, failedJob(relay.config)]) {
+    m.refreshCoreStatus(null);
+    h.take('status').reply({ ...proverStatus(false), active_job: job });
+    assert.deepEqual([m.colClaimError, m.colClaimRefused], ['', false]);
+  }
   // Landed instead: its line shows and the list is read again (the core recorded the copy).
   const l = sentMain();
   l.m.refreshCoreStatus(null);
   l.h.take('status').reply({ ...proverStatus(false), active_job: { id: 'col-claim-sent', op: 'collection_claim', state: 'done', words: 'You hold copy #2 of Midnight Relay.', result: { config: l.relay.config } } });
   assert.deepEqual([l.m.colClaimLine, l.m.colClaimError], ['You hold copy #2 of Midnight Relay.', '']);
   assert.equal(l.h.waiting('collections_list'), 1);
+  l.m.refreshCoreStatus(null);
+  l.h.take('status').reply({ ...proverStatus(false), active_job: { id: 'col-claim-sent', op: 'collection_claim', state: 'done', words: 'x', result: { config: l.relay.config } } });
+  assert.equal(l.h.waiting('collections_list'), 1, 'one list read, not a loop');
   // While a claim is followed it says its own result; other jobs, or one still waiting, change nothing.
   const b = sentMain();
   b.m.startCollectionClaim(b.relay);

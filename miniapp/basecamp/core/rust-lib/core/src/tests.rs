@@ -6952,6 +6952,38 @@ fn collections_state_names_sent_claims_that_claim_would_only_follow() {
     assert_eq!(fx.helper_runs(), "", "no helper run");
     let _ = std::fs::remove_dir_all(&fx.dir);
 
+    // Found by a status read instead (the app reopened): that one read names it as failed, so
+    // the app can say so once; the next read names it no more, nor any claim that ended.
+    let fx = claim_fixture("col-sent-claims-status", false, "ok");
+    fx.r0vm_installed(false);
+    let store = JobStore::load(fx.dir.clone());
+    store.insert(unseen(
+        &fx,
+        "col-claim-sent",
+        Some(TEST_TX.to_owned()),
+        crate::jobs::now_ms(),
+    ));
+    let active = |core: &mut PioneersCore| -> Value {
+        let st: Value = serde_json::from_str(&core.status()).unwrap();
+        st["active_job"].clone()
+    };
+    let mut core = fx.core();
+    assert_eq!(active(&mut core)["state"], "not_seen_yet");
+    std::fs::write(fx.dir.join("tx-in-block"), "").unwrap();
+    let first = active(&mut core);
+    assert_eq!(first["id"], "col-claim-sent", "{first}");
+    assert_eq!(first["state"], "failed", "{first}");
+    assert_eq!(active(&mut core), Value::Null, "named once");
+    let store = JobStore::load(fx.dir.clone());
+    let mut done = fx.earlier_attempt("done", crate::jobs::now_ms());
+    done.id = "col-claim-done".to_owned();
+    store.insert(done);
+    store.insert(fx.earlier_attempt("failed", crate::jobs::now_ms()));
+    let mut core = fx.core();
+    assert_eq!(active(&mut core), Value::Null, "ended claims are not named");
+    assert_eq!(fx.faucet_claims.load(Ordering::Relaxed), 0);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+
     // Sent long ago with its holding still empty: a new claim would be needed (and the proving
     // tools for it), so it isn't named. Nor is one without a hash, nor one that stopped.
     let fx = claim_fixture("col-sent-claims-old", false, "ok");

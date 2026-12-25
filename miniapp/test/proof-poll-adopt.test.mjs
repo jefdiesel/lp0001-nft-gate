@@ -115,7 +115,7 @@ function adoptApp(jobs) {
 let addBusy = false, addJobId = '', addError = 'x', addNotSeenSinceMs = 5, addLine = '', addName = '';
 let colClaimBusy = false, colClaimJobId = '', colClaimError = 'x', colClaimRefused = true;
 let colClaimNotSeenSinceMs = 5, colClaimConfig = '', colClaimName = '', colClaimLine = '';
-let colClaimLastItem = null, statusRefreshes = 0, colSentClaims = [{ config: 'Cfg', job_id: 'k0' }], listRefreshes = 0;
+let colClaimLastItem = null, statusRefreshes = 0, colSentClaims = [{ config: 'Cfg', job_id: 'k0' }], listRefreshes = 0, colSettledJobId = '';
 const mergedCollections = [{ config: 'Other', name: 'Other' }, { config: 'Cfg', name: 'Orbit Postcards' }];
 const refreshCoreStatus = () => { statusRefreshes++; };
 const refreshCollections = () => { listRefreshes++; };
@@ -144,7 +144,8 @@ test('finding 4: a running create or claim reported by status is followed', () =
   let seen = app.ui();
   assert.deepEqual([seen.colClaimBusy, seen.colClaimConfig, seen.colClaimError, seen.colClaimRefused, seen.colClaimName], [false, 'Cfg', 'No copy came.', true, 'Orbit Postcards']);
   assert.deepEqual(seen.colSentClaims, []);
-  app.adoptCollectionJob({ id: 'k0', op: 'collection_claim', state: 'done', words: 'You hold copy #2 of Orbit Postcards.', result: { config: 'Cfg' } });
+  app.adoptCollectionJob({ id: 'k5', op: 'collection_claim', state: 'done', words: 'You hold copy #2 of Orbit Postcards.', result: { config: 'Cfg' } });
+  app.adoptCollectionJob({ id: 'k5', op: 'collection_claim', state: 'done', words: 'You hold copy #2 of Orbit Postcards.', result: { config: 'Cfg' } });
   seen = app.ui();
   assert.deepEqual([seen.colClaimLine, seen.colClaimError, seen.colClaimRefused, seen.listRefreshes], ['You hold copy #2 of Orbit Postcards.', '', false, 1]);
   app.adoptCollectionJob({ id: 'c1', op: 'collection_create', state: 'running', words: 'Storing picture 3 of 100…' });
