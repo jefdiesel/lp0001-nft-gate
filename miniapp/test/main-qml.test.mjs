@@ -1409,3 +1409,40 @@ test("0.7.2d: a sheet that finishes an earlier run's upload says so", () => {
   const sheet = FinUi.sheetModel({ ...FIN_QUOTE, finish_earlier: true, costs: { storage: '3100000', holding: '0', total: '3100000' } });
   assert.equal(sheet.lines[0].value, 'about 3,100,000 LEZ at most, to finish storing your earlier run');
 });
+
+test('0.7.2: a page opened again goes on with the room proof already being made', () => {
+  const proof = { request: 'p1', state: 'running', message: 'gm all', status: { state: 'proving', elapsed_seconds: 9 } };
+  const h = loadMain({ holdsNft: true });
+  const m = h.main;
+  m.connectWalletForAction = (why, ok) => ok();
+  m.applyRoomEntry({ on_its_way: false, error: 'An older entry failed.', proof });
+  assert.deepEqual([m.enterBusy, m.enterIsProblem, m.activeProofReq.request], [true, false, 'p1']);
+  // Followed once, whatever later status reads say.
+  const attempt = m.enterAttempt;
+  m.applyRoomEntry({ on_its_way: false, error: null, proof });
+  assert.equal(m.enterAttempt, attempt);
+
+  // Ready: the entry goes out with the note written before, and once.
+  const sent = [];
+  m.submitRoomEnterCall = (slot, note) => { sent.push([slot, note]); };
+  m.ensureSdk().current = { module: Ui.CORE_MODULE };
+  m.pollMembershipProof();
+  h.take('membership_proof_status', 'p1').reply({ success: true, value: { request: 'p1', state: 'done', status: { state: 'ready', proof: { slot: 'ab' } } } });
+  assert.deepEqual(sent, [['ab', 'gm all']]);
+  m.enterBusy = false;
+  m.applyRoomEntry({ on_its_way: false, error: null, proof });
+  assert.equal(m.enterBusy, false, 'this page already used that proof');
+
+  for (const props of [{ roomEntered: true }, { roomFull: true }, { usingNamesWallet: true }]) {
+    const o = loadMain({ holdsNft: true, ...props }).main;
+    o.refreshRoomList = () => {};
+    o.connectWalletForAction = () => assert.fail('nothing to go on with');
+    o.applyRoomEntry({ on_its_way: false, error: null, proof });
+    assert.equal(o.enterBusy, false);
+  }
+});
+
+test('0.7.2: a refused entry is not shown as posted', () => {
+  const parts = Ui.enterParts({ proofReq: null, callReq: { state: 'failed', phase: 'post', error: "It wasn't posted." } });
+  assert.deepEqual(parts.map((p) => p.state), ['done', 'failed', 'waiting']);
+});

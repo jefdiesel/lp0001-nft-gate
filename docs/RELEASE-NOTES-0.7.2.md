@@ -121,6 +121,15 @@ except `ok` is a string, and `number` is the copy number or "".
   Pioneers tab, so the Enter button stays off.
 - If an entry is not on chain 60 minutes after it went out, the page says so (NOT_LANDED) and
   offers Try again. An entry that reverted while Logos Pioneers was closed shows the reason.
+- If the Logos Pioneers page is closed while the room proof is being made, opening it again goes
+  on with that proof and enters the room with the note typed before, without a new press.
+- A new room proof request uses an earlier unused proof when there is one, and waits while an
+  earlier proof is sent and not yet in a block. A sent proof that never lands ends at its expiry,
+  or after 60 minutes.
+- An entry whose place was taken by another transaction ends with Try again after about a minute,
+  not after the hour.
+- A refused entry says why in plain words and is not ticked as posted; "You would be #N" is
+  read again.
 
 ## Known limits
 
@@ -143,8 +152,13 @@ except `ok` is a string, and `number` is the copy number or "".
   show this game just now", rather than with the referee's own refusal.
 - An entry that never left the computer, because the connection failed right at the send, is
   also held for 60 minutes before a new one is offered.
-- An answer lost while the proof, the move to private or the NFT claim is being sent still ends
-  as failed with Try again; for the proof that can mean paying for a second one.
+- An answer lost while the proof itself is sent, or quitting Basecamp just after the proof went
+  out, can still cost a second proof. The same holds for the move to private and the NFT claim.
+- After a refused entry, or one whose place was taken by another transaction, Try again makes and
+  pays for a new proof.
+- Get test LEZ on the claim sheet is the first steps' faucet, which gives each account its Logos
+  Pioneers funds once. An account that already had them is told so by the faucet and needs LEZ
+  from elsewhere; a room entrant usually has enough left for a claim.
 - LNS Browser hears only Logos Pioneers' answer to its request. If a claim is finished later from
   Logos Pioneers → Collections (Try again), the copy shows there; LNS Browser's finish screen
   shows it after you press its claim button again, which costs nothing.

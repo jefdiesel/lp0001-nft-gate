@@ -6365,6 +6365,198 @@ fn a_lost_answer_after_the_send_is_not_a_refusal() {
         let id = approved_entry(&mut core, &owner);
         let v = wait_for_sdk_request(&mut core, &owner, &id);
         assert_eq!(v["value"]["state"], state, "{v}");
+        if state == "failed" {
+            // Not posted: the page's list marks that step, in plain words.
+            assert_eq!(v["value"]["phase"], "post", "{v}");
+            let words = v["value"]["error"].as_str().unwrap();
+            assert!(words.contains("wasn't posted"), "{words}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn saved_room_proof(state: &str, proof_status: Value) -> Value {
+    json!({
+        "id": "p1", "app": OWNER_APP, "kind": "membership_proof", "state": state,
+        "created": 1, "expires": u64::MAX, "decided": crate::jobs::now_ms(), "tx": TEST_TX, "block": 20,
+        "payload": { "mode": "onchain", "onchain": {
+            "consumer": TEST_ROOM, "actor": TEST_PUB, "submission_id": "", "message": "gm all"
+        } },
+        "proof_status": proof_status
+    })
+}
+
+/// The page was closed while the proof was made: the next one is told of it and goes on with it,
+/// and a new request gets the same proof. Nothing is paid for twice (0.7.2).
+#[test]
+fn a_room_proof_already_paid_for_is_used_not_made_again() {
+    let hour = 3_600_000;
+    let entry = |state: &str, tx: Value| {
+        json!({
+            "id": format!("e-{state}-{tx}"), "app": OWNER_APP, "kind": "call", "state": state,
+            "created": 2, "expires": u64::MAX, "tx": tx, "program": TEST_ROOM,
+            "account": format!("Public/{TEST_PUB}"), "payload": { "room_slot": TEST_SLOT }
+        })
+    };
+    // (time the proof has left, entries made with its slot, still good)
+    for (n, (left, entries, good)) in [
+        (hour, vec![], true),
+        (hour, vec![entry("rejected", Value::Null)], true),
+        (hour, vec![entry("failed", Value::Null)], true),
+        (
+            hour,
+            vec![entry("failed", Value::Null), entry("failed", Value::Null)],
+            false,
+        ),
+        (hour, vec![entry("failed", json!(TEST_TX))], false),
+        (60_000, vec![], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = temp_dir(&format!("proof-used-again-{n}"));
+        let helper = write_fake_helper(&dir, true, "ok");
+        let chain = spawn_http_server(|_, _| (200, json!({ "result": null }).to_string()));
+        std::fs::create_dir_all(dir.join("wallet")).unwrap();
+        std::fs::write(dir.join("wallet/holds"), "").unwrap();
+        let cfg = test_cfg(&chain.url, "");
+        let mut proof = saved_room_proof(
+            "done",
+            json!({ "state": "ready", "proof": {
+                "gate": TEST_GATE, "slot": TEST_SLOT, "tx_hash": TEST_TX,
+                "expires_at": crate::jobs::now_ms() + left
+            } }),
+        );
+        proof["payload"]["onchain"]["submission_id"] = json!(cfg.submission_id);
+        let mut requests = vec![proof];
+        requests.extend(entries);
+        let saved = json!({ "requests": requests });
+        std::fs::write(dir.join("provider.json"), saved.to_string()).unwrap();
+        let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+        let st: Value = serde_json::from_str(&core.status()).unwrap();
+        let told = &st["room_entry"]["proof"];
+        assert_eq!(told["request"] == "p1", good, "case {n}: {st}");
+        if good {
+            assert_eq!(told["message"], "gm all", "case {n}");
+        }
+        let again = approved_proof(&mut core);
+        assert_eq!(again["status"]["state"], "ready", "case {n}: {again}");
+        let paid = dir.join("wallet/shielded").exists();
+        assert_eq!(paid, !good, "case {n}: {again}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_page_opened_again_is_told_of_the_proof_being_made() {
+    let dir = temp_dir("proof-being-made");
+    let helper = write_fake_helper(&dir, true, "slow");
+    let chain = spawn_landed_chain();
+    std::fs::create_dir_all(dir.join("wallet")).unwrap();
+    std::fs::write(dir.join("wallet/holds"), "").unwrap();
+    let mut core = PioneersCore::with_config(dir.clone(), test_cfg(&chain.url, ""), Some(helper));
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let ask = json!({
+        "program": TEST_NFT, "collection": TEST_COL, "purpose": "Enter",
+        "onchain": { "consumer": TEST_ROOM, "actor": TEST_PUB, "message": "gm" }
+    });
+    let asked: Value =
+        serde_json::from_str(&core.request_membership_proof(&owner, &ask.to_string())).unwrap();
+    let id = asked["value"]["request"].as_str().unwrap().to_owned();
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert!(st["room_entry"]["proof"].is_null(), "not approved: {st}");
+    let _ = core.approve_request(&owner, &id, "");
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(st["room_entry"]["proof"]["request"], id, "{st}");
+    assert_eq!(st["room_entry"]["proof"]["message"], "gm");
+    // The slow helper needs over 3 s.
+    for _ in 0..400 {
+        let v: Value = serde_json::from_str(&core.membership_proof_status(&owner, &id)).unwrap();
+        if v["value"]["state"] != "running" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sent_proof_that_never_landed_ends_once_it_expired() {
+    for (left, state) in [(-1_000i64, "failed"), (600_000, "sent")] {
+        let dir = temp_dir(&format!("proof-never-landed-{state}"));
+        let helper = write_fake_helper(&dir, true, "ok");
+        let chain = spawn_http_server(|_, _| (200, json!({ "result": null }).to_string()));
+        let mut proof = saved_room_proof("sent", json!({ "state": "waiting-for-block" }));
+        let expires = (crate::jobs::now_ms() as i64 + left) as u64;
+        proof["payload"]["sent_proof"] = json!({ "slot": TEST_SLOT, "expires_at": expires });
+        let saved = json!({ "requests": [proof] });
+        std::fs::write(dir.join("provider.json"), saved.to_string()).unwrap();
+        let mut core =
+            PioneersCore::with_config(dir.clone(), test_cfg(&chain.url, ""), Some(helper));
+        let owner = Caller::App(OWNER_APP.to_owned());
+        let v: Value = serde_json::from_str(&core.membership_proof_status(&owner, "p1")).unwrap();
+        assert_eq!(v["value"]["state"], state, "{v}");
+        // A new one is only paid for once the first can't be used any more.
+        std::fs::create_dir_all(dir.join("wallet")).unwrap();
+        std::fs::write(dir.join("wallet/holds"), "").unwrap();
+        let again = approved_proof(&mut core);
+        let over = state == "failed";
+        assert_eq!(
+            again["status"]["code"] == "PROOF_ON_ITS_WAY",
+            !over,
+            "{again}"
+        );
+        assert_eq!(dir.join("wallet/shielded").exists(), over, "{again}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Another transaction of the account took the entry's nonce: it can never land, so the page
+/// doesn't wait the full hour for it.
+#[test]
+fn an_entry_whose_place_was_taken_ends_early() {
+    // (nonce now, how long ago it was first seen past, state)
+    for (n, (nonce, seen_ago, landed, state)) in [
+        (6u64, Some(61_000u64), false, "failed"),
+        (6, Some(5_000), false, "sent"),
+        (6, None, false, "sent"),
+        (5, Some(61_000), false, "sent"),
+        // Its own landing moves the nonce too.
+        (6, Some(61_000), true, "done"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = temp_dir(&format!("entry-place-taken-{n}"));
+        let helper = write_fake_helper(&dir, true, "ok");
+        let chain = spawn_http_server(move |_, body| {
+            let call: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let mut marker = vec![0u8; 41];
+            marker[0] = 1;
+            let result = match call["method"].as_str() {
+                Some("getAccount") => json!({ "nonce": nonce }),
+                _ if !landed => Value::Null,
+                Some("getTransaction") => json!([{}, 77]),
+                _ => json!({ "data": { "actor_states": { TEST_ROOM: marker } } }),
+            };
+            (200, json!({ "result": result }).to_string())
+        });
+        let now = crate::jobs::now_ms();
+        let mut payload = json!({ "room_slot": TEST_SLOT, "nonce_after_send": 5 });
+        if let Some(ago) = seen_ago {
+            payload["nonce_passed_ms"] = json!(now - ago);
+        }
+        let saved = json!({ "requests": [{
+            "id": "e1", "app": OWNER_APP, "kind": "call", "state": "sent", "created": now,
+            "expires": u64::MAX, "sent_ms": now, "tx": TEST_TX, "program": TEST_ROOM,
+            "account": format!("Public/{TEST_PUB}"), "payload": payload
+        }] });
+        std::fs::write(dir.join("provider.json"), saved.to_string()).unwrap();
+        let mut core =
+            PioneersCore::with_config(dir.clone(), test_cfg(&chain.url, ""), Some(helper));
+        let owner = Caller::App(OWNER_APP.to_owned());
+        let v: Value = serde_json::from_str(&core.request_status(&owner, "e1")).unwrap();
+        assert_eq!(v["value"]["state"], state, "case {n}: {v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -6432,7 +6624,8 @@ fn a_proof_that_lands_late_keeps_its_slot() {
     assert_eq!(proof["status"]["state"], "failed", "{proof}");
     assert_eq!(proof["status"]["code"], "NOT_KEPT");
 
-    let later = crate::jobs::now_ms() + 3_600_000;
+    // Too little time left to be used again by the next request.
+    let later = crate::jobs::now_ms() + 120_000;
     sent(later);
     let proof = approved_proof(&mut core);
     assert_eq!(proof["state"], "done", "{proof}");

@@ -1706,6 +1706,10 @@ Item {
         var was = entryOnItsWay
         entryOnItsWay = !usingNamesWallet && !roomEntered && !!entry && entry.on_its_way === true
         if (usingNamesWallet || entryOnItsWay || enterBusy) return
+        if (!roomEntered && !roomFull && entry && entry.proof && entry.proof.request && String(entry.proof.request) !== proofEntrySentFor) {
+            followRoomProof(entry.proof)
+            return
+        }
         if (roomEntered) {
             if (!was) return
             enterIsProblem = false
@@ -1717,7 +1721,37 @@ Item {
             enterLine = String(entry.error)
             activeProofReq = null
             activeEnterReq = { state: "failed", phase: "post", error: enterLine }
+            // Others may have entered meanwhile: "You would be #N" follows the list.
+            refreshRoomList()
         }
+    }
+
+    /// Goes on with a room proof this page didn't start (it was closed and opened again), or whose
+    /// approval was never answered: it was approved together with the entry, and is paid for (0.7.2).
+    function followRoomProof(proof) {
+        enterIsProblem = false
+        enterOfferBuiltin = false
+        activeEnterReq = null
+        enterLastPartId = ""
+        enterPartStartedMs = Date.now()
+        enterElapsedSeconds = 0
+        enterBusy = true
+        enterLine = "Your room proof is already being made. Going on with it…"
+        enterAttempt = enterAttempt + 1
+        var attempt = enterAttempt
+        connectWalletForAction("Enter the Logos Pioneers room with your public account", function() {
+            if (attempt !== enterAttempt) return
+            pendingProofRequest = null
+            pendingProofMessage = String(proof.message || "")
+            activeProofReq = proof
+            syncEnterPartTimer(proof, null)
+            enterLine = Ui.enterStatusLine(proof, null, usingNamesWallet)
+        }, function(words) {
+            if (attempt !== enterAttempt) return
+            enterBusy = false
+            enterIsProblem = true
+            enterLine = words
+        })
     }
 
     function refreshActiveWalletBalances() {
@@ -2226,8 +2260,8 @@ Item {
                 activeProofReq = val
                 syncEnterPartTimer(val, null)
                 enterLine = Ui.enterStatusLine(val, null, usingNamesWallet)
+                pendingProofMessage = roomMessage
                 if (!usingNamesWallet && val && val.request) {
-                    pendingProofMessage = roomMessage
                     pendingProofRequest = val
                     // Built-in wallet: pressing "Prove and enter" IS the approval (summary is inline).
                     approveProofAndEnterSheet()
@@ -2268,6 +2302,8 @@ Item {
                 enterIsProblem = true
                 enterLine = res.error
                 activeProofReq = { state: "failed", status: { state: "failed", plain_message: res.error } }
+                // One may be running after all (a late answer, or the page was opened again).
+                refreshCoreStatus(null)
             } else if (res.value) {
                 activeProofReq = res.value
                 syncEnterPartTimer(res.value, activeEnterReq)
@@ -2305,7 +2341,7 @@ Item {
                 var slotHex = String(val.status.proof.slot)
                 proofEntrySentFor = reqId
                 activeProofReq = null
-                submitRoomEnterCall(slotHex, pendingProofMessage || roomMessage)
+                submitRoomEnterCall(slotHex, pendingProofMessage)
             } else if (st === "ready") {
                 enterBusy = false
                 enterIsProblem = true
@@ -2320,6 +2356,8 @@ Item {
                     refreshCoreStatus(null)
                     refreshRoomList()
                 }
+                // The next status read goes on with that proof.
+                if (code === "PROOF_ON_ITS_WAY") refreshCoreStatus(null)
             }
         }, function(err) {
             proofPollInFlightSinceMs = 0
@@ -2361,13 +2399,14 @@ Item {
                 enterBusy = false
                 enterLine = Ui.enterStatusLine(null, req, usingNamesWallet)
                 enterIsProblem = req.state !== "done"
+                if (enterIsProblem) refreshRoomList()
                 if (req.state === "done") {
                     watchTx("enter")
                     roomEntered = true
                     inspectStepId = ""
                     if (req.result && req.result.number) myEntryNumber = Number(req.result.number)
                     if (req.result && req.result.message !== undefined) myEntryMessage = String(req.result.message || "")
-                    else myEntryMessage = pendingProofMessage !== "" ? pendingProofMessage : roomMessage
+                    else myEntryMessage = pendingProofMessage
                     if (req.result && req.result.block_time_ms) myEntryDate = Ui.formatUtcDate(req.result.block_time_ms)
                     if (req.result && req.result.block_id) myEntryBlockId = Number(req.result.block_id)
                     else if (req.block) myEntryBlockId = Number(req.block)

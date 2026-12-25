@@ -845,6 +845,20 @@ pub fn enter_room(
     res
 }
 
+/// What a person reads when the network refused the room entry before taking it.
+fn refused_words(raw: &str) -> String {
+    let again = "Trying again makes and pays for a new proof.";
+    if raw.to_ascii_lowercase().contains("mempool is full") {
+        return format!(
+            "The network is too busy and didn't take your room entry, so it wasn't posted. Wait a few minutes, then try again. {again}"
+        );
+    }
+    format!(
+        "The network didn't take your room entry, so it wasn't posted. {again} (Reason given: {})",
+        raw.trim()
+    )
+}
+
 /// A one-send helper's failure, once it had announced that send: only the sequencer's own refusal
 /// or a revert is a failure. After anything else (stopped, connection lost, no answer) the
 /// transaction may still land, so it is "sent" and must not be paid for again.
@@ -862,8 +876,11 @@ fn lost_after_send(ran: &Ran, err: CliError) -> CliError {
     let Some(hash) = after(SENDING_MARK).filter(|h| !h.is_empty()) else {
         return err;
     };
-    if words.contains("but REVERTED") || after(SEND_REFUSED_MARK).as_ref() == Some(&hash) {
+    if words.contains("but REVERTED") {
         return err;
+    }
+    if after(SEND_REFUSED_MARK).as_ref() == Some(&hash) {
+        return CliError::Failed(refused_words(words));
     }
     CliError::NotSeenYet {
         message: format!("Sent ({hash}), but no answer came back. It may still land."),
