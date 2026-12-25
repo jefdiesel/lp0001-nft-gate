@@ -45,8 +45,13 @@ export var COLLECTION_STUB_MODES = [
     "add-done",
     "faucet-refused",
     "add-resume",
-    "add-adopted"
+    "add-adopted",
+    "add-form-prover",
+    "add-resume-prover",
+    "collections-prover"
 ]
+// The same screens without the proving tools (0.8.0): Add collection, Resume and Claim wait.
+export var COLLECTION_NO_PROVER_MODES = ["add-form-prover", "add-resume-prover", "collections-prover"]
 
 export function isCollectionStubMode(mode) {
     var m = String(mode || "")
@@ -346,6 +351,40 @@ export function perCopyCostLine(cost, balance) {
         return { line: line, short: true }
     }
     return { line: line, short: false }
+}
+
+// ── The proving tools (0.8.0) ──
+// The Pioneers helper simulates each public send with RISC Zero's prover before it goes out, so
+// adding a collection (storing its pictures and its picture list, then creating it) and claiming
+// a copy need them, with Names Wallet too: Collections always run on the Pioneers helper and wallet.
+var PROVER_NEEDS = { add: "Adding a collection", resume: "Finishing this collection", claim: "Claiming a copy" }
+var PROVER_BUTTON = { add: "Add collection", resume: "Resume", claim: "Claim" }
+
+// The line beside Add collection ("add"), an unfinished collection's Resume ("resume") or the
+// list's Claim buttons ("claim") while they wait for the proving tools.
+export function proverWaitLine(kind, installConfigured, helperOutdated) {
+    var k = Object.prototype.hasOwnProperty.call(PROVER_NEEDS, String(kind)) ? String(kind) : "add"
+    var needs = PROVER_NEEDS[k] + " needs Logos Pioneers' proving tools, which "
+    if (installConfigured !== true) return needs + "aren't installed, and their download isn't set up on this network yet."
+    if (helperOutdated === true) return needs + "need an update. Update them here: " + PROVER_BUTTON[k] + " turns on by itself once they're ready."
+    return needs + "aren't installed yet. Install them here: " + PROVER_BUTTON[k] + " turns on by itself once they're ready."
+}
+
+// Whether adding a collection (no unfinished one) or resuming this unfinished one still sends
+// something itself: until it is on chain (its config is known). After that only the faucet lists
+// it, which needs no proving tools.
+export function createNeedsProver(pending) {
+    if (!pending || typeof pending !== "object") return true
+    return String(pending.config || "").trim() === ""
+}
+
+// Whether any listed collection shows its Claim button.
+export function anyShowsClaim(items, copiesKnown) {
+    var list = Array.isArray(items) ? items : []
+    for (var i = 0; i < list.length; i++) {
+        if (showsClaim(list[i], copiesKnown)) return true
+    }
+    return false
 }
 
 // A new collection while one is unfinished (the core says the same).

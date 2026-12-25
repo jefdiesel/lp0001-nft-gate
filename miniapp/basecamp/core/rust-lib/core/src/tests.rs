@@ -3656,6 +3656,11 @@ fn not_seen_collection_step_is_reused_not_resent() {
         &bin_dir(&dir).join("pioneers"),
         "#!/bin/sh\necho 'pioneers-cli 0.3.0'\n",
     );
+    // 0.8.0: a new claim needs the proving tools (following the unseen one doesn't).
+    write_executable_script(
+        &bin_dir(&dir).join("r0vm"),
+        "#!/bin/sh\necho 'r0vm 3.1.0'\n",
+    );
     let config_a = bs58::encode([0x71u8; 32]).into_string();
     let config_b = bs58::encode([0x72u8; 32]).into_string();
     let store = JobStore::load(dir.clone());
@@ -4810,6 +4815,12 @@ case "$sub" in
   ensure-wallet) echo '{{"public":"{TEST_PUB}","private":"{TEST_PRIV}","created":false}}' ;;
   new-public-account) echo '{{"account":"Public/{TEST_OTHER_PUB}"}}' ;;
   collection-claim)
+    # The claim's simulation without RISC Zero's prover 3.1.0 (0.8.0): none, or an older one.
+    revert="The transaction reverts when simulated and would still pay its fee, so it was not sent"
+    case "$(cat "{claim_mode}" 2>/dev/null)" in
+      no-r0vm) echo "FAILED: $revert: Failed to execute program: No such file or directory (os error 2)" >&2; exit 1 ;;
+      old-r0vm) printf '%s\n' "FAILED: $revert: Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate." "Do one of the following to fix this issue:" "" "* Run cargo risczero install" "" "risc0-zkvm version: 3.1.0" "r0vm server version: 3.0.5" >&2; exit 1 ;;
+    esac
     if [ "{mode}" = "fail_after_landing" ]; then
       touch "{landed}"
       echo "FAILED: Could not read the balance after the claim." >&2
@@ -4822,6 +4833,7 @@ esac
 "#,
             log = log.display(),
             landed = landed.display(),
+            claim_mode = dir.join("claim-mode").display(),
         ),
     );
     write_exec(
@@ -4874,6 +4886,22 @@ impl ClaimFixture {
 
     fn helper_runs(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// How the fake helper's `collection-claim` fails next ("" = it claims; "no-r0vm" /
+    /// "old-r0vm" = its simulation fails for want of the prover, 0.8.0).
+    fn claim_mode(&self, mode: &str) {
+        std::fs::write(self.dir.join("claim-mode"), mode).unwrap();
+    }
+
+    /// Takes RISC Zero's prover (the fake r0vm beside the helper) away, or puts it back.
+    fn r0vm_installed(&self, installed: bool) {
+        let r0vm = self.dir.join("fake-bin").join("r0vm");
+        if installed {
+            write_exec(&r0vm, "#!/bin/sh\necho 'r0vm 3.1.0'\n");
+        } else {
+            let _ = std::fs::remove_file(r0vm);
+        }
     }
 }
 
@@ -6641,4 +6669,565 @@ fn a_proof_that_lands_late_keeps_its_slot() {
     assert_eq!(proof["status"]["state"], "failed", "{proof}");
     assert_eq!(proof["status"]["code"], "OUT_OF_WINDOW");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ── Collections and the proving tools (0.8.0) ───────────────────────────────────────────────
+
+/// RISC Zero's dev mode or a prover named from outside changes what counts as installed: these
+/// tests only run without them (they never set either, as tests run in parallel).
+fn prover_env_set() -> bool {
+    std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1")
+        || std::env::var_os("RISC0_SERVER_PATH").is_some_and(|p| !p.is_empty())
+}
+
+/// The new words name the tools in plain words, never the helper or its error, and say "nothing
+/// is paid twice" at most once; those for a collection that paid never say "Nothing was paid".
+#[test]
+fn collection_prover_words_are_plain() {
+    use crate::jobs::{
+        CLAIM_PROVER_WORDS, CLAIM_SEND_PROVER_WORDS, CREATE_PROVER_WORDS, CREATE_SEND_PROVER_WORDS,
+        RESUME_PROVER_PAID_WORDS, RESUME_PROVER_WORDS,
+    };
+    for w in [
+        CREATE_PROVER_WORDS,
+        RESUME_PROVER_WORDS,
+        RESUME_PROVER_PAID_WORDS,
+        CREATE_SEND_PROVER_WORDS,
+        CLAIM_PROVER_WORDS,
+        CLAIM_SEND_PROVER_WORDS,
+    ] {
+        assert!(w.starts_with("Logos Pioneers' proving tools "), "{w}");
+        assert!(w.contains("Install them, then press "), "{w}");
+        assert!(w.contains("Logos Pioneers → Collections"), "{w}");
+        for inside in ["helper", "r0vm", "RISC", "status", "None", "rpc", "simulat"] {
+            assert!(!w.contains(inside), "{inside:?} in {w:?}");
+        }
+        assert!(w.matches("twice").count() <= 1, "{w}");
+    }
+    for w in [
+        RESUME_PROVER_PAID_WORDS,
+        CREATE_SEND_PROVER_WORDS,
+        CLAIM_SEND_PROVER_WORDS,
+    ] {
+        assert!(!w.contains("Nothing was"), "{w}");
+    }
+    for w in [CREATE_PROVER_WORDS, RESUME_PROVER_WORDS] {
+        assert!(w.contains("Nothing was paid or sent."), "{w}");
+    }
+    assert!(CLAIM_PROVER_WORDS.contains("Nothing was sent."));
+    assert!(!CLAIM_PROVER_WORDS.contains("paid"));
+}
+
+#[test]
+fn what_an_unfinished_collection_still_sends_and_may_have_paid() {
+    use crate::collections::PendingCreateState;
+    use crate::jobs::{create_paid_any, create_sends_left};
+    let fresh = PendingCreateState {
+        name: "Orbit Postcards".to_owned(),
+        copies: 12,
+        step: "faucet".to_owned(),
+        ..Default::default()
+    };
+    assert!(create_sends_left(&fresh));
+    assert!(!create_paid_any(&fresh));
+    // Asked (its answer lost), paid, or past the faucet: maybe paid.
+    for p in [
+        PendingCreateState {
+            faucet_request: Some("create-ask-1".to_owned()),
+            ..fresh.clone()
+        },
+        PendingCreateState {
+            faucet_tx: Some("22".repeat(32)),
+            step: "upload".to_owned(),
+            ..fresh.clone()
+        },
+        PendingCreateState {
+            step: "upload".to_owned(),
+            ..fresh.clone()
+        },
+        PendingCreateState {
+            picture_uris: [(0u32, LIST_CID_A.to_owned())].into_iter().collect(),
+            ..fresh.clone()
+        },
+        PendingCreateState {
+            piece_txs: [(0u32, TEST_TX.to_owned())].into_iter().collect(),
+            ..fresh.clone()
+        },
+        PendingCreateState {
+            init_tx: Some(TEST_TX.to_owned()),
+            ..fresh.clone()
+        },
+    ] {
+        assert!(create_paid_any(&p), "{p:?}");
+        assert!(create_sends_left(&p), "{p:?}");
+    }
+    // On chain: only listing it is left.
+    let listed = PendingCreateState {
+        step: "list".to_owned(),
+        config: Some(TEST_COL.to_owned()),
+        ..fresh.clone()
+    };
+    assert!(!create_sends_left(&listed));
+    let blank = PendingCreateState {
+        config: Some("  ".to_owned()),
+        ..fresh
+    };
+    assert!(create_sends_left(&blank));
+}
+
+/// A claim without RISC Zero's prover is refused at its start: no faucet ask, no helper run, no
+/// job, and an unseen claim of the same collection is not taken over. Installed, it claims.
+#[cfg(unix)]
+#[test]
+fn a_collection_claim_without_the_prover_is_refused_before_anything_is_sent() {
+    use crate::jobs::{JobRecord, JobStore, CLAIM_PROVER_WORDS};
+    if prover_env_set() {
+        eprintln!("skipped: RISC0_DEV_MODE or RISC0_SERVER_PATH is set");
+        return;
+    }
+    let claim = |core: &mut PioneersCore, cfg_id: &str| -> Value {
+        serde_json::from_str(&core.start(
+            &Caller::Host,
+            "collection_claim",
+            &json!({ "config": cfg_id }).to_string(),
+        ))
+        .unwrap()
+    };
+
+    // An unseen claim of this collection still held back: following it sends nothing, so it is
+    // followed without the prover.
+    let fx = claim_fixture("col-claim-no-prover-unseen", false, "ok");
+    fx.r0vm_installed(false);
+    JobStore::load(fx.dir.clone()).insert(JobRecord {
+        id: "col-claim-unseen".to_owned(),
+        op: "collection_claim".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "claiming".to_owned(),
+        words: String::new(),
+        tx: Some(TEST_TX.to_owned()),
+        block: None,
+        result: json!({ "config": fx.cfg_id, "holding": fx.hold }),
+        error: None,
+        started_ms: crate::jobs::now_ms(),
+        updated_ms: crate::jobs::now_ms(),
+    });
+    let mut core = fx.core();
+    let res = claim(&mut core, &fx.cfg_id);
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["job_id"], "col-claim-unseen", "{res}");
+    assert_eq!(res["reused_not_seen_yet"], true, "{res}");
+    assert_eq!(fx.faucet_claims.load(Ordering::Relaxed), 0);
+    assert_eq!(fx.helper_runs(), "", "no helper run");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+
+    // One old enough to be taken over: refused before it is closed, so it stays as it was.
+    let fx = claim_fixture("col-claim-no-prover-release", false, "ok");
+    fx.r0vm_installed(false);
+    let mut unseen = fx.earlier_attempt("not_seen_yet", 1);
+    unseen.tx = Some("ab".repeat(32));
+    unseen.step = "claiming".to_owned();
+    unseen.error = None;
+    JobStore::load(fx.dir.clone()).insert(unseen);
+    let mut core = fx.core();
+    let res = claim(&mut core, &fx.cfg_id);
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["prover_missing"], true, "{res}");
+    assert_eq!(res["helper_outdated"], false, "{res}");
+    assert_eq!(res["error"], CLAIM_PROVER_WORDS, "{res}");
+    assert!(res["job_id"].is_null(), "{res}");
+    let old: Value = serde_json::from_str(&core.job("col-claim-old")).unwrap();
+    assert_eq!(old["state"], "not_seen_yet", "{old}");
+    assert_eq!(fx.faucet_claims.load(Ordering::Relaxed), 0);
+    assert_eq!(fx.helper_runs(), "", "no helper run");
+    // Installed: it is taken over, into the same holding.
+    fx.r0vm_installed(true);
+    let res = claim(&mut core, &fx.cfg_id);
+    assert_eq!(res["ok"], true, "{res}");
+    let job = wait_for_job(&mut core, res["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    let runs = fx.helper_runs();
+    assert!(
+        runs.contains(&format!("collection-claim {}", fx.hold)),
+        "{runs}"
+    );
+    assert!(!runs.contains("new-public-account"), "{runs}");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+
+    // Without one: refused the same way, then claimed once the prover is back.
+    let fx = claim_fixture("col-claim-no-prover", false, "ok");
+    fx.r0vm_installed(false);
+    let mut core = fx.core();
+    let res = claim(&mut core, &fx.cfg_id);
+    assert_eq!(res["error"], CLAIM_PROVER_WORDS, "{res}");
+    assert_eq!(fx.helper_runs(), "");
+    let st: Value = serde_json::from_str(&core.status()).unwrap();
+    assert_eq!(st["prover"]["ready"], false, "{st}");
+    assert!(st["collection_job"].is_null(), "{st}");
+    fx.r0vm_installed(true);
+    let res = claim(&mut core, &fx.cfg_id);
+    assert_eq!(res["ok"], true, "{res}");
+    let job = wait_for_job(&mut core, res["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["result"]["prover_missing"], Value::Null, "{job}");
+    assert_eq!(fx.helper_runs().matches("collection-claim").count(), 1);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// A claim whose send fails because the helper's prover is missing or another version gets the
+/// proving tools' words, keeps its saved holding, and the next claim goes into that holding.
+#[cfg(unix)]
+#[test]
+fn a_collection_claim_whose_prover_fails_gets_proving_tools_words_and_keeps_its_holding() {
+    use crate::jobs::CLAIM_SEND_PROVER_WORDS;
+    let fx = claim_fixture("col-claim-helper-no-prover", false, "ok");
+    let mut core = fx.core();
+    for (mode, label) in [("no-r0vm", "none"), ("old-r0vm", "an older one")] {
+        fx.claim_mode(mode);
+        let res: Value = serde_json::from_str(&core.start(
+            &Caller::Host,
+            "collection_claim",
+            &json!({ "config": fx.cfg_id }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], true, "{label}: {res}");
+        let job = wait_for_job(&mut core, res["job_id"].as_str().unwrap());
+        assert_eq!(job["state"], "failed", "{label}: {job}");
+        assert_eq!(job["error"], CLAIM_SEND_PROVER_WORDS, "{label}: {job}");
+        assert_eq!(job["result"]["prover_missing"], true, "{label}: {job}");
+        // What the job saved before the send stays: the next claim checks this holding.
+        assert_eq!(job["result"]["config"], fx.cfg_id.as_str(), "{job}");
+        assert_eq!(job["result"]["holding"], TEST_OTHER_PUB, "{job}");
+    }
+    fx.claim_mode("");
+    let res: Value = serde_json::from_str(&core.start(
+        &Caller::Host,
+        "collection_claim",
+        &json!({ "config": fx.cfg_id }).to_string(),
+    ))
+    .unwrap();
+    let job = wait_for_job(&mut core, res["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    let runs = fx.helper_runs();
+    assert_eq!(
+        runs.matches("new-public-account").count(),
+        1,
+        "the first holding is reused: {runs}"
+    );
+    assert_eq!(
+        runs.matches(&format!("collection-claim {TEST_OTHER_PUB}"))
+            .count(),
+        3,
+        "{runs}"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// A fake helper for creates: `chunk-upload` and `collection-init` fail as `<dir>/upload-mode`
+/// and `<dir>/init-mode` say ("no-r0vm" / "old-r0vm": a send's simulation without RISC Zero's
+/// prover 3.1.0, as seen live in 0.7.2; "gone": the picture file went missing; "": it works).
+/// Each run's subcommand goes to `<dir>/helper-runs.txt`; r0vm 3.1.0 is beside it.
+#[cfg(unix)]
+fn create_prover_helper(dir: &Path) -> PathBuf {
+    let helper = dir.join("fake-bin").join("pioneers");
+    let salt = "78".repeat(32);
+    write_exec(
+        &helper,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'pioneers-cli 0.3.1'; exit 0; fi
+sub=""; prev=""; wdir=""
+for a in "$@"; do
+  if [ "$prev" = "app" ]; then sub="$a"; fi
+  if [ "$prev" = "--wallet-dir" ]; then wdir="$a"; fi
+  prev="$a"
+done
+mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
+echo "$sub" >> "{dir}/helper-runs.txt"
+revert="The transaction reverts when simulated and would still pay its fee, so it was not sent"
+fails() {{
+  case "$(cat "{dir}/$1-mode" 2>/dev/null)" in
+    no-r0vm) echo "FAILED: ChunkTech piece 0 send failed: $revert: Failed to execute program: No such file or directory (os error 2)" >&2; exit 1 ;;
+    old-r0vm) printf '%s\n' "FAILED: $revert: Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate." "Do one of the following to fix this issue:" "" "* Run cargo risczero install" "" "risc0-zkvm version: 3.1.0" "r0vm server version: 3.0.5" >&2; exit 1 ;;
+    gone) echo "FAILED: Could not read /gone/picture.png: No such file or directory" >&2; exit 1 ;;
+  esac
+}}
+case "$sub" in
+  ensure-wallet) echo '{{"public":"{TEST_PUB}","private":"{TEST_PRIV}","created":false}}' ;;
+  new-public-account) echo '{{"account":"Public/{TEST_OTHER_PUB}"}}' ;;
+  chunk-upload) fails upload; echo '{{"cid":"{LIST_CID_A}","uri":"{LIST_CID_A}","piece_txs":["{TEST_TX}"]}}' ;;
+  collection-init) fails init; echo '{{"config":"{TEST_COL}","definition":"{TEST_NFT}","master":"{TEST_GATE}","staging":"{TEST_OTHER_PUB}","salt":"{salt}","tx":"{TEST_TX}"}}' ;;
+  *) echo "unknown subcommand: $sub" >&2; exit 1 ;;
+esac
+"#,
+            dir = dir.display(),
+        ),
+    );
+    write_exec(
+        &dir.join("fake-bin").join("r0vm"),
+        "#!/bin/sh\necho 'r0vm 3.1.0'\n",
+    );
+    helper
+}
+
+/// A chain that holds nothing (each read answers no account) and a faucet that lists anything.
+#[cfg(unix)]
+fn empty_chain_and_faucet() -> (FakeServer, FakeServer) {
+    let rpc = spawn_http_server(|_path, _body| {
+        (
+            200,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": null }).to_string(),
+        )
+    });
+    let faucet = spawn_http_server(|_path, _body| (200, json!({ "ok": true }).to_string()));
+    (rpc, faucet)
+}
+
+/// A new create without RISC Zero's prover is refused before anything is saved or the faucet is
+/// asked; a Resume is refused while it still sends something, with words that keep what was paid;
+/// one that is on chain already only lists it, which needs no prover.
+#[cfg(unix)]
+#[test]
+fn a_collection_create_without_the_prover_is_refused_before_anything_is_saved_or_sent() {
+    use crate::collections::{CollectionsLocalState, PendingCreateState, PENDING_CREATE_MESSAGE};
+    use crate::jobs::{
+        JobRecord, JobStore, CREATE_PROVER_WORDS, CREATE_TAKEN_OVER_WORDS,
+        RESUME_PROVER_PAID_WORDS, RESUME_PROVER_WORDS,
+    };
+    if prover_env_set() {
+        eprintln!("skipped: RISC0_DEV_MODE or RISC0_SERVER_PATH is set");
+        return;
+    }
+    let dir = temp_dir("col-create-no-prover");
+    let helper = create_prover_helper(&dir);
+    let r0vm = dir.join("fake-bin").join("r0vm");
+    std::fs::remove_file(&r0vm).unwrap();
+    let (rpc, faucet) = empty_chain_and_faucet();
+    let cfg = test_cfg(&rpc.url, &format!("{}/faucet/pioneers", faucet.url));
+    // An unseen send of an earlier create: a refused start must not close it.
+    JobStore::load(dir.clone()).insert(JobRecord {
+        id: "col-create-unseen".to_owned(),
+        op: "collection_create".to_owned(),
+        state: "not_seen_yet".to_owned(),
+        step: "init".to_owned(),
+        words: String::new(),
+        tx: Some(TEST_TX.to_owned()),
+        block: None,
+        result: Value::Null,
+        error: None,
+        started_ms: 1,
+        updated_ms: 1,
+    });
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+    let start = |core: &mut PioneersCore, args: &Value| -> Value {
+        serde_json::from_str(&core.start(&Caller::Host, "collection_create", &args.to_string()))
+            .unwrap()
+    };
+    let refused = |res: &Value, words: &str| {
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["prover_missing"], true, "{res}");
+        assert_eq!(res["helper_outdated"], false, "{res}");
+        assert_eq!(res["error"], words, "{res}");
+        assert!(res["job_id"].is_null(), "{res}");
+    };
+    let runs = || std::fs::read_to_string(dir.join("helper-runs.txt")).unwrap_or_default();
+    let new_one = json!({ "name": "Orbit Postcards", "copies": 12, "pasted_cid": LIST_CID_A });
+
+    refused(&start(&mut core, &new_one), CREATE_PROVER_WORDS);
+    assert!(CollectionsLocalState::load(&dir).pending_create.is_none());
+    assert_eq!(faucet.hits.load(Ordering::Relaxed), 0);
+    assert_eq!(rpc.hits.load(Ordering::Relaxed), 0);
+    assert_eq!(runs(), "", "no helper run");
+    let old: Value = serde_json::from_str(&core.job("col-create-unseen")).unwrap();
+    assert_eq!(old["state"], "not_seen_yet", "{old}");
+    // Per copy too.
+    let per_copy = json!({ "name": "Faces", "copies": 2, "pictures": ["/p/a.png", "/p/b.png"] });
+    refused(&start(&mut core, &per_copy), CREATE_PROVER_WORDS);
+    assert!(CollectionsLocalState::load(&dir).pending_create.is_none());
+
+    // An unfinished collection whose test LEZ came and whose first piece was stored.
+    let paid = PendingCreateState {
+        name: "Orbit Postcards".to_owned(),
+        copies: 12,
+        picture_path: "/p/orbit.png".to_owned(),
+        step: "upload".to_owned(),
+        faucet_tx: Some("22".repeat(32)),
+        piece_txs: [(0u32, TEST_TX.to_owned())].into_iter().collect(),
+        ..Default::default()
+    };
+    CollectionsLocalState::set_pending_create(&dir, Some(paid.clone())).unwrap();
+    let res = start(&mut core, &new_one);
+    assert_eq!(
+        res["error"], PENDING_CREATE_MESSAGE,
+        "finish or discard it first: {res}"
+    );
+    let res = start(&mut core, &json!({ "resume": true }));
+    refused(&res, RESUME_PROVER_PAID_WORDS);
+    assert_eq!(
+        CollectionsLocalState::load(&dir).pending_create.as_ref(),
+        Some(&paid),
+        "all of it is kept"
+    );
+    // One that stopped before the faucet was asked: nothing was paid.
+    let unpaid = PendingCreateState {
+        name: "Orbit Postcards".to_owned(),
+        copies: 12,
+        pasted_cid: LIST_CID_A.to_owned(),
+        step: "faucet".to_owned(),
+        ..Default::default()
+    };
+    CollectionsLocalState::set_pending_create(&dir, Some(unpaid)).unwrap();
+    refused(
+        &start(&mut core, &json!({ "resume": true })),
+        RESUME_PROVER_WORDS,
+    );
+    assert_eq!(faucet.hits.load(Ordering::Relaxed), 0);
+    assert_eq!(runs(), "");
+    let old: Value = serde_json::from_str(&core.job("col-create-unseen")).unwrap();
+    assert_eq!(old["state"], "not_seen_yet", "{old}");
+
+    // On chain already: Resume only lists it, without the prover.
+    let on_chain = PendingCreateState {
+        uri: Some(LIST_CID_A.to_owned()),
+        cid: Some(LIST_CID_A.to_owned()),
+        config: Some(TEST_COL.to_owned()),
+        definition: Some(TEST_NFT.to_owned()),
+        init_tx: Some(TEST_TX.to_owned()),
+        step: "list".to_owned(),
+        ..paid
+    };
+    CollectionsLocalState::set_pending_create(&dir, Some(on_chain)).unwrap();
+    let res = start(&mut core, &json!({ "resume": true }));
+    assert_eq!(res["ok"], true, "{res}");
+    let job = wait_for_job(&mut core, res["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["result"]["config"], TEST_COL, "{job}");
+    assert!(CollectionsLocalState::load(&dir).pending_create.is_none());
+    assert!(!runs().contains("chunk-upload") && !runs().contains("collection-init"));
+    let old: Value = serde_json::from_str(&core.job("col-create-unseen")).unwrap();
+    assert_eq!(
+        old["words"], CREATE_TAKEN_OVER_WORDS,
+        "a started one takes it over: {old}"
+    );
+
+    // Installed: a new create starts.
+    write_exec(&r0vm, "#!/bin/sh\necho 'r0vm 3.1.0'\n");
+    let res = start(&mut core, &new_one);
+    assert_eq!(res["ok"], true, "{res}");
+    let _ = wait_for_job(&mut core, res["job_id"].as_str().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A create whose upload or collection send fails because the helper's prover is missing or
+/// another version gets the proving tools' words and is kept for Resume; a missing picture keeps
+/// its own words. Each part is sent once in all.
+#[cfg(unix)]
+#[test]
+fn a_create_whose_prover_fails_gets_proving_tools_words_and_is_kept() {
+    use crate::collections::{CollectionsLocalState, PendingCreateState};
+    use crate::jobs::CREATE_SEND_PROVER_WORDS;
+    let dir = temp_dir("col-create-helper-no-prover");
+    let helper = create_prover_helper(&dir);
+    let (rpc, faucet) = empty_chain_and_faucet();
+    let cfg = test_cfg(&rpc.url, &format!("{}/faucet/pioneers", faucet.url));
+    let mut core = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+    let paid = PendingCreateState {
+        name: "Orbit Postcards".to_owned(),
+        copies: 12,
+        picture_path: "/p/orbit.png".to_owned(),
+        step: "upload".to_owned(),
+        faucet_tx: Some("22".repeat(32)),
+        ..Default::default()
+    };
+    CollectionsLocalState::set_pending_create(&dir, Some(paid.clone())).unwrap();
+    let mode = |what: &str, m: &str| std::fs::write(dir.join(format!("{what}-mode")), m).unwrap();
+    let resume = |core: &mut PioneersCore| -> Value {
+        let res: Value = serde_json::from_str(&core.start(
+            &Caller::Host,
+            "collection_create",
+            r#"{"resume":true}"#,
+        ))
+        .unwrap();
+        assert_eq!(res["ok"], true, "{res}");
+        wait_for_job(core, res["job_id"].as_str().unwrap())
+    };
+    let runs = || std::fs::read_to_string(dir.join("helper-runs.txt")).unwrap_or_default();
+
+    for (m, label) in [("no-r0vm", "none"), ("old-r0vm", "an older one")] {
+        mode("upload", m);
+        let job = resume(&mut core);
+        assert_eq!(job["state"], "failed", "{label}: {job}");
+        assert_eq!(job["error"], CREATE_SEND_PROVER_WORDS, "{label}: {job}");
+        assert_eq!(job["result"]["prover_missing"], true, "{label}: {job}");
+        let kept = CollectionsLocalState::load(&dir).pending_create.unwrap();
+        assert_eq!(kept.faucet_tx, paid.faucet_tx, "{label}");
+        assert!(kept.uri.is_none(), "{label}");
+    }
+    // A picture that went missing is not about the tools.
+    mode("upload", "gone");
+    let job = resume(&mut core);
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_ne!(job["error"], CREATE_SEND_PROVER_WORDS, "{job}");
+    assert!(
+        job["error"].as_str().unwrap().contains("Could not read"),
+        "{job}"
+    );
+    assert_ne!(job["result"]["prover_missing"], true, "{job}");
+
+    // Stored; then creating it on chain fails for want of the prover.
+    mode("upload", "");
+    for (m, label) in [("no-r0vm", "none"), ("old-r0vm", "an older one")] {
+        mode("init", m);
+        let job = resume(&mut core);
+        assert_eq!(job["state"], "failed", "{label}: {job}");
+        assert_eq!(job["error"], CREATE_SEND_PROVER_WORDS, "{label}: {job}");
+        assert_eq!(job["result"]["prover_missing"], true, "{label}: {job}");
+        let kept = CollectionsLocalState::load(&dir).pending_create.unwrap();
+        assert_eq!(
+            kept.uri.as_deref(),
+            Some(LIST_CID_A),
+            "{label}: the picture is kept"
+        );
+        assert!(
+            kept.staging.is_some() && kept.salt.is_some(),
+            "{label}: its addresses too"
+        );
+        assert!(kept.config.is_none(), "{label}");
+    }
+    mode("init", "");
+    let job = resume(&mut core);
+    assert_eq!(job["state"], "done", "{job}");
+    assert!(CollectionsLocalState::load(&dir).pending_create.is_none());
+    let r = runs();
+    assert_eq!(
+        r.matches("chunk-upload").count(),
+        4,
+        "stored once after three failures: {r}"
+    );
+    assert_eq!(r.matches("collection-init").count(), 3, "{r}");
+    assert_eq!(
+        r.matches("new-public-account").count(),
+        1,
+        "one staging account: {r}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn collection_prover_failures_map_to_proving_tools_words_only_for_the_prover() {
+    use crate::jobs::sounds_prover_missing;
+    for raw in [
+        "ChunkTech piece 0 send failed: The transaction reverts when simulated and would still pay its fee, so it was not sent: Failed to execute program: No such file or directory (os error 2)",
+        "The transaction reverts when simulated and would still pay its fee, so it was not sent: Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate.",
+        "r0vm server version: 3.0.5",
+    ] {
+        assert!(sounds_prover_missing(raw), "{raw}");
+    }
+    for raw in [
+        "Could not read /gone/picture.png: No such file or directory",
+        "Sent (ab), not in a block yet. Do not send again; check again shortly.",
+        "The transaction reverts when simulated and would still pay its fee, so it was not sent: insufficient balance",
+        crate::wallet::HELPER_BUSY_WORDS,
+    ] {
+        assert!(!sounds_prover_missing(raw), "{raw}");
+    }
 }

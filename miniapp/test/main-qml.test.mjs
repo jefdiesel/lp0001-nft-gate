@@ -1623,3 +1623,231 @@ test('0.7.2e: a claim stopped for want of the proving tools reads their state ag
   f.m.takeFinisherClaims([{ game_id: FIN_QUOTE.game_id, state: '', replay_cid: '', holding_open: false, can_retry: true, message: words, answer: null }]);
   assert.equal(f.m.finClaimsNeedProver, true);
 });
+
+// ── Collections wait for the proving tools (0.8.0) ───────────────────────────
+
+const ADD_FORM = { addName: 'Orbit Postcards', addCopies: '12', addPicturePath: '/p/orbit.png', addPictureInfo: { stored_size: 10 }, addFormOpen: true };
+const CREATE_REFUSED = "Logos Pioneers' proving tools aren't installed, so the collection can't be added. Nothing was paid or sent. Install them, then press Add collection in Logos Pioneers → Collections.";
+const CLAIM_REFUSED = "Logos Pioneers' proving tools aren't installed, so the copy can't be claimed. Nothing was sent. Install them, then press Claim in Logos Pioneers → Collections.";
+const ADD_CARD = MAIN_QML.slice(MAIN_QML.indexOf('id: addCard'), MAIN_QML.indexOf('// Listed collections'));
+const LIST_CARD = MAIN_QML.slice(MAIN_QML.indexOf('id: listCardCol'), MAIN_QML.indexOf('id: bigArtCol'));
+
+// A list refresh asks for the balance last (a status read): answer it, so the next read is ours.
+function refreshedList(h, list, state, ready) {
+  answerRefreshed(h, list, state);
+  while (h.waiting('status') > 0) h.take('status').reply(proverStatus(ready));
+}
+
+// Installs on the card's button, as the Finisher sheet does, and answers the status read after it.
+function installThere(h, ready) {
+  h.main.startInstallProver();
+  assert.equal(h.main.installingProver, true, 'it says so at once');
+  assert.equal(h.main.installLine, 'Checking the proving tools…');
+  h.take('start', 'install').reply({ ok: true, job_id: 'install-1' });
+  h.main.pollInstallJob();
+  h.take('job').reply({ ok: true, state: 'done', words: 'Proving tools installed.' });
+  assert.equal(h.main.installingProver, false);
+  h.take('status').reply(proverStatus(ready));
+}
+
+test('0.8.0: without the proving tools Add collection waits beside its line and Install button, and turns on by itself', () => {
+  const h = loadMain({ ...NO_PROVER, ...ADD_FORM });
+  const m = h.main;
+  assert.equal(m.addProverWaiting, true);
+  assert.equal(m.addFormProverShown, true);
+  assert.equal(m.addFormCheck.ok, true, 'only the proving tools are missing');
+  // A press anyway starts nothing; the form shows why, and their state is read again.
+  m.addError = 'An older failure.';
+  m.addFormOpen = false;
+  m.submitAddCollection(true);
+  assert.equal(h.waiting('start'), 0, 'nothing started, nothing paid');
+  assert.equal(m.addBusy, false);
+  assert.equal(m.addError, '');
+  assert.equal(m.addFormOpen, true, 'the form opens on its line and Install button');
+  h.take('status').reply(proverStatus(false));
+  assert.equal(m.addProverWaiting, true);
+  // Installed on the form: Add collection turns on by itself and adds.
+  installThere(h, true);
+  assert.equal(m.proverReady, true);
+  assert.equal(m.addProverWaiting, false);
+  assert.equal(m.addFormProverShown, false);
+  m.submitAddCollection(true);
+  const started = h.take('start', 'collection_create');
+  assert.equal(JSON.parse(started.args[1]).name, 'Orbit Postcards');
+  assert.equal(m.addBusy, true);
+
+  // The form: the line and both buttons sit right above Add collection, which stays off meanwhile.
+  assert.ok(MAIN_QML.includes('readonly property bool colProverWaiting: coreAnswered && !proverReady\n'));
+  assert.ok(MAIN_QML.includes('readonly property bool addProverWaiting: colProverWaiting && ColUi.createNeedsProver(pendingCreate)\n'));
+  assert.ok(MAIN_QML.includes('enabledNow: !root.addBusy && !root.colClaimBusy && root.pendingCreate === null && root.addFormCheck.ok && !root.addProverWaiting'));
+  const form = ADD_CARD.slice(ADD_CARD.indexOf('visible: root.addFormProverShown\n'), ADD_CARD.indexOf('label: "Add collection"'));
+  assert.ok(form.includes('text: ColUi.proverWaitLine("add", root.proverInstallConfigured, root.helperOutdated)'));
+  assert.equal((form.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2, 'Install and Update beside Add collection');
+  assert.ok(form.includes('label: "Install proving tools"') && form.includes('label: "Update proving tools"'));
+  assert.ok(form.includes('visible: root.addFormProverShown && root.proverInstallConfigured && !root.helperOutdated'));
+  assert.ok(form.includes('visible: root.addFormProverShown && root.proverInstallConfigured && root.helperOutdated'));
+  assert.ok(form.includes('visible: root.addFormProverShown && root.installLine !== ""'));
+  assert.equal((form.match(/strong: true/g) || []).length, 1, 'only Add collection is the primary');
+  // The form's Try again waits too, and the one above the form.
+  assert.match(ADD_CARD, /label: root\.pendingCreate !== null \? "Resume" : "Try again"\n\s+enabledNow: !root\.addProverWaiting/);
+  assert.match(ADD_CARD, /label: "Try again"\n(\s+\/\/[^\n]*\n)+\s+enabledNow: !root\.addProverWaiting\n\s+onPressed: \{\n\s+if \(root\.pendingCreate !== null\) root\.startResumeCreate\(\)\n/);
+});
+
+test('0.8.0: Add collection gates on the core prover check alone, Names Wallet or not, never before a status', () => {
+  // Names Wallet in use: Collections still run on the Pioneers helper and wallet, so it waits.
+  const n = loadMain({ ...NO_PROVER, ...ADD_FORM, usingNamesWallet: true, walletConnected: true });
+  assert.equal(n.main.addProverWaiting, true);
+  n.main.submitAddCollection(true);
+  assert.equal(n.waiting('start'), 0);
+  // Ready with Names Wallet: it adds.
+  const r = loadMain({ ...ADD_FORM, coreAnswered: true, proverReady: true, usingNamesWallet: true });
+  assert.equal(r.main.addProverWaiting, false);
+  r.main.submitAddCollection(true);
+  assert.equal(r.take('start').args[0], 'collection_create');
+  // No status read yet: nothing is known, so nothing waits (the core checks at the start).
+  const u = loadMain({ ...ADD_FORM, coreAnswered: false, proverReady: false });
+  assert.equal(u.main.addProverWaiting, false);
+  u.main.submitAddCollection(true);
+  assert.equal(u.take('start').args[0], 'collection_create');
+  // The words when the download isn't set up, or the helper needs an update.
+  assert.match(ColUi.proverWaitLine('add', false, false), /download isn't set up/);
+  assert.match(ColUi.proverWaitLine('add', true, true), /Update them here/);
+  assert.ok(!/(colProverWaiting|addProverWaiting|claimProverShown|addFormProverShown):[^\n]*usingNamesWallet/.test(MAIN_QML));
+});
+
+test('0.8.0: Resume waits for the proving tools only while the collection still sends something', () => {
+  const upload = { name: 'Orbit Postcards', step: 'upload', config: null, faucet_tx: 'aa' };
+  const h = loadMain({ ...NO_PROVER, pendingCreate: upload, addError: 'Could not store the picture.' });
+  const m = h.main;
+  assert.equal(m.addProverWaiting, true);
+  assert.equal(m.addFormProverShown, false, 'its own box shows the line, beside Resume');
+  m.startResumeCreate();
+  assert.equal(h.waiting('start'), 0, 'nothing started');
+  assert.equal(m.addError, '', 'an earlier line goes');
+  assert.equal(m.addBusy, false);
+  assert.equal(h.waiting('status'), 1, 'their state is read again');
+  h.take('status').reply(proverStatus(true));
+  m.startResumeCreate(true);
+  assert.deepEqual(JSON.parse(h.take('start', 'collection_create').args[1]), { resume: true });
+
+  // On chain already: only its listing is left, which needs no prover.
+  const listing = loadMain({ ...NO_PROVER, pendingCreate: { name: 'Orbit Postcards', step: 'list', config: 'Cfg1' } });
+  assert.equal(listing.main.addProverWaiting, false);
+  listing.main.startResumeCreate();
+  assert.deepEqual(JSON.parse(listing.take('start', 'collection_create').args[1]), { resume: true });
+
+  // The Resume box: Resume stays off, its line and both buttons under it.
+  assert.ok(ADD_CARD.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !root.discardBusy && !root.addProverWaiting'));
+  const box = ADD_CARD.slice(ADD_CARD.indexOf('id: resumeCol'), ADD_CARD.indexOf('ColUi.DISCARD_WARNING_LINE'));
+  assert.ok(box.includes('text: ColUi.proverWaitLine("resume", root.proverInstallConfigured, root.helperOutdated)'));
+  assert.equal((box.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2);
+  assert.ok(box.includes('visible: root.addProverWaiting && root.installLine !== ""'));
+  assert.equal((ADD_CARD.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 4, 'one line and its buttons per place');
+});
+
+test('0.8.0: Claim waits for the proving tools, also with Names Wallet; the list offers them once', () => {
+  const { list, state } = listed();
+  const h = loadMain({ ...NO_PROVER, roomEntered: true, usingNamesWallet: true });
+  const m = h.main;
+  refreshedList(h, list, state, false);
+  const item = m.mergedCollections.find((c) => ColUi.showsClaim(c, true));
+  assert.ok(item);
+  assert.equal(m.colProverWaiting, true);
+  assert.equal(m.claimProverShown, true);
+  m.colClaimError = 'An older failure.';
+  m.colClaimRefused = true;
+  m.startCollectionClaim(item);
+  assert.equal(h.waiting('start'), 0, 'nothing started, nothing asked of the faucet');
+  assert.equal(m.colClaimBusy, false);
+  assert.deepEqual([m.colClaimError, m.colClaimRefused, m.colClaimLine], ['', false, '']);
+  assert.equal(h.waiting('status'), 1, 'their state is read again');
+  h.take('status').reply(proverStatus(false));
+  assert.equal(m.claimProverShown, true);
+  installThere(h, true);
+  assert.equal(m.colProverWaiting, false);
+  assert.equal(m.claimProverShown, false, 'the line goes once they are ready');
+  m.startCollectionClaim(item);
+  assert.deepEqual(JSON.parse(h.take('start', 'collection_claim').args[1]), { config: item.config });
+  assert.equal(m.colClaimBusy, true);
+
+  // Not shown with no Claim button (not in the room yet, or nothing left to claim).
+  const out = loadMain({ ...NO_PROVER, roomEntered: false });
+  refreshedList(out, list, state, false);
+  assert.equal(out.main.claimProverShown, false);
+
+  // Each row's Claim (and the Try again above the list) stays off; one line for the whole list.
+  assert.ok(MAIN_QML.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !root.colProverWaiting\n                                            onPressed: root.startCollectionClaim(modelData)'));
+  assert.ok(MAIN_QML.includes('enabledNow: !root.colClaimBusy && !root.addBusy && !root.colProverWaiting\n                                onPressed: root.startCollectionClaim(root.colClaimLastItem)'));
+  assert.ok(MAIN_QML.includes('readonly property bool claimProverShown: colProverWaiting && roomEntered && ColUi.anyShowsClaim(mergedCollections, heldCopiesKnown)\n'));
+  const before = LIST_CARD.slice(0, LIST_CARD.indexOf('Repeater {'));
+  assert.ok(before.includes('text: ColUi.proverWaitLine("claim", root.proverInstallConfigured, root.helperOutdated)'));
+  assert.equal((before.match(/onPressed: root\.startInstallProver\(\)/g) || []).length, 2, 'Install and Update, once above the rows');
+  assert.equal((LIST_CARD.slice(LIST_CARD.indexOf('Repeater {')).match(/startInstallProver/g) || []).length, 0, 'not in each row');
+});
+
+test('0.8.0: a start refused for want of the proving tools reads their state again, and the card takes over', () => {
+  // The app hadn't read the status yet: the core refuses; once the status says so, its line and
+  // Install button replace the refusal's words.
+  const h = loadMain({ ...ADD_FORM, coreAnswered: false, helperAutoTried: true });
+  const m = h.main;
+  m.submitAddCollection(true);
+  h.take('start', 'collection_create').reply({ ok: false, prover_missing: true, helper_outdated: false, error: CREATE_REFUSED });
+  assert.equal(m.addBusy, false);
+  assert.equal(m.addError, CREATE_REFUSED, 'said at once');
+  h.take('status').reply(proverStatus(false));
+  assert.equal(m.addError, '');
+  assert.equal(m.addFormProverShown, true);
+  // Ready after all (installed meanwhile): the words stay, with Try again on.
+  const r = loadMain({ ...ADD_FORM, coreAnswered: false, helperAutoTried: true });
+  r.main.submitAddCollection(true);
+  r.take('start').reply({ ok: false, prover_missing: true, helper_outdated: false, error: CREATE_REFUSED });
+  r.take('status').reply(proverStatus(true));
+  assert.equal(r.main.addError, CREATE_REFUSED);
+  assert.equal(r.main.addProverWaiting, false);
+  // Any other refusal reads nothing.
+  const o = loadMain({ ...ADD_FORM, coreAnswered: false });
+  o.main.submitAddCollection(true);
+  o.take('start').reply({ ok: false, error: 'The faucet is not answering.' });
+  assert.equal(o.waiting('status'), 0);
+
+  // The same for a claim.
+  const { list, state } = listed();
+  const c = loadMain({ coreAnswered: false, roomEntered: true, helperAutoTried: true });
+  answerRefreshed(c, list, state);
+  // Its balance read is still on its way: the refusal comes first.
+  const item = c.main.mergedCollections.find((x) => ColUi.showsClaim(x, true));
+  c.main.startCollectionClaim(item);
+  c.take('start', 'collection_claim').reply({ ok: false, prover_missing: true, helper_outdated: false, error: CLAIM_REFUSED });
+  assert.equal(c.main.colClaimError, CLAIM_REFUSED);
+  assert.equal(c.main.colClaimBusy, false);
+  assert.equal(c.waiting('status'), 2);
+  c.take('status').reply({ ...proverStatus(false), room: { entered: true } });
+  c.take('status').reply({ ...proverStatus(false), room: { entered: true } });
+  assert.deepEqual([c.main.colClaimError, c.main.colClaimRefused, c.main.claimProverShown], ['', false, true]);
+});
+
+test('0.8.0: a create or claim whose send failed for want of the proving tools reads their state again', () => {
+  const words = "Logos Pioneers' proving tools are missing or out of date, so the collection can't be finished. Install them, then press Resume in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice.";
+  // The Pioneers wallet: its balance read after the step reads their state too (one read, never two).
+  const h = loadMain({ addBusy: true, addJobId: 'col-create-1', coreAnswered: true, proverReady: true, helperAutoTried: true,
+    pendingCreate: { name: 'Orbit Postcards', step: 'upload', config: null } });
+  h.main.pollCollectionCreateJob();
+  h.take('job', 'col-create-1').reply({ ok: true, state: 'failed', error: words, result: { prover_missing: true } });
+  assert.equal(h.main.addError, words);
+  assert.equal(h.main.addBusy, false);
+  assert.equal(h.waiting('status'), 1);
+  h.take('status').reply(proverStatus(false));
+  assert.equal(h.main.addProverWaiting, true, 'Resume now waits for them');
+  // Names Wallet: only a step stopped for them reads their state.
+  for (const [result, reads] of [[{ prover_missing: true }, 1], [null, 0]]) {
+    const n = loadMain({ addBusy: true, addJobId: 'col-create-1', usingNamesWallet: true, walletConnected: false });
+    n.main.pollCollectionCreateJob();
+    n.take('job').reply({ ok: true, state: 'failed', error: 'x', result });
+    assert.equal(n.waiting('status'), reads, JSON.stringify(result));
+    const c = loadMain({ colClaimBusy: true, colClaimJobId: 'col-claim-1', usingNamesWallet: true, walletConnected: false });
+    c.main.pollCollectionClaimJob();
+    c.take('job', 'col-claim-1').reply({ ok: true, state: 'failed', error: 'x', result: result && { config: 'C', holding: 'H', ...result } });
+    assert.equal(c.main.colClaimBusy, false);
+    assert.equal(c.waiting('status'), reads, JSON.stringify(result));
+  }
+});

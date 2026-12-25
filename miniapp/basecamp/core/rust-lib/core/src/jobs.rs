@@ -636,8 +636,20 @@ impl JobStore {
                     });
                 }
                 let resume = args["resume"].as_bool().unwrap_or(false);
+                // Storing pictures and creating the collection are public sends, simulated with
+                // RISC Zero's prover first (0.8.0): without it they are refused here, before the
+                // faucet is asked or anything is saved or sent (skipped in RISC0_DEV_MODE=1).
+                let prover_ok = || has_prover(&self.data_dir, &cfg, helper_override.as_deref());
                 let pending = if resume {
                     match CollectionsLocalState::load(&self.data_dir).pending_create {
+                        // Once it is on chain only listing it is left: no send, no prover needed.
+                        Some(p) if create_sends_left(&p) && !prover_ok() => {
+                            return prover_refusal(if create_paid_any(&p) {
+                                RESUME_PROVER_PAID_WORDS
+                            } else {
+                                RESUME_PROVER_WORDS
+                            });
+                        }
                         Some(p) => p,
                         None => {
                             return json!({
@@ -657,6 +669,9 @@ impl JobStore {
                             "pending_create": true,
                             "error": collections::PENDING_CREATE_MESSAGE
                         });
+                    }
+                    if !prover_ok() {
+                        return prover_refusal(CREATE_PROVER_WORDS);
                     }
                     let name = args["name"].as_str().unwrap_or_default().to_owned();
                     if let Err(e) = collections::validate_collection_name(&name) {
@@ -833,6 +848,11 @@ impl JobStore {
                         "error": prover.message
                     });
                 }
+                // The claim is a public send, simulated with RISC Zero's prover first (0.8.0):
+                // refused without it, before an unseen claim is taken over, the faucet is asked
+                // or a holding is made (skipped in RISC0_DEV_MODE=1). Following an unseen claim,
+                // or finding it landed, sends nothing and needs no prover.
+                let prover_ok = || has_prover(&self.data_dir, &cfg, helper_override.as_deref());
                 let raw_cfg = args["config"].as_str().unwrap_or_default();
                 let config_id = match parse_account_b58(raw_cfg) {
                     Ok(c) => c,
@@ -858,12 +878,17 @@ impl JobStore {
                             UnseenClaim::Landed => {
                                 let _ = self.record_found_copy(&checked, view);
                             }
-                            UnseenClaim::Release => self.update(&checked.id, |rec| {
-                                rec.state = "failed".to_owned();
-                                rec.step = "closed".to_owned();
-                                rec.error = Some(CLAIM_TAKEN_OVER_WORDS.to_owned());
-                                rec.words = CLAIM_TAKEN_OVER_WORDS.to_owned();
-                            }),
+                            UnseenClaim::Release => {
+                                if !prover_ok() {
+                                    return prover_refusal(CLAIM_PROVER_WORDS);
+                                }
+                                self.update(&checked.id, |rec| {
+                                    rec.state = "failed".to_owned();
+                                    rec.step = "closed".to_owned();
+                                    rec.error = Some(CLAIM_TAKEN_OVER_WORDS.to_owned());
+                                    rec.words = CLAIM_TAKEN_OVER_WORDS.to_owned();
+                                })
+                            }
                         }
                     }
                 }
@@ -891,6 +916,9 @@ impl JobStore {
                             return json!({ "ok": false, "error": HELD_CHECK_FAILED });
                         }
                         // Not on chain: the record is dropped and the claim goes ahead.
+                        HeldOnChain::Gone if !prover_ok() => {
+                            return prover_refusal(CLAIM_PROVER_WORDS);
+                        }
                         HeldOnChain::Gone => {
                             let _ = CollectionsLocalState::update(&self.data_dir, |st| {
                                 st.copies.retain(|c| {
@@ -899,6 +927,9 @@ impl JobStore {
                             });
                         }
                     }
+                }
+                if !prover_ok() {
+                    return prover_refusal(CLAIM_PROVER_WORDS);
                 }
                 let id = new_job_id("col-claim");
                 let now = now_ms();
@@ -1614,6 +1645,75 @@ pub const CLAIM_TAKEN_OVER_WORDS: &str =
 /// The earlier attempt's holding could not be read.
 pub const CLAIM_CHECK_FAILED: &str =
     "Couldn't check the chain for your earlier claim of this collection, so nothing was sent. Press Try again in a minute.";
+
+// ── Collections and the proving tools (0.8.0) ────────────────────────────────
+// The helper simulates each public send with RISC Zero's prover (r0vm 3.1.0) before it goes out,
+// so storing pictures, creating a collection and claiming a copy all need it. Without it every
+// send failed with words that didn't name the tools (0.7.2's known limit).
+
+/// A new collection is refused at once: the proving tools aren't in place; nothing was asked of
+/// the faucet, saved or sent.
+pub const CREATE_PROVER_WORDS: &str = "Logos Pioneers' proving tools aren't installed, so the collection can't be added. Nothing was paid or sent. Install them, then press Add collection in Logos Pioneers → Collections.";
+/// Resume of an unfinished collection that paid for nothing yet, refused the same way.
+pub const RESUME_PROVER_WORDS: &str = "Logos Pioneers' proving tools aren't installed, so the collection can't be added. Nothing was paid or sent. Install them, then press Resume in Logos Pioneers → Collections.";
+/// Resume of an unfinished collection that may have paid for something (its test LEZ, a picture,
+/// the picture list or the collection itself), refused the same way: all of it is kept.
+pub const RESUME_PROVER_PAID_WORDS: &str = "Logos Pioneers' proving tools aren't installed, so the collection can't be finished. Install them, then press Resume in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice.";
+/// A picture, the picture list or the collection could not be sent because the helper's prover
+/// is missing or another version (a backstop: the start checks first). The create is kept.
+pub const CREATE_SEND_PROVER_WORDS: &str = "Logos Pioneers' proving tools are missing or out of date, so the collection can't be finished. Install them, then press Resume in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice.";
+/// A claim is refused at once: nothing was asked of the faucet or sent.
+pub const CLAIM_PROVER_WORDS: &str = "Logos Pioneers' proving tools aren't installed, so the copy can't be claimed. Nothing was sent. Install them, then press Claim in Logos Pioneers → Collections.";
+/// The claim could not be sent for the same reason (a backstop). Its holding is kept, so the next
+/// claim checks it first.
+pub const CLAIM_SEND_PROVER_WORDS: &str = "Logos Pioneers' proving tools are missing or out of date, so the copy can't be claimed. Install them, then press Claim in Logos Pioneers → Collections: it checks the chain for this claim first and never makes a second copy.";
+
+/// Whether an unfinished collection still sends something itself: until it is on chain (its
+/// config is known) Resume may store pictures and create it; after that only the faucet lists it.
+pub fn create_sends_left(p: &PendingCreateState) -> bool {
+    p.config
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .is_empty()
+}
+
+/// Whether an unfinished collection may have paid for anything: the faucet was asked, or it got
+/// past asking (a picture, the picture list or the collection may have been sent). When unsure,
+/// yes.
+pub fn create_paid_any(p: &PendingCreateState) -> bool {
+    create_may_be_paid(p)
+        || p.step.trim() != "faucet"
+        || !p.piece_txs.is_empty()
+        || !p.picture_uris.is_empty()
+        || p.init_tx.is_some()
+}
+
+/// A start refused because the proving tools aren't in place (nothing was saved or sent).
+fn prover_refusal(words: &str) -> Value {
+    json!({
+        "ok": false,
+        "prover_missing": true,
+        "helper_outdated": false,
+        "error": words
+    })
+}
+
+/// Ends a collection job whose helper send failed for want of the proving tools. Its result keeps
+/// what the job saved (a claim's holding, so the next claim reuses it and can't pay twice) and
+/// gains `prover_missing`, so the app reads the tools' state again.
+fn fail_job_prover(store: &JobStore, id: &str, words: &str) {
+    store.update(id, |j| {
+        j.state = "failed".to_owned();
+        j.step = "failed".to_owned();
+        j.error = Some(words.to_owned());
+        j.words = words.to_owned();
+        if !j.result.is_object() {
+            j.result = json!({});
+        }
+        j.result["prover_missing"] = json!(true);
+    });
+}
 
 /// How long a claim that was sent but not seen yet holds back a new claim of the same
 /// collection (the app's own wait gives up after the same time).
@@ -2663,6 +2763,11 @@ fn run_collection_create_job(
                     });
                     return;
                 }
+                // The helper's prover is missing or another version (0.8.0 backstop).
+                Err(e) if sounds_prover_missing(e.message()) => {
+                    fail_job_prover(store, id, CREATE_SEND_PROVER_WORDS);
+                    return;
+                }
                 Err(e) => {
                     fail_job(
                         store,
@@ -2733,6 +2838,10 @@ fn run_collection_create_job(
                 });
                 return;
             }
+            Err(e) if sounds_prover_missing(e.message()) => {
+                fail_job_prover(store, id, CREATE_SEND_PROVER_WORDS);
+                return;
+            }
             Err(e) => {
                 fail_job(
                     store,
@@ -2789,6 +2898,10 @@ fn run_collection_create_job(
                     j.tx = (!hash.is_empty()).then_some(hash);
                     j.words = message;
                 });
+                return;
+            }
+            Err(e) if sounds_prover_missing(e.message()) => {
+                fail_job_prover(store, id, CREATE_SEND_PROVER_WORDS);
                 return;
             }
             Err(e) => {
@@ -2889,6 +3002,10 @@ fn run_collection_create_job(
                     j.tx = (!hash.is_empty()).then_some(hash);
                     j.words = message;
                 });
+                return;
+            }
+            Err(e) if sounds_prover_missing(e.message()) => {
+                fail_job_prover(store, id, CREATE_SEND_PROVER_WORDS);
                 return;
             }
             Err(e) => {
@@ -3333,6 +3450,11 @@ fn run_collection_claim_job(
                 .and_then(|attempt| store.record_found_copy(&attempt, view))
             {
                 Some(copy) => finish_found_claim(store, id, &copy),
+                // The helper's prover is missing or another version (0.8.0 backstop): the saved
+                // holding stays in the result, so the next claim checks and reuses it.
+                None if sounds_prover_missing(e.message()) => {
+                    fail_job_prover(store, id, CLAIM_SEND_PROVER_WORDS)
+                }
                 None => fail_job(store, id, e.message().to_owned(), Value::Null),
             }
         }
@@ -4032,8 +4154,8 @@ fn sounds_unreachable(raw: &str) -> bool {
 /// simulated: not there ("No such file or directory") or another version than the helper's
 /// (0.7.2: both seen live, and Try again could never work). RISC Zero's version message spans
 /// several lines, and only the last line reaches here when it isn't on one line: "r0vm server
-/// version: …".
-fn sounds_prover_missing(raw: &str) -> bool {
+/// version: …". Also the Collections steps' backstop (0.8.0).
+pub(crate) fn sounds_prover_missing(raw: &str) -> bool {
     let l = raw.to_ascii_lowercase();
     (l.contains("failed to execute program")
         && (l.contains("no such file or directory") || l.contains("r0vm")))

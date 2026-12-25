@@ -65,6 +65,14 @@ var FINISHER_MODES = ["finisher-list", "finisher-sheet", "finisher-sheet-short",
     "finisher-unreachable", "finisher-sheet-prover", "finisher-retry-prover"]
 // "finisher-sheet-prover" / "finisher-retry-prover" (0.7.2e): the proving tools aren't installed.
 var FINISHER_NO_PROVER_MODES = ["finisher-sheet-prover", "finisher-retry-prover"]
+// "add-form-prover" / "add-resume-prover" / "collections-prover" (0.8.0): Collections screens
+// without the proving tools; the stub's start refuses a create or claim with the core's words.
+var COLLECTION_NO_PROVER_MODES = ["add-form-prover", "add-resume-prover", "collections-prover"]
+// The core's words (jobs.rs) when it refuses a collection step for want of the proving tools.
+var STUB_CREATE_PROVER = "Logos Pioneers' proving tools aren't installed, so the collection can't be added. Nothing was paid or sent. Install them, then press Add collection in Logos Pioneers → Collections."
+var STUB_RESUME_PROVER = "Logos Pioneers' proving tools aren't installed, so the collection can't be added. Nothing was paid or sent. Install them, then press Resume in Logos Pioneers → Collections."
+var STUB_RESUME_PROVER_PAID = "Logos Pioneers' proving tools aren't installed, so the collection can't be finished. Install them, then press Resume in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice."
+var STUB_CLAIM_PROVER = "Logos Pioneers' proving tools aren't installed, so the copy can't be claimed. Nothing was sent. Install them, then press Claim in Logos Pioneers → Collections."
 // The core's words for a run record whose first send failed for want of the prover (before 0.7.2e).
 var STUB_UPLOAD_FAILED = "Could not store your run record just now. Press Try again in a minute: what was sent is checked first, so nothing is paid twice."
 // The core's words for the 0.7.2 states (the same sentences as jobs.rs and finisher.rs).
@@ -952,6 +960,9 @@ export function createStubBridge(mode) {
         || m === "collections-claimed" || m === "add-form" || m === "add-pending" || m === "add-resume"
         || m === "add-done" || m === "faucet-refused" || m === "add-form-multi"
         || m === "collections-claimed-percopy"
+    // 0.8.0: the same screens without the proving tools.
+    var isColNoProver = COLLECTION_NO_PROVER_MODES.indexOf(m) >= 0
+    if (isColNoProver) isColEntered = true
     // Portraits (0.8.0): a Pioneer who entered the room, with one picture per copy offered.
     var isPortraits = m === "portraits-empty" || m === "portraits-grid" || m === "portraits-big" || m === "portraits-handoff"
     if (isPortraits) isColEntered = true
@@ -1105,7 +1116,7 @@ export function createStubBridge(mode) {
                 answer: stubAnswer(true, "verified", "Verified.", STUB_LIST_CID, 5) })
         ]
     }
-    if (m === "collections-list-3" || m === "claiming" || m === "faucet-refused" || m === "add-form" || m === "add-pending" || m === "add-resume" || m === "add-done" || m === "add-form-multi" || m === "collections-claimed-percopy") {
+    if (m === "collections-list-3" || m === "claiming" || m === "faucet-refused" || m === "add-form" || m === "add-pending" || m === "add-resume" || m === "add-done" || m === "add-form-multi" || m === "collections-claimed-percopy" || isColNoProver) {
         initialCopies = [{
             config: STUB_COL_CFG_1,
             definition: STUB_COL_DEF_1,
@@ -1157,7 +1168,7 @@ export function createStubBridge(mode) {
             }
         ]
     }
-    var initialPendingCreate = (m === "add-pending" || m === "add-resume" || isAddAdopted) ? {
+    var initialPendingCreate = (m === "add-pending" || m === "add-resume" || m === "add-resume-prover" || isAddAdopted) ? {
         name: "Orbit Postcards",
         copies: 12,
         picture_path: "/Users/example/Pictures/orbit.png",
@@ -1180,7 +1191,7 @@ export function createStubBridge(mode) {
         deployed: m !== "not_deployed",
         syncing: m === "syncing",
         helperOutdated: isToolsOutdated,
-        proverReady: m !== "prover_missing" && FINISHER_NO_PROVER_MODES.indexOf(m) < 0 && !isToolsOutdated,
+        proverReady: m !== "prover_missing" && FINISHER_NO_PROVER_MODES.indexOf(m) < 0 && !isColNoProver && !isToolsOutdated,
         faucetUrl: "https://lez.itsremi.app/faucet/pioneers",
         faucetCustom: false,
         faucetClaimed: m === "funded" || isClaimRunning || isClaimedLike || isEnteredLike,
@@ -1631,6 +1642,25 @@ export function createStubBridge(mode) {
                     helper_outdated: true,
                     error: "The Logos Pioneers helper is out of date. Press Update proving tools."
                 })
+            }
+            // Without the proving tools the core refuses a create or claim at its start (0.8.0):
+            // nothing is asked, saved or sent. A Resume with only its listing left goes on.
+            if (!state.proverReady && op === "collection_claim") {
+                return JSON.stringify({ ok: false, prover_missing: true, helper_outdated: false, error: STUB_CLAIM_PROVER })
+            }
+            if (!state.proverReady && op === "collection_create") {
+                var proverArgs = {}
+                try { proverArgs = JSON.parse(String(a[1] || "{}")) } catch (ePa) { proverArgs = {} }
+                var pc = state.pendingCreate
+                var pcLeft = !!pc && String(pc.config || "").trim() === ""
+                if (proverArgs.resume === true && pcLeft) {
+                    var pcPaid = !!pc.faucet_tx || !!pc.faucet_request || String(pc.step || "faucet") !== "faucet"
+                    return JSON.stringify({ ok: false, prover_missing: true, helper_outdated: false,
+                        error: pcPaid ? STUB_RESUME_PROVER_PAID : STUB_RESUME_PROVER })
+                }
+                if (proverArgs.resume !== true && !pc) {
+                    return JSON.stringify({ ok: false, prover_missing: true, helper_outdated: false, error: STUB_CREATE_PROVER })
+                }
             }
             if (op === "collection_claim") {
                 var claimArgs = {}

@@ -34,6 +34,12 @@ and the full rarity table.
 
 The top tabs now wrap onto a second line in a narrow window.
 
+## Collections and the proving tools
+
+Add collection, Resume and Claim now wait until Logos Pioneers' proving tools are installed,
+with an Install proving tools button beside them, and the core refuses them before anything is
+paid or sent (this fixes the 0.7.2 known limit).
+
 ## Core
 
 Three new owner-only methods: `portraits_generate`, `portraits_replace` and `portraits_save`

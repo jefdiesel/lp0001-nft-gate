@@ -209,8 +209,8 @@ test('Status lines, creator formatting, and resumable create summaries', () => {
   assert.equal(ColUi.formatCreator(addr, {}), '4dpBX5…S4BH');
 });
 
-test('StubModule supports all 13 Collections render states and interactive create/claim jobs', () => {
-  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 13);
+test('StubModule supports all 16 Collections render states and interactive create/claim jobs', () => {
+  assert.equal(ColUi.COLLECTION_STUB_MODES.length, 16);
   for (const mode of ColUi.COLLECTION_STUB_MODES) {
     assert.equal(ColUi.isCollectionStubMode(mode), true, mode);
     const bridge = Stub.createStubBridge(mode);
@@ -391,4 +391,82 @@ test('0.7.0: one picture per copy: file order, count, cost split at 100 pictures
   assert.ok(mainQml.includes('fileMode: FileDialog.OpenFiles'));
   assert.ok(mainQml.includes('ColUi.heldCopyUri('));
   assert.ok(mainQml.includes('payload.pictures = paths'));
+});
+
+test('0.8.0: Add collection, Resume and Claim wait for the proving tools: words, what still sends, stub screens', () => {
+  // The line beside each button, in the Finisher sheet's style.
+  assert.equal(ColUi.proverWaitLine('add', true, false),
+    "Adding a collection needs Logos Pioneers' proving tools, which aren't installed yet. Install them here: Add collection turns on by itself once they're ready.");
+  assert.equal(ColUi.proverWaitLine('add', true, true),
+    "Adding a collection needs Logos Pioneers' proving tools, which need an update. Update them here: Add collection turns on by itself once they're ready.");
+  assert.equal(ColUi.proverWaitLine('add', false, false),
+    "Adding a collection needs Logos Pioneers' proving tools, which aren't installed, and their download isn't set up on this network yet.");
+  assert.equal(ColUi.proverWaitLine('resume', true, false),
+    "Finishing this collection needs Logos Pioneers' proving tools, which aren't installed yet. Install them here: Resume turns on by itself once they're ready.");
+  assert.equal(ColUi.proverWaitLine('claim', true, false),
+    "Claiming a copy needs Logos Pioneers' proving tools, which aren't installed yet. Install them here: Claim turns on by itself once they're ready.");
+  assert.equal(ColUi.proverWaitLine('claim', false, true),
+    "Claiming a copy needs Logos Pioneers' proving tools, which aren't installed, and their download isn't set up on this network yet.");
+  assert.equal(ColUi.proverWaitLine('nonsense', true, false), ColUi.proverWaitLine('add', true, false));
+  assert.equal(ColUi.proverWaitLine('constructor', true, false), ColUi.proverWaitLine('add', true, false));
+  for (const kind of ['add', 'resume', 'claim']) {
+    for (const [cfg, old] of [[true, false], [true, true], [false, false]]) {
+      const line = ColUi.proverWaitLine(kind, cfg, old);
+      assert.ok(!/helper|status|None|rpc|r0vm|RISC|undefined/i.test(line), line);
+      assert.ok(line.includes("Logos Pioneers' proving tools"), line);
+    }
+  }
+  // Adding (no unfinished collection) or resuming one that isn't on chain yet sends something;
+  // one on chain only has its listing left.
+  assert.equal(ColUi.createNeedsProver(null), true);
+  assert.equal(ColUi.createNeedsProver({ step: 'upload', config: null }), true);
+  assert.equal(ColUi.createNeedsProver({ step: 'init', config: '  ' }), true);
+  assert.equal(ColUi.createNeedsProver({ step: 'list', config: 'Cfg1' }), false);
+  // The list's line shows once there is a Claim button.
+  const { list, state } = (() => {
+    const b = Stub.createStubBridge('collections-list-3');
+    return { list: JSON.parse(b.callModule(Ui.CORE_MODULE, 'collections_list', [])), state: JSON.parse(b.callModule(Ui.CORE_MODULE, 'collections_state', [])) };
+  })();
+  const merged = ColUi.mergeCollectionsList(list.collections, state.copies, '').items;
+  assert.equal(ColUi.anyShowsClaim(merged, true), true);
+  assert.equal(ColUi.anyShowsClaim(merged, false), false, 'never before the copies were read');
+  assert.equal(ColUi.anyShowsClaim(merged.filter((x) => x.heldCopy !== null || x.soldOut), true), false);
+  assert.equal(ColUi.anyShowsClaim(null, true), false);
+
+  // The stub screens: no proving tools; a create or claim is refused with the core's own words.
+  const core = readFileSync(new URL('../basecamp/core/rust-lib/core/src/jobs.rs', import.meta.url), 'utf8');
+  const inCore = (line) => core.includes(JSON.stringify(line).replace(/\\u2192/g, '→'));
+  const call = (b, method, args) => JSON.parse(b.callModule(Ui.CORE_MODULE, method, args));
+  assert.deepEqual(ColUi.COLLECTION_NO_PROVER_MODES, ['add-form-prover', 'add-resume-prover', 'collections-prover']);
+  for (const mode of ColUi.COLLECTION_NO_PROVER_MODES) {
+    assert.ok(ColUi.isCollectionStubMode(mode), mode);
+    const b = Stub.createStubBridge(mode);
+    const st = call(b, 'status', []);
+    assert.equal(st.prover.ready, false, mode);
+    assert.equal(st.prover.install_configured, true, mode);
+    assert.equal(st.room.entered, true, mode);
+    const claim = call(b, 'start', ['collection_claim', JSON.stringify({ config: list.collections[1].config })]);
+    assert.deepEqual([claim.ok, claim.prover_missing, claim.helper_outdated], [false, true, false], mode);
+    assert.ok(inCore(claim.error), claim.error);
+    assert.match(claim.error, /Nothing was sent\./);
+  }
+  const form = Stub.createStubBridge('add-form-prover');
+  const added = call(form, 'start', ['collection_create', JSON.stringify({ name: 'Orbit Postcards', copies: 12, picture_path: '/p/orbit.png' })]);
+  assert.deepEqual([added.ok, added.prover_missing], [false, true]);
+  assert.ok(inCore(added.error), added.error);
+  assert.match(added.error, /Nothing was paid or sent\./);
+  assert.equal(call(form, 'collections_state', []).pending_create, null, 'nothing saved');
+  // An unfinished collection whose test LEZ came: what was paid is kept.
+  const resume = Stub.createStubBridge('add-resume-prover');
+  assert.equal(call(resume, 'collections_state', []).pending_create.step, 'upload');
+  const resumed = call(resume, 'start', ['collection_create', JSON.stringify({ resume: true })]);
+  assert.deepEqual([resumed.ok, resumed.prover_missing], [false, true]);
+  assert.ok(inCore(resumed.error), resumed.error);
+  assert.ok(!resumed.error.includes('Nothing was'), resumed.error);
+  assert.match(resumed.error, /what was paid is kept/);
+  // Installing in the stub makes them ready: Resume and Claim then go on.
+  call(resume, 'start', ['install', '{}']);
+  assert.equal(call(resume, 'status', []).prover.ready, true);
+  assert.equal(call(resume, 'start', ['collection_create', JSON.stringify({ resume: true })]).ok, true);
+  assert.equal(call(Stub.createStubBridge('collections-list-3'), 'status', []).prover.ready, true, 'the other screens have them');
 });

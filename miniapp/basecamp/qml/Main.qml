@@ -253,6 +253,21 @@ Item {
     // The claim's progress and result show in that collection's row, beside its Claim button
     // (above the list only when it isn't listed).
     readonly property bool colClaimInList: mergedCollections.some(function(c) { return c.config === colClaimConfig })
+    // Collections and the proving tools (0.8.0): adding a collection (its pictures, its picture
+    // list and the collection itself) and claiming a copy are public sends, which the Pioneers
+    // helper simulates with RISC Zero's prover before they go out. While the core's own check says
+    // the tools aren't ready (status prover.ready), those buttons stay off and their card offers to
+    // install them; they turn on by themselves once ready. Names Wallet changes nothing: Collections
+    // always run on the Pioneers helper and wallet. Never before a status was read (the core checks
+    // again when a step starts).
+    readonly property bool colProverWaiting: coreAnswered && !proverReady
+    // Add collection, or Resume of an unfinished collection that isn't on chain yet (one that is has
+    // only its listing left, which sends nothing).
+    readonly property bool addProverWaiting: colProverWaiting && ColUi.createNeedsProver(pendingCreate)
+    // Where the line and Install button show: beside Add collection on the form (an unfinished
+    // collection shows them in its own box, beside Resume), and once above the list's Claim buttons.
+    readonly property bool addFormProverShown: addProverWaiting && pendingCreate === null && !addBusy
+    readonly property bool claimProverShown: colProverWaiting && roomEntered && ColUi.anyShowsClaim(mergedCollections, heldCopiesKnown)
     property string addDoneLine: ""
     // One picture per copy (mint v2): offered when collections_list says so (per_copy.available).
     property var perCopyOffer: null
@@ -1565,7 +1580,8 @@ Item {
                         colClaimLine = ColUi.claimStatusLine("claiming", colClaimName, 0, "")
                     } else if (stubMode === "collections-claimed") {
                         colClaimLine = ColUi.claimStatusLine("done", "Midnight Relay", 2, "")
-                    } else if (stubMode === "add-form") {
+                    } else if (stubMode === "add-form" || stubMode === "add-form-prover") {
+                        // "add-form-prover" (0.8.0): the same form without the proving tools.
                         addFormOpen = true
                         addName = "Orbit Postcards"
                         addCopies = "12"
@@ -3216,6 +3232,15 @@ Item {
 
     function startCollectionClaim(item) {
         if (!item || !item.config || colClaimBusy || addBusy) return
+        // The proving tools aren't ready (0.8.0): nothing starts, an earlier line goes (the list's
+        // own line says why, beside Install proving tools), and their state is read again.
+        if (colProverWaiting) {
+            colClaimLine = ""
+            colClaimError = ""
+            colClaimRefused = false
+            refreshCoreStatus(null)
+            return
+        }
         colClaimBusy = true
         colClaimConfig = String(item.config)
         colClaimName = String(item.name || "")
@@ -3239,6 +3264,17 @@ Item {
                 colClaimRefused = true
                 colClaimError = String((res && res.error) || "Could not start the claim.")
                 adoptBusyJob(res)
+                // Refused for want of the proving tools (0.8.0): once their state says so, the
+                // list's line and Install button take over from the refusal's words.
+                if (res && res.prover_missing === true) {
+                    var said = colClaimError
+                    refreshCoreStatus(function() {
+                        if (colProverWaiting && !colClaimBusy && colClaimError === said) {
+                            colClaimError = ""
+                            colClaimRefused = false
+                        }
+                    })
+                }
             }
         }, 20000)
     }
@@ -3283,6 +3319,9 @@ Item {
                 colClaimLine = ""
                 colClaimRefused = true
                 colClaimError = String(res.error || res.words || "Claim could not be completed.")
+                // Its send failed for want of the proving tools (0.8.0): their state is read again,
+                // so Claim waits for them (the Pioneers wallet's balance read above reads it already).
+                if (res.result && res.result.prover_missing === true && usingNamesWallet) refreshCoreStatus(null)
             }
         }, 15000)
     }
@@ -3293,6 +3332,14 @@ Item {
         // One collection at a time: an unfinished one must be finished or discarded first.
         if (pendingCreate !== null) {
             addError = ColUi.PENDING_CREATE_LINE
+            return
+        }
+        // The proving tools aren't ready (0.8.0): nothing starts; the form opens on its line and
+        // Install button beside Add collection, and their state is read again.
+        if (addProverWaiting) {
+            addError = ""
+            addFormOpen = true
+            refreshCoreStatus(null)
             return
         }
         // Commit text fields before acting.
@@ -3337,6 +3384,7 @@ Item {
                 // An unfinished collection the screen didn't know about: load it, so its
                 // Resume and Discard show.
                 if (res && res.pending_create === true) refreshCollections(null)
+                if (res && res.prover_missing === true) addProverRefused()
             }
         }, 20000)
     }
@@ -3344,6 +3392,15 @@ Item {
     function startResumeCreate(atForm) {
         if (addBusy || colClaimBusy || !pendingCreate) return
         addAtForm = atForm === true
+        // The proving tools aren't ready and it still sends something (0.8.0): nothing starts, an
+        // earlier line goes (the unfinished collection's own line says why, beside Install proving
+        // tools), and their state is read again.
+        if (addProverWaiting) {
+            addError = ""
+            addLine = ""
+            refreshCoreStatus(null)
+            return
+        }
         discardArmed = false
         addBusy = true
         addError = ""
@@ -3364,8 +3421,18 @@ Item {
                 addLine = ""
                 addError = String((res && res.error) || "Could not resume adding the collection.")
                 adoptBusyJob(res)
+                if (res && res.prover_missing === true) addProverRefused()
             }
         }, 20000)
+    }
+
+    // Add or Resume refused for want of the proving tools (0.8.0): their state is read again, and
+    // once it says so the card's line and Install button take over from the refusal's words.
+    function addProverRefused() {
+        var said = addError
+        refreshCoreStatus(function() {
+            if (addProverWaiting && !addBusy && addError === said) addError = ""
+        })
     }
 
     function discardPendingCreate() {
@@ -3454,6 +3521,9 @@ Item {
                 addLine = ""
                 addError = String(res.error || res.words || "Could not add the collection.")
                 refreshCollections(null)
+                // A send failed for want of the proving tools (0.8.0): their state is read again,
+                // so Resume waits for them (the Pioneers wallet's balance read above reads it already).
+                if (res.result && res.result.prover_missing === true && usingNamesWallet) refreshCoreStatus(null)
             }
         }, 15000)
     }
@@ -4102,7 +4172,7 @@ Item {
                                 look: root.look
                                 visible: root.colClaimLastItem !== null
                                 label: "Try again"
-                                enabledNow: !root.colClaimBusy && !root.addBusy
+                                enabledNow: !root.colClaimBusy && !root.addBusy && !root.colProverWaiting
                                 onPressed: root.startCollectionClaim(root.colClaimLastItem)
                             }
                             Link {
@@ -4488,7 +4558,8 @@ Item {
                                         look: root.look
                                         strong: true
                                         label: "Resume"
-                                        enabledNow: !root.colClaimBusy && !root.addBusy && !root.discardBusy
+                                        // Off while it still sends something and the proving tools aren't ready (0.8.0).
+                                        enabledNow: !root.colClaimBusy && !root.addBusy && !root.discardBusy && !root.addProverWaiting
                                         onPressed: root.startResumeCreate()
                                     }
                                     Link {
@@ -4496,6 +4567,51 @@ Item {
                                         text: root.discardBusy ? "Discarding…" : (root.discardArmed ? "Press again to discard" : "Discard")
                                         onPressed: root.discardPendingCreate()
                                     }
+                                }
+
+                                // The proving tools aren't ready (0.8.0): Resume waits, and they install here.
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: root.addProverWaiting
+                                    Layout.fillWidth: true
+                                    text: ColUi.proverWaitLine("resume", root.proverInstallConfigured, root.helperOutdated)
+                                    color: look.brass
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+
+                                Action {
+                                    look: root.look
+                                    visible: root.addProverWaiting && root.proverInstallConfigured && !root.helperOutdated
+                                    label: "Install proving tools"
+                                    busyLabel: "Installing…"
+                                    working: root.installingProver
+                                    changes: true
+                                    busy: root.anyBusy
+                                    onPressed: root.startInstallProver()
+                                }
+
+                                Action {
+                                    look: root.look
+                                    visible: root.addProverWaiting && root.proverInstallConfigured && root.helperOutdated
+                                    label: "Update proving tools"
+                                    busyLabel: "Updating…"
+                                    working: root.installingProver
+                                    changes: true
+                                    busy: root.anyBusy
+                                    onPressed: root.startInstallProver()
+                                }
+
+                                Text {
+                                    textFormat: Text.PlainText
+                                    visible: root.addProverWaiting && root.installLine !== ""
+                                    Layout.fillWidth: true
+                                    text: root.installLine
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
                                 }
 
                                 Text {
@@ -4554,6 +4670,9 @@ Item {
                                 look: root.look
                                 visible: !root.addBusy
                                 label: "Try again"
+                                // Off while the proving tools aren't ready (0.8.0): the form or the
+                                // unfinished collection's box offers them.
+                                enabledNow: !root.addProverWaiting
                                 onPressed: {
                                     if (root.pendingCreate !== null) root.startResumeCreate()
                                     else root.submitAddCollection()
@@ -4981,11 +5100,57 @@ Item {
                                     look: root.look
                                     visible: !root.addBusy
                                     label: root.pendingCreate !== null ? "Resume" : "Try again"
+                                    enabledNow: !root.addProverWaiting
                                     onPressed: {
                                         if (root.pendingCreate !== null) root.startResumeCreate(true)
                                         else root.submitAddCollection(true)
                                     }
                                 }
+                            }
+
+                            // The proving tools aren't ready (0.8.0): Add collection waits, and they install here.
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.addFormProverShown
+                                Layout.fillWidth: true
+                                text: ColUi.proverWaitLine("add", root.proverInstallConfigured, root.helperOutdated)
+                                color: look.brass
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
+                            }
+
+                            Action {
+                                look: root.look
+                                visible: root.addFormProverShown && root.proverInstallConfigured && !root.helperOutdated
+                                label: "Install proving tools"
+                                busyLabel: "Installing…"
+                                working: root.installingProver
+                                changes: true
+                                busy: root.anyBusy
+                                onPressed: root.startInstallProver()
+                            }
+
+                            Action {
+                                look: root.look
+                                visible: root.addFormProverShown && root.proverInstallConfigured && root.helperOutdated
+                                label: "Update proving tools"
+                                busyLabel: "Updating…"
+                                working: root.installingProver
+                                changes: true
+                                busy: root.anyBusy
+                                onPressed: root.startInstallProver()
+                            }
+
+                            Text {
+                                textFormat: Text.PlainText
+                                visible: root.addFormProverShown && root.installLine !== ""
+                                Layout.fillWidth: true
+                                text: root.installLine
+                                color: look.dim
+                                font.family: look.sans
+                                font.pixelSize: look.px(14)
+                                wrapMode: Text.Wrap
                             }
 
                             Action {
@@ -4995,7 +5160,7 @@ Item {
                                 // Short: the line above says the rest.
                                 busyLabel: root.addLine === ColUi.LOST_CREATE_LINE ? "Checking…" : "Adding…"
                                 working: root.addBusy
-                                enabledNow: !root.addBusy && !root.colClaimBusy && root.pendingCreate === null && root.addFormCheck.ok
+                                enabledNow: !root.addBusy && !root.colClaimBusy && root.pendingCreate === null && root.addFormCheck.ok && !root.addProverWaiting
                                 onPressed: root.submitAddCollection(true)
                             }
                         }
@@ -5078,6 +5243,52 @@ Item {
                             color: look.dim
                             font.family: look.sans
                             font.pixelSize: look.px(15)
+                            wrapMode: Text.Wrap
+                        }
+
+                        // The proving tools aren't ready (0.8.0): each Claim waits, and they install here,
+                        // once for the list.
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.claimProverShown
+                            Layout.fillWidth: true
+                            text: ColUi.proverWaitLine("claim", root.proverInstallConfigured, root.helperOutdated)
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.claimProverShown && root.proverInstallConfigured && !root.helperOutdated
+                            label: "Install proving tools"
+                            busyLabel: "Installing…"
+                            working: root.installingProver
+                            changes: true
+                            busy: root.anyBusy
+                            onPressed: root.startInstallProver()
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.claimProverShown && root.proverInstallConfigured && root.helperOutdated
+                            label: "Update proving tools"
+                            busyLabel: "Updating…"
+                            working: root.installingProver
+                            changes: true
+                            busy: root.anyBusy
+                            onPressed: root.startInstallProver()
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.claimProverShown && root.installLine !== ""
+                            Layout.fillWidth: true
+                            text: root.installLine
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
                             wrapMode: Text.Wrap
                         }
 
@@ -5251,7 +5462,8 @@ Item {
                                             // Short: the line under the collection's name says the rest.
                                             busyLabel: root.colClaimLine === ColUi.LOST_CLAIM_LINE ? "Checking…" : "Claiming…"
                                             working: root.colClaimBusy && root.colClaimConfig === modelData.config
-                                            enabledNow: !root.colClaimBusy && !root.addBusy
+                                            // Off while the proving tools aren't ready (0.8.0): the list's line says why.
+                                            enabledNow: !root.colClaimBusy && !root.addBusy && !root.colProverWaiting
                                             onPressed: root.startCollectionClaim(modelData)
                                         }
                                     }
