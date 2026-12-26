@@ -538,6 +538,14 @@ export function claimRow(c) {
     }
 }
 
+// The sheet's one line for a claim on its way, from the core's status (0.9): the referee's own
+// note when it has one ("…being printed on chain"), the newer word on where the copy is, else
+// the core's message. Never both: the two read as two answers at once.
+export function onItsWayLine(claim) {
+    var c = claim && typeof claim === "object" ? claim : {}
+    return cleanText(c.note, 300) || cleanText(c.message, 300) || claimRow(c).line
+}
+
 // The game's name from the core's claims reply (0.7.2): its saved claim's title, else the
 // referee's last list (`titles`, by game id); "" when neither names it. For the headline of a
 // sheet refused before its quote.

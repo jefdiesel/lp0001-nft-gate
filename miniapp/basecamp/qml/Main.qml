@@ -1408,8 +1408,9 @@ Item {
                 refreshFinisherClaims()
                 refreshCollections(null)
             } else if (FinUi.acceptedState(c.state)) {
-                // Still on its way: the referee's own words say where it is.
-                if (String(c.note || "") !== "") showSheetLine(game, String(c.message || "") + " " + String(c.note), "pending")
+                // Still on its way: the referee's own words say where it is, in place of the
+                // "Verified" line (0.9: one line, the newer state).
+                if (String(c.note || "") !== "") showSheetLine(game, FinUi.onItsWayLine(c), "pending")
                 // The referee lost it and it is being sent again: watched long enough, once, for
                 // the core to give up (GIVE_UP_AFTER) and offer Try again (0.7.2).
                 if (c.lost === true && finWatchRenewed[game] !== true) {

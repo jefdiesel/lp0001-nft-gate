@@ -2225,3 +2225,22 @@ test('0.9: upsertClaim and mergeClaims', () => {
   assert.equal(FinUi.claimStateChanged(added, { game_id: A, state: 'sent' }), true);
   assert.equal(FinUi.claimStateChanged([], { game_id: A, state: 'verified' }), true);
 });
+
+test('0.9: the sheet shows one line for a claim on its way: the referee\'s newer note replaces "Verified"', () => {
+  const f = finMain();
+  const G = FIN_QUOTE.game_id.toLowerCase();
+  openSheet(f);
+  startClaim(f);
+  f.m.pollFinisherJob();
+  const verified = 'Verified. Your Completion NFT is on its way: see Logos Pioneers → Collections.';
+  f.h.take('job').reply({ ok: true, state: 'done', words: verified,
+    result: { state: 'verified', number: 0, replay_cid: 'zrun', answer: { ok: true, state: 'verified', message: verified, replay_cid: 'zrun', number: '' } } });
+  assert.equal(f.m.finIntent.line, verified);
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [] });
+  const printing = 'You finished Santa Run: your Completion NFT is being printed on chain.';
+  f.m.watchFinisherCopy();
+  f.h.take('finisher', 'status').reply({ ok: true, claim: { game_id: G, state: 'sent', message: verified, note: printing } });
+  assert.equal(f.m.finIntent.line, printing, 'one line, the newer state');
+  assert.equal(FinUi.onItsWayLine({ message: verified, note: '' }), verified);
+  assert.equal(FinUi.onItsWayLine({ state: 'verified', number: 3 }), 'Verified. Finisher NFT #3 is on its way.');
+});
