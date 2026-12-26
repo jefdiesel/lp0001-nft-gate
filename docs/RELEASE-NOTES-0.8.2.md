@@ -4,6 +4,26 @@ App 0.8.2, core `logos_pioneers_core` 0.6.2, helper `pioneers-cli` 0.3.3 (adds `
 to `app chunk-upload --replay` and `app holding-open`). Built on 0.8.1: everything in its notes
 still applies.
 
+## Pictures
+
+- **Square tiles.** Picture tiles are now square and fill their card to the edges, with rounded
+  corners: Your copies, a collection's printed copies and the Collections list (now 120 px, like
+  the cards). A picture that isn't square is centred and cropped. The collection view's header
+  goes to its edges too. The item view still shows the whole picture.
+- **Animated GIF pictures play** on the picture cards, in the item view and in the collection
+  header. Logos Pioneers' core decodes the frames itself, and they are shown through Basecamp's
+  sandboxed images (Basecamp 0.4.1 or later). Animations pause when off screen, on another tab,
+  or when another Basecamp app is shown.
+- **Small pixel art is drawn sharp** at whole-pixel steps. The item view shows it as large as
+  fits, up to 480 px (a 40 px picture at 12 times).
+- **What still shows the first frame:** a GIF over the limits (256 KiB, 512 × 512 frames, 48
+  frames, 40 ms shortest delay), an animated WebP, and older versions of Logos Pioneers.
+- **Traits.** Completion copies can carry a scene, a hat, an outfit and a picture number. They
+  show as rows in the item view (Scene, Hat, Outfit, and Picture as "No. 42") and as a short line
+  on each copy card, both in Your copies (under the title, above the score line) and in a
+  collection's printed copies (under the character). The line ends in "…" after two lines. A
+  collection's copies can be sorted by scene. Copies without traits look as before.
+
 ## A game NFT claim needs no proving tools
 
 Claiming a game's Finisher or Completion NFT no longer asks for, checks for or uses the proving
@@ -77,6 +97,13 @@ use the proving tools (the Pioneer claim and room entry are private sends, which
   played, so the sheet now says "…prints your Completion NFT at no cost, with your score and
   time on it." for collections listed in the network config's `randomPictureCompletions`.
 
+## The room
+
+- The line before entering no longer promises every entrant an LNS name. It now says that
+  entrants #1 to #14 hold the permanent name for their number (pioneer0001 to pioneer0014) and
+  that name hand-overs for later entrants are paused, so for now the name may not reach the
+  wallet.
+
 ## Core
 
 - `finisher("quote")` and the start no longer check the proving tools for a game claim, and their
@@ -97,6 +124,17 @@ use the proving tools (the Pioneer claim and room entry are private sends, which
   or a Completion NFT of a moved collection) now gets a claim record of its own. Before, it took
   over the saved record and kept that record's holding, so the claim could show one copy's
   number with another copy's holding.
+
+- `cid_pixels` answers an animated GIF with `anim` beside the still: every frame decoded in Rust
+  (transparency and disposal handled as browsers do, identical neighbouring frames joined, pixel
+  art drawn N times larger reduced to its true pixels), packed into one atlas PNG with each
+  frame's own delay. The still is the first frame; older apps ignore `anim`. Every cap is checked
+  before the pixels it limits are made; anything over a cap, or that fails to decode, falls back
+  to the still.
+- A Completion copy's optional traits (`scene`, `hat`, `outfit` as plain text cut at 48
+  characters, `no` as a whole number from 1 to 100,000) are read from the referee's note and its
+  list of printed copies through one table (`NOTE_TRAITS` in `collections.rs`). A trait that is
+  missing or fails a check is left out on its own.
 
 ## Helper 0.3.3
 
