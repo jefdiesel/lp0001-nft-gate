@@ -98,6 +98,10 @@ again" although nothing was wrong.
   Cards show 12 at a time ("Show 12 more"), and their pictures load one after another. Back
   returns to the list where it was.
 
+The Collections tab's notice for Pioneers who haven't entered the room now ends "Game NFTs, earned by finishing a
+game in LNS Browser, don't need it.": a game's Finisher and Completion NFTs never needed room entry, but the notice
+read as if they did.
+
 ## Core
 
 - `mint_program_v4` (network config) and in `status.programs`. Empty means v4 is off: no

@@ -27,7 +27,7 @@ export var TAB_PIONEER = "pioneer"
 export var TAB_COLLECTIONS = "collections"
 export var TAB_PORTRAITS = "portraits"
 
-export var NOT_ENTERED_LINE = "Claiming and adding collections are for Pioneers who entered the room."
+export var NOT_ENTERED_LINE = "Claiming and adding collections are for Pioneers who entered the room. Game NFTs, earned by finishing a game in LNS Browser, don't need it."
 export var COST_FAUCET_LINE = "Paid by the Logos Pioneers faucet"
 export var SOLD_OUT_LINE = "All copies are taken."
 export var EMPTY_COLLECTIONS_LINE = "No collections are listed yet."
