@@ -2,7 +2,8 @@
 // Plain words for every code a members gate can give, and for each step while it waits.
 // Each says what the person sees and what to do next. {wallet} is the wallet app the person
 // opens ("Logos Pioneers"), {walletName} the wallet's own name ("Logos Pioneers Wallet"),
-// {collection} the collection's name ("Logos Pioneers").
+// {collection} the collection's name ("Logos Pioneers"), {topupApp} the app with the Get a top-up
+// button for test LEZ (Logos Pioneers, the first wallet in network.mjs).
 // Plain JavaScript for Qt's engine: var, no arrow functions, no optional chaining, no spread.
 
 import { NETWORK, WALLETS } from "./network.mjs"
@@ -10,7 +11,8 @@ import { NETWORK, WALLETS } from "./network.mjs"
 export var DEFAULT_NAMES = {
     wallet: WALLETS[0].label,
     walletName: WALLETS[0].display_name,
-    collection: NETWORK.collectionName
+    collection: NETWORK.collectionName,
+    topupApp: WALLETS[0].label
 }
 
 export var WORDS = {
@@ -38,7 +40,7 @@ export var WORDS = {
     CANCELLED: "You stopped the request. Nothing was proved.",
     PROVER_MISSING: "Your wallet needs its proving tools (one download). Open {wallet} to install them, then try again.",
     NOT_A_MEMBER: "Your wallet has no {collection} NFT to prove with. Claim one in {wallet} first.",
-    FEE_RESERVE: "Your wallet doesn't have enough LEZ for the network fee. Get testnet LEZ in {wallet}, then try again.",
+    FEE_RESERVE: "Your wallet doesn't have enough test LEZ for the network fee. Press Get a top-up in {topupApp}, then try again.",
     ACCOUNT_BUSY: "Your wallet is busy with another task. Wait until it has finished, then try again.",
     PROVER_OUT_OF_MEMORY: "This computer ran out of memory while proving. Close other apps, then try again.",
     RPC_UNREACHABLE: "Your wallet couldn't reach the network. Check your internet connection, then try again.",
@@ -89,7 +91,7 @@ export var CODES = Object.keys(WORDS)
 function fill(text, names) {
     var n = names || {}
     var out = String(text)
-    var keys = ["walletName", "wallet", "collection", "minutes"]
+    var keys = ["walletName", "wallet", "collection", "topupApp", "minutes"]
     for (var i = 0; i < keys.length; i++) {
         var k = keys[i]
         var v = n[k] !== undefined && n[k] !== null && String(n[k]) !== "" ? String(n[k]) : DEFAULT_NAMES[k]
