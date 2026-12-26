@@ -3,8 +3,12 @@
 
 Two routes, each with a GET that gives its amounts, limits and whether it is paused:
 
-  POST /faucet/developers      {"account": "<public account id>"}   developer launch grant
-  POST /faucet/pioneers/topup  {"account": "<public account id>"}   holder proof top-up
+  POST /faucet/developers      {"account": "<public account id or initial key>"}   developer launch grant
+  POST /faucet/pioneers/topup  {"account": "<public account id or initial key>"}   holder proof top-up
+
+"account" is the base58 public account ID or the account's 66-hex initial key (as the wallet
+shows it). Every record and limit is kept by the account ID, so one account can't be paid twice
+under its two forms. A brand-new account can only be paid through its initial key.
 
 Developer launch grant: DEFAULT_DEV_GRANT_AMOUNT once per public account ever, at most
 DEFAULT_DEV_GRANTS_PER_IP_PER_DAY per client address per UTC day and DEFAULT_DEV_GRANTS_PER_DAY
@@ -16,7 +20,9 @@ DEFAULT_TOPUPS_PER_WINDOW times per DEFAULT_TOPUP_WINDOW_SECONDS (rolling), and 
 DEFAULT_TOPUPS_PER_DAY in total per UTC day.
 
 Every amount and limit is a named constant that an environment variable can override (see
-DevFundConfig.from_env). The payout amount always comes from these rules, never from the request.
+DevFundConfig.ENV). A bad value never stops the faucet: DevFund.from_env logs one line and pauses
+only the route the setting belongs to. The payout amount always comes from these rules, never
+from the request.
 
 Pure stdlib. The checks do no network I/O: the faucet server passes in the request body, the
 client address and the Pioneers grant records it already keeps, and it does the send itself.
@@ -120,7 +126,7 @@ STATE_UNREADABLE = "STATE_UNREADABLE"
 BUSY = "BUSY"
 CHAIN_UNREACHABLE = "CHAIN_UNREACHABLE"
 FAUCET_EMPTY = "FAUCET_EMPTY"
-NEW_ACCOUNT = "NEW_ACCOUNT"
+SEND_INITIAL_KEY = "SEND_INITIAL_KEY"
 SEND_FAILED = "SEND_FAILED"
 SEND_HELD = "SEND_HELD"
 
@@ -140,7 +146,7 @@ HTTP_STATUS = {
     BUSY: 503,
     CHAIN_UNREACHABLE: 502,
     FAUCET_EMPTY: 503,
-    NEW_ACCOUNT: 400,
+    SEND_INITIAL_KEY: 400,
     SEND_FAILED: 422,
     SEND_HELD: 502,
 }
@@ -150,7 +156,10 @@ WORDS = {
     CLOSED: "the Logos Pioneers faucet is closed",
     PAUSED: "This route is paused for now. Try again later.",
     BAD_REQUEST: 'Send a JSON object: {"account": "<public account id>"}.',
-    BAD_ACCOUNT: "Send a public account ID: 32 bytes in base58, with or without Public/ in front.",
+    BAD_ACCOUNT: (
+        "Send a public account ID (base58, with or without Public/ in front) or the account's "
+        "initial key (66 characters starting 00, as the wallet shows it)."
+    ),
     ALREADY_GRANTED: "This account already had its developer grant.",
     IP_LIMIT: "This address had its developer grant today. Try again tomorrow (UTC).",
     DAILY_LIMIT: "Today's payouts on this route are all given out. Try again tomorrow (UTC).",
@@ -167,9 +176,10 @@ WORDS = {
     BUSY: "the faucet is busy sending; try again in a minute",
     CHAIN_UNREACHABLE: "cannot reach the chain; try again shortly",
     FAUCET_EMPTY: "the faucet is empty until its next refill",
-    NEW_ACCOUNT: (
-        "This account is new on LEZ, and this route pays only by account ID. Ask the main "
-        "faucet for a small amount with the account's initial key first, then ask here again."
+    SEND_INITIAL_KEY: (
+        "This account is new on LEZ, so the faucet can only pay it through its initial key. "
+        "Send the initial key the wallet shows for this account (66 characters starting 00) "
+        "instead of its ID."
     ),
     SEND_FAILED: "the transfer could not be sent; try again shortly",
     SEND_HELD: (
@@ -269,6 +279,24 @@ def parse_public_account(raw: Any) -> Tuple[Optional[str], str]:
     return b58encode(account), ""
 
 
+def parse_account(raw: Any) -> Tuple[Optional[str], Optional[str], str]:
+    """(account ID, initial key or None, "") for a public account ID or a 66-hex initial key,
+    else (None, None, plain words). The ID is canonical base58; for a key it is the ID the key
+    gives (account_id_for_initial_key), and the key comes back in lower case."""
+    if isinstance(raw, str) and len(raw) <= MAX_ACCOUNT_CHARS:
+        text = raw.strip()
+        if text.startswith("Public/"):
+            text = text[len("Public/"):]
+        if _HEX66.fullmatch(text):
+            key = text.lower()
+            try:
+                return account_id_for_initial_key(key), key, ""
+            except ValueError:
+                return None, None, "That initial key is not a kind this faucet can pay: it must start with 00."
+    account, words = parse_public_account(raw)
+    return account, None, words
+
+
 def pioneer_record_account(record: Any) -> Optional[str]:
     """The canonical account ID a Pioneers grant record names, or None if it names none.
 
@@ -355,16 +383,10 @@ class DevFundConfig:
     ipv6_prefix: int = DEFAULT_IPV6_PREFIX
 
     def __post_init__(self) -> None:
-        for name in ("dev_grant_amount", "topup_amount", "topup_min_gap_seconds", "topup_window_seconds"):
-            value = getattr(self, name)
-            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                raise ValueError(f"{name} must be a whole number above 0")
-        for name in ("dev_grants_per_ip_per_day", "dev_grants_per_day", "topups_per_window", "topups_per_day"):
-            value = getattr(self, name)
-            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-                raise ValueError(f"{name} must be a whole number, 0 or more")
-        if not isinstance(self.ipv6_prefix, int) or not 1 <= self.ipv6_prefix <= 128:
-            raise ValueError("ipv6_prefix must be between 1 and 128")
+        for name in self.ENV:
+            problem = _setting_problem(name, getattr(self, name))
+            if problem:
+                raise ValueError(f"{name} {problem}")
 
     ENV = {
         "dev_grant_amount": "FAUCET_DEV_GRANT_AMOUNT",
@@ -379,20 +401,60 @@ class DevFundConfig:
     }
 
     @classmethod
-    def from_env(cls, environ: Optional[Dict[str, str]] = None) -> "DevFundConfig":
-        """The defaults, each overridable by its variable in DevFundConfig.ENV. A value that is
-        not a whole number raises ValueError naming the variable, so a typo stops the faucet."""
+    def load_env(cls, environ: Optional[Dict[str, str]] = None) -> Tuple["DevFundConfig", Dict[str, List[str]]]:
+        """(config, problems by route kind). Each value in DevFundConfig.ENV overrides its default;
+        a bad one keeps the default and is reported under the route it belongs to."""
         env = os.environ if environ is None else environ
         values: Dict[str, int] = {}
+        problems: Dict[str, List[str]] = {}
         for field_name, var in cls.ENV.items():
-            text = env.get(var, "").strip().replace("_", "")
-            if not text:
+            raw = env.get(var)
+            if raw is None or not str(raw).strip():
                 continue
             try:
-                values[field_name] = int(text, 10)
+                value = int(str(raw).strip().replace("_", ""), 10)
+                problem = _setting_problem(field_name, value)
             except ValueError:
-                raise ValueError(f"{var} must be a whole number, not {env.get(var)!r}") from None
-        return cls(**values)
+                problem = "must be a whole number"
+            if problem:
+                problems.setdefault(SETTING_ROUTE[field_name], []).append(f"{var}={raw!r} {problem}")
+            else:
+                values[field_name] = value
+        return cls(**values), problems
+
+    @classmethod
+    def from_env(cls, environ: Optional[Dict[str, str]] = None) -> "DevFundConfig":
+        """Like load_env, but any bad value raises ValueError naming the variable."""
+        cfg, problems = cls.load_env(environ)
+        if problems:
+            raise ValueError("; ".join(item for items in problems.values() for item in items))
+        return cfg
+
+
+# The route each setting belongs to: a bad value pauses only that route.
+SETTING_ROUTE = {
+    "dev_grant_amount": "developers",
+    "dev_grants_per_ip_per_day": "developers",
+    "dev_grants_per_day": "developers",
+    "ipv6_prefix": "developers",
+    "topup_amount": "topup",
+    "topup_min_gap_seconds": "topup",
+    "topup_window_seconds": "topup",
+    "topups_per_window": "topup",
+    "topups_per_day": "topup",
+}
+_ABOVE_ZERO = ("dev_grant_amount", "topup_amount", "topup_min_gap_seconds", "topup_window_seconds")
+
+
+def _setting_problem(name: str, value: Any) -> str:
+    """"" if `value` is allowed for setting `name`, else what is wrong with it."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return "must be a whole number"
+    if name == "ipv6_prefix":
+        return "" if 1 <= value <= 128 else "must be between 1 and 128"
+    if name in _ABOVE_ZERO:
+        return "" if value > 0 else "must be a whole number above 0"
+    return "" if value >= 0 else "must be a whole number, 0 or more"
 
 
 # ── Request parsing ─────────────────────────────────────────────────────────
@@ -555,6 +617,8 @@ class Reservation:
     route: str = ""
     account: str = ""
     amount: int = 0
+    # Set when the request gave the account's initial key: a new account is paid through it.
+    initial_key: Optional[str] = None
 
     def granted(self, tx: str) -> Dict[str, Any]:
         """The reply for a payout that went out."""
@@ -595,15 +659,45 @@ class DevFund:
         pioneers_open: bool = True,
         pause_dir: Optional[str] = None,
         clock: Callable[[], float] = time.time,
+        config_problems: Optional[Dict[str, List[str]]] = None,
     ) -> None:
         if not state_path:
             raise ValueError("a state file path is needed")
         self.cfg = cfg
+        # Routes with a bad setting stay paused (see from_env).
+        self.config_problems = {k: list(v) for k, v in (config_problems or {}).items() if v}
         self.path = os.path.abspath(state_path)
         self.pioneers_open = pioneers_open
         self.pause_dir = os.path.abspath(pause_dir) if pause_dir else os.path.dirname(self.path)
         self.clock = clock
         self._thread_lock = threading.Lock()
+
+    @classmethod
+    def from_env(
+        cls,
+        state_path: str,
+        *,
+        pioneers_open: bool = True,
+        environ: Optional[Dict[str, str]] = None,
+        log: Optional[Callable[[str], None]] = None,
+    ) -> "DevFund":
+        """For the faucet server: settings from the environment (DevFundConfig.ENV, plus
+        FAUCET_DEVFUND_PAUSE_DIR). A bad setting never stops the faucet: it logs one line and
+        pauses only the route it belongs to, whose GET then says paused."""
+        env = os.environ if environ is None else environ
+        cfg, problems = DevFundConfig.load_env(env)
+        say = log or (lambda line: print(line, flush=True))
+        for kind, items in problems.items():
+            route = ROUTE_DEVELOPERS if kind == "developers" else ROUTE_TOPUP
+            for item in items:
+                say(f"devfund: {item}; {route} is paused until it is fixed")
+        return cls(
+            cfg,
+            state_path,
+            pioneers_open=pioneers_open,
+            pause_dir=env.get("FAUCET_DEVFUND_PAUSE_DIR") or None,
+            config_problems=problems,
+        )
 
     # Locking and the file ────────────────────────────────────────────────
 
@@ -691,6 +785,8 @@ class DevFund:
 
     def paused(self, route: str) -> bool:
         kind = _ROUTE_KIND[route]
+        if self.config_problems.get(kind):
+            return True
         if os.environ.get(PAUSE_ENV[kind], "").strip().lower() in _TRUE_WORDS:
             return True
         return any(os.path.exists(path) for path in self.pause_files(route))
@@ -778,7 +874,7 @@ class DevFund:
         payload, problem = parse_body(body)
         if payload is None:
             return _refused(BAD_REQUEST, problem)
-        account, problem = parse_public_account(payload.get("account"))
+        account, initial_key, problem = parse_account(payload.get("account"))
         if account is None:
             return _refused(BAD_ACCOUNT, problem)
         funded = kind == "topup" and pioneer_funded(account, pioneers)
@@ -799,6 +895,7 @@ class DevFund:
                 "day": utc_day(when),
                 "status": RESERVED,
                 "tx": None,
+                "initial_key": initial_key,
             }
             if kind == "developers":
                 key = self._address_key(state["address_salt"], payout["day"], address)
@@ -812,11 +909,14 @@ class DevFund:
                 code, words, extra = found
                 return _refused(code, words, **extra)
             if not record:
-                return Reservation(True, 200, {}, route=route, account=account, amount=payout["amount"])
+                return Reservation(
+                    True, 200, {}, route=route, account=account, amount=payout["amount"], initial_key=initial_key
+                )
             payouts.append(payout)
             self._save(state, when)
         return Reservation(
-            True, 200, {}, id=payout["id"], route=route, account=account, amount=payout["amount"]
+            True, 200, {}, id=payout["id"], route=route, account=account, amount=payout["amount"],
+            initial_key=initial_key,
         )
 
     def _address_key(self, salt: str, day: str, address: Any) -> str:
@@ -889,13 +989,21 @@ class DevFund:
         outcome = classify_failed_send(lines)
         reason = _first_error_line(lines) or "no transaction hash"
         if outcome == "new_account":
+            # The faucet sends to the initial key when the request gave one, so this only ends
+            # here for a request that gave the ID alone.
+            had_key = self._payout_field(payout_id, "initial_key")
             self.release(payout_id, "account is new on LEZ", now=now)
-            return refusal(NEW_ACCOUNT)
+            return refusal(SEND_FAILED) if had_key else refusal(SEND_INITIAL_KEY)
         if outcome == "not_sent":
             self.release(payout_id, reason, now=now)
             return refusal(SEND_FAILED)
         self.hold(payout_id, reason, now=now)
         return refusal(SEND_HELD)
+
+    def _payout_field(self, payout_id: str, name: str) -> Any:
+        with self._locked():
+            state = self._load()
+        return next((p.get(name) for p in state["payouts"] if p["id"] == payout_id), None)
 
     # Operator ──────────────────────────────────────────────────────────────
 
@@ -917,7 +1025,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     rel.add_argument("--reason", default="released by the operator")
     args = parser.parse_args(argv)
     # The same FAUCET_* settings as the faucet, so pruning keeps what the faucet's rules need.
-    fund = DevFund(DevFundConfig.from_env(), args.state)
+    fund = DevFund.from_env(args.state, log=lambda line: print(line, file=sys.stderr))
     if args.command == "held":
         for p in fund.open_payouts():
             print(

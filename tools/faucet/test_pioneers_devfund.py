@@ -120,6 +120,21 @@ class TestAccounts(unittest.TestCase):
         self.assertIsNone(account)
         self.assertIn("initial key", words)
 
+    def test_either_form_gives_the_same_account_id(self):
+        key, account = KEY_VECTORS[2]
+        for given in (key, key.upper(), f"Public/{key}", f"  {key}\n"):
+            self.assertEqual(pd.parse_account(given), (account, key, ""), given)
+        self.assertEqual(pd.parse_account(account), (account, None, ""))
+        self.assertEqual(pd.parse_account(f"Public/{account}"), (account, None, ""))
+
+    def test_bad_initial_keys_are_refused(self):
+        key = KEY_VECTORS[0][0]
+        for raw in ("01" + key[2:], key[:64], key + "0", key[:10] + "g" + key[11:], f"Private/{key}",
+                    key[:10] + "\uff10" + key[11:]):
+            account, initial_key, words = pd.parse_account(raw)
+            self.assertEqual((account, initial_key), (None, None), raw)
+            self.assertTrue(words)
+
     def test_wrong_types_are_refused(self):
         for raw in (None, 1, 1.5, True, [acct(1)], {"id": acct(1)}, b"abc"):
             account, words = pd.parse_public_account(raw)
@@ -208,12 +223,24 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(pd.DevFundConfig.from_env({"FAUCET_DEV_GRANT_AMOUNT": "45_000_000"}).dev_grant_amount,
                          45_000_000)
 
-    def test_bad_settings_stop_the_faucet(self):
-        for env in ({"FAUCET_DEV_GRANT_AMOUNT": "lots"}, {"FAUCET_TOPUP_AMOUNT": "0"},
-                    {"FAUCET_TOPUPS_PER_DAY": "-1"}, {"FAUCET_DEVFUND_IPV6_PREFIX": "129"},
-                    {"FAUCET_TOPUP_WINDOW_SECONDS": "1.5"}):
-            with self.assertRaises(ValueError, msg=env):
-                pd.DevFundConfig.from_env(env)
+    def test_bad_settings_are_reported_under_their_route(self):
+        cases = {
+            "FAUCET_DEV_GRANT_AMOUNT": ("lots", "developers"),
+            "FAUCET_DEV_GRANTS_PER_DAY": ("-1", "developers"),
+            "FAUCET_DEVFUND_IPV6_PREFIX": ("129", "developers"),
+            "FAUCET_TOPUP_AMOUNT": ("0", "topup"),
+            "FAUCET_TOPUP_WINDOW_SECONDS": ("1.5", "topup"),
+            "FAUCET_TOPUPS_PER_DAY": ("many", "topup"),
+        }
+        for var, (value, kind) in cases.items():
+            cfg, problems = pd.DevFundConfig.load_env({var: value})
+            self.assertEqual(cfg, pd.DevFundConfig(), var)  # the bad value keeps its default
+            self.assertEqual(list(problems), [kind], var)
+            self.assertIn(var, problems[kind][0])
+            with self.assertRaises(ValueError, msg=var):
+                pd.DevFundConfig.from_env({var: value})
+        cfg, problems = pd.DevFundConfig.load_env({"FAUCET_DEV_GRANT_AMOUNT": "x", "FAUCET_TOPUPS_PER_DAY": "7"})
+        self.assertEqual((cfg.topups_per_day, list(problems)), (7, ["developers"]))
 
 
 # ── Request bodies ──────────────────────────────────────────────────────────
@@ -280,6 +307,40 @@ class TestDeveloperGrant(StateDirCase):
             res = self.grant(fund, form, addr, now=when)
             self.assertEqual((res.status, res.body["code"]), (409, pd.ALREADY_GRANTED))
             self.assertEqual(res.body["error"], "This account already had its developer grant.")
+
+    def test_an_account_gets_one_grant_whichever_form_it_is_named_in(self):
+        for first, second in ((0, 1), (1, 0)):
+            with self.subTest(first=first):
+                if os.path.exists(self.path):
+                    os.remove(self.path)
+                fund = self.fund()
+                key, account = KEY_VECTORS[1]
+                forms = (key, account)
+                res = self.grant(fund, forms[first], ip4(1))
+                self.assertTrue(res.ok)
+                self.assertEqual(res.account, account)
+                for again in (forms[second], key.upper(), f"Public/{account}", f"Public/{key}"):
+                    refused = self.grant(fund, again, ip4(9), now=T0 + 60)
+                    self.assertEqual(refused.body["code"], pd.ALREADY_GRANTED, again)
+                self.assertEqual([p["account"] for p in self.state()["payouts"]], [account])
+
+    def test_two_forms_racing_for_one_account_get_one_grant(self):
+        key, account = KEY_VECTORS[2]
+        fund = self.fund()
+        barrier = threading.Barrier(2)
+        results = []
+
+        def ask(form, addr):
+            barrier.wait()
+            results.append(self.grant(fund, form, addr))
+
+        threads = [threading.Thread(target=ask, args=(key, ip4(1))), threading.Thread(target=ask, args=(account, ip4(2)))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(sorted(r.ok for r in results), [False, True])
+        self.assertEqual(len(self.state()["payouts"]), 1)
 
     def test_one_grant_per_address_per_utc_day(self):
         fund = self.fund()
@@ -382,6 +443,14 @@ class TestTopup(StateDirCase):
         res = self.topup(self.fund(), self.key_account, self.pioneers)
         self.assertTrue(res.ok)
         self.assertEqual(res.account, self.key_account)
+
+    def test_a_top_up_asked_by_initial_key_counts_for_the_account(self):
+        fund = self.fund()
+        key = KEY_VECTORS[0][0]
+        res = self.topup(fund, key, self.pioneers)
+        self.assertEqual((res.ok, res.account, res.initial_key), (True, self.key_account, key))
+        self.assertEqual(self.topup(fund, self.key_account, self.pioneers, now=T0 + HOUR).body["code"], pd.TOO_SOON)
+        self.assertEqual(self.topup(fund, KEY_VECTORS[1][0], self.pioneers).body["code"], pd.NOT_A_PIONEER)
 
     def test_once_per_24_hours_exactly(self):
         fund = self.fund()
@@ -491,6 +560,39 @@ class TestPause(StateDirCase):
         self.assertEqual(self.grant(fund, acct(2), ip4(2)).body["code"], pd.PAUSED)
 
 
+class TestBadSettings(StateDirCase):
+    def test_a_bad_setting_pauses_only_its_route(self):
+        lines = []
+        fund = pd.DevFund.from_env(self.path, environ={"FAUCET_DEV_GRANT_AMOUNT": "40M"}, log=lines.append)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("FAUCET_DEV_GRANT_AMOUNT", lines[0])
+        self.assertIn(pd.ROUTE_DEVELOPERS, lines[0])
+        res = self.grant(fund, acct(1), ip4(1))
+        self.assertEqual((res.status, res.body["code"]), (503, pd.PAUSED))
+        self.assertTrue(fund.info(pd.ROUTE_DEVELOPERS)[1]["paused"])
+        self.assertFalse(fund.info(pd.ROUTE_TOPUP)[1]["paused"])
+        self.assertTrue(self.topup(fund, acct(1), [{"account": acct(1)}]).ok)
+
+    def test_a_bad_top_up_setting_leaves_the_developer_route_running(self):
+        lines = []
+        env = {"FAUCET_TOPUP_WINDOW_SECONDS": "soon", "FAUCET_TOPUPS_PER_DAY": "-5", "FAUCET_DEV_GRANTS_PER_DAY": "30"}
+        fund = pd.DevFund.from_env(self.path, environ=env, log=lines.append)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all(pd.ROUTE_TOPUP in line for line in lines))
+        self.assertEqual(self.topup(fund, acct(1), [{"account": acct(1)}]).body["code"], pd.PAUSED)
+        self.assertTrue(fund.info(pd.ROUTE_TOPUP)[1]["paused"])
+        self.assertTrue(self.grant(fund, acct(1), ip4(1)).ok)
+        self.assertEqual(fund.info(pd.ROUTE_DEVELOPERS)[1]["per_day"], "30")
+
+    def test_good_settings_log_nothing_and_set_the_pause_folder(self):
+        lines = []
+        other = tempfile.mkdtemp(dir=self.dir)
+        fund = pd.DevFund.from_env(self.path, environ={"FAUCET_DEVFUND_PAUSE_DIR": other,
+                                                       "FAUCET_DEV_GRANT_AMOUNT": "45_000_000"}, log=lines.append)
+        self.assertEqual((lines, fund.cfg.dev_grant_amount, fund.pause_dir), ([], 45_000_000, other))
+        self.assertFalse(fund.paused(pd.ROUTE_DEVELOPERS) or fund.paused(pd.ROUTE_TOPUP))
+
+
 # ── Send outcomes and reservations ──────────────────────────────────────────
 
 
@@ -534,13 +636,33 @@ class TestSendOutcomes(StateDirCase):
         p = self.state()["payouts"][0]
         self.assertEqual((p["status"], p["tx"]), (pd.SENT, "ef" * 32))
 
-    def test_new_account_is_released_and_told_what_to_do(self):
+    def test_new_account_asked_by_id_is_told_to_send_its_initial_key(self):
         fund = self.fund()
         res = self.grant(fund, acct(1), ip4(1))
+        self.assertIsNone(res.initial_key)
         status, reply = fund.send_failed(res.id, ["Error: this account is new on LEZ"])
-        self.assertEqual((status, reply["code"]), (400, pd.NEW_ACCOUNT))
+        self.assertEqual((status, reply["code"]), (400, pd.SEND_INITIAL_KEY))
+        self.assertIn("initial key the wallet shows", reply["error"])
         self.assertEqual(self.state()["payouts"][0]["status"], pd.RELEASED)
         self.assertTrue(self.grant(fund, acct(1), ip4(1), now=T0 + 600).ok)
+
+    def test_new_account_asked_by_key_then_by_id(self):
+        # The usual first-time developer: the ID send says "new", the faucet pays the key, and
+        # the ID form is then refused as the same account.
+        key, account = KEY_VECTORS[0]
+        fund = self.fund()
+        res = self.grant(fund, key, ip4(1))
+        self.assertEqual((res.account, res.initial_key, res.amount), (account, key, 40_000_000))
+        self.assertEqual(self.state()["payouts"][0]["initial_key"], key)
+        self.assertTrue(fund.mark_sent(res.id, "aa" * 32))
+        self.assertEqual(self.grant(fund, account, ip4(2), now=T0 + 60).body["code"], pd.ALREADY_GRANTED)
+
+    def test_a_key_send_that_still_says_new_is_not_asked_for_the_key_again(self):
+        fund = self.fund()
+        res = self.grant(fund, KEY_VECTORS[0][0], ip4(1))
+        status, reply = fund.send_failed(res.id, ["Error: this account is new on LEZ"])
+        self.assertEqual((status, reply["code"]), (422, pd.SEND_FAILED))
+        self.assertEqual(self.state()["payouts"][0]["status"], pd.RELEASED)
 
     def test_a_send_stopped_before_the_chain_is_released(self):
         fund = self.fund()
