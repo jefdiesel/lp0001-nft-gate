@@ -153,7 +153,10 @@ test('sheet: blockers before Approve (another collection, no NFT, no proving too
   const short = Ui.proofSheetModel(req, { ...ctx, publicBalance: '2050000', privateBalance: '4900000' });
   assert.equal(short.canApprove, false);
   assert.equal(short.needsTopup, true);
-  assert.match(short.blocker, /Press Get a top-up, then Approve/);
+  // Get a top-up is named only when its button can show (the core's top-up call is still a placeholder).
+  assert.match(short.blocker, /Add test LEZ to this wallet, then Approve/);
+  assert.match(Ui.proofSheetModel(req, { ...ctx, publicBalance: '2050000', privateBalance: '4900000', topupReady: true }).blocker,
+    /Press Get a top-up, then Approve/);
   assert.equal(short.have, 'You have 6,950,000 test LEZ.');
 
   const shield = Ui.proofSheetModel(req, { ...ctx, publicBalance: '25000000', privateBalance: '0' });
@@ -182,6 +185,10 @@ test('sheet: the core\'s proving-tools check and the name Basecamp reported (0.9
   assert.equal(mb.askedBy, 'quiz_ui (Basecamp reports quiz_backend) · Not in the Registry');
   assert.equal(Ui.readApproveReply(envErr('PROVER_MISSING: x'), 'a').ended, true);
   assert.equal(Ui.readApproveReply(envErr('PROVER_MISSING: x'), 'a').code, 'PROVER_MISSING');
+  // Another proof running: the request still waits (only PROOF_APPROVE_ENDS codes end it).
+  const busy = Ui.readApproveReply(envErr('ACCOUNT_BUSY: A membership proof is already running. Wait for it to finish.'), 'a');
+  assert.deepEqual([busy.ok, busy.ended === true, busy.gone], [false, false, false]);
+  assert.match(busy.line, /Another proof is being made on this computer/);
 });
 
 test('proofFunding follows the core plan (9.5M reserve in private, else public moves the gap plus 5.5M)', () => {
@@ -231,7 +238,8 @@ test('progress words: proving, the block, done, and each failure ends in what to
   assert.deepEqual(p({ state: 'ready', proof: {} }), { phase: 'done', line: 'Done. my_club_ui has its pass.', tone: 'good', detail: '' });
   const f = p({ state: 'failed', code: 'FEE_RESERVE', plain_message: 'Not enough\ntest LEZ' });
   assert.equal(f.phase, 'failed');
-  assert.match(f.line, /Get a top-up, then try again in my_club_ui/);
+  assert.match(f.line, /Add test LEZ to this wallet, then try again in my_club_ui/);
+  assert.match(Ui.proofSheetProgress({ state: 'failed', code: 'FEE_RESERVE' }, 'my_club_ui', true).line, /Press Get a top-up, then try again in my_club_ui/);
   assert.equal(f.detail, 'Not enough test LEZ');
   for (const code of ['PROVER_MISSING', 'NOT_A_MEMBER', 'UNSUPPORTED_COLLECTION', 'PROVER_OUT_OF_MEMORY', 'RPC_UNREACHABLE',
     'ACCOUNT_BUSY', 'PROOF_ON_ITS_WAY', 'OUT_OF_WINDOW', 'SOMETHING_NEW']) {

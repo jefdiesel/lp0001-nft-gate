@@ -1690,7 +1690,8 @@ export function proofSheetModel(req, opts) {
     else if (noNft) blocker = "This wallet holds no " + PROOF_SHEET_COLLECTION_NAME + " NFT yet. Claim one in Your Pioneer first, then ask again in " + app + "."
     else if (downloading) blocker = "Logos Pioneers is downloading its proving tools. Approve when they're in."
     else if (needsProver) blocker = "Logos Pioneers needs its proving tools first (one download). Press Install proving tools, then Approve."
-    else if (isShort) blocker = "Not enough test LEZ for the fees: a proof needs about " + formatLez(PROOF_RESERVE) + " in the private account, or LEZ in the public account to move there. Press Get a top-up, then Approve."
+    else if (isShort) blocker = "Not enough test LEZ for the fees: a proof needs about " + formatLez(PROOF_RESERVE) + " in the private account, or LEZ in the public account to move there. "
+        + (o.topupReady === true ? "Press Get a top-up, then Approve." : "Add test LEZ to this wallet, then Approve.")
 
     var leftMs = (Number(req.expires) || 0) - (Number(o.nowMs) || 0)
     var mins = Math.max(1, Math.ceil(leftMs / 60000))
@@ -1734,6 +1735,9 @@ export var PROOF_SHEET_TELLING_LINE = "Saying no…"
 /// - gone: the request ended before the press (expired, withdrawn or answered);
 /// - ended: the press ended it with a code ("PROVER_MISSING: …", the 0.9 core): `code`;
 /// - otherwise `line` says why nothing started, and the request still waits.
+/// Approve refusals that end the request (it is failed in the core, and the app hears the code).
+export var PROOF_APPROVE_ENDS = ["PROVER_MISSING"]
+
 export function readApproveReply(raw, app) {
     var r = SDK.reply(raw)
     var name = String(app || "the app")
@@ -1752,8 +1756,10 @@ export function readApproveReply(raw, app) {
         return { ok: false, status: null, gone: true, started: false, missing: false,
             line: expired ? requestGoneLine(name, true) : (cancelled ? requestGoneLine(name, false) : name + "'s request has already ended. Nothing was proved.") }
     }
+    // Only these codes end the request when Approve is pressed (the 0.9 core marks it failed);
+    // any other refusal (ACCOUNT_BUSY: another proof is running) leaves it waiting.
     var coded = /^([A-Z][A-Z_]{2,40}):/.exec(err)
-    if (coded) {
+    if (coded && PROOF_APPROVE_ENDS.indexOf(coded[1]) >= 0) {
         return { ok: false, status: null, gone: false, ended: true, code: coded[1], started: false, missing: false,
             line: proofFailureLine(coded[1], name) }
     }
@@ -1832,12 +1838,12 @@ export function openingAppLine(app) {
 /// A proof's state once approved, for the sheet: `{phase, line, tone, detail}` where phase is
 /// "progress", "done" or "failed". `status` is the canonical proof status
 /// ({state, elapsed_seconds, code, plain_message, sent}).
-export function proofSheetProgress(status, app) {
+export function proofSheetProgress(status, app, topupReady) {
     var s = isPlainObject(status) ? status : {}
     var st = String(s.state || "")
     var name = String(app || "the app")
     if (st === "ready") return { phase: "done", line: "Done. " + name + " has its pass.", tone: "good", detail: "" }
-    if (st === "failed") return { phase: "failed", line: proofFailureLine(String(s.code || ""), name), tone: "bad", detail: cleanLine(s.plain_message, 240) }
+    if (st === "failed") return { phase: "failed", line: proofFailureLine(String(s.code || ""), name, topupReady), tone: "bad", detail: cleanLine(s.plain_message, 240) }
     if (st === "rejected") return { phase: "failed", line: declinedLine(name), tone: "", detail: "" }
     if (st === "cancelled") return { phase: "failed", line: name + " stopped the request. Nothing was proved.", tone: "", detail: "" }
     if (st === "expired") return { phase: "failed", line: requestGoneLine(name, true), tone: "", detail: "" }
@@ -1856,13 +1862,14 @@ export function proofSheetProgress(status, app) {
 }
 
 /// Words for a proof that stopped, by the core's code; each ends with what to do next.
-export function proofFailureLine(code, app) {
+export function proofFailureLine(code, app, topupReady) {
     var name = String(app || "the app")
     var c = String(code || "")
     if (c === "PROVER_MISSING") return "Logos Pioneers needs its proving tools, so nothing was proved. Install them, then try again in " + name + "."
     if (c === "NOT_A_MEMBER") return "This wallet holds no " + PROOF_SHEET_COLLECTION_NAME + " NFT, so nothing was proved. Claim one in Your Pioneer first."
     if (c === "UNSUPPORTED_COLLECTION") return "Logos Pioneers can't prove this collection, so nothing was proved."
-    if (c === "FEE_RESERVE") return "Not enough test LEZ for the fees, so nothing was proved. Press Get a top-up, then try again in " + name + "."
+    if (c === "FEE_RESERVE") return "Not enough test LEZ for the fees, so nothing was proved. "
+        + (topupReady === true ? "Press Get a top-up" : "Add test LEZ to this wallet") + ", then try again in " + name + "."
     if (c === "PROVER_OUT_OF_MEMORY") return "This computer ran out of memory while proving. Close other apps (proving needs about 7.5 GB), then try again in " + name + "."
     if (c === "RPC_UNREACHABLE") return "Logos Pioneers couldn't reach the network. Check your internet connection, then try again in " + name + "."
     if (c === "ACCOUNT_BUSY") return "Your wallet was busy with another task. Try again in " + name + " when it has finished."

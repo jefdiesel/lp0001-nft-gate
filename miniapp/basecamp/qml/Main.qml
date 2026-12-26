@@ -161,6 +161,8 @@ Item {
         proverReady: proverReady,
         holdsNftKnown: !usingNamesWallet && coreSync.known,
         holdsNft: holdsNft,
+        // Its words point at Get a top-up only when the button can show.
+        topupReady: Ui.proofSheetCallable("topup", stubMode !== ""),
         nowMs: sheetNowMs
     })
     // Get a top-up (the faucet's /faucet/pioneers/topup, asked through the core).
@@ -2449,7 +2451,7 @@ Item {
     }
 
     function applySheetStatus(status) {
-        var p = Ui.proofSheetProgress(status, sheetReq !== null ? sheetReq.app : "")
+        var p = Ui.proofSheetProgress(status, sheetReq !== null ? sheetReq.app : "", topupOfferedNow)
         sheetPhase = p.phase
         sheetLine = p.line
         sheetLineTone = p.tone
