@@ -8086,6 +8086,16 @@ fn topup_info_request_and_refusal_words() {
                 400,
                 json!({ "error": "x", "code": "SEND_INITIAL_KEY" }).to_string(),
             ),
+            // The faucet's own shape: the retry time as text.
+            "Window1111111111111111111111111" => (
+                429,
+                json!({ "error": "x", "code": "WINDOW_LIMIT", "retry_after": "2027-01-12 09:00 UTC" })
+                    .to_string(),
+            ),
+            "Odd11111111111111111111111111111" => (
+                429,
+                json!({ "error": "x", "code": "TOO_SOON", "retry_after": "line\nbreak" }).to_string(),
+            ),
             k if k.starts_with("00") => (
                 200,
                 json!({ "account": "New1", "amount": "10000000", "tx": TEST_TX }).to_string(),
@@ -8109,6 +8119,12 @@ fn topup_info_request_and_refusal_words() {
     assert_eq!(soon["code"], "TOO_SOON");
     assert_eq!(soon["retry_after"], 3600);
     assert_eq!(soon["words"], crate::faucet::topup_words("TOO_SOON"));
+    let window = crate::faucet::topup_request(&base, "Window1111111111111111111111111", None);
+    assert_eq!(window["code"], "WINDOW_LIMIT");
+    assert_eq!(window["retry_after"], "2027-01-12 09:00 UTC", "{window}");
+    let odd = crate::faucet::topup_request(&base, "Odd11111111111111111111111111111", None);
+    assert_eq!(odd["code"], "TOO_SOON");
+    assert!(odd.get("retry_after").is_none(), "{odd}");
 
     let key = format!("00{}", "ab".repeat(32));
     let new = crate::faucet::topup_request(&base, "New11111111111111111111111111111", Some(&key));

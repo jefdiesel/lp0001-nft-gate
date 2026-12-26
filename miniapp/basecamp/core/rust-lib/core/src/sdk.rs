@@ -1631,9 +1631,7 @@ impl SdkProvider {
                 items.push(format!("Username: {username_preview}"));
             }
             items.push("Your room message (when you enter the room)".to_owned());
-            items.push(
-                "A fresh proof slot on chain (not linked to your private account)".to_owned(),
-            );
+            items.push("A proof slot on chain (not linked to your private account)".to_owned());
             items
         } else {
             offchain_chain_sees()

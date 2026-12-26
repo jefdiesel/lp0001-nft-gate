@@ -556,8 +556,19 @@ fn topup_refusal(err: ureq::Error) -> Value {
                     _ => "REFUSED".to_owned(),
                 });
             let mut out = json!({ "ok": false, "code": code, "words": topup_words(&code) });
-            if let Some(after) = body["retry_after"].as_u64() {
-                out["retry_after"] = json!(after);
+            // The faucet gives the time as text ("2026-12-27 14:05 UTC"); a number is kept too.
+            match &body["retry_after"] {
+                Value::Number(n) => out["retry_after"] = json!(n),
+                Value::String(s) => {
+                    let s = s.trim();
+                    if !s.is_empty()
+                        && s.chars().count() <= 40
+                        && !s.chars().any(char::is_control)
+                    {
+                        out["retry_after"] = json!(s);
+                    }
+                }
+                _ => {}
             }
             out
         }
