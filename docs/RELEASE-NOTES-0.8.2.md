@@ -92,6 +92,10 @@ use the proving tools (the Pioneer claim and room entry are private sends, which
   differs from the one the referee's list gives the game now starts a new claim, for either NFT,
   with a new holding; one of the listed collection is final, as in 0.8.1. The referee's
   Completion collection per game is remembered with its name for the start.
+- A held copy found by the quote that is not the saved claim's own copy (the game's other NFT,
+  or a Completion NFT of a moved collection) now gets a claim record of its own. Before, it took
+  over the saved record and kept that record's holding, so the claim could show one copy's
+  number with another copy's holding.
 
 ## Helper 0.3.3
 

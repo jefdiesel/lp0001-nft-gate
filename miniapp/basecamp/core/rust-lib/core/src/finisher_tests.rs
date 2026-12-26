@@ -3716,6 +3716,100 @@ fn a_completion_nft_of_a_moved_collection_doesnt_block_the_new_one_and_stays_hel
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
+/// A Finisher NFT copy's holding, made up.
+const FIN_HELD_HOLD: &str = "9F74TjpF9PEe23WvDSo6VoA4nNfZAkm3AnK47NU69eKS";
+
+#[cfg(unix)]
+#[test]
+fn a_held_finisher_nft_after_a_moved_completion_nft_gets_its_own_record() {
+    let fx = fixture("cmp-moved-fin");
+    fx.flag("games-completion", true);
+    let mut core = fx.core_v4();
+    // Landed: a copy of the game's old Completion collection (its claim on file), and the
+    // game's Finisher NFT #7 under Your copies.
+    save(&fx.dir, GAME, |c| {
+        c.title = "Gauntlet Run".to_owned();
+        c.state = "landed".to_owned();
+        c.completion = true;
+        c.number = 4;
+        c.config = OLD_CMP_CONFIG.to_owned();
+        c.definition = OLD_CMP_DEF.to_owned();
+        c.collection_name = "Gauntlet Run Completion".to_owned();
+        c.holding = OLD_CMP_HOLD.to_owned();
+        c.holding_open = true;
+        c.submitted = true;
+        c.upload_started = true;
+        c.replay_cid = REPLAY_CID.to_owned();
+        c.replay_sha256 = "11".repeat(32);
+    });
+    crate::collections::CollectionsLocalState::update(&fx.dir, |st| {
+        st.record_copy(crate::collections::HeldCopyRecord {
+            config: OLD_CMP_CONFIG.to_owned(),
+            definition: OLD_CMP_DEF.to_owned(),
+            name: "Gauntlet Run Completion".to_owned(),
+            holding: OLD_CMP_HOLD.to_owned(),
+            copy_number: 4,
+            ..Default::default()
+        });
+        st.record_copy(crate::collections::HeldCopyRecord {
+            config: FIN_CONFIG.to_owned(),
+            definition: FIN_DEF.to_owned(),
+            name: "Gauntlet Run Finishers".to_owned(),
+            holding: FIN_HELD_HOLD.to_owned(),
+            copy_number: 7,
+            ..Default::default()
+        });
+    })
+    .unwrap();
+
+    // A run with Continue earns the Finisher NFT, which is held: nothing to pay, and the claim's
+    // record becomes that copy's, not the old Completion NFT's holding with the Finisher's number.
+    let cont = call(&mut core, "quote", &params(&continued_run()));
+    assert_eq!(cont["already"], true, "{cont}");
+    assert_eq!(
+        cont["message"], "You already have this game's Finisher NFT (#7).",
+        "{cont}"
+    );
+    let c = saved(&fx.dir, GAME);
+    assert_eq!(
+        (
+            c.completion,
+            c.number,
+            c.config.as_str(),
+            c.definition.as_str(),
+            c.holding.as_str(),
+            c.collection_name.as_str()
+        ),
+        (
+            false,
+            7,
+            FIN_CONFIG,
+            FIN_DEF,
+            FIN_HELD_HOLD,
+            "Gauntlet Run Finishers"
+        )
+    );
+    assert!(
+        c.earned("11".repeat(32).as_str()),
+        "the old copy's run stays earned"
+    );
+    let held = crate::collections::CollectionsLocalState::load(&fx.dir);
+    assert!(
+        held.copies
+            .iter()
+            .any(|h| h.config == OLD_CMP_CONFIG && h.copy_number == 4),
+        "the old Completion NFT stays in Your copies"
+    );
+
+    // A run without Continue still earns the listed Completion NFT.
+    let clean = call(&mut core, "quote", &params(&replay_text(GAME, ROOT, "WON")));
+    assert_eq!(clean["already"], false, "{clean}");
+    assert_eq!(clean["nft"], "completion", "{clean}");
+    assert_eq!(clean["collection"]["config"], CMP_CONFIG, "{clean}");
+    assert_eq!(fx.runs("chunk-upload") + fx.runs("holding-open"), 0);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
 #[test]
 fn only_a_landed_completion_nft_of_another_collection_counts_as_moved() {
     let c = FinisherClaim {

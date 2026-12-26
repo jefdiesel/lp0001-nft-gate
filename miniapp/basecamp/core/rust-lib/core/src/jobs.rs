@@ -3696,9 +3696,17 @@ fn record_held_as_landed(
             game_id: game_id.to_owned(),
             ..Default::default()
         });
-        // A claim for the other NFT with nothing paid yet (0.8.1): its run didn't earn this copy,
-        // so it isn't kept as the copy's run; the runs that earned an NFT are.
-        if c.completion != completion && !finisher::anything_started(c) {
+        // An accepted claim of another copy (0.8.2): the game's other NFT, or a Completion NFT of
+        // a collection the game no longer lists. Its holding and collection are that copy's, so
+        // this copy gets a record of its own; the other copy stays under "Your copies", and the
+        // runs that earned an NFT are kept.
+        if c.accepted() && (c.completion != completion || c.config != held.config) {
+            *c = finisher::fresh_after_landed(c);
+            c.collection_name = held.name.clone();
+            c.uri = held.uri.clone();
+        } else if c.completion != completion && !finisher::anything_started(c) {
+            // A claim for the other NFT with nothing paid yet (0.8.1): its run didn't earn this
+            // copy, so it isn't kept as the copy's run; the runs that earned an NFT are.
             *c = FinisherClaim {
                 game_id: c.game_id.clone(),
                 name: c.name.clone(),
