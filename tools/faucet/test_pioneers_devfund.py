@@ -510,6 +510,19 @@ class TestSendOutcomes(StateDirCase):
         for lines, want in cases.items():
             self.assertEqual(pd.classify_failed_send(lines), want, lines)
 
+    def test_check_decides_like_reserve_and_records_nothing(self):
+        fund = self.fund()
+        dry = fund.check(pd.ROUTE_DEVELOPERS, body(acct(1)), ip4(1), now=T0)
+        self.assertTrue(dry.ok)
+        self.assertEqual((dry.id, dry.amount), ("", 40_000_000))
+        self.assertFalse(os.path.exists(self.path))
+        self.assertTrue(self.grant(fund, acct(1), ip4(1)).ok)
+        self.assertEqual(fund.check(pd.ROUTE_DEVELOPERS, body(acct(1)), ip4(2), now=T0).body["code"],
+                         pd.ALREADY_GRANTED)
+        self.assertEqual(fund.check(pd.ROUTE_TOPUP, body(acct(1)), ip4(1), pioneers=[], now=T0).body["code"],
+                         pd.NOT_A_PIONEER)
+        self.assertEqual(len(self.state()["payouts"]), 1)
+
     def test_reservation_is_on_disk_before_the_send(self):
         fund = self.fund()
         res = self.grant(fund, acct(1), ip4(1))
@@ -710,7 +723,7 @@ class TestOperatorCommands(StateDirCase):
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = pd._main(["--state", self.path, *argv])
+            code = pd._main([*argv, "--state", self.path])
         return code, out.getvalue(), err.getvalue()
 
     def test_held_lists_open_payouts_and_release_frees_one(self):

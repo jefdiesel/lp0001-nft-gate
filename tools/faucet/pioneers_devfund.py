@@ -579,7 +579,8 @@ def _valid_payout(p: Any) -> bool:
 class DevFund:
     """The two routes' rules over one state file. Thread-safe; with fcntl also process-safe.
 
-    The faucet server calls reserve() before it sends, then mark_sent() with the hash, or
+    The faucet server may call check() first to answer refusals without waiting, then calls
+    reserve() before it sends, then mark_sent() with the hash, or
     release() / send_failed() when there is none, and mark_unconfirmed() when a sent payout
     never shows up. Each call reads the state file afresh, so operator changes take effect."""
 
@@ -745,6 +746,24 @@ class DevFund:
         """Checks a POST and, if it may be paid, records the payout as reserved before
         returning. `body` is the raw request body, `address` the client address the faucet
         derives for its other routes, `pioneers` the Pioneers grant records it keeps."""
+        return self._decide(route, body, address, pioneers, now, record=True)
+
+    def check(
+        self,
+        route: str,
+        body: Any,
+        address: Any,
+        *,
+        pioneers: Any = (),
+        now: Optional[float] = None,
+    ) -> Reservation:
+        """The same decision as reserve(), recording nothing: lets the faucet answer a refusal
+        at once instead of waiting for its send lock. Only reserve() may lead to a send."""
+        return self._decide(route, body, address, pioneers, now, record=False)
+
+    def _decide(
+        self, route: str, body: Any, address: Any, pioneers: Any, now: Optional[float], *, record: bool
+    ) -> Reservation:
         kind = _ROUTE_KIND.get(route)
         if kind is None:
             return _refused(NOT_FOUND)
@@ -789,6 +808,8 @@ class DevFund:
             if found is not None:
                 code, words, extra = found
                 return _refused(code, words, **extra)
+            if not record:
+                return Reservation(True, 200, {}, route=route, account=account, amount=payout["amount"])
             payouts.append(payout)
             self._save(state, when)
         return Reservation(
@@ -875,10 +896,11 @@ class DevFund:
 
 def _main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Operator commands for the developer funding routes.")
-    parser.add_argument("--state", default=STATE_FILE_NAME, help="the state file")
+    state = argparse.ArgumentParser(add_help=False)
+    state.add_argument("--state", default=STATE_FILE_NAME, help="the state file")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("held", help="list payouts that are reserved, held or unconfirmed")
-    rel = sub.add_parser("release", help="release a payout whose send never reached the chain")
+    sub.add_parser("held", parents=[state], help="list payouts that are reserved, held or unconfirmed")
+    rel = sub.add_parser("release", parents=[state], help="release a payout whose send never reached the chain")
     rel.add_argument("id")
     rel.add_argument("--reason", default="released by the operator")
     args = parser.parse_args(argv)
