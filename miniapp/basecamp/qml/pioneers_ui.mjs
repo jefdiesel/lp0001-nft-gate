@@ -1496,15 +1496,17 @@ export function txLanded(kind, before, now) {
 // anything is proved, approves or says no, follows the proof, and brings the person back.
 
 /// Every core call the sheet makes, in one place, so a change in the core is one edit here.
-/// `live: false` marks a name the core doesn't have yet (waiting for the core's 0.9 work):
-/// - progress: an owner-only read of another app's request once approved (pending_requests
-///   lists only waiting ones, and membership_proof_status answers only the app that asked);
-/// - topup: an owner-only faucet top-up for the wallet's own public account.
+/// - progress: membership_proof_status read by this app for another app's request once
+///   approved. Core 0.6.2 answers only the app that asked ("No such membership proof request
+///   for this app."): the sheet then says the app shows the progress (readProgressReply). The
+///   0.9 core lets the owner read any app's request.
+/// - topup (`live: false`, a placeholder name until the 0.9 core has it): an owner-only faucet
+///   top-up for the wallet's own public account. Not called while `live` is false.
 export var PROOF_SHEET_API = {
     pending: { method: "pending_requests", live: true },
     approve: { method: "approve_request", live: true },
     reject: { method: "reject_request", live: true },
-    progress: { method: "owner_request_status", live: false },
+    progress: { method: "membership_proof_status", live: true },
     topup: { method: "faucet_topup", live: false }
 }
 
@@ -1577,9 +1579,15 @@ export function readProofRequests(raw, nowMs, selfApp) {
         var expires = Number(q.expires) || 0
         if (expires > 0 && now > 0 && expires <= now) continue
         var ttl = Number(sheet.ttl_ms !== undefined ? sheet.ttl_ms : sheet.ttl) || 0
+        // The name Basecamp reported, when the core keeps it apart from the app's name (a call
+        // through the app's backend module).
+        var caller = cleanAppName(sheet.caller)
         items.push({
             id: String(q.id || ""),
             app: app,
+            caller: caller !== "" ? caller : app,
+            // "needs_prover" or "downloading_prover" while the proving tools can't make it.
+            check: String(q.check || sheet.check || ""),
             created: Number(q.created) || 0,
             expires: expires,
             program: String(sheet.program || ""),
@@ -1673,12 +1681,14 @@ export function proofSheetModel(req, opts) {
     cost += "."
     var haveLine = known ? "You have " + formatCount(have) + " test LEZ." : "Reading your balance…"
 
-    var needsProver = o.proverReady === false
+    var downloading = req.check === "downloading_prover"
+    var needsProver = !downloading && (o.proverReady === false || req.check === "needs_prover")
     var noNft = o.holdsNftKnown === true && o.holdsNft !== true
     var isShort = known && funding === "short"
     var blocker = ""
     if (!ours) blocker = "Logos Pioneers can only prove the " + PROOF_SHEET_COLLECTION_NAME + " collection, so it can't make this proof. Press Not now."
     else if (noNft) blocker = "This wallet holds no " + PROOF_SHEET_COLLECTION_NAME + " NFT yet. Claim one in Your Pioneer first, then ask again in " + app + "."
+    else if (downloading) blocker = "Logos Pioneers is downloading its proving tools. Approve when they're in."
     else if (needsProver) blocker = "Logos Pioneers needs its proving tools first (one download). Press Install proving tools, then Approve."
     else if (isShort) blocker = "Not enough test LEZ for the fees: a proof needs about " + formatLez(PROOF_RESERVE) + " in the private account, or LEZ in the public account to move there. Press Get a top-up, then Approve."
 
@@ -1689,7 +1699,7 @@ export function proofSheetModel(req, opts) {
     return {
         app: app,
         title: app + " asks you to prove you hold a " + PROOF_SHEET_COLLECTION_NAME + " NFT",
-        askedBy: app + " · " + PROOF_SHEET_NOT_LISTED,
+        askedBy: app + (req.caller && req.caller !== app ? " (Basecamp reports " + req.caller + ")" : "") + " · " + PROOF_SHEET_NOT_LISTED,
         askedByNote: "The app's name as Basecamp reports it.",
         collection: collectionLine,
         collectionOk: ours,
@@ -1718,10 +1728,11 @@ export function proofSheetMoreLine(n) {
 export var PROOF_SHEET_STARTING_LINE = "Starting the proof…"
 export var PROOF_SHEET_TELLING_LINE = "Saying no…"
 
-/// What an approve_request reply means: `{ok, status, line, gone, started, missing}`.
+/// What an approve_request reply means: `{ok, status, line, gone, ended, code, started, missing}`.
 /// - ok: the proof started (`status` is its first state);
 /// - started: it was already running (a second press, or an answer that came late);
 /// - gone: the request ended before the press (expired, withdrawn or answered);
+/// - ended: the press ended it with a code ("PROVER_MISSING: …", the 0.9 core): `code`;
 /// - otherwise `line` says why nothing started, and the request still waits.
 export function readApproveReply(raw, app) {
     var r = SDK.reply(raw)
@@ -1740,6 +1751,11 @@ export function readApproveReply(raw, app) {
         var cancelled = m !== null && m[1] === "cancelled"
         return { ok: false, status: null, gone: true, started: false, missing: false,
             line: expired ? requestGoneLine(name, true) : (cancelled ? requestGoneLine(name, false) : name + "'s request has already ended. Nothing was proved.") }
+    }
+    var coded = /^([A-Z][A-Z_]{2,40}):/.exec(err)
+    if (coded) {
+        return { ok: false, status: null, gone: false, ended: true, code: coded[1], started: false, missing: false,
+            line: proofFailureLine(coded[1], name) }
     }
     if (r.unclear === true || r.busy === true) {
         return { ok: false, status: null, gone: false, started: false, missing: false,
@@ -1859,7 +1875,9 @@ export function proofFailureLine(code, app) {
 /// of another app's request yet, so the sheet stops following and says where to look.
 export function readProgressReply(raw) {
     var r = SDK.reply(raw)
-    if (!r.ok) return { ok: false, status: null, missing: r.missing === true || /no such method|unknown method|not a method/i.test(String(r.error || "")) }
+    // Core 0.6.2 answers the owner "No such membership proof request for this app." for another
+    // app's request: as good as no read at all.
+    if (!r.ok) return { ok: false, status: null, missing: r.missing === true || /no such method|unknown method|not a method|request for this app/i.test(String(r.error || "")) }
     var v = isPlainObject(r.value) ? r.value : {}
     var st = isPlainObject(v.status) ? v.status : null
     if (!st) {

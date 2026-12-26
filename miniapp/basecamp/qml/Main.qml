@@ -2380,6 +2380,10 @@ Item {
                     sheetProgressUnknown = true
                     sheetLine = Ui.progressUnknownLine(req.app)
                 }
+            } else if (res.ended) {
+                // The press ended it (no proving tools, say): the app hears the same code.
+                markSheetAnswered(req.id)
+                applySheetStatus({ state: "failed", code: res.code })
             } else if (res.gone) {
                 markSheetAnswered(req.id)
                 clearProofSheet()

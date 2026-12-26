@@ -34,7 +34,7 @@ const ctx = {
 
 // ── The adapter ──
 
-test('adapter: every sheet call is in PROOF_SHEET_API, with text arguments; the two missing ones are marked', () => {
+test('adapter: every sheet call is in PROOF_SHEET_API, with text arguments; the top-up placeholder is marked', () => {
   assert.deepEqual(Object.keys(Ui.PROOF_SHEET_API).sort(), ['approve', 'pending', 'progress', 'reject', 'topup']);
   assert.deepEqual(Ui.proofSheetCall('pending'), { module: 'logos_pioneers_core', method: 'pending_requests', args: [] });
   assert.deepEqual(Ui.proofSheetCall('approve', 'r1'), { module: 'logos_pioneers_core', method: 'approve_request', args: ['r1', ''] });
@@ -45,14 +45,16 @@ test('adapter: every sheet call is in PROOF_SHEET_API, with text arguments; the 
   for (const name of Object.keys(Ui.PROOF_SHEET_API)) {
     for (const a of Ui.proofSheetCall(name, 'x').args) assert.equal(typeof a, 'string');
   }
-  // In the core's lidl today: pending, approve, reject. Not yet: progress and topup (0.9 core work).
+  // In the core's lidl today: pending, approve, reject, progress (membership_proof_status). Not yet:
+  // topup (a placeholder name until the 0.9 core has it).
   const lidl = readFileSync(new URL('../basecamp/core/lidl/logos_pioneers_core.lidl', import.meta.url), 'utf8');
   for (const [name, c] of Object.entries(Ui.PROOF_SHEET_API)) {
     assert.equal(lidl.includes(`method ${c.method}(`), c.live, `${name}: live must say whether the lidl has ${c.method}`);
   }
   assert.equal(Ui.proofSheetCallable('pending', false), true);
-  assert.equal(Ui.proofSheetCallable('progress', false), false);
-  assert.equal(Ui.proofSheetCallable('progress', true), true);
+  assert.equal(Ui.PROOF_SHEET_API.progress.method, 'membership_proof_status');
+  assert.equal(Ui.proofSheetCallable('topup', false), false);
+  assert.equal(Ui.proofSheetCallable('topup', true), true);
   assert.equal(Ui.proofSheetCallable('nope', true), false);
 });
 
@@ -163,6 +165,25 @@ test('sheet: blockers before Approve (another collection, no NFT, no proving too
   assert.equal(unknown.have, 'Reading your balance…');
 });
 
+test('sheet: the core\'s proving-tools check and the name Basecamp reported (0.9 core fields)', () => {
+  const list = [
+    { ...pending('a', 'my_club_ui'), check: 'needs_prover' },
+    { ...pending('b', 'quiz_ui', { created: NOW }), sheet: { ...pending('b', 'quiz_ui').sheet, check: 'downloading_prover', caller: 'quiz_backend' } },
+  ];
+  const [a, b] = Ui.readProofRequests(env(list), NOW).items;
+  assert.equal(a.check, 'needs_prover');
+  const ma = Ui.proofSheetModel(a, ctx);
+  assert.equal(ma.needsProver, true);
+  assert.equal(ma.canApprove, false);
+  const mb = Ui.proofSheetModel(b, ctx);
+  assert.equal(mb.needsProver, false);
+  assert.equal(mb.canApprove, false);
+  assert.match(mb.blocker, /downloading its proving tools/);
+  assert.equal(mb.askedBy, 'quiz_ui (Basecamp reports quiz_backend) · Not in the Registry');
+  assert.equal(Ui.readApproveReply(envErr('PROVER_MISSING: x'), 'a').ended, true);
+  assert.equal(Ui.readApproveReply(envErr('PROVER_MISSING: x'), 'a').code, 'PROVER_MISSING');
+});
+
 test('proofFunding follows the core plan (9.5M reserve in private, else public moves the gap plus 5.5M)', () => {
   assert.equal(Ui.proofFunding('0', '9500000', '0'), 'enough');
   assert.equal(Ui.proofFunding('0', '9000000', '500000'), 'enough');
@@ -224,7 +245,9 @@ test('progress words: proving, the block, done, and each failure ends in what to
   assert.equal(r.ok, true);
   assert.equal(r.status.elapsed_seconds, 61);
   assert.equal(Ui.readProgressReply(env({ state: 'done' })).status.state, 'ready');
-  assert.equal(Ui.readProgressReply('unknown method: owner_request_status').missing, true);
+  assert.equal(Ui.readProgressReply('unknown method: membership_proof_status').missing, true);
+  // Core 0.6.2 answers the owner this for another app's request: no read, so no progress.
+  assert.equal(Ui.readProgressReply(envErr('No such membership proof request for this app.')).missing, true);
   assert.equal(Ui.readProgressReply(envErr('No such request.')).missing, false);
   assert.match(Ui.progressUnknownLine('my_club_ui'), /^Approved\..*my_club_ui shows how it goes\.$/);
 });
@@ -318,14 +341,14 @@ test('Main: Approve gives feedback at once, follows the proof, ends done, and Ba
   take('pending_requests').reply(env([]));
   assert.equal(main.sheetPhase, 'progress');
   main.pollSheetProgress();
-  take('owner_request_status', 'r1').reply(env({ state: 'running', status: { state: 'proving', elapsed_seconds: 190 } }));
+  take('membership_proof_status', 'r1').reply(env({ state: 'running', status: { state: 'proving', elapsed_seconds: 190 } }));
   assert.equal(main.sheetLine, 'Proving on this computer · 3 min of about 8');
   clock.now += 3000;
   main.pollSheetProgress();
-  take('owner_request_status', 'r1').reply(env({ state: 'sent', status: { state: 'waiting-for-block' } }));
+  take('membership_proof_status', 'r1').reply(env({ state: 'sent', status: { state: 'waiting-for-block' } }));
   assert.equal(main.sheetLine, 'Waiting for a block');
   main.pollSheetProgress();
-  take('owner_request_status', 'r1').reply(env({ state: 'done', status: { state: 'ready', proof: {} } }));
+  take('membership_proof_status', 'r1').reply(env({ state: 'done', status: { state: 'ready', proof: {} } }));
   assert.equal(main.sheetPhase, 'done');
   assert.equal(main.sheetLine, 'Done. my_club_ui has its pass.');
   main.backToRequester();
@@ -338,17 +361,35 @@ test('Main: Approve gives feedback at once, follows the proof, ends done, and Ba
   assert.equal(main.sheetPhase, 'ask');
 });
 
-test('Main: with no owner progress read in the core, Approve says the app shows the progress', () => {
+test('Main: when the core won\'t let this app read the proof, the sheet says the app shows the progress', () => {
   const { main, take } = app();
   main.pollProofRequests();
   take('pending_requests').reply(env([pending('r1', 'my_club_ui')]));
   main.approveAppRequest();
   take('approve_request').reply(env({ request: 'r1', state: 'running', status: { state: 'checking' } }));
   assert.equal(main.sheetPhase, 'progress');
+  main.pollSheetProgress();
+  take('membership_proof_status', 'r1').reply(envErr('No such membership proof request for this app.'));
+  assert.equal(main.sheetPhase, 'progress');
   assert.equal(main.sheetProgressUnknown, true);
   assert.match(main.sheetLine, /^Approved\. .* my_club_ui shows how it goes\.$/);
   main.pollSheetProgress();
-  assert.throws(() => take('owner_request_status'));
+  assert.throws(() => take('membership_proof_status'));
+});
+
+test('Main: an Approve that ends the request with a code (no proving tools) ends the sheet failed', () => {
+  const { main, take } = app();
+  main.pollProofRequests();
+  take('pending_requests').reply(env([pending('r1', 'my_club_ui')]));
+  main.approveAppRequest();
+  take('approve_request').reply(envErr("PROVER_MISSING: RISC Zero's prover isn't installed yet."));
+  assert.equal(main.sheetPhase, 'failed');
+  assert.equal(main.sheetFailCode, 'PROVER_MISSING');
+  assert.match(main.sheetLine, /needs its proving tools, so nothing was proved/);
+  // Its leaving the waiting list is no "withdrawn".
+  main.pollProofRequests();
+  take('pending_requests').reply(env([]));
+  assert.equal(main.sheetPhase, 'failed');
 });
 
 test('Main: a refused Approve leaves the request waiting, with plain words and Try again', () => {
@@ -444,7 +485,7 @@ test('Main: the sheet is placed above the tabs, and its file only lays out words
     assert.ok(main.includes(s), s);
   }
   // Only Main.qml's adapter names reach the core for the sheet.
-  for (const m of ['"pending_requests"', '"owner_request_status"', '"faucet_topup"']) assert.ok(!main.includes(m), m);
+  for (const m of ['"pending_requests"', '"faucet_topup"']) assert.ok(!main.includes(m), m);
   assert.match(sheet, /label: "Approve"|"Approve"/);
   assert.ok(sheet.includes('label: "Not now"'));
   assert.ok(sheet.includes('"Back to " + sheet.appName'));

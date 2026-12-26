@@ -1788,9 +1788,10 @@ export function createStubBridge(mode) {
             sq.state = "running"
             return envOk({ request: sq.id, kind: sq.kind, state: "running", collection: STUB_COL, status: { state: "checking" } })
         }
-        if (method === "owner_request_status") {
+        if (method === "membership_proof_status" && String(a[0] || "").indexOf("req-") === 0) {
             var pm = state.mode
-            if (pm === "sheet-unfollowed") return "unknown method: owner_request_status"
+            // Core 0.6.2 answers only the app that asked.
+            if (pm === "sheet-unfollowed") return envErr("No such membership proof request for this app.")
             var pst = { state: "proving", elapsed_seconds: 190 }
             if (pm === "sheet-shield") pst = { state: "waiting-for-block", sent: "shield" }
             if (pm === "sheet-block") pst = { state: "waiting-for-block" }
