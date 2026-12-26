@@ -5760,7 +5760,9 @@ fn a_409_claim_with_a_short_balance_says_how_much_to_add() {
     );
     assert!(w.contains("holds 2,000,000 LEZ"), "{w}");
     assert!(w.contains("Add 3,000,000 LEZ more"), "{w}");
-    assert!(w.contains("Try again"), "{w}");
+    // 0.8.1: the row's button is Claim, so the words say "claim again", never "Try again".
+    assert!(w.contains("then claim again"), "{w}");
+    assert!(!w.contains("Try again"), "{w}");
     assert_eq!(
         claim_already_paid_words(None, 5_000_000),
         FUNDS_NOT_ARRIVED_CLAIM
