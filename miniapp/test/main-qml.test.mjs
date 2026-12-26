@@ -2245,21 +2245,30 @@ test('0.9: the sheet shows one line for a claim on its way: the referee\'s newer
   assert.equal(FinUi.onItsWayLine({ state: 'verified', number: 3 }), 'Verified. Finisher NFT #3 is on its way.');
 });
 
-test('0.9: the game claim sheet says "about X (at most Y)" once the quote gives a likely cost (placeholder field)', () => {
-  assert.equal(FinUi.QUOTE_LIKELY.placeholder, true, 'the core has not named its field yet');
-  // Today's quote: the caps alone, as in 0.8.2.
+test('0.9: the game claim sheet says "about X (at most Y)" from the core 0.7.0 quote\'s likely costs', () => {
+  // The core's names (jobs.rs): flat keys in `costs`, beside the caps.
+  assert.deepEqual(FinUi.QUOTE_LIKELY, { object: 'costs', prefix: 'likely_', cap: 'at_most' });
+  const jobs = readFileSync(new URL('../basecamp/core/rust-lib/core/src/jobs.rs', import.meta.url), 'utf8');
+  for (const k of ['likely_storage', 'likely_holding', 'likely_total', 'at_most']) assert.ok(jobs.includes(`"${k}":`), k);
+  // A quote without them (a core before 0.7.0): the caps alone, as in 0.8.2.
   const now = FinUi.sheetModel(FIN_QUOTE);
   assert.deepEqual(now.lines.map((l) => l.value), ['about 3,100,000 LEZ to store it (4,000 bytes)', 'about 2,000,000 LEZ to open it', 'about 5,100,000 LEZ']);
   assert.equal(now.likelyTotal, -1);
-  const q = { ...FIN_QUOTE, [FinUi.QUOTE_LIKELY.object]: { storage: '1200000', holding: '2000000', total: '3200000' } };
-  const m = FinUi.sheetModel(q);
+  const costs = { ...FIN_QUOTE.costs, at_most: '5100000', likely_storage: '1200000', likely_holding: '340000', likely_total: '1540000',
+    base_fee_exec: 8, base_fee_stor: 8 };
+  const m = FinUi.sheetModel({ ...FIN_QUOTE, costs });
   assert.deepEqual(m.lines.map((l) => l.value), [
     'about 1,200,000 LEZ (at most 3,100,000 LEZ) to store its 4,000 bytes',
-    'about 2,000,000 LEZ to open it',
-    'about 3,200,000 LEZ (at most 5,100,000 LEZ)',
+    'about 340,000 LEZ (at most 2,000,000 LEZ) to open it',
+    'about 1,540,000 LEZ (at most 5,100,000 LEZ)',
   ]);
-  assert.equal(m.likelyTotal, 3200000);
+  assert.equal(m.likelyTotal, 1540000);
   assert.equal(m.total, 5100000, 'enough or not is still judged on the cap');
-  assert.equal(FinUi.likelyCost({ [FinUi.QUOTE_LIKELY.object]: { total: 'x' } }, 'total'), -1);
+  // The fees couldn't be read: the likely fields are null, and the sheet says today's line.
+  const unread = { ...FIN_QUOTE.costs, at_most: '5100000', likely_storage: null, likely_holding: null, likely_total: null,
+    base_fee_exec: null, base_fee_stor: null };
+  assert.deepEqual(FinUi.sheetModel({ ...FIN_QUOTE, costs: unread }).lines.map((l) => l.value), now.lines.map((l) => l.value));
+  assert.equal(FinUi.likelyCost({ costs: { likely_total: 'x' } }, 'total'), -1);
+  assert.equal(FinUi.likelyCost({ costs: { likely_total: '-3' } }, 'total'), -1);
   assert.equal(FinUi.costWords(-1, '7'), 'about 7 LEZ');
 });

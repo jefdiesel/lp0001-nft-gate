@@ -1497,21 +1497,23 @@ export function txLanded(kind, before, now) {
 
 /// Every core call the sheet makes, in one place, so a change in the core is one edit here.
 /// - progress: membership_proof_status read by this app for another app's request once
-///   approved. Core 0.6.2 answers only the app that asked ("No such membership proof request
-///   for this app."): the sheet then says the app shows the progress (readProgressReply). The
-///   0.9 core lets the owner read any app's request.
-/// - topup (`live: false`, a placeholder name until the 0.9 core has it): an owner-only faucet
-///   top-up for the wallet's own public account. Not called while `live` is false.
+///   approved. Core 0.7.0 lets the owner read any app's request, so the sheet follows the
+///   proof to its end; readProgressReply says when it can't (an unknown method, or a request
+///   the core no longer has).
+/// - topup / topupInfo: the core's owner-only `topup(action)` (0.7.0): "request" asks the faucet
+///   for a top-up of this wallet's public account, "info" reads the route's amount and limits.
 export var PROOF_SHEET_API = {
     pending: { method: "pending_requests", live: true },
     approve: { method: "approve_request", live: true },
     reject: { method: "reject_request", live: true },
     progress: { method: "membership_proof_status", live: true },
-    topup: { method: "faucet_topup", live: false }
+    topup: { method: "topup", live: true },
+    topupInfo: { method: "topup", live: true }
 }
 
-/// The module call for `name` ("pending", "approve", "reject", "progress", "topup"), every
-/// argument as text: `{module, method, args}`, or null for a name the adapter doesn't know.
+/// The module call for `name` ("pending", "approve", "reject", "progress", "topup",
+/// "topupInfo"), every argument as text: `{module, method, args}`, or null for a name the
+/// adapter doesn't know.
 export function proofSheetCall(name, requestId) {
     var c = PROOF_SHEET_API[name]
     if (!c) return null
@@ -1519,6 +1521,8 @@ export function proofSheetCall(name, requestId) {
     var args = []
     if (name === "approve") args = [id, ""]
     else if (name === "reject" || name === "progress") args = [id]
+    else if (name === "topup") args = ["request"]
+    else if (name === "topupInfo") args = ["info"]
     return { module: CORE_MODULE, method: c.method, args: args }
 }
 
@@ -1558,6 +1562,38 @@ function cleanAppName(raw) {
     return s
 }
 
+/// A collection's name from the core's sheet: plain words, at most 60 characters.
+function cleanCollectionName(raw) {
+    var s = cleanLine(raw, 61)
+    if (s.length > 60 || !/^[A-Za-z0-9][A-Za-z0-9 .'&-]*$/.test(s)) return ""
+    return s
+}
+
+// Words no line on the sheet may use: the pass isn't new each time, and the chain never sees
+// the collection.
+var SHEET_NEVER = /\bfresh\b|NFT of collection/i
+
+/// One of the core's sheet lines, or "" when it has none or one the sheet can't show.
+function coreSheetLine(raw) {
+    if (typeof raw !== "string") return ""
+    var s = cleanLine(raw, 241)
+    if (s.length > 240 || SHEET_NEVER.test(s)) return ""
+    return s
+}
+
+/// One of the core's sheet lists (1 to 6 lines), or [] when any line can't be shown (`bad`:
+/// words this list may not use): the sheet then shows its own list, never part of the core's.
+function coreSheetList(raw, bad) {
+    if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) return []
+    var out = []
+    for (var i = 0; i < raw.length; i++) {
+        var line = coreSheetLine(raw[i])
+        if (line === "" || (bad && bad.test(line))) return []
+        out.push(line)
+    }
+    return out
+}
+
 /// The membership proof requests waiting for this person, from a `pending_requests` reply:
 /// `{ok, items, missing, error}`. Only off-chain proofs asked by another app open the sheet:
 /// this app's own room proof is approved by its own button, and an on-chain request from
@@ -1580,7 +1616,7 @@ export function readProofRequests(raw, nowMs, selfApp) {
         if (expires > 0 && now > 0 && expires <= now) continue
         var ttl = Number(sheet.ttl_ms !== undefined ? sheet.ttl_ms : sheet.ttl) || 0
         // The name Basecamp reported, when the core keeps it apart from the app's name (a call
-        // through the app's backend module).
+        // through the app's backend module, `<app>_backend`).
         var caller = cleanAppName(sheet.caller)
         items.push({
             id: String(q.id || ""),
@@ -1593,7 +1629,13 @@ export function readProofRequests(raw, nowMs, selfApp) {
             program: String(sheet.program || ""),
             collection: String(sheet.collection || ""),
             purpose: cleanLine(sheet.purpose, 120),
-            ttlMs: ttl > 0 ? ttl : 0
+            // The length the app asked for (ms); the pass is that rounded up to 1, 6 or 24 h.
+            ttlMs: ttl > 0 ? ttl : 0,
+            // The core's own facts (0.7.0 sheet), each "" or [] when it gives none.
+            collectionName: cleanCollectionName(sheet.collection_name),
+            chainSees: coreSheetList(sheet.chain_sees, null),
+            nobodyLearns: coreSheetList(sheet.nobody_learns, /collection/i),
+            time: coreSheetLine(sheet.time)
         })
     }
     items = items.filter(function(it) { return it.id !== "" })
@@ -1638,48 +1680,80 @@ export function canAffordProof(publicBal, privateBal, pendingPrivateBal) {
     return proofFunding(publicBal, privateBal, pendingPrivateBal) !== "short"
 }
 
+/// The pass the helper makes for a requested length (ms): the smallest of 1, 6 and 24 hours
+/// that covers it (core/sdk.rs pass_length); 0 when none was given.
+export function passLengthMs(ms) {
+    var t = Number(ms) || 0
+    if (t <= 0) return 0
+    var lengths = [3600000, 21600000, 86400000]
+    for (var i = 0; i < lengths.length; i++) if (lengths[i] >= t) return lengths[i]
+    return t
+}
+
 function passLengthWords(ms) {
-    var h = Math.round((Number(ms) || 0) / 3600000)
+    var h = Math.round(passLengthMs(ms) / 3600000)
     if (h <= 0) return ""
     return h === 1 ? "1 hour" : h + " hours"
 }
 
 export var PROOF_SHEET_COLLECTION_NAME = "Logos Pioneers"
 export var PROOF_SHEET_NOT_LISTED = "Not in the Registry"
+/// What the asking app learns. The pass length comes from the request (core: the pass is the
+/// asked length rounded up to 1, 6 or 24 hours).
+export var PROOF_SHEET_PASS_NUMBER_LINE =
+    "A pass number that is the same each time you prove with this NFT, so two apps that compare notes can tell the same holding proved to both."
+/// What anyone watching the chain sees, when the core gives no list of its own (an older core).
 export var PROOF_SHEET_PUBLIC_LIST = [
-    "A short-lived pass, written on the chain through the Logos gate.",
-    "The pass number is the same each time you prove with this NFT, so two apps that compare notes can tell the same holding proved to both."
+    "A short-lived pass, written on the chain through the Logos gate at this NFT's pass number.",
+    "A private transaction that pays the fee.",
+    "If the private account needs fee money: a move of test LEZ from your public account to your private account."
 ]
+/// What nobody learns, when the core gives no list of its own.
 export var PROOF_SHEET_HIDDEN_LIST = ["Which NFT you hold", "Which account holds it", "Your balances"]
 export var PROOF_SHEET_REPLACE_LINE =
     "One pass per NFT: this proof replaces any pass you made before with this NFT, here or in another app, and a newer proof will replace this one."
+/// The time, when the core doesn't say it; the sheet adds PROOF_SHEET_KEEP_OPEN to either.
 export var PROOF_SHEET_TIME_LINE =
-    "About 8 minutes on a Mac, using about 7.5 GB of memory. Keep Basecamp open until it's done."
+    "About 8 minutes of proving on this computer, using about 7.5 GB of memory."
+export var PROOF_SHEET_KEEP_OPEN = "Keep Basecamp open until it's done."
 
 /// The sheet shown before anything is proved, for one request from readProofRequests. `o`:
 /// {collection (this wallet's Logos Pioneers collection id), program (its NFT program id),
 /// publicBalance, privateBalance, pendingPrivate, balancesKnown, proverReady, holdsNftKnown,
-/// holdsNft, nowMs}. Every line comes from here, never from the core's own sheet text.
+/// holdsNft, topupReady, nowMs}.
+/// Which words win: the core's facts (the pass length it makes, its time, what the chain sees
+/// and what nobody learns, its collection name) in the app's wording where that is clearer: the
+/// cost in this wallet's own numbers (the fee, the reserve and the move, as core/config.rs has
+/// them, and what it holds now), the pass number and "one pass per NFT" lines. A core line that
+/// calls the pass fresh, or the collection hidden or public, is never shown.
 export function proofSheetModel(req, opts) {
     if (!req) return null
     var o = opts || {}
     var app = String(req.app || "")
+    var name = String(req.collectionName || "") !== "" ? String(req.collectionName) : PROOF_SHEET_COLLECTION_NAME
     var ours = String(o.collection || "") !== "" && req.collection === String(o.collection)
         && (String(o.program || "") === "" || req.program === "" || req.program === String(o.program))
     var collectionLine = ours
-        ? PROOF_SHEET_COLLECTION_NAME + " · " + shortAccount(req.collection)
+        ? name + " · " + shortAccount(req.collection)
         : "A collection this wallet can't prove · " + (req.collection !== "" ? shortAccount(req.collection) : "none given")
-    var learns = "That you hold a " + PROOF_SHEET_COLLECTION_NAME + " NFT, until the pass ends."
     var length = passLengthWords(req.ttlMs)
-    if (length !== "") learns = "That you hold a " + PROOF_SHEET_COLLECTION_NAME + " NFT, for " + length + " (then the pass ends)."
+    var learnsList = [
+        "That you hold a " + name + " NFT.",
+        length !== "" ? "That the pass lasts " + length + " from when it is made." : "When the pass ends.",
+        PROOF_SHEET_PASS_NUMBER_LINE
+    ]
+    var chainSees = Array.isArray(req.chainSees) && req.chainSees.length > 0 ? req.chainSees : PROOF_SHEET_PUBLIC_LIST
+    var hidden = Array.isArray(req.nobodyLearns) && req.nobodyLearns.length > 0 ? req.nobodyLearns : PROOF_SHEET_HIDDEN_LIST
 
     var funding = proofFunding(o.publicBalance, o.privateBalance, o.pendingPrivate)
     var known = o.balancesKnown !== false
     var have = addDecimalStrings(addDecimalStrings(o.publicBalance, o.privateBalance), o.pendingPrivate || "0")
-    var cost = "About " + formatLez(COST_ESTIMATE.proveNet) + " in network fees, taken from this wallet's private account"
-    if (known && funding === "shield") cost += ", plus about " + formatLez(SHIELD_FEE) + " to move LEZ into it first"
+    var cost = "About " + formatLez(COST_ESTIMATE.proveNet) + " in network fees, taken from this wallet's private account, which needs about "
+        + formatLez(PROOF_RESERVE) + " in it for the proof"
+    if (known && funding === "shield") cost += ". Moving LEZ into it first costs about " + formatLez(SHIELD_FEE) + " more"
     cost += "."
     var haveLine = known ? "You have " + formatCount(have) + " test LEZ." : "Reading your balance…"
+    var time = (String(req.time || "") !== "" ? String(req.time) : PROOF_SHEET_TIME_LINE) + " " + PROOF_SHEET_KEEP_OPEN
 
     var downloading = req.check === "downloading_prover"
     var needsProver = !downloading && (o.proverReady === false || req.check === "needs_prover")
@@ -1687,7 +1761,7 @@ export function proofSheetModel(req, opts) {
     var isShort = known && funding === "short"
     var blocker = ""
     if (!ours) blocker = "Logos Pioneers can only prove the " + PROOF_SHEET_COLLECTION_NAME + " collection, so it can't make this proof. Press Not now."
-    else if (noNft) blocker = "This wallet holds no " + PROOF_SHEET_COLLECTION_NAME + " NFT yet. Claim one in Your Pioneer first, then ask again in " + app + "."
+    else if (noNft) blocker = "This wallet holds no " + name + " NFT yet. Claim one in Your Pioneer first, then ask again in " + app + "."
     else if (downloading) blocker = "Logos Pioneers is downloading its proving tools. Approve when they're in."
     else if (needsProver) blocker = "Logos Pioneers needs its proving tools first (one download). Press Install proving tools, then Approve."
     else if (isShort) blocker = "Not enough test LEZ for the fees: a proof needs about " + formatLez(PROOF_RESERVE) + " in the private account, or LEZ in the public account to move there. "
@@ -1699,18 +1773,18 @@ export function proofSheetModel(req, opts) {
 
     return {
         app: app,
-        title: app + " asks you to prove you hold a " + PROOF_SHEET_COLLECTION_NAME + " NFT",
+        title: app + " asks you to prove you hold a " + name + " NFT",
         askedBy: app + (req.caller && req.caller !== app ? " (Basecamp reports " + req.caller + ")" : "") + " · " + PROOF_SHEET_NOT_LISTED,
         askedByNote: "The app's name as Basecamp reports it.",
         collection: collectionLine,
         collectionOk: ours,
         purpose: req.purpose !== "" ? req.purpose : "No reason given.",
-        learns: learns,
-        publicList: PROOF_SHEET_PUBLIC_LIST,
-        hiddenList: PROOF_SHEET_HIDDEN_LIST,
+        learnsList: learnsList,
+        publicList: chainSees,
+        hiddenList: hidden,
         cost: cost,
         have: haveLine,
-        time: PROOF_SHEET_TIME_LINE,
+        time: time,
         replace: PROOF_SHEET_REPLACE_LINE,
         endsLine: endsLine,
         needsProver: ours && !noNft && needsProver,
@@ -1878,13 +1952,16 @@ export function proofFailureLine(code, app, topupReady) {
     return "The proof couldn't be made, so nothing was proved. Try again in " + name + "."
 }
 
-/// What a progress read means: `{ok, status, missing}`. `missing`: the core has no owner read
-/// of another app's request yet, so the sheet stops following and says where to look.
+/// What a progress read means: `{ok, status, missing, gone}`. The sheet stops following and
+/// says where to look when the core has no such read (`missing`: an unknown method), or no
+/// longer has the request (`gone`). Core 0.7.0 lets this app read any app's request.
 export function readProgressReply(raw) {
     var r = SDK.reply(raw)
-    // Core 0.6.2 answers the owner "No such membership proof request for this app." for another
-    // app's request: as good as no read at all.
-    if (!r.ok) return { ok: false, status: null, missing: r.missing === true || /no such method|unknown method|not a method|request for this app/i.test(String(r.error || "")) }
+    if (!r.ok) {
+        var err = String(r.error || "")
+        return { ok: false, status: null, missing: r.missing === true || /no such method|unknown method|not a method/i.test(err),
+            gone: /No such membership proof request/i.test(err) }
+    }
     var v = isPlainObject(r.value) ? r.value : {}
     var st = isPlainObject(v.status) ? v.status : null
     if (!st) {
@@ -1893,32 +1970,119 @@ export function readProgressReply(raw) {
         else if (s === "done") st = { state: "ready" }
         else if (s === "failed") st = { state: "failed", code: String(v.error_code || ""), plain_message: String(v.error || "") }
     }
-    return { ok: st !== null, status: st, missing: false }
+    return { ok: st !== null, status: st, missing: false, gone: false }
 }
 
+/// When the sheet can't follow an approved proof (readProgressReply missing or gone).
 export function progressUnknownLine(app) {
     var name = String(app || "the app")
-    return "Approved. Logos Pioneers is making the proof on this computer (about 8 minutes). " + name + " shows how it goes."
+    return "Approved. Logos Pioneers can't follow this proof here, so " + name + " shows how it goes."
 }
 
-// ── Get a top-up (faucet route /faucet/pioneers/topup) ──
+// ── Get a top-up (faucet route /faucet/pioneers/topup, through the core's topup) ──
 export var TOPUP_LABEL = "Get a top-up"
 export var TOPUP_BUSY_LABEL = "Asking…"
 export var TOPUP_ASKING_LINE = "Asking the faucet for a top-up…"
-export var TOPUP_AMOUNT = "20000000"
 export var TOPUP_NOT_YET_LINE = "This version of Logos Pioneers can't ask for top-ups yet. Update it, then try again."
+/// The route's amount and limits until topup("info") answers (the faucet's defaults).
+export var TOPUP_DEFAULTS = { amount: "20000000", hoursBetween: 24, perWindow: 3, windowDays: 30 }
+export var TOPUP_AMOUNT = TOPUP_DEFAULTS.amount
 
-/// Words for each faucet refusal code; `retryAfter` is the faucet's own time text, if any.
-export function topupRefusalLine(code, retryAfter) {
+/// A whole count from the faucet ("24" or 24), or -1.
+function countOf(raw) {
+    if (typeof raw === "number") return isFinite(raw) && raw >= 0 && Math.floor(raw) === raw ? raw : -1
+    if (typeof raw === "string" && /^[0-9]{1,9}$/.test(raw.trim())) return parseInt(raw.trim(), 10)
+    return -1
+}
+
+/// What topup("info") says: `{ok, amount, hoursBetween, perWindow, windowDays, perDay, paused,
+/// leftToday}`, each count -1 (and amount "") when the faucet didn't give it.
+export function readTopupInfo(raw) {
+    var v = parseReply(raw)
+    if (isPlainObject(v) && v.success !== undefined) v = v.success === true && isPlainObject(v.value) ? v.value : null
+    if (!isPlainObject(v) || v.ok !== true) {
+        return { ok: false, amount: "", hoursBetween: -1, perWindow: -1, windowDays: -1, perDay: -1, paused: false, leftToday: -1 }
+    }
+    var a = typeof v.amount === "number" ? String(v.amount) : (typeof v.amount === "string" ? v.amount.trim() : "")
+    var amount = /^[0-9]{1,30}$/.test(a) ? normalizeDigits(a) : ""
+    return {
+        ok: true,
+        amount: amount !== "0" ? amount : "",
+        hoursBetween: countOf(v.min_hours_between),
+        perWindow: countOf(v.per_window),
+        windowDays: countOf(v.window_days),
+        perDay: countOf(v.per_day),
+        paused: v.paused === true,
+        leftToday: countOf(v.left_today)
+    }
+}
+
+/// The route's numbers to word: the faucet's, else the defaults.
+function topupRules(info) {
+    var i = isPlainObject(info) && info.ok === true ? info : {}
+    return {
+        amount: String(i.amount || "") !== "" ? String(i.amount) : TOPUP_DEFAULTS.amount,
+        hoursBetween: i.hoursBetween > 0 ? i.hoursBetween : TOPUP_DEFAULTS.hoursBetween,
+        perWindow: i.perWindow > 0 ? i.perWindow : TOPUP_DEFAULTS.perWindow,
+        windowDays: i.windowDays > 0 ? i.windowDays : TOPUP_DEFAULTS.windowDays,
+        paused: i.paused === true,
+        leftToday: typeof i.leftToday === "number" ? i.leftToday : -1
+    }
+}
+
+function everyWords(hours) {
+    if (hours === 24) return "once a day"
+    if (hours === 1) return "once an hour"
+    if (hours % 24 === 0) return "once every " + (hours / 24) + " days"
+    return "once every " + hours + " hours"
+}
+
+function gapWords(hours) {
+    if (hours === 24) return "a day"
+    if (hours === 1) return "an hour"
+    if (hours % 24 === 0) return (hours / 24) + " days"
+    return hours + " hours"
+}
+
+/// "A top-up adds 20,000,000 LEZ: once a day, up to 3 times in 30 days.", with the faucet's own
+/// numbers once topup("info") has answered, and whether it pays now.
+export function topupRulesLine(info) {
+    var r = topupRules(info)
+    var line = "A top-up adds " + formatLez(r.amount) + ": " + everyWords(r.hoursBetween) + ", up to "
+        + (r.perWindow === 1 ? "once" : r.perWindow + " times") + " in " + r.windowDays + (r.windowDays === 1 ? " day." : " days.")
+    if (r.paused) line += " Top-ups are paused for now."
+    else if (r.leftToday === 0) line += " Today's top-ups are all given out."
+    return line
+}
+
+/// Words for each faucet refusal code, ending in what to do next. `retryAfter` is the faucet's
+/// own time text ("2026-12-27 14:05 UTC"), `info` the route's numbers (readTopupInfo), and
+/// `coreWords` the core's words, used for a code the app has no words of its own for.
+export function topupRefusalLine(code, retryAfter, info, coreWords) {
     var c = String(code || "")
-    var after = cleanLine(retryAfter, 40)
-    var when = after !== "" ? " Try again after " + after + "." : " Try again tomorrow."
-    if (c === "TOO_SOON") return "You had a top-up less than a day ago. There's one a day." + when
-    if (c === "WINDOW_LIMIT") return "You've had 3 top-ups in the last 30 days, the most there is." + (after !== "" ? " Try again after " + after + "." : " Try again later.")
+    var r = topupRules(info)
+    var after = typeof retryAfter === "string" ? cleanLine(retryAfter, 40) : ""
+    var at = after !== "" ? " Try again after " + after + "." : ""
+    if (c === "TOO_SOON") return "You had a top-up less than " + gapWords(r.hoursBetween) + " ago. There's one " + everyWords(r.hoursBetween).replace(/^once /, "") + "."
+        + (at !== "" ? at : (r.hoursBetween === 24 ? " Try again tomorrow." : " Try again later."))
+    if (c === "WINDOW_LIMIT") return "You've had " + r.perWindow + (r.perWindow === 1 ? " top-up" : " top-ups") + " in the last " + r.windowDays
+        + (r.windowDays === 1 ? " day" : " days") + ", the most there is." + (at !== "" ? at : " Try again later.")
     if (c === "NOT_A_PIONEER") return "Top-ups are only for accounts that got their first test LEZ from the Logos Pioneers faucet (step 1)."
     if (c === "DAILY_LIMIT") return "Today's top-ups are all given out. Try again tomorrow."
     if (c === "PAUSED") return "Top-ups are paused for now. Try again later."
     if (c === "BUSY") return "The faucet is busy sending. Try again in a minute."
+    if (c === "CHAIN_UNREACHABLE") return "The faucet can't reach the testnet right now. Try again in a few minutes."
+    if (c === "FAUCET_EMPTY") return "The faucet is empty until its next refill. Try again later."
+    if (c === "SEND_FAILED") return "The faucet couldn't send the top-up. Try again in a few minutes."
+    if (c === "SEND_HELD") return "The faucet couldn't tell whether your top-up went out. Check your balance in an hour before asking again."
+    if (c === "NOT_FOUND" || c === "CLOSED") return "Top-ups aren't offered on this network."
+    if (c === "BAD_REQUEST" || c === "BAD_ACCOUNT" || c === "SEND_INITIAL_KEY") return "The faucet didn't accept this wallet's public account, so nothing was sent."
+    if (c === "UNREACHABLE") return "Couldn't reach the faucet. Check your internet connection, then try again."
+    if (c === "NO_ACCOUNT") return "This wallet has no public account yet. Wait until Your Pioneer shows it, then try again."
+    if (c === "BAD_URL") return "The faucet address in Settings isn't a valid https address. Fix it or reset it, then try again."
+    if (c === "UNREADABLE") return "The faucet's answer couldn't be read. Try again later."
+    var said = coreSheetLine(coreWords)
+    if (said !== "") return said
     return "The faucet couldn't send a top-up right now. Try again later."
 }
 
@@ -1927,22 +2091,23 @@ export function topupSentLine(amount) {
     return "A top-up of " + formatLez(a !== "0" ? a : TOPUP_AMOUNT) + " is on its way. It arrives in about a minute."
 }
 
-/// What a top-up reply means: `{ok, line, amount, code, missing}`. Takes the faucet's own
-/// answer as the core passes it on ({ok, amount, tx} or {error, code, retry_after}), or the
-/// {success, value, error} envelope (an error text may start with the code: "TOO_SOON: …").
-export function readTopupReply(raw) {
+/// What a top-up reply means: `{ok, line, amount, code, missing}`. Takes the core's answer
+/// ({ok: true, code: "SENT", amount, tx} or {ok: false, code, words, retry_after}), the faucet's
+/// own ({ok, amount, tx} or {error, code, retry_after}), or the {success, value, error}
+/// envelope (an error text may start with the code: "TOO_SOON: …"). `info`: readTopupInfo.
+export function readTopupReply(raw, info) {
     var v = parseReply(raw)
     if (isPlainObject(v) && v.success !== undefined) {
         if (v.success === true) v = isPlainObject(v.value) ? v.value : { ok: true }
         else {
             var e = isPlainObject(v.error) ? v.error : { error: String(v.error || "") }
-            v = { ok: false, error: e.error, code: e.code, retry_after: e.retry_after, busy: v.busy }
+            v = { ok: false, error: e.error, code: e.code, retry_after: e.retry_after, words: e.words, busy: v.busy }
         }
     }
     if (!isPlainObject(v)) {
         var said = String(raw === undefined || raw === null ? "" : raw)
         var missing = /no such method|unknown method|method not found|not a method/i.test(said)
-        return { ok: false, line: missing ? TOPUP_NOT_YET_LINE : topupRefusalLine("", ""), amount: "0", code: "", missing: missing }
+        return { ok: false, line: missing ? TOPUP_NOT_YET_LINE : topupRefusalLine("", "", info, ""), amount: "0", code: "", missing: missing }
     }
     if (v.ok === true || (v.ok === undefined && v.tx && !v.error)) {
         return { ok: true, line: topupSentLine(v.amount), amount: normalizeDigits(v.amount), code: "", missing: false }
@@ -1953,7 +2118,7 @@ export function readTopupReply(raw) {
         if (m) code = m[1]
     }
     if (code === "" && v.busy === true) code = "BUSY"
-    return { ok: false, line: topupRefusalLine(code, v.retry_after), amount: "0", code: code, missing: false }
+    return { ok: false, line: topupRefusalLine(code, v.retry_after, info, v.words), amount: "0", code: code, missing: false }
 }
 
 /// Whether the wallet card offers Get a top-up: the built-in wallet, for an account the
@@ -1964,9 +2129,9 @@ export function topupOffered(o) {
     return x.faucetClaimed === true || x.holdsNft === true
 }
 
-/// The line above Get a top-up on the wallet card.
-export function topupHintLine(publicBal, privateBal, pendingPrivateBal) {
-    var rules = "A top-up adds " + formatLez(TOPUP_AMOUNT) + ": once a day, up to 3 times in 30 days."
+/// The line above Get a top-up on the wallet card (`info`: readTopupInfo, or null).
+export function topupHintLine(publicBal, privateBal, pendingPrivateBal, info) {
+    var rules = topupRulesLine(info)
     if (canAffordProof(publicBal, privateBal, pendingPrivateBal)) return "Enough test LEZ for a membership proof. " + rules
     return "Not enough test LEZ for a membership proof (it needs about " + formatLez(PROOF_RESERVE) + " in the private account). " + rules
 }

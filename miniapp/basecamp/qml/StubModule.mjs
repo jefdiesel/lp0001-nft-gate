@@ -1039,12 +1039,16 @@ function stubReverseReply(account) {
 // ── Proof requests from other apps (0.9, LP-0001 T4) ──
 // "sheet-*": another app ("my_club_ui") asked for a membership proof; the sheet in each state.
 // "topup-*": Get a top-up on the wallet card, with each faucet answer.
+// "sheet-ask-backend": asked through the app's backend module, for a 2-hour pass (a 6-hour one).
+// "sheet-ask-oldcore": a request as a core before 0.7.0 words it (the app's own lists show).
+// "sheet-unfollowed": the core no longer has the request once approved (the app shows it).
 export var SHEET_MODES = ["sheet-ask", "sheet-ask-short", "sheet-ask-prover", "sheet-ask-nonft", "sheet-ask-other",
+    "sheet-ask-backend", "sheet-ask-oldcore",
     "sheet-two", "sheet-refused", "sheet-proving", "sheet-shield", "sheet-block", "sheet-done", "sheet-back",
     "sheet-failed", "sheet-declined", "sheet-expired", "sheet-cancelled", "sheet-unfollowed",
     "sheet-topup-sent", "sheet-topup-refused"]
 export var TOPUP_MODES = ["topup-sent", "topup-too-soon", "topup-window", "topup-not-pioneer", "topup-daily",
-    "topup-paused", "topup-busy", "topup-other"]
+    "topup-paused", "topup-busy", "topup-held", "topup-other"]
 // Short of LEZ for a proof: 2,050,000 public and 4,900,000 private, as after a full run.
 var SHEET_SHORT_MODES = ["sheet-ask-short", "sheet-topup-sent", "sheet-topup-refused"]
 var STUB_SHEET_APP = "my_club_ui"
@@ -1070,12 +1074,12 @@ export function sheetStubScript(mode) {
     }
 }
 
-function stubSheetRequest(id, app, collection, created, expires) {
+// A pending request as core 0.6.2 worded it (the app never shows these words).
+function stubOldSheetRequest(id, app, collection, created, expires) {
     return {
         id: id, app: app, kind: "membership_proof", state: "pending", created: created, expires: expires,
         summary: STUB_SHEET_PURPOSE,
         sheet: {
-            // The core's own words, which the app never shows (wrong today: see LP-0001 design 2.3).
             title: "Prove you hold a Logos Pioneers NFT", app: app, mode: "offchain", program: STUB_NFT,
             collection: collection, purpose: STUB_SHEET_PURPOSE, username: "",
             what_becomes_public: ["A pass showing you hold an NFT of collection " + collection],
@@ -1085,16 +1089,76 @@ function stubSheetRequest(id, app, collection, created, expires) {
     }
 }
 
+/// A pending request as core 0.7.0 gives it (sdk.rs request_membership_proof): `caller` is the
+/// module name Basecamp reported (it may end in _backend), `ttl` the asked length in ms.
+function stubSheetRequest(id, app, collection, created, expires, caller, ttl) {
+    var q = stubOldSheetRequest(id, app, collection, created, expires)
+    var t = ttl || 3600000
+    var sh = q.sheet
+    sh.title = app + " asks you to prove you hold a Logos Pioneers NFT"
+    sh.caller = caller || app
+    sh.collection_name = "Logos Pioneers"
+    sh.ttl = t
+    sh.what_becomes_public = STUB_CHAIN_SEES
+    sh.this_app_learns = ["That this wallet holds a Logos Pioneers NFT",
+        "Until when the pass is good (" + (t <= 3600000 ? "1 hour" : (t <= 21600000 ? "6 hours" : "24 hours")) + " from proving)",
+        "A pass number that stays the same each time this NFT is proven, for any app"]
+    sh.chain_sees = STUB_CHAIN_SEES
+    sh.nobody_learns = ["Which Logos Pioneers NFT you hold", "Which private account holds it", "Your balances"]
+    sh.cost = "About 4.6M test LEZ in fees. The wallet needs about 9.5M on hand."
+    sh.time = "About 8 minutes of proving on this computer, using about 7.5 GB of memory."
+    sh.note = "A new proof replaces this NFT's earlier pass, also one made for the room."
+    return q
+}
+
+var STUB_CHAIN_SEES = ["A pass at this NFT's pass number: a code bound to this app's request, and until when it is good",
+    "A private transaction that pays the fee",
+    "If the private account needs fee money: a move of test LEZ from your public account to your private account"]
+
+// A game claim quote's `costs` as core 0.7.0 gives them (jobs.rs): the caps the account must
+// hold, and what the claim likely pays at base fees of 8 (finisher.rs likely_costs), or null
+// likely fields when the fees couldn't be read.
+function stubQuoteCosts(storage, holding, replayBytes, feesKnown) {
+    var total = storage + holding
+    var out = { storage: String(storage), holding: String(holding), total: String(total), at_most: String(total),
+        likely_storage: null, likely_holding: null, likely_total: null, base_fee_exec: null, base_fee_stor: null }
+    if (!feesKnown) return out
+    var piece = Math.max(1, Math.ceil(replayBytes / 6))
+    var kib = Math.ceil(piece / 1024)
+    var ls = (5050 + 1562 * kib + 8211) * 8 + (piece + 45 + 440 + 407 + 440) * 8
+    var lh = holding > 0 ? 41488 * 8 + (33 + 751) * 8 : 0
+    out.likely_storage = String(ls)
+    out.likely_holding = String(lh)
+    out.likely_total = String(ls + lh)
+    out.base_fee_exec = 8
+    out.base_fee_stor = 8
+    return out
+}
+
+// topup("request") as core 0.7.0 answers it (lib.rs topup, faucet.rs topup_words).
 function stubTopupReply(mode) {
     var m = String(mode || "")
-    if (m === "topup-sent" || m === "sheet-topup-sent") return JSON.stringify({ ok: true, amount: "20000000", tx: STUB_TX })
-    if (m === "topup-too-soon" || m === "sheet-topup-refused") return JSON.stringify({ ok: false, code: "TOO_SOON", error: "This account had a top-up less than 24 hours ago.", retry_after: "2026-12-27 14:05 UTC" })
-    if (m === "topup-window") return JSON.stringify({ ok: false, code: "WINDOW_LIMIT", error: "This account had 3 top-ups in the last 30 days.", retry_after: "2027-01-12 09:00 UTC" })
-    if (m === "topup-not-pioneer") return JSON.stringify({ ok: false, code: "NOT_A_PIONEER", error: "Top-ups are only for public accounts the Logos Pioneers grant funded." })
-    if (m === "topup-daily") return JSON.stringify({ ok: false, code: "DAILY_LIMIT", error: "Today's top-ups are all given out." })
-    if (m === "topup-paused") return JSON.stringify({ ok: false, code: "PAUSED", error: "This route is paused for now." })
-    if (m === "topup-busy") return JSON.stringify({ ok: false, code: "BUSY", busy: true, error: "the faucet is busy sending; try again in a minute" })
-    return JSON.stringify({ ok: false, code: "SEND_FAILED", error: "the transfer could not be sent; try again shortly" })
+    function no(code, words, after) {
+        var out = { ok: false, code: code, words: words }
+        if (after) out.retry_after = after
+        return JSON.stringify(out)
+    }
+    if (m === "topup-sent" || m === "sheet-topup-sent") return JSON.stringify({ ok: true, code: "SENT", words: "Sent 20M test LEZ. It arrives in about a minute.", account: STUB_PUB, amount: "20000000", tx: STUB_TX })
+    if (m === "topup-too-soon" || m === "sheet-topup-refused") return no("TOO_SOON", "This wallet had a top-up recently. Try again later.", "2026-12-27 14:05 UTC")
+    if (m === "topup-window") return no("WINDOW_LIMIT", "This wallet has had all its top-ups for now. Try again later.", "2027-01-12 09:00 UTC")
+    if (m === "topup-not-pioneer") return no("NOT_A_PIONEER", "Top-ups are for wallets that had the Logos Pioneers grant. Get the grant first.")
+    if (m === "topup-daily") return no("DAILY_LIMIT", "Today's top-ups are all given out. Try again tomorrow.")
+    if (m === "topup-paused") return no("PAUSED", "Top-ups are paused for now. Try again later.")
+    if (m === "topup-busy") return no("BUSY", "The faucet is busy. Try again in a minute.")
+    if (m === "topup-held") return no("SEND_HELD", "The faucet couldn't tell whether the top-up went out. Check the balance in an hour before asking again.")
+    return no("SEND_FAILED", "The top-up couldn't be sent. Try again shortly.")
+}
+
+// topup("info") as core 0.7.0 passes on the faucet's GET /topup (its numbers as text).
+function stubTopupInfo(mode) {
+    var m = String(mode || "")
+    return JSON.stringify({ ok: true, amount: "20000000", min_hours_between: "24", per_window: "3", window_days: "30",
+        per_day: "500", paused: m === "topup-paused", left_today: m === "topup-daily" ? "0" : "412" })
 }
 
 /**
@@ -1492,9 +1556,11 @@ export function createStubBridge(mode) {
         state.privBal = m === "sheet-ask-nonft" ? "0" : (shortOfLez ? "4900000" : "9500000")
         var opened = Date.now()
         state.sheetPolls = 0
-        state.sheetRequests = TOPUP_MODES.indexOf(m) >= 0 ? [] : [stubSheetRequest("req-club-1", STUB_SHEET_APP,
+        var makeReq = m === "sheet-ask-oldcore" ? stubOldSheetRequest : stubSheetRequest
+        state.sheetRequests = TOPUP_MODES.indexOf(m) >= 0 ? [] : [makeReq("req-club-1", STUB_SHEET_APP,
             m === "sheet-ask-other" ? STUB_SHEET_OTHER_COL : STUB_COL, opened - 75000,
-            m === "sheet-expired" ? opened + 3000 : opened + 525000)]
+            m === "sheet-expired" ? opened + 3000 : opened + 525000,
+            m === "sheet-ask-backend" ? STUB_SHEET_APP + "_backend" : "", m === "sheet-ask-backend" ? 7200000 : 0)]
         if (m === "sheet-two") state.sheetRequests.push(stubSheetRequest("req-quiz-2", "pioneer_quiz_ui", STUB_COL, opened - 20000, opened + 580000))
     }
     if (m === "collections-sent-prover") {
@@ -1602,7 +1668,7 @@ export function createStubBridge(mode) {
                     channel: STUB_CHANNEL,
                     home: true
                 },
-                module_version: "0.6.2",
+                module_version: "0.7.0",
                 features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
@@ -1611,7 +1677,7 @@ export function createStubBridge(mode) {
             var own = findOwnEntry()
             return JSON.stringify({
                 ok: true,
-                version: "0.6.2",
+                version: "0.7.0",
                 wallet_dir: "/home/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
@@ -1790,7 +1856,7 @@ export function createStubBridge(mode) {
         }
         if (method === "membership_proof_status" && String(a[0] || "").indexOf("req-") === 0) {
             var pm = state.mode
-            // Core 0.6.2 answers only the app that asked.
+            // The core no longer has the request (0.7.0 lets this app read any app's).
             if (pm === "sheet-unfollowed") return envErr("No such membership proof request for this app.")
             var pst = { state: "proving", elapsed_seconds: 190 }
             if (pm === "sheet-shield") pst = { state: "waiting-for-block", sent: "shield" }
@@ -1799,8 +1865,8 @@ export function createStubBridge(mode) {
             if (pm === "sheet-failed") pst = { state: "failed", code: "FEE_RESERVE", plain_message: "Not enough test LEZ yet: need 4600000 more in your private account (plus 5500000 move fee); short by 8050000. Claim test LEZ from the faucet first." }
             return envOk({ request: String(a[0] || ""), kind: "membership_proof", state: pst.state === "ready" ? "done" : (pst.state === "failed" ? "failed" : "running"), collection: STUB_COL, status: pst })
         }
-        if (method === "faucet_topup") {
-            return stubTopupReply(state.mode)
+        if (method === "topup") {
+            return String(a[0] || "") === "request" ? stubTopupReply(state.mode) : stubTopupInfo(state.mode)
         }
         if (method === "approve_request") {
             var aid = String(a[0] || "")
@@ -2186,7 +2252,7 @@ export function createStubBridge(mode) {
                         ok: true, already: false, game_id: STUB_SANTA_GAME_ID, title: "Santa Run",
                         name: "santarun", root: String(fargs.game_root || ""), account: STUB_PUB,
                         balance: String(state.pubBal || "0"), enough: fbal >= ftotal,
-                        costs: { storage: String(fstorage), holding: "2000000", total: String(ftotal) },
+                        costs: stubQuoteCosts(fstorage, 2000000, flen, true),
                         reuse_replay: false, reuse_holding: false, replay_chars: flen, replay_bytes: flen,
                         nft: fcmp ? "completion" : "finisher", completion: fcmp,
                         reason: fcmp ? "completion" : "continue", clean_run: fcmp,
@@ -2202,7 +2268,8 @@ export function createStubBridge(mode) {
                     ok: true, already: false, game_id: STUB_GAME_ID, title: "Gauntlet Run",
                     name: "gauntletrun", root: String(fargs.game_root || ""), account: STUB_PUB,
                     balance: String(state.pubBal || "0"), enough: fbal >= ftotal,
-                    costs: { storage: String(fstorage), holding: "2000000", total: String(ftotal) },
+                    // "finisher-sheet-short": the chain's base fees couldn't be read, so only the caps.
+                    costs: stubQuoteCosts(fstorage, 2000000, flen, state.mode !== "finisher-sheet-short"),
                     reuse_replay: false, reuse_holding: false, replay_chars: flen, replay_bytes: flen,
                     nft: "finisher", completion: false, reason: "", clean_run: true,
                     collection: { config: STUB_FIN_CFG, definition: STUB_FIN_DEF, name: "Gauntlet Run Finishers",

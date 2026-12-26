@@ -386,18 +386,20 @@ function lez(raw) {
     return plainCount(raw) + " LEZ"
 }
 
-// Where a game claim quote gives what each part likely costs, beside its fee cap in `costs`
-// (0.9). PLACEHOLDER names until the core says its own: `q[object][key]` for key storage,
-// holding and total, as decimal strings like `costs`. One edit here when the names come.
-export var QUOTE_LIKELY = { object: "likely_costs", placeholder: true }
+// Where a game claim quote gives what each part likely costs, beside its fee cap (core 0.7.0,
+// jobs.rs): `costs.likely_storage`, `costs.likely_holding` and `costs.likely_total`, decimal
+// strings like the caps, or null when the chain's base fees couldn't be read. `costs.at_most`
+// is the cap the account must hold (the same as `costs.total`).
+export var QUOTE_LIKELY = { object: "costs", prefix: "likely_", cap: "at_most" }
 
-// What the quote says `key` likely costs, or -1 when it doesn't say (an older core).
+// What the quote says `key` (storage, holding or total) likely costs, or -1 when it doesn't
+// say (the fees couldn't be read, or an older core).
 export function likelyCost(quote, key) {
     var q = quote || {}
     var o = q[QUOTE_LIKELY.object]
     if (!o || typeof o !== "object") return -1
-    var raw = o[key]
-    if (raw === undefined || raw === null || String(raw) === "" || !isFinite(Number(raw))) return -1
+    var raw = o[QUOTE_LIKELY.prefix + key]
+    if (raw === undefined || raw === null || String(raw) === "" || !/^[0-9]{1,24}$/.test(String(raw).trim())) return -1
     return Math.max(0, Number(raw))
 }
 
@@ -418,7 +420,7 @@ export function sheetModel(quote, liveBalance, randomPictureDefinitions) {
     var costs = q.costs || {}
     var storage = Math.max(0, Number(costs.storage) || 0)
     var holding = Math.max(0, Number(costs.holding) || 0)
-    var total = Math.max(0, Number(costs.total) || (storage + holding))
+    var total = Math.max(0, Number(costs.total) || Number(costs[QUOTE_LIKELY.cap]) || (storage + holding))
     // What each part likely costs, when the quote says (0.9): "about X (at most Y)".
     var likelyStorage = likelyCost(q, "storage")
     var likelyHolding = likelyCost(q, "holding")

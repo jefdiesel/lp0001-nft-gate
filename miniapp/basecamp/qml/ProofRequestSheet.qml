@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Logos Pioneers (0.9, LP-0001 T4): the sheet for another app's membership proof request.
-// Shown before anything is proved: who asks, which collection, why, what becomes public, what
-// stays hidden, the cost and the time; then Approve or Not now, the proof's progress, and Back to
-// the app. Every word comes from pioneers_ui.mjs (Ui.proofSheetModel and the lines Main.qml
-// passes in); this file only lays them out. Main.qml holds the state and makes the calls.
+// Shown before anything is proved: who asks, which collection, why, what the app learns, what
+// anyone watching the chain sees, what stays hidden, the cost and the time; then Approve or Not
+// now, the proof's progress, and Back to the app. Every word comes from pioneers_ui.mjs
+// (Ui.proofSheetModel and the lines Main.qml passes in); this file only lays them out. Main.qml
+// holds the state and makes the calls.
 
 import QtQuick
 import QtQuick.Layouts
@@ -26,6 +27,8 @@ Rectangle {
     property string backLine: ""
     // Get a top-up is offered here (the built-in wallet, short of LEZ for a proof).
     property bool topupShown: false
+    // The faucet's amount and limits for a top-up (Ui.topupRulesLine).
+    property string topupRules: ""
     property bool topupBusy: false
     property string topupLine: ""
     property string topupTone: ""
@@ -153,25 +156,30 @@ Rectangle {
                 wrapMode: Text.Wrap
             }
 
-            Text {
-                textFormat: Text.PlainText
-                Layout.fillWidth: true
-                text: sheet.model ? sheet.model.learns : ""
-                color: look.ink
-                font.family: look.sans
-                font.pixelSize: look.px(14)
-                wrapMode: Text.Wrap
+            Repeater {
+                model: sheet.model ? sheet.model.learnsList : []
+                delegate: Text {
+                    required property var modelData
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    text: "•  " + String(modelData)
+                    color: look.ink
+                    font.family: look.sans
+                    font.pixelSize: look.px(14)
+                    wrapMode: Text.Wrap
+                }
             }
 
             Text {
                 textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.topMargin: 4
-                text: "Becomes public"
+                text: "Anyone watching the chain sees"
                 color: look.ink
                 font.family: look.sans
                 font.pixelSize: look.px(15)
                 font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
             }
 
             Repeater {
@@ -289,6 +297,18 @@ Rectangle {
                     enabledNow: sheet.phase === "ask"
                     onPressed: sheet.decline()
                 }
+            }
+
+            // What a top-up gives, beside its button (until the press has its own line).
+            Text {
+                textFormat: Text.PlainText
+                visible: sheet.topupShown && sheet.model !== null && sheet.model.needsTopup && sheet.topupLine === "" && sheet.topupRules !== ""
+                Layout.fillWidth: true
+                text: sheet.topupRules
+                color: look.dim
+                font.family: look.sans
+                font.pixelSize: look.px(13)
+                wrapMode: Text.Wrap
             }
 
             Text {

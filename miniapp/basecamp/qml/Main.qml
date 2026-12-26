@@ -165,12 +165,17 @@ Item {
         topupReady: Ui.proofSheetCallable("topup", stubMode !== ""),
         nowMs: sheetNowMs
     })
-    // Get a top-up (the faucet's /faucet/pioneers/topup, asked through the core).
+    // Get a top-up (the faucet's /faucet/pioneers/topup, asked through the core's topup).
     property bool topupBusy: false
     property string topupLine: ""
     property string topupTone: ""
+    // The route's amount and limits (Ui.readTopupInfo), read once the button is offered; null
+    // until then (the words use the faucet's defaults).
+    property var topupInfo: null
+    property bool topupInfoAsked: false
     readonly property bool topupOfferedNow: Ui.proofSheetCallable("topup", stubMode !== "")
         && Ui.topupOffered({ namesWallet: usingNamesWallet, faucetClaimed: faucetClaimedNow, holdsNft: holdsNft })
+    onTopupOfferedNowChanged: if (topupOfferedNow) loadTopupInfo(false)
 
     // ── In-app approval sheets (for built-in wallet SDK requests) ────────────
     property var pendingAccessRequest: null
@@ -2476,7 +2481,8 @@ Item {
             sheetProgressSentMs = 0
             if (sheetReq === null || sheetReq.id !== req.id || sheetPhase !== "progress") return
             var res = Ui.readProgressReply(raw)
-            if (res.missing) {
+            if (res.missing || res.gone) {
+                // No read of it (an unknown method), or the core no longer has it: stop following.
                 sheetProgressUnknown = true
                 sheetLine = Ui.progressUnknownLine(req.app)
             } else if (res.ok) {
@@ -2555,6 +2561,19 @@ Item {
 
     // ── Get a top-up (an owner-only core call to the faucet's top-up route) ──
 
+    // The route's amount and limits for the words: once when the button is offered, and again
+    // after a press (`again`). Never on a timer: the core asks the faucet over the network.
+    function loadTopupInfo(again) {
+        if (!Ui.proofSheetCallable("topupInfo", stubMode !== "")) return
+        if (topupInfoAsked && again !== true) return
+        topupInfoAsked = true
+        var c = Ui.proofSheetCall("topupInfo")
+        callModule(c.module, c.method, c.args, function(raw) {
+            var info = Ui.readTopupInfo(raw)
+            if (info.ok) topupInfo = info
+        }, 20000)
+    }
+
     function requestTopup() {
         if (topupBusy) return
         topupBusy = true
@@ -2570,13 +2589,15 @@ Item {
         var c = Ui.proofSheetCall("topup")
         callModule(c.module, c.method, c.args, function(raw) {
             topupBusy = false
-            var res = Ui.readTopupReply(raw)
+            var res = Ui.readTopupReply(raw, topupInfo)
             topupLine = res.line
             topupTone = res.ok ? "good" : "bad"
             if (res.ok) {
                 watchTx("faucet", before)
                 refreshBalancesAfterFaucet()
             }
+            // Today's count and the pause may have changed.
+            if (!res.missing) loadTopupInfo(true)
         }, 30000)
     }
 
@@ -4723,6 +4744,7 @@ Item {
                 goneLine: root.sheetGoneLine
                 backLine: root.sheetBackLine
                 topupShown: root.topupOfferedNow && (root.sheetPhase !== "failed" || root.sheetFailCode === "FEE_RESERVE")
+                topupRules: Ui.topupRulesLine(root.topupInfo)
                 topupBusy: root.topupBusy
                 topupLine: root.sheetPhase !== "" && root.sheetPhase !== "gone" ? root.topupLine : ""
                 topupTone: root.topupTone
@@ -9238,7 +9260,7 @@ Item {
                         textFormat: Text.PlainText
                         visible: root.topupOfferedNow
                         Layout.fillWidth: true
-                        text: Ui.topupHintLine(root.publicBalance, root.privateBalance, root.pendingPrivateBalance)
+                        text: Ui.topupHintLine(root.publicBalance, root.privateBalance, root.pendingPrivateBalance, root.topupInfo)
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(13)
