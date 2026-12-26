@@ -1046,7 +1046,7 @@ export var SHEET_MODES = ["sheet-ask", "sheet-ask-short", "sheet-ask-prover", "s
 export var TOPUP_MODES = ["topup-sent", "topup-too-soon", "topup-window", "topup-not-pioneer", "topup-daily",
     "topup-paused", "topup-busy", "topup-other"]
 // Short of LEZ for a proof: 2,050,000 public and 4,900,000 private, as after a full run.
-var SHEET_SHORT_MODES = ["sheet-ask-short", "sheet-failed", "sheet-topup-sent", "sheet-topup-refused"]
+var SHEET_SHORT_MODES = ["sheet-ask-short", "sheet-topup-sent", "sheet-topup-refused"]
 var STUB_SHEET_APP = "my_club_ui"
 var STUB_SHEET_PURPOSE = "Open the members' lounge"
 var STUB_SHEET_OTHER_COL = "5r9XoMmrjQzpZXzWQN7bD9oRYhK1yEuUp4mKHgx5rhwm"
