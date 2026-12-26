@@ -415,9 +415,12 @@ impl SdkProvider {
         }
     }
 
-    fn sweep_locked(data: &mut ProviderData, now: u64) {
+    /// Ends pending requests that waited out their approval. True when it changed one.
+    fn sweep_locked(data: &mut ProviderData, now: u64) -> bool {
+        let mut changed = false;
         for req in &mut data.requests {
             if req.state == "pending" && req.expires <= now {
+                changed = true;
                 req.decided = Some(now);
                 // Waited out without the proving tools (0.7.0): the app hears why, not "expired".
                 if is_offchain(req) && req.proof_status["check"].is_string() {
@@ -436,16 +439,24 @@ impl SdkProvider {
                 }
             }
         }
+        changed
     }
 
     /// Saves on each pending off-chain request whether the proving tools are missing now
     /// (`status.check`), so a request that expires waiting for them ends PROVER_MISSING.
-    fn mark_tools_locked(data: &mut ProviderData, tools: &ProofTools) {
+    /// True when it changed one.
+    fn mark_tools_locked(data: &mut ProviderData, tools: &ProofTools) -> bool {
+        let mut changed = false;
         for req in data
             .requests
             .iter_mut()
             .filter(|r| r.state == "pending" && is_offchain(r))
         {
+            let now = req.proof_status["check"].as_str();
+            if now == tools.check() {
+                continue;
+            }
+            changed = true;
             match tools.check() {
                 Some(c) => req.proof_status["check"] = json!(c),
                 None => {
@@ -455,6 +466,7 @@ impl SdkProvider {
                 }
             }
         }
+        changed
     }
 
     fn opaque_handle(secret: &str, app: &str, account: &str) -> String {
@@ -1786,8 +1798,9 @@ impl SdkProvider {
         }
         let now = now_ms();
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::mark_tools_locked(&mut data, tools);
-        Self::sweep_locked(&mut data, now);
+        // The app asks every 2 s: write only when a request really changed.
+        let changed =
+            Self::mark_tools_locked(&mut data, tools) | Self::sweep_locked(&mut data, now);
         let list: Vec<Value> = data
             .requests
             .iter()
@@ -1819,7 +1832,9 @@ impl SdkProvider {
                 item
             })
             .collect();
-        self.persist_locked(&data);
+        if changed {
+            self.persist_locked(&data);
+        }
         ok_env(Value::Array(list))
     }
 
@@ -3488,6 +3503,51 @@ mod offchain_unit_tests {
         assert_eq!(data.requests[0].state, "expired");
         assert_eq!(ProofTools::Installing.check(), Some("downloading_prover"));
         assert_eq!(ProofTools::Installing.word(), "installing");
+    }
+
+    /// The app reads pending requests every 2 s: provider.json is written only when a
+    /// request changed (the tools marker, or one waited out), never by a plain read.
+    #[test]
+    fn reading_pending_requests_writes_only_on_a_change() {
+        let dir = std::env::temp_dir().join(format!("pending-reads-{}", random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("provider.json");
+        let p = SdkProvider::load(dir.clone());
+        let soon = now_ms() + 1_500;
+        p.state.lock().unwrap().requests = reqs(json!([
+            { "id": "a", "app": "my_club_ui", "kind": "membership_proof", "state": "pending",
+              "created": 1, "expires": soon, "payload": { "mode": "offchain" },
+              "proof_status": { "state": "awaiting-approval" } }
+        ]));
+        let list = |tools: &ProofTools| {
+            let v = p.pending_requests(&Caller::Host, tools);
+            assert_eq!(v["success"], true, "{v}");
+            v["value"].as_array().unwrap().len()
+        };
+        // Tools ready, nothing to change: no write.
+        assert_eq!(list(&ProofTools::Ready), 1);
+        assert!(!file.exists(), "a plain read wrote provider.json");
+        // The tools went missing: the marker changes once and is saved once.
+        assert_eq!(list(&ProofTools::Missing("none".into())), 1);
+        assert!(file.exists());
+        std::fs::remove_file(&file).unwrap();
+        for _ in 0..3 {
+            assert_eq!(list(&ProofTools::Missing("none".into())), 1);
+        }
+        assert!(!file.exists(), "a repeated read wrote provider.json");
+        // Waited out: it ends PROVER_MISSING, and that is saved.
+        std::thread::sleep(std::time::Duration::from_millis(1_600));
+        assert_eq!(list(&ProofTools::Missing("none".into())), 0);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["requests"][0]["state"], "failed");
+        assert_eq!(
+            saved["requests"][0]["proof_status"]["code"],
+            "PROVER_MISSING"
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(list(&ProofTools::Missing("none".into())), 0);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// This NFT has one pass: once another app's proof ran, the room's unused proof is gone.
