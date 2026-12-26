@@ -37,15 +37,18 @@ use crate::art::ArtCache;
 use crate::config::{validate_faucet_url, NetworkConfig, UserSettings, MODULE_VERSION};
 use crate::jobs::JobStore;
 use crate::prover::inspect_prover;
-use crate::sdk::{Caller, SdkProvider};
+use crate::sdk::{Caller, ProofTools, SdkProvider};
 
 /// The answer to another app that calls one of the owner-only methods below.
 pub const OWNER_ONLY_MESSAGE: &str = "Only the Logos Pioneers app can do this.";
 
 /// `start`, `set_faucet_url`, `clear_pending_create` and `mark_post_copied` act for the wallet
 /// (they send, spend, install the helper the wallet runs, or change settings), so only the
-/// owner app (`logos_pioneers`) or the host may call them, as with `approve_request`.
-fn refuse_unless_owner(caller: &Caller) -> Option<String> {
+/// owner app (`logos_pioneers`) or the host may call them, as with `approve_request`. Since
+/// 0.7.0 the module's `status`, `job`, `collections_state`, `faucet`, `prepare_picture` and
+/// `topup` are owner-only too (the `*_as` methods): they show or use this wallet's accounts,
+/// balances, holdings, jobs or local files.
+pub fn refuse_unless_owner(caller: &Caller) -> Option<String> {
     (!caller.is_owner()).then(|| json!({ "ok": false, "error": OWNER_ONLY_MESSAGE }).to_string())
 }
 
@@ -106,8 +109,21 @@ impl PioneersCore {
 
     // ── Names Wallet SDK 1.1 methods ─────────────────────────────────────────
 
+    /// Public: no account, balance or holding. `membership_proof` (0.7.0) gives the gate,
+    /// the collections this wallet proves and `prover` ("ready" / "installing" / "missing").
     pub fn get_config(&mut self) -> String {
-        self.sdk.get_config(&self.cfg).to_string()
+        let tools = self.proof_tools();
+        self.sdk.get_config(&self.cfg, &tools).to_string()
+    }
+
+    /// Whether the proving tools can make another app's off-chain proof now.
+    pub fn proof_tools(&self) -> ProofTools {
+        sdk::offchain_tools(
+            &self.data_dir,
+            &self.cfg,
+            self.helper_override.as_deref(),
+            self.jobs.install_running(),
+        )
     }
 
     pub fn request_access(&mut self, caller: &Caller, reason: &str) -> String {
@@ -267,13 +283,13 @@ impl PioneersCore {
 
     pub fn request_membership_proof(&mut self, caller: &Caller, request_json: &str) -> String {
         self.sdk
-            .request_membership_proof(caller, &self.cfg, request_json)
+            .request_membership_proof(caller, &self.cfg, &self.proof_tools(), request_json)
             .to_string()
     }
 
     pub fn membership_proof_status(&mut self, caller: &Caller, request_id: &str) -> String {
         self.sdk
-            .membership_proof_status(caller, &self.cfg, request_id)
+            .membership_proof_status(caller, &self.cfg, &self.proof_tools(), request_id)
             .to_string()
     }
 
@@ -284,7 +300,8 @@ impl PioneersCore {
     // ── Owner-app approval methods ───────────────────────────────────────────
 
     pub fn pending_requests(&mut self, caller: &Caller) -> String {
-        self.sdk.pending_requests(caller).to_string()
+        let tools = self.proof_tools();
+        self.sdk.pending_requests(caller, &tools).to_string()
     }
 
     pub fn approve_request(
@@ -298,6 +315,7 @@ impl PioneersCore {
                 caller,
                 self.cfg.clone(),
                 self.helper_override.clone(),
+                self.jobs.install_running(),
                 request_id,
                 accounts_csv,
             )
@@ -309,6 +327,75 @@ impl PioneersCore {
     }
 
     // ── Non-SDK extras (status, faucet, read, start, job, set_faucet_url) ────
+
+    /// `status` for a module caller: owner only (0.7.0), it shows the wallet's accounts,
+    /// balances and holding.
+    pub fn status_as(&mut self, caller: &Caller) -> String {
+        refuse_unless_owner(caller).unwrap_or_else(|| self.status())
+    }
+
+    /// `job` for a module caller: owner only (0.7.0).
+    pub fn job_as(&mut self, caller: &Caller, id: &str) -> String {
+        refuse_unless_owner(caller).unwrap_or_else(|| self.job(id))
+    }
+
+    /// `collections_state` for a module caller: owner only (0.7.0), it lists held copies.
+    pub fn collections_state_as(&mut self, caller: &Caller) -> String {
+        refuse_unless_owner(caller).unwrap_or_else(|| self.collections_state())
+    }
+
+    /// `faucet` for a module caller: owner only (0.7.0), it sends this wallet's account.
+    pub fn faucet_as(&mut self, caller: &Caller, url_or_json: &str) -> String {
+        refuse_unless_owner(caller).unwrap_or_else(|| self.faucet(url_or_json))
+    }
+
+    /// `prepare_picture` for a module caller: owner only (0.7.0), it reads a local file.
+    pub fn prepare_picture_as(&mut self, caller: &Caller, path: &str) -> String {
+        refuse_unless_owner(caller).unwrap_or_else(|| self.prepare_picture(path))
+    }
+
+    /// Proof top-up (0.7.0), owner only. `action`:
+    /// - `info` (or empty): `GET {faucet}/topup` → `{ok, amount, min_hours_between, per_window,
+    ///   window_days, per_day, paused, left_today}`.
+    /// - `request`: `POST {faucet}/topup` for this wallet's public account → `{ok: true, code:
+    ///   "SENT", words, account, amount, tx}`, or `{ok: false, code, words, retry_after?}` with
+    ///   code TOO_SOON, WINDOW_LIMIT, NOT_A_PIONEER, DAILY_LIMIT, PAUSED, BUSY, … and plain
+    ///   words for each.
+    pub fn topup(&mut self, caller: &Caller, action: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
+        let base = self.active_faucet_url();
+        match action.trim() {
+            "" | "info" => faucet::topup_info(&base).to_string(),
+            "request" => {
+                let Ok(acct) = wallet::accounts_now(
+                    &self.data_dir,
+                    &self.cfg,
+                    self.helper_override.as_deref(),
+                ) else {
+                    return json!({
+                        "ok": false,
+                        "code": "NO_ACCOUNT",
+                        "words": faucet::topup_words("NO_ACCOUNT")
+                    })
+                    .to_string();
+                };
+                let key = acct.public_initial_key.clone();
+                let out = faucet::topup_request(&base, &acct.public, Some(&key));
+                if out["ok"] == true {
+                    sync::mark_changed(&self.data_dir);
+                }
+                out.to_string()
+            }
+            _ => json!({
+                "ok": false,
+                "code": "BAD_REQUEST",
+                "words": "Use topup(\"info\") or topup(\"request\")."
+            })
+            .to_string(),
+        }
+    }
 
     /// Answers at once from what is known: addresses from `accounts.json`, balances, holding and
     /// room from the last helper status (`sync`), and the network from this module's config. A

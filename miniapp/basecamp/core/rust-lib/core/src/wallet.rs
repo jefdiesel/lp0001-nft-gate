@@ -804,6 +804,60 @@ pub fn prove_onchain_sent(
     (res, sent)
 }
 
+/// What an app asked to be proven off chain (0.7.0), each value exactly as it sent it.
+#[derive(Debug, Clone)]
+pub struct OffchainAsk {
+    /// The app's module name: the proof is bound to it.
+    pub app: String,
+    pub purpose: String,
+    /// 64 lower-case hex characters.
+    pub nonce: String,
+    pub collection: String,
+    pub ttl_ms: u64,
+}
+
+/// An app's off-chain proof through the helper (`app prove --offchain`, helper 0.4.0), also
+/// returning the slot, window and binding of a proof that was sent but not seen in a block yet.
+/// The app's values go as single `--name=value` arguments and the purpose as the hex of its
+/// UTF-8 bytes, so nothing can trim it or read it as another option.
+pub fn prove_offchain_sent(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    ask: &OffchainAsk,
+) -> (Result<Value, CliError>, Option<Value>) {
+    let wdir = wallet_dir(data_dir);
+    let args = vec![
+        "app".to_owned(),
+        "prove".to_owned(),
+        "--wallet-dir".to_owned(),
+        wdir.display().to_string(),
+        "--gate".to_owned(),
+        cfg.gate.trim().to_owned(),
+        "--gate-image-id".to_owned(),
+        cfg.gate_image_id.trim().to_owned(),
+        "--nft-program".to_owned(),
+        cfg.nft_program.trim().to_owned(),
+        "--collection".to_owned(),
+        ask.collection.trim().to_owned(),
+        "--zone-id".to_owned(),
+        cfg.zone_id.trim().to_owned(),
+        "--ttl-ms".to_owned(),
+        ask.ttl_ms.to_string(),
+        "--offchain".to_owned(),
+        format!("--caller-identity={}", ask.app),
+        format!("--purpose-hex={}", hex::encode(ask.purpose.as_bytes())),
+        format!("--app-nonce={}", ask.nonce),
+    ];
+    let mut stdout = String::new();
+    let res = run_wallet_tx_output(data_dir, cfg, helper_override, &args, &mut stdout);
+    let sent = stdout
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("SENT_PROOF "))
+        .and_then(|json| serde_json::from_str(json).ok());
+    (res, sent)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn enter_room(
     data_dir: &Path,

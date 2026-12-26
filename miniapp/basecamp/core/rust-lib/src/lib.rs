@@ -51,7 +51,8 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn approve_request(&mut self, request_id: String, accounts_csv: String) -> String;
     fn reject_request(&mut self, request_id: String) -> String;
 
-    // Logos Pioneers extras (start, set_faucet_url, mark_post_copied and clear_pending_create:
+    // Logos Pioneers extras (start, set_faucet_url, mark_post_copied, clear_pending_create and,
+    // since 0.7.0, status, faucet, job, collections_state, prepare_picture and topup:
     // logos_pioneers / Host only via current_caller)
     fn status(&mut self) -> String;
     fn faucet(&mut self, url: String) -> String;
@@ -69,6 +70,7 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn cid_pixels(&mut self, cid: String, side: String) -> String;
     fn prepare_picture(&mut self, path: String) -> String;
     fn verify_cid(&mut self, cid: String) -> String;
+    fn topup(&mut self, action: String) -> String;
     // Portraits (0.8.0; logos_pioneers / Host only via current_caller)
     fn portraits_generate(&mut self, seed: String, count: String) -> String;
     fn portraits_replace(&mut self, seed: String, args_json: String) -> String;
@@ -103,8 +105,14 @@ fn current_app_caller() -> Caller {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// The caller a test call comes from (Basecamp's `current_caller()` outside tests).
+    static TEST_CALLER: std::cell::RefCell<Caller> = const { std::cell::RefCell::new(Caller::Host) };
+}
+
+#[cfg(test)]
 fn current_app_caller() -> Caller {
-    Caller::Host
+    TEST_CALLER.with(|c| c.borrow().clone())
 }
 
 #[derive(Default)]
@@ -288,11 +296,13 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     }
 
     fn status(&mut self) -> String {
-        self.safe_call(|m| m.status())
+        let caller = current_app_caller();
+        self.safe_call(|m| m.status_as(&caller))
     }
 
     fn faucet(&mut self, url: String) -> String {
-        self.safe_call(|m| m.faucet(&url))
+        let caller = current_app_caller();
+        self.safe_call(|m| m.faucet_as(&caller, &url))
     }
 
     fn read(&mut self, method: String, params_json: String) -> String {
@@ -313,7 +323,8 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     }
 
     fn job(&mut self, id: String) -> String {
-        self.safe_call(|m| m.job(&id))
+        let caller = current_app_caller();
+        self.safe_call(|m| m.job_as(&caller, &id))
     }
 
     fn set_faucet_url(&mut self, url: String) -> String {
@@ -331,7 +342,8 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     }
 
     fn collections_state(&mut self) -> String {
-        self.safe_call(|m| m.collections_state())
+        let caller = current_app_caller();
+        self.safe_call(|m| m.collections_state_as(&caller))
     }
 
     fn finisher(&mut self, op: String, args_json: String) -> String {
@@ -349,11 +361,17 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     }
 
     fn prepare_picture(&mut self, path: String) -> String {
-        self.safe_call(|m| m.prepare_picture(&path))
+        let caller = current_app_caller();
+        self.safe_call(|m| m.prepare_picture_as(&caller, &path))
     }
 
     fn verify_cid(&mut self, cid: String) -> String {
         self.safe_call(|m| m.verify_cid(&cid))
+    }
+
+    fn topup(&mut self, action: String) -> String {
+        let caller = current_app_caller();
+        self.safe_call(|m| m.topup(&caller, &action))
     }
 
     fn portraits_generate(&mut self, seed: String, count: String) -> String {
@@ -411,6 +429,54 @@ mod tests {
             serde_json::from_str(&plugin.read("sendTransaction".to_owned(), "[]".to_owned()))
                 .unwrap();
         assert_eq!(bad_read["ok"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.7.0: another app gets the public config but none of the wallet's own data: `status`,
+    /// `job`, `collections_state`, `faucet`, `prepare_picture` and `topup` are refused, also for
+    /// `logos_pioneers_backend`.
+    #[test]
+    fn another_app_cannot_read_status_or_use_the_wallet() {
+        let dir = std::env::temp_dir().join(format!(
+            "logos-pioneers-plugin-owner-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut plugin = LogosPioneersPlugin::default();
+        plugin.on_context_ready(&RustModuleContext {
+            module_path: String::new(),
+            instance_id: "test".to_owned(),
+            instance_persistence_path: dir.display().to_string(),
+        });
+        for name in ["my_club_ui", "my_club_ui_backend", "logos_pioneers_backend"] {
+            TEST_CALLER.with(|c| *c.borrow_mut() = Caller::App(name.to_owned()));
+            let cfg: serde_json::Value = serde_json::from_str(&plugin.get_config()).unwrap();
+            assert_eq!(cfg["success"], true, "{name}");
+            assert!(cfg["value"]["membership_proof"]["gate"].is_string());
+            for (method, out) in [
+                ("status", plugin.status()),
+                ("job", plugin.job("job-1".to_owned())),
+                ("collections_state", plugin.collections_state()),
+                ("faucet", plugin.faucet(String::new())),
+                (
+                    "prepare_picture",
+                    plugin.prepare_picture("/etc/hosts".to_owned()),
+                ),
+                ("topup", plugin.topup("request".to_owned())),
+            ] {
+                let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(v["ok"], false, "{name} {method}: {v}");
+                assert_eq!(
+                    v["error"],
+                    pioneers_core::OWNER_ONLY_MESSAGE,
+                    "{name} {method}: {v}"
+                );
+                for leak in ["public", "private", "balance", "accounts", "holds_nft"] {
+                    assert!(v.get(leak).is_none(), "{name} {method} leaks {leak}: {v}");
+                }
+            }
+        }
+        TEST_CALLER.with(|c| *c.borrow_mut() = Caller::Host);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

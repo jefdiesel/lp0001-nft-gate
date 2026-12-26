@@ -504,3 +504,166 @@ pub fn post_claim(base_url: &str, actor: &str, config_id: &str) -> Value {
         "tx": tx
     })
 }
+
+// ── Proof top-up (0.7.0): `{faucet}/topup` ─────────────────────────────────────
+
+/// Plain words for a top-up answer's code. Only what the person can do next.
+pub fn topup_words(code: &str) -> &'static str {
+    match code {
+        "TOO_SOON" => "This wallet had a top-up recently. Try again later.",
+        "WINDOW_LIMIT" => "This wallet has had all its top-ups for now. Try again later.",
+        "NOT_A_PIONEER" => {
+            "Top-ups are for wallets that had the Logos Pioneers grant. Get the grant first."
+        }
+        "DAILY_LIMIT" => "Today's top-ups are all given out. Try again tomorrow.",
+        "PAUSED" => "Top-ups are paused for now. Try again later.",
+        "BUSY" => "The faucet is busy. Try again in a minute.",
+        "CHAIN_UNREACHABLE" => "The faucet can't reach the testnet right now. Try again shortly.",
+        "FAUCET_EMPTY" => "The faucet is empty until its next refill. Try again later.",
+        "SEND_FAILED" => "The top-up couldn't be sent. Try again shortly.",
+        "SEND_HELD" => {
+            "The faucet couldn't tell whether the top-up went out. Check the balance in an hour before asking again."
+        }
+        "NOT_FOUND" | "CLOSED" => "Top-ups aren't offered on this network.",
+        "BAD_REQUEST" | "BAD_ACCOUNT" | "SEND_INITIAL_KEY" => {
+            "The faucet didn't accept this wallet's account."
+        }
+        "UNREACHABLE" => "Couldn't reach the faucet. Check the connection and try again.",
+        "NO_ACCOUNT" => "This wallet has no public account yet. Open the wallet first.",
+        "BAD_URL" => "The faucet address in Settings isn't a valid https address.",
+        "UNREADABLE" => "The faucet's answer couldn't be read. Try again later.",
+        _ => "The faucet couldn't give a top-up now. Try again later.",
+    }
+}
+
+/// A refused or failed top-up call: `{ok: false, code, words, retry_after?}`.
+fn topup_refusal(err: ureq::Error) -> Value {
+    match err {
+        ureq::Error::Status(status, r) => {
+            let body: Value = r
+                .into_string()
+                .ok()
+                .and_then(|b| serde_json::from_str(&b).ok())
+                .unwrap_or(Value::Null);
+            let code = body["code"]
+                .as_str()
+                .filter(|c| !c.is_empty() && c.len() <= 40)
+                .map(str::to_owned)
+                .unwrap_or_else(|| match status {
+                    404 => "NOT_FOUND".to_owned(),
+                    429 => "TOO_SOON".to_owned(),
+                    503 => "BUSY".to_owned(),
+                    _ => "REFUSED".to_owned(),
+                });
+            let mut out = json!({ "ok": false, "code": code, "words": topup_words(&code) });
+            if let Some(after) = body["retry_after"].as_u64() {
+                out["retry_after"] = json!(after);
+            }
+            out
+        }
+        ureq::Error::Transport(_) => topup_failed("UNREACHABLE"),
+    }
+}
+
+fn topup_failed(code: &str) -> Value {
+    json!({ "ok": false, "code": code, "words": topup_words(code) })
+}
+
+/// `GET {base}/topup`: the route's amount and limits, only these fields: `{ok, amount,
+/// min_hours_between, per_window, window_days, per_day, paused, left_today}`.
+pub fn topup_info(base_url: &str) -> Value {
+    let url = match subroute_url(base_url, "/topup") {
+        Ok(u) => u,
+        Err(_) => return topup_failed("BAD_URL"),
+    };
+    let body: Value = match build_agent().get(&url).call() {
+        Ok(r) => match r.into_json() {
+            Ok(v) => v,
+            Err(_) => return topup_failed("UNREADABLE"),
+        },
+        Err(e) => return topup_refusal(e),
+    };
+    let mut out = json!({ "ok": true });
+    for key in [
+        "amount",
+        "min_hours_between",
+        "per_window",
+        "window_days",
+        "per_day",
+        "paused",
+        "left_today",
+    ] {
+        out[key] = body.get(key).cloned().unwrap_or(Value::Null);
+    }
+    out
+}
+
+/// `POST {base}/topup {"account": …}` for this wallet's public account. A brand-new account
+/// is paid only through its initial key, so on SEND_INITIAL_KEY it asks once more with it.
+/// Answers `{ok: true, code: "SENT", words, account, amount, tx}` or a refusal.
+pub fn topup_request(base_url: &str, account: &str, initial_key: Option<&str>) -> Value {
+    let url = match subroute_url(base_url, "/topup") {
+        Ok(u) => u,
+        Err(_) => return topup_failed("BAD_URL"),
+    };
+    let account = account.trim().trim_start_matches("Public/");
+    if account.is_empty() {
+        return topup_failed("NO_ACCOUNT");
+    }
+    let mut asked = account.to_owned();
+    for attempt in 0..2 {
+        let res = build_agent()
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_json(json!({ "account": asked }));
+        match res {
+            Ok(r) => {
+                let body: Value = match r.into_json() {
+                    Ok(v) => v,
+                    Err(_) => return topup_failed("UNREADABLE"),
+                };
+                let amount = body["amount"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| body["amount"].as_u64().map(|n| n.to_string()))
+                    .unwrap_or_default();
+                let tx = body["tx"].as_str().unwrap_or_default().to_owned();
+                if amount.is_empty() || tx.is_empty() {
+                    return topup_failed("UNREADABLE");
+                }
+                return json!({
+                    "ok": true,
+                    "code": "SENT",
+                    "words": format!("Sent {} test LEZ. It arrives in about a minute.", lez_amount(&amount)),
+                    "account": account,
+                    "amount": amount,
+                    "tx": tx
+                });
+            }
+            Err(e) => {
+                let refused = topup_refusal(e);
+                let again = refused["code"] == "SEND_INITIAL_KEY" && attempt == 0;
+                match initial_key.map(str::trim).filter(|k| !k.is_empty()) {
+                    Some(key) if again => asked = key.to_owned(),
+                    _ => return refused,
+                }
+            }
+        }
+    }
+    topup_failed("SEND_INITIAL_KEY")
+}
+
+/// "10M" for 10000000; other amounts as given.
+fn lez_amount(amount: &str) -> String {
+    match amount.parse::<u128>() {
+        Ok(n) if n >= 1_000_000 && n % 100_000 == 0 => {
+            let tenths = n / 100_000;
+            if tenths % 10 == 0 {
+                format!("{}M", tenths / 10)
+            } else {
+                format!("{}.{}M", tenths / 10, tenths % 10)
+            }
+        }
+        _ => amount.to_owned(),
+    }
+}

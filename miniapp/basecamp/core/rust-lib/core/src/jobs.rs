@@ -146,6 +146,14 @@ impl JobStore {
             .cloned()
     }
 
+    /// Whether "Install proving tools" (or the app's quiet helper update) is running now.
+    pub fn install_running(&self) -> bool {
+        let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .values()
+            .any(|j| j.op == "install" && j.state == "running")
+    }
+
     pub fn active_job(&self) -> Option<JobRecord> {
         let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         guard

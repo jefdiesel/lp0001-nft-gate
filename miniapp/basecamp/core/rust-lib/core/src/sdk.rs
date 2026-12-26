@@ -24,10 +24,12 @@ use crate::config::{
     WALLET_SDK_NAME, WALLET_SDK_VERSION,
 };
 use crate::jobs::now_ms;
-use crate::prover::{find_helper, inspect_prover};
+use crate::prover::{
+    find_helper, helper_supports_offchain, inspect_prover, OFFCHAIN_HELPER_MESSAGE,
+};
 use crate::rpc;
 use crate::sync;
-use crate::wallet::{self, CliError};
+use crate::wallet::{self, CliError, OffchainAsk};
 
 const REQUEST_TTL_MS: u64 = 10 * 60 * 1000;
 const MAX_PENDING_PER_APP: usize = 8;
@@ -45,17 +47,230 @@ pub enum Caller {
 }
 
 impl Caller {
+    /// The host or the Logos Pioneers app itself. Never `logos_pioneers_backend` or any other
+    /// name that only maps to it.
     pub fn is_owner(&self) -> bool {
         matches!(self, Caller::Host) || matches!(self, Caller::App(name) if name == OWNER_APP)
     }
 
+    /// The app a call comes from: its module name, with `<app>_backend` read as `<app>` (0.7.0).
+    /// Requests, grants, status reads and the off-chain binding all use this one name, so an
+    /// app's proof is bound to its metadata `name` whichever of its modules asked.
     pub fn app_id(&self) -> Result<String, String> {
         match self {
             Caller::Host => Ok(OWNER_APP.to_owned()),
-            Caller::App(name) if !name.trim().is_empty() => Ok(name.trim().to_owned()),
+            Caller::App(name) if !name.trim().is_empty() => Ok(app_name_of(name.trim())),
             _ => Err("Caller could not be identified.".to_owned()),
         }
     }
+
+    /// The module name exactly as Basecamp reported it (None for the host).
+    pub fn reported(&self) -> Option<&str> {
+        match self {
+            Caller::App(name) => Some(name.trim()),
+            _ => None,
+        }
+    }
+}
+
+/// The app a module name belongs to: an app's backend module may be reported as
+/// `<app>_backend`, which stands for `<app>`. `logos_pioneers_backend` stays itself: mapping it
+/// would let another module's requests pass for the Logos Pioneers app's own.
+pub fn app_name_of(module: &str) -> String {
+    match module.strip_suffix("_backend") {
+        Some(app) if !app.is_empty() && app != OWNER_APP => app.to_owned(),
+        _ => module.to_owned(),
+    }
+}
+
+/// Whether the proving tools can make an off-chain proof for another app (0.7.0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProofTools {
+    Ready,
+    /// "Install proving tools" (or the app's quiet helper update) is running now.
+    Installing,
+    /// Not installed, or the helper is too old for other apps; plain words say which.
+    Missing(String),
+}
+
+impl ProofTools {
+    /// `membership_proof.prover` in `get_config`.
+    pub fn word(&self) -> &'static str {
+        match self {
+            ProofTools::Ready => "ready",
+            ProofTools::Installing => "installing",
+            ProofTools::Missing(_) => "missing",
+        }
+    }
+
+    /// `status.check` on a pending off-chain request (the SDK's words for both exist).
+    fn check(&self) -> Option<&'static str> {
+        match self {
+            ProofTools::Ready => None,
+            ProofTools::Installing => Some("downloading_prover"),
+            ProofTools::Missing(_) => Some("needs_prover"),
+        }
+    }
+}
+
+/// The proving tools for an app's off-chain proof: r0vm 3.1.0 and a helper of at least
+/// [`crate::prover::OFFCHAIN_HELPER_VERSION`]. `installing`: an install job runs now.
+pub fn offchain_tools(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    installing: bool,
+) -> ProofTools {
+    let p = inspect_prover(data_dir, cfg, helper_override);
+    if p.ready && helper_supports_offchain(data_dir, helper_override) {
+        return ProofTools::Ready;
+    }
+    if installing {
+        return ProofTools::Installing;
+    }
+    ProofTools::Missing(if p.ready {
+        OFFCHAIN_HELPER_MESSAGE.to_owned()
+    } else {
+        p.message
+    })
+}
+
+/// The one collection this wallet proves (v1): its name as the chain has it.
+pub const COLLECTION_NAME: &str = "Logos Pioneers";
+
+/// A request-time refusal: its code first, as the gate SDK reads it (`UNSUPPORTED_COLLECTION: …`).
+fn refuse(code: &str, words: impl AsRef<str>) -> Value {
+    err_env(format!("{code}: {}", words.as_ref()))
+}
+
+/// Words another app is given when its off-chain proof ends (0.7.0): plain, and never the
+/// helper's own text, which can carry balances.
+pub const PROVER_MISSING_WORDS: &str =
+    "The wallet's proving tools aren't installed yet. Open Logos Pioneers and press Install proving tools, then ask again.";
+pub const OFFCHAIN_NOT_A_MEMBER_WORDS: &str =
+    "This wallet's private account doesn't hold a Logos Pioneers NFT.";
+pub const OFFCHAIN_FEE_RESERVE_WORDS: &str =
+    "The wallet doesn't have enough test LEZ for this proof's fee. Open Logos Pioneers and press Get a top-up, then ask again.";
+/// Added to the room's own fee words: the top-up exists there too.
+pub const TOP_UP_HINT: &str = "Press Get a top-up for more test LEZ.";
+const OFFCHAIN_RPC_WORDS: &str = "The wallet couldn't reach the testnet. Try again in a minute.";
+const OFFCHAIN_BUSY_WORDS: &str =
+    "The wallet is busy with another proof or room entry. Try again in a few minutes.";
+const OFFCHAIN_ENTRY_WORDS: &str =
+    "A room entry from this wallet is still on its way, and a new proof would replace its pass. Try again in a few minutes.";
+const OFFCHAIN_OOM_WORDS: &str =
+    "This computer ran out of memory while proving. Close other apps, then ask again.";
+const OFFCHAIN_NOT_PINNED_WORDS: &str =
+    "The wallet couldn't confirm the gate program on chain, so it made no proof.";
+const OFFCHAIN_WINDOW_WORDS: &str = "The proof's time window was missed. Ask again.";
+const OFFCHAIN_UNEXPECTED_WORDS: &str =
+    "The proof didn't come out as expected, so it isn't used. Ask again.";
+const OFFCHAIN_NOT_STARTED_WORDS: &str =
+    "The wallet moved test LEZ to its private account for the fee, but proving hasn't started. Ask again.";
+const OFFCHAIN_NOT_LANDED_WORDS: &str =
+    "The proof was sent but never arrived, so it can't be used. Ask again.";
+const OFFCHAIN_NO_FACT_WORDS: &str =
+    "The proof's transaction is in a block, but its pass isn't on chain, so it can't be used. Ask again.";
+const OFFCHAIN_INTERNAL_WORDS: &str = REQUEST_PANIC_WORDS;
+
+/// Plain words for an off-chain proof's end, by code.
+fn offchain_words(code: &str) -> &'static str {
+    match code {
+        "PROVER_MISSING" => PROVER_MISSING_WORDS,
+        "NOT_A_MEMBER" => OFFCHAIN_NOT_A_MEMBER_WORDS,
+        "FEE_RESERVE" => OFFCHAIN_FEE_RESERVE_WORDS,
+        "RPC_UNREACHABLE" => OFFCHAIN_RPC_WORDS,
+        "ACCOUNT_BUSY" | "PROOF_ON_ITS_WAY" => OFFCHAIN_BUSY_WORDS,
+        "PROVER_OUT_OF_MEMORY" => OFFCHAIN_OOM_WORDS,
+        "GATE_NOT_PINNED" => OFFCHAIN_NOT_PINNED_WORDS,
+        "OUT_OF_WINDOW" => OFFCHAIN_WINDOW_WORDS,
+        "NOT_STARTED" => OFFCHAIN_NOT_STARTED_WORDS,
+        "NOT_LANDED" => OFFCHAIN_NOT_LANDED_WORDS,
+        "INTERNAL" => OFFCHAIN_INTERNAL_WORDS,
+        _ => OFFCHAIN_UNEXPECTED_WORDS,
+    }
+}
+
+/// Bidirectional embeddings, overrides and isolates: an approval sheet would show the purpose
+/// in another order than the bytes the proof is bound to.
+fn has_bidi_control(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+}
+
+/// Whether this wallet's network pins everything an off-chain proof needs.
+fn proofs_pinned(cfg: &NetworkConfig) -> bool {
+    [
+        &cfg.gate,
+        &cfg.gate_image_id,
+        &cfg.nft_program,
+        &cfg.collection,
+        &cfg.zone_id,
+    ]
+    .iter()
+    .all(|v| !v.trim().is_empty())
+}
+
+/// The binding an app's off-chain proof must carry (docs/WALLET-INTEGRATION.md), from the
+/// app's own values: `H(bind ‖ nft program ‖ collection ‖ H(ctx ‖ 2 ‖ zone ‖ gate ‖
+/// H(app) ‖ H(purpose ‖ nonce)))`. The wallet checks the fact on chain against it before it
+/// says ready, so a proof bound to anything else is never handed out.
+pub fn offchain_binding(
+    cfg: &NetworkConfig,
+    collection: &str,
+    app: &str,
+    purpose: &str,
+    nonce_hex: &str,
+) -> Result<[u8; 32], String> {
+    let b58 = |v: &str| -> Result<[u8; 32], String> {
+        let raw = bs58::decode(v.trim())
+            .into_vec()
+            .map_err(|_| "not base58".to_owned())?;
+        raw.try_into().map_err(|_| "not 32 bytes".to_owned())
+    };
+    let hex32 = |v: &str| -> Result<[u8; 32], String> {
+        let raw = hex::decode(v.trim()).map_err(|_| "not hex".to_owned())?;
+        raw.try_into().map_err(|_| "not 32 bytes".to_owned())
+    };
+    let sha = |parts: &[&[u8]]| -> [u8; 32] {
+        let mut h = Sha256::new();
+        for p in parts {
+            h.update(p);
+        }
+        h.finalize().into()
+    };
+    let zone = hex32(&cfg.zone_id)?;
+    let gate = b58(&cfg.gate)?;
+    let program = b58(&cfg.nft_program)?;
+    let collection = b58(collection)?;
+    let nonce = hex32(nonce_hex)?;
+    let audience = sha(&[app.as_bytes()]);
+    let payload = sha(&[purpose.as_bytes(), &nonce]);
+    let context = sha(&[
+        b"lp0001-gate/v1/ctx",
+        &[2u8],
+        &zone,
+        &gate,
+        &audience,
+        &payload,
+    ]);
+    Ok(sha(&[
+        b"lp0001-gate/v1/bind",
+        &program,
+        &collection,
+        &context,
+    ]))
+}
+
+/// The five fields an app gets for a ready proof (docs/WALLET-INTEGRATION.md), nothing else.
+fn canonical_proof(p: &Value) -> Value {
+    json!({
+        "gate": p["gate"],
+        "slot": p["slot"],
+        "not_before": p["not_before"],
+        "expires_at": p["expires_at"],
+        "tx_hash": p["tx_hash"]
+    })
 }
 
 pub fn ok_env(value: Value) -> Value {
@@ -203,10 +418,40 @@ impl SdkProvider {
     fn sweep_locked(data: &mut ProviderData, now: u64) {
         for req in &mut data.requests {
             if req.state == "pending" && req.expires <= now {
-                req.state = "expired".to_owned();
                 req.decided = Some(now);
+                // Waited out without the proving tools (0.7.0): the app hears why, not "expired".
+                if is_offchain(req) && req.proof_status["check"].is_string() {
+                    req.state = "failed".to_owned();
+                    req.error_code = Some("PROVER_MISSING".to_owned());
+                    req.proof_status = json!({
+                        "state": "failed",
+                        "code": "PROVER_MISSING",
+                        "plain_message": PROVER_MISSING_WORDS
+                    });
+                    continue;
+                }
+                req.state = "expired".to_owned();
                 if req.kind == "membership_proof" {
                     req.proof_status = json!({ "state": "expired" });
+                }
+            }
+        }
+    }
+
+    /// Saves on each pending off-chain request whether the proving tools are missing now
+    /// (`status.check`), so a request that expires waiting for them ends PROVER_MISSING.
+    fn mark_tools_locked(data: &mut ProviderData, tools: &ProofTools) {
+        for req in data
+            .requests
+            .iter_mut()
+            .filter(|r| r.state == "pending" && is_offchain(r))
+        {
+            match tools.check() {
+                Some(c) => req.proof_status["check"] = json!(c),
+                None => {
+                    if let Some(o) = req.proof_status.as_object_mut() {
+                        o.remove("check");
+                    }
                 }
             }
         }
@@ -251,6 +496,11 @@ impl SdkProvider {
                     st["elapsed_seconds"] = json!(now.saturating_sub(started) / 1000);
                 }
             }
+            // Another app gets the five canonical fields of a ready proof, nothing else
+            // (0.7.0); the room keeps its block and fee lines.
+            if st["proof"].is_object() && (is_offchain(req) || req.app != OWNER_APP) {
+                st["proof"] = canonical_proof(&st["proof"]);
+            }
             return json!({
                 "request": req.id,
                 "kind": req.kind,
@@ -283,8 +533,20 @@ impl SdkProvider {
 
     // ── Public SDK methods ───────────────────────────────────────────────────
 
-    pub fn get_config(&self, cfg: &NetworkConfig) -> Value {
+    /// The public config (no account, balance or holding). `membership_proof` (0.7.0) says
+    /// which gate and collections this wallet proves and whether its proving tools are ready.
+    pub fn get_config(&self, cfg: &NetworkConfig, tools: &ProofTools) -> Value {
+        let collections: Vec<&str> = if proofs_pinned(cfg) {
+            vec![cfg.collection.trim()]
+        } else {
+            Vec::new()
+        };
         ok_env(json!({
+            "membership_proof": {
+                "gate": cfg.gate.trim(),
+                "collections": collections,
+                "prover": tools.word()
+            },
             "sequencer": cfg.rpc,
             "names_sequencer": cfg.rpc,
             "zone": {
@@ -850,11 +1112,19 @@ impl SdkProvider {
                         "code": "NOT_LANDED",
                         "plain_message": PROOF_NOT_LANDED
                     });
+                    if is_offchain(r) {
+                        offchain_plain_words(r);
+                    }
                 }
             });
             return;
         }
         if let Ok(Some(block_id)) = seen {
+            // An app's off-chain proof (0.7.0): ready only once its pass reads back with the
+            // binding of the request. A shield move landing is settled below (NOT_STARTED).
+            if is_offchain(&sent) && sent.proof_status["tx_hash"].is_string() {
+                return self.settle_offchain_landed(cfg, &sent, block_id);
+            }
             // LEZ puts failed transactions in blocks too: only a room that knows the account
             // makes a landed entry a real one. If that can't be read, the next check asks again.
             let entered = match entry_in_room(cfg, &sent) {
@@ -874,9 +1144,61 @@ impl SdkProvider {
                     r.error = Some(ENTRY_REVERTED.to_owned());
                 } else {
                     settle_landed(r, block_id, now_ms());
+                    if is_offchain(r) && r.state == "failed" {
+                        offchain_plain_words(r);
+                    }
                 }
             });
         }
+    }
+
+    /// Settles an app's off-chain proof whose transaction is in `block_id`: ready when the
+    /// pass at its slot account holds this request's binding (its window is taken from there);
+    /// UNEXPECTED_OUTCOME when it still doesn't after [`FACT_WAIT_MS`]. A read that fails is
+    /// asked again at the next check.
+    fn settle_offchain_landed(&self, cfg: &NetworkConfig, sent: &SdkRequest, block_id: u64) {
+        let want = sent.payload["binding"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let account = sent.payload["sent_proof"]["slot_account"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let fact = match collections::read_actor_state(&cfg.rpc, &account, cfg.gate.trim()) {
+            Ok(raw) => raw.and_then(|b| decode_fact(&b)),
+            Err(_) => return,
+        };
+        sync::mark_changed(&self.data_dir);
+        self.update_req(&sent.id, |r| {
+            if r.state != "sent" {
+                return;
+            }
+            match fact {
+                Some((binding, not_before, expires_at)) if !want.is_empty() && binding == want => {
+                    r.payload["sent_proof"]["not_before"] = json!(not_before);
+                    r.payload["sent_proof"]["expires_at"] = json!(expires_at);
+                    settle_landed(r, block_id, now_ms());
+                    if r.state == "failed" {
+                        offchain_plain_words(r);
+                    }
+                }
+                _ => {
+                    let since = r.payload["fact_missing_ms"].as_u64().unwrap_or_else(now_ms);
+                    r.payload["fact_missing_ms"] = json!(since);
+                    if now_ms().saturating_sub(since) >= FACT_WAIT_MS {
+                        r.block = Some(block_id);
+                        r.state = "failed".to_owned();
+                        r.error_code = Some("UNEXPECTED_OUTCOME".to_owned());
+                        r.proof_status = json!({
+                            "state": "failed",
+                            "code": "UNEXPECTED_OUTCOME",
+                            "plain_message": OFFCHAIN_NO_FACT_WORDS
+                        });
+                    }
+                }
+            }
+        });
     }
 
     pub fn cancel_request(&self, caller: &Caller, request_id: &str) -> Value {
@@ -1108,19 +1430,34 @@ impl SdkProvider {
 
     // ── LP-0001 Membership Proofs (standalone; no account access needed) ─────
 
+    /// An app asks for a membership proof (0.7.0: from any app, off chain or for the room).
+    /// The app is the caller Basecamp reports, never a field of the request. An off-chain
+    /// request is refused with its code first (`UNSUPPORTED_COLLECTION: …`); `tools` puts
+    /// `status.check` on it while the proving tools can't make it yet.
     pub fn request_membership_proof(
         &self,
         caller: &Caller,
         cfg: &NetworkConfig,
+        tools: &ProofTools,
         request_json: &str,
     ) -> Value {
-        let app = match caller.app_id() {
-            Ok(a) => a,
-            Err(e) => return err_env(e),
-        };
         let given: Value = match serde_json::from_str::<Value>(request_json) {
             Ok(v) if v.is_object() => v,
-            _ => return err_env("a membership proof request is a JSON object"),
+            _ => return refuse("BAD_REQUEST", "a membership proof request is a JSON object"),
+        };
+        let onchain = given.get("onchain").filter(|v| !v.is_null()).cloned();
+        let offchain = onchain.is_none();
+        // Off chain every refusal starts with its code; the room's own words stay as they were.
+        let no = |code: &str, words: &str| {
+            if offchain {
+                refuse(code, words)
+            } else {
+                err_env(words)
+            }
+        };
+        let app = match caller.app_id() {
+            Ok(a) => a,
+            Err(e) => return no("UNKNOWN_CALLER", &e),
         };
         for key in given.as_object().unwrap().keys() {
             if ![
@@ -1133,33 +1470,61 @@ impl SdkProvider {
             ]
             .contains(&key.as_str())
             {
-                return err_env(format!(
-                    "a membership proof request has no field {}",
-                    clean_text(key, 30)
-                ));
+                return no(
+                    "BAD_REQUEST",
+                    &format!(
+                        "a membership proof request has no field {}",
+                        clean_text(key, 30)
+                    ),
+                );
             }
         }
         let program = match parse_account_b58(given["program"].as_str().unwrap_or_default()) {
             Ok(p) => p,
-            Err(_) => return err_env("program must be a base58 NFT program ID"),
+            Err(_) => return no("BAD_REQUEST", "program must be a base58 NFT program ID"),
         };
         let collection = match parse_account_b58(given["collection"].as_str().unwrap_or_default()) {
             Ok(c) => c,
-            Err(_) => return err_env("collection must be written as its definition's account ID"),
+            Err(_) => {
+                return no(
+                    "BAD_REQUEST",
+                    "collection must be written as its definition's account ID",
+                )
+            }
         };
-        let purpose = given["purpose"].as_str().unwrap_or_default();
-        if purpose.chars().count() > MAX_PURPOSE_CHARS || purpose.chars().any(char::is_control) {
-            return err_env(format!(
-                "purpose is plain text of at most {MAX_PURPOSE_CHARS} characters"
-            ));
+        // v1 proves one collection: Logos Pioneers, on this network's NFT program and gate.
+        if !proofs_pinned(cfg)
+            || program != cfg.nft_program.trim()
+            || collection != cfg.collection.trim()
+        {
+            return refuse(
+                "UNSUPPORTED_COLLECTION",
+                "this wallet proves only the Logos Pioneers collection on this network",
+            );
         }
-        let ttl = given["ttl"].as_u64().unwrap_or(DEFAULT_TTL_MS);
+        let purpose = match &given["purpose"] {
+            Value::Null => "",
+            Value::String(p) => p.as_str(),
+            _ => return no("BAD_REQUEST", "purpose is text"),
+        };
+        if purpose.chars().count() > MAX_PURPOSE_CHARS
+            || purpose.chars().any(char::is_control)
+            || (offchain && has_bidi_control(purpose))
+        {
+            return no(
+                "BAD_REQUEST",
+                &format!("purpose is plain text of at most {MAX_PURPOSE_CHARS} characters"),
+            );
+        }
+        let ttl = match &given["ttl"] {
+            Value::Null => DEFAULT_TTL_MS,
+            v => v.as_u64().unwrap_or(0),
+        };
         if ttl == 0 || ttl > MAX_TTL_MS {
-            return err_env("a pass lasts at most 24 hours");
+            return no("BAD_REQUEST", "a pass lasts at most 24 hours");
         }
 
-        let onchain = given.get("onchain").filter(|v| !v.is_null());
-        let (mode, onchain_info, nonce_hex) = if let Some(oc) = onchain {
+        let (mode, onchain_info, nonce_hex) = if let Some(oc) = &onchain {
             if !oc.is_object() {
                 return err_env("onchain must be a JSON object");
             }
@@ -1205,15 +1570,15 @@ impl SdkProvider {
                 String::new(),
             )
         } else {
-            let nonce = given["nonce"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
+            // Exactly as sent (0.7.0): the proof is bound to these bytes, so nothing is trimmed.
+            let nonce = given["nonce"].as_str().unwrap_or_default();
             if nonce.len() != 64 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return err_env("the nonce is 32 random bytes as 64 hex characters");
+                return refuse(
+                    "BAD_REQUEST",
+                    "the nonce is 32 random bytes as 64 hex characters",
+                );
             }
-            ("offchain", Value::Null, nonce)
+            ("offchain", Value::Null, nonce.to_ascii_lowercase())
         };
 
         let now = now_ms();
@@ -1226,7 +1591,10 @@ impl SdkProvider {
             .count()
             >= MAX_PENDING_PER_APP
         {
-            return err_env("This app already has too many requests waiting for approval.");
+            return no(
+                "TOO_MANY_REQUESTS",
+                "This app already has too many requests waiting for approval.",
+            );
         }
 
         let id = random_hex(16);
@@ -1245,15 +1613,84 @@ impl SdkProvider {
             );
             items
         } else {
-            vec![
-                format!("A pass showing you hold an NFT of collection {collection}"),
-                "A fresh proof slot on chain for this app's request".to_owned(),
-            ]
+            offchain_chain_sees()
         };
         let sheet_username = onchain_info["username_preview"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        let mut sheet = json!({
+            "title": "Prove you hold a Logos Pioneers NFT",
+            "app": app,
+            "mode": mode,
+            "program": program,
+            "collection": collection,
+            "purpose": purpose,
+            "username": sheet_username,
+            "what_becomes_public": what_becomes_public,
+            "what_stays_private": [
+                "Which Logos Pioneers NFT you hold",
+                "Which private account holds it",
+                "Your private balance"
+            ],
+            "proving_note": "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
+        });
+        let mut proof_status = json!({ "state": "awaiting-approval" });
+        if offchain {
+            // Added keys only (0.7.0): the room's sheet reads the ones above.
+            let o = sheet.as_object_mut().unwrap();
+            o.insert(
+                "title".into(),
+                json!(format!(
+                    "{app} asks you to prove you hold a Logos Pioneers NFT"
+                )),
+            );
+            o.insert(
+                "caller".into(),
+                json!(caller.reported().unwrap_or(app.as_str())),
+            );
+            o.insert("collection_name".into(), json!(COLLECTION_NAME));
+            o.insert("ttl".into(), json!(ttl));
+            o.insert(
+                "this_app_learns".into(),
+                json!([
+                    "That this wallet holds a Logos Pioneers NFT",
+                    format!(
+                        "Until when the pass is good ({} from proving)",
+                        ttl_words(pass_length(ttl))
+                    ),
+                    "A pass number that stays the same each time this NFT is proven, for any app"
+                ]),
+            );
+            o.insert("chain_sees".into(), json!(offchain_chain_sees()));
+            o.insert(
+                "nobody_learns".into(),
+                json!([
+                    "Which Logos Pioneers NFT you hold",
+                    "Which private account holds it",
+                    "Your balances"
+                ]),
+            );
+            o.insert(
+                "cost".into(),
+                json!(format!(
+                    "About 4.6M test LEZ in fees. The wallet needs about {} on hand.",
+                    lez_millions(cfg.prove_fee_reserve)
+                )),
+            );
+            o.insert(
+                "time".into(),
+                json!("About 8 minutes of proving on this computer, using about 7.5 GB of memory."),
+            );
+            o.insert(
+                "note".into(),
+                json!("A new proof replaces this NFT's earlier pass, also one made for the room."),
+            );
+            if let Some(check) = tools.check() {
+                o.insert("check".into(), json!(check));
+                proof_status["check"] = json!(check);
+            }
+        }
 
         let req = SdkRequest {
             id: id.clone(),
@@ -1278,29 +1715,14 @@ impl SdkProvider {
                 "ttl": ttl,
                 "onchain": onchain_info
             }),
-            sheet: json!({
-                "title": "Prove you hold a Logos Pioneers NFT",
-                "app": app,
-                "mode": mode,
-                "program": program,
-                "collection": collection,
-                "purpose": purpose,
-                "username": sheet_username,
-                "what_becomes_public": what_becomes_public,
-                "what_stays_private": [
-                    "Which Logos Pioneers NFT you hold",
-                    "Which private account holds it",
-                    "Your private balance"
-                ],
-                "proving_note": "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
-            }),
+            sheet,
             phase: None,
             tx: None,
             block: None,
             result: Value::Null,
             error: None,
             error_code: None,
-            proof_status: json!({ "state": "awaiting-approval" }),
+            proof_status,
             proving_started_ms: None,
             sent_ms: None,
         };
@@ -1310,10 +1732,14 @@ impl SdkProvider {
         ok_env(view)
     }
 
+    /// The app's own proof request. The owner (the Logos Pioneers app or the host) may read any
+    /// app's (0.7.0), for the approval sheet. A sent proof is checked on chain first; an app's
+    /// off-chain proof is ready only once its pass reads back from chain with the right binding.
     pub fn membership_proof_status(
         &self,
         caller: &Caller,
         cfg: &NetworkConfig,
+        tools: &ProofTools,
         request_id: &str,
     ) -> Value {
         let app = match caller.app_id() {
@@ -1322,15 +1748,27 @@ impl SdkProvider {
         };
         let rid = request_id.trim();
         let now = now_ms();
+        let owner = caller.is_owner();
+        let req_app = {
+            let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            data.requests
+                .iter()
+                .find(|r| r.id == rid && r.kind == "membership_proof" && (owner || r.app == app))
+                .map(|r| r.app.clone())
+        };
+        let Some(req_app) = req_app else {
+            return err_env("No such membership proof request for this app.");
+        };
 
-        self.settle_sent(cfg, &app, rid);
+        self.settle_sent(cfg, &req_app, rid);
 
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::mark_tools_locked(&mut data, tools);
         Self::sweep_locked(&mut data, now);
         match data
             .requests
             .iter()
-            .find(|r| r.id == rid && r.app == app && r.kind == "membership_proof")
+            .find(|r| r.id == rid && r.app == req_app && r.kind == "membership_proof")
         {
             Some(req) => ok_env(Self::app_request_view(req, now)),
             None => err_env("No such membership proof request for this app."),
@@ -1339,19 +1777,23 @@ impl SdkProvider {
 
     // ── Owner-app approval methods (logos_pioneers / Host ONLY) ──────────────
 
-    pub fn pending_requests(&self, caller: &Caller) -> Value {
+    /// Requests waiting for the owner's approval. Off-chain proof items (0.7.0) also carry
+    /// `check` ("needs_prover" / "downloading_prover") while the proving tools can't make them,
+    /// in the item and in its sheet.
+    pub fn pending_requests(&self, caller: &Caller, tools: &ProofTools) -> Value {
         if !caller.is_owner() {
             return err_env("only the Logos Pioneers app can do this");
         }
         let now = now_ms();
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::mark_tools_locked(&mut data, tools);
         Self::sweep_locked(&mut data, now);
         let list: Vec<Value> = data
             .requests
             .iter()
             .filter(|r| r.state == "pending")
             .map(|r| {
-                json!({
+                let mut item = json!({
                     "id": r.id,
                     "app": r.app,
                     "kind": r.kind,
@@ -1360,7 +1802,21 @@ impl SdkProvider {
                     "expires": r.expires,
                     "summary": r.summary,
                     "sheet": r.sheet
-                })
+                });
+                if is_offchain(r) {
+                    match r.proof_status["check"].as_str() {
+                        Some(c) => {
+                            item["check"] = json!(c);
+                            item["sheet"]["check"] = json!(c);
+                        }
+                        None => {
+                            if let Some(o) = item["sheet"].as_object_mut() {
+                                o.remove("check");
+                            }
+                        }
+                    }
+                }
+                item
             })
             .collect();
         self.persist_locked(&data);
@@ -1391,11 +1847,14 @@ impl SdkProvider {
         ok_env(view)
     }
 
+    /// `installing`: an install job runs now (an off-chain proof approved then ends
+    /// PROVER_MISSING like one approved without the tools, saying they are on their way).
     pub fn approve_request(
         &self,
         caller: &Caller,
         cfg: NetworkConfig,
         helper_override: Option<PathBuf>,
+        installing: bool,
         request_id: &str,
         accounts_csv: &str,
     ) -> Value {
@@ -1521,6 +1980,13 @@ impl SdkProvider {
                     if Self::another_running(&data, rid, "call") {
                         return err_env(ENTRY_ALREADY_RUNNING);
                     }
+                    // Another app's proof on its way replaces the room pass this entry uses.
+                    if data.requests.iter().any(|r| {
+                        is_offchain(r)
+                            && (r.state == "running" || (r.state == "sent" && !proof_wait_over(r)))
+                    }) {
+                        return err_env(ENTRY_WAITS_FOR_APP_PROOF);
+                    }
                     let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
                         return err_env("No such request.");
                     };
@@ -1546,6 +2012,9 @@ impl SdkProvider {
                     );
                 });
                 ok_env(view)
+            }
+            "membership_proof" if payload["mode"].as_str() == Some("offchain") => {
+                self.approve_offchain(rid, cfg, helper_override, installing, now)
             }
             "membership_proof" => {
                 let prover = inspect_prover(&self.data_dir, &cfg, helper_override.as_deref());
@@ -1601,6 +2070,67 @@ impl SdkProvider {
         }
     }
 
+    /// Approves an app's off-chain proof (0.7.0). Without the proving tools the request ends
+    /// failed PROVER_MISSING (the app hears why) and the approval is refused with that code.
+    fn approve_offchain(
+        &self,
+        rid: &str,
+        cfg: NetworkConfig,
+        helper_override: Option<PathBuf>,
+        installing: bool,
+        now: u64,
+    ) -> Value {
+        let tools = offchain_tools(&self.data_dir, &cfg, helper_override.as_deref(), installing);
+        if let ProofTools::Missing(_) | ProofTools::Installing = tools {
+            let detail = match &tools {
+                ProofTools::Missing(m) => m.clone(),
+                _ => "The proving tools are still being installed.".to_owned(),
+            };
+            let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(req) = data
+                .requests
+                .iter_mut()
+                .find(|r| r.id == rid && r.state == "pending")
+            {
+                req.state = "failed".to_owned();
+                req.decided = Some(now);
+                req.error_code = Some("PROVER_MISSING".to_owned());
+                req.error = Some(detail.clone());
+                req.proof_status = json!({
+                    "state": "failed",
+                    "code": "PROVER_MISSING",
+                    "plain_message": PROVER_MISSING_WORDS
+                });
+            }
+            self.persist_locked(&data);
+            return refuse("PROVER_MISSING", detail);
+        }
+        let view = {
+            let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            // One proof at a time: each one is minutes of proving and a paid send.
+            if Self::another_running(&data, rid, "membership_proof") {
+                return refuse("ACCOUNT_BUSY", PROOF_ALREADY_RUNNING);
+            }
+            let Some(req) = data.requests.iter_mut().find(|r| r.id == rid) else {
+                return err_env("No such request.");
+            };
+            // Checked again under this lock: two approvals of one request start it once.
+            if req.state != "pending" {
+                return err_env(format!("Request is already '{}'.", req.state));
+            }
+            req.state = "running".to_owned();
+            req.decided = Some(now);
+            req.proof_status = json!({ "state": "checking" });
+            let v = Self::app_request_view(req, now);
+            self.persist_locked(&data);
+            v
+        };
+        self.spawn_request(rid, move |provider, id| {
+            provider.exec_offchain_proof(id, &cfg, helper_override.as_deref());
+        });
+        ok_env(view)
+    }
+
     /// Runs an approved request's work on its own thread through [`Self::run_request_guarded`].
     fn spawn_request<F>(&self, rid: &str, work: F)
     where
@@ -1652,12 +2182,13 @@ impl SdkProvider {
             .collect()
     }
 
-    /// Room proofs sent and not settled, as (request, app).
-    fn sent_room_proofs(&self, cfg: &NetworkConfig) -> Vec<(String, String)> {
+    /// Proofs sent and not settled, the room's and other apps' (0.7.0), as (request, app):
+    /// all of them use this NFT's one pass.
+    fn sent_proofs(&self) -> Vec<(String, String)> {
         let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
         data.requests
             .iter()
-            .filter(|r| is_room_proof(r, cfg) && r.state == "sent" && !proof_wait_over(r))
+            .filter(|r| r.kind == "membership_proof" && r.state == "sent" && !proof_wait_over(r))
             .filter(|r| r.tx.as_deref().is_some_and(|t| !t.is_empty()))
             .map(|r| (r.id.clone(), r.app.clone()))
             .collect()
@@ -1929,10 +2460,10 @@ impl SdkProvider {
                 return;
             }
             // The same for a proof that is out and not in a block yet.
-            for (rid, app) in self.sent_room_proofs(cfg) {
+            for (rid, app) in self.sent_proofs() {
                 self.settle_sent(cfg, &app, &rid);
             }
-            if !self.sent_room_proofs(cfg).is_empty() {
+            if !self.sent_proofs().is_empty() {
                 self.update_req(id, |r| {
                     r.state = "failed".to_owned();
                     r.proof_status = json!({
@@ -2013,7 +2544,7 @@ impl SdkProvider {
                     r.proof_status = json!({
                         "state": "failed",
                         "code": "FEE_RESERVE",
-                        "plain_message": e
+                        "plain_message": format!("{e} {TOP_UP_HINT}")
                     });
                 });
                 return;
@@ -2041,7 +2572,7 @@ impl SdkProvider {
                         r.proof_status = json!({
                             "state": "failed",
                             "code": "FEE_RESERVE",
-                            "plain_message": e
+                            "plain_message": format!("{e} {TOP_UP_HINT}")
                         });
                     });
                     return;
@@ -2119,6 +2650,173 @@ impl SdkProvider {
                 });
             }
         }
+    }
+
+    /// An app's off-chain proof (0.7.0): checks, the fee, then `app prove --offchain` bound
+    /// to the app's name, purpose and nonce. Ready only through [`Self::settle_sent`], once the
+    /// pass reads back from chain with the binding this wallet computes from the request. Apps
+    /// get fixed plain words; the helper's own text (which can carry balances) goes to `error`,
+    /// which only the owner sees.
+    fn exec_offchain_proof(&self, id: &str, cfg: &NetworkConfig, helper_override: Option<&Path>) {
+        let fail = |code: &str, detail: Option<String>| {
+            self.update_req(id, |r| {
+                r.state = "failed".to_owned();
+                r.error_code = Some(code.to_owned());
+                r.error = detail;
+                r.proof_status = json!({
+                    "state": "failed",
+                    "code": code,
+                    "plain_message": offchain_words(code)
+                });
+            });
+        };
+        let Some(req) = self.request_clone(id) else {
+            return;
+        };
+        let ask = OffchainAsk {
+            app: req.app.clone(),
+            purpose: req.payload["purpose"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            nonce: req.payload["nonce"].as_str().unwrap_or_default().to_owned(),
+            collection: req.payload["collection"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            ttl_ms: req.payload["ttl"].as_u64().unwrap_or(DEFAULT_TTL_MS),
+        };
+        let binding =
+            match offchain_binding(cfg, &ask.collection, &ask.app, &ask.purpose, &ask.nonce) {
+                Ok(b) => hex::encode(b),
+                Err(e) => return fail("UNEXPECTED_OUTCOME", Some(e)),
+            };
+        self.update_req(id, |r| r.payload["binding"] = json!(binding));
+
+        // A room entry or another proof still on its way uses this NFT's one pass: a new proof
+        // would replace it. Settle what has landed first.
+        for (rid, app) in self.sent_entries() {
+            self.settle_sent(cfg, &app, &rid);
+        }
+        if self.entry_on_its_way() {
+            return self.update_req(id, |r| {
+                r.state = "failed".to_owned();
+                r.error_code = Some("ACCOUNT_BUSY".to_owned());
+                r.proof_status = json!({
+                    "state": "failed",
+                    "code": "ACCOUNT_BUSY",
+                    "plain_message": OFFCHAIN_ENTRY_WORDS
+                });
+            });
+        }
+        for (rid, app) in self.sent_proofs() {
+            self.settle_sent(cfg, &app, &rid);
+        }
+        if !self.sent_proofs().is_empty() {
+            return fail("PROOF_ON_ITS_WAY", None);
+        }
+
+        let status = match wallet::read_wallet_status(&self.data_dir, cfg, helper_override) {
+            Ok(s) => s,
+            Err(e) => return fail("RPC_UNREACHABLE", Some(e)),
+        };
+        if status["holds_nft"].as_bool() != Some(true) {
+            return fail("NOT_A_MEMBER", None);
+        }
+        let amount =
+            |k: &str| -> u128 { status[k].as_str().and_then(|s| s.parse().ok()).unwrap_or(0) };
+        let effective_priv =
+            amount("private_balance").saturating_add(amount("pending_private_native"));
+        // Nothing is kept public: no room entry follows an app's proof.
+        let shield_amt = match wallet::plan_shield_amount(
+            amount("public_balance"),
+            effective_priv,
+            cfg.prove_fee_reserve,
+            0,
+            0,
+            cfg.shield_fee_reserve,
+        ) {
+            Ok(a) => a,
+            Err(e) => return fail("FEE_RESERVE", Some(e)),
+        };
+        if shield_amt > 0 {
+            match wallet::shield(&self.data_dir, cfg, helper_override, shield_amt) {
+                Ok(_) => {}
+                Err(CliError::NotSeenYet { hash, message }) => {
+                    return self.update_req(id, |r| {
+                        r.state = "sent".to_owned();
+                        r.tx = (!hash.is_empty()).then_some(hash);
+                        r.error = Some(message);
+                        // The move, not the proof: its landing is no proof.
+                        r.proof_status = json!({
+                            "state": "waiting-for-block",
+                            "sent": "shield",
+                            "plain_message": "The wallet moved test LEZ to its private account for the fee and is waiting for a block."
+                        });
+                    });
+                }
+                Err(CliError::Failed(e)) => return fail("FEE_RESERVE", Some(e)),
+            }
+        }
+
+        let started = now_ms();
+        self.update_req(id, |r| {
+            r.proving_started_ms = Some(started);
+            r.proof_status = json!({ "state": "proving", "elapsed_seconds": 0 });
+        });
+        let (proved, sent_proof) =
+            wallet::prove_offchain_sent(&self.data_dir, cfg, helper_override, &ask);
+        let (tx, block, sent) = match proved {
+            Ok(v) => {
+                let tx = v["tx"].as_str().unwrap_or_default().to_owned();
+                (tx, v["block"].as_u64(), v)
+            }
+            Err(CliError::NotSeenYet { hash, message }) => {
+                self.update_req(id, |r| r.error = Some(message));
+                (hash, None, sent_proof.unwrap_or(Value::Null))
+            }
+            Err(CliError::Failed(e)) => {
+                let code = classify_proof_error(&e);
+                return fail(code, Some(e));
+            }
+        };
+        // The helper's binding must be the one computed here from the app's request.
+        if sent["binding"].as_str() != Some(binding.as_str())
+            || !is_hex64(&tx)
+            || !sent["slot"].as_str().is_some_and(is_hex64)
+        {
+            return fail(
+                "UNEXPECTED_OUTCOME",
+                Some("the helper's proof did not match the request".to_owned()),
+            );
+        }
+        self.update_req(id, |r| {
+            r.state = "sent".to_owned();
+            r.tx = Some(tx.clone());
+            r.block = block;
+            r.sent_ms = Some(now_ms());
+            r.payload["sent_proof"] = json!({
+                "gate": cfg.gate.trim(),
+                "slot": sent["slot"],
+                "slot_account": sent["slot_pda"],
+                "not_before": sent["not_before"],
+                "expires_at": sent["expires_at"],
+                "tx_hash": tx
+            });
+            r.proof_status = json!({
+                "state": "waiting-for-block",
+                "sent": "proof",
+                "tx_hash": tx,
+                "plain_message": "The proof was sent. Waiting for it to reach a block."
+            });
+        });
+        // Landed already: ready once the pass reads back.
+        self.settle_sent(cfg, &req.app, id);
+    }
+
+    fn request_clone(&self, id: &str) -> Option<SdkRequest> {
+        let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        data.requests.iter().find(|r| r.id == id).cloned()
     }
 
     fn exec_room_enter(
@@ -2265,6 +2963,80 @@ fn nonce_passed(cfg: &NetworkConfig, r: &SdkRequest) -> bool {
             .is_some_and(|n| n > after_send)
 }
 
+/// How long a landed off-chain proof may take for its pass to read back before it is given up.
+const FACT_WAIT_MS: u64 = if cfg!(test) { 3_000 } else { 60_000 };
+
+/// A failed off-chain proof's app words, by its code.
+fn offchain_plain_words(r: &mut SdkRequest) {
+    let code = r.proof_status["code"]
+        .as_str()
+        .unwrap_or("UNEXPECTED_OUTCOME")
+        .to_owned();
+    r.error_code = Some(code.clone());
+    r.proof_status["plain_message"] = json!(offchain_words(&code));
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A pass (docs/WALLET-INTEGRATION.md): `[1, 1] ‖ binding ‖ not_before u64 LE ‖ expires_at u64
+/// LE`, 50 bytes, as (binding hex, not_before, expires_at).
+fn decode_fact(b: &[u8]) -> Option<(String, u64, u64)> {
+    if b.len() != 50 || b[0] != 1 || b[1] != 1 {
+        return None;
+    }
+    let nb = u64::from_le_bytes(b[34..42].try_into().ok()?);
+    let exp = u64::from_le_bytes(b[42..50].try_into().ok()?);
+    (exp > nb).then(|| (hex::encode(&b[2..34]), nb, exp))
+}
+
+/// The pass length the helper makes for a requested TTL: the smallest of 1, 6 and 24 hours
+/// that covers it.
+fn pass_length(ttl_ms: u64) -> u64 {
+    [3_600_000, 21_600_000, 86_400_000]
+        .into_iter()
+        .find(|t| *t >= ttl_ms)
+        .unwrap_or(ttl_ms)
+}
+
+/// Whether `r` is an app's off-chain membership proof request (0.7.0).
+fn is_offchain(r: &SdkRequest) -> bool {
+    r.kind == "membership_proof" && r.payload["mode"].as_str() == Some("offchain")
+}
+
+/// What the chain sees for an app's off-chain proof (sheet `chain_sees`, `what_becomes_public`).
+fn offchain_chain_sees() -> Vec<String> {
+    vec![
+        "A pass at this NFT's pass number: a code bound to this app's request, and until when it is good"
+            .to_owned(),
+        "A private transaction that pays the fee".to_owned(),
+        "If the private account needs fee money: a move of test LEZ from your public account to your private account"
+            .to_owned(),
+    ]
+}
+
+/// "1 hour", "6 hours", "24 hours" (rounded down to whole minutes below an hour).
+fn ttl_words(ttl_ms: u64) -> String {
+    let minutes = ttl_ms / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} minutes"),
+        (1, 0) => "1 hour".to_owned(),
+        (h, 0) => format!("{h} hours"),
+        (h, m) => format!("{h} hours {m} minutes"),
+    }
+}
+
+/// Native LEZ units in millions, as "9.5M".
+fn lez_millions(units: u128) -> String {
+    let tenths = units / 100_000;
+    if tenths % 10 == 0 {
+        format!("{}M", tenths / 10)
+    } else {
+        format!("{}.{}M", tenths / 10, tenths % 10)
+    }
+}
+
 /// Whether `r` is a proof for this app's room.
 fn is_room_proof(r: &SdkRequest, cfg: &NetworkConfig) -> bool {
     r.kind == "membership_proof"
@@ -2298,6 +3070,16 @@ fn proof_unused(data: &ProviderData, r: &SdkRequest, now: u64) -> bool {
     if r.state != "done" || !in_time {
         return false;
     }
+    // This NFT has one pass: a later proof of any kind (another app's too, 0.7.0) that got as
+    // far as proving has replaced it, or may yet.
+    let made = r.proving_started_ms.unwrap_or(r.created);
+    if data.requests.iter().any(|o| {
+        o.id != r.id
+            && o.kind == "membership_proof"
+            && o.proving_started_ms.is_some_and(|t| t > made)
+    }) {
+        return false;
+    }
     let mut failed = 0;
     for e in data.requests.iter().filter(|e| is_entry(e)) {
         let same = e.payload["room_slot"]
@@ -2315,6 +3097,9 @@ fn proof_unused(data: &ProviderData, r: &SdkRequest, now: u64) -> bool {
     }
     failed < 2
 }
+
+const ENTRY_WAITS_FOR_APP_PROOF: &str =
+    "A proof for another app is being made, and it replaces your room pass. Try again when it's done.";
 
 const ENTRY_ON_ITS_WAY: &str =
     "Your earlier room entry was sent and may still arrive, so nothing new was sent. Try again in a few minutes: it checks that entry first.";
@@ -2584,5 +3369,181 @@ mod panic_guard_tests {
         assert_eq!(state("e2"), ("done".to_owned(), None));
         assert!(!sync::load(&dir).fresh());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod offchain_unit_tests {
+    use super::*;
+
+    fn reqs(v: Value) -> Vec<SdkRequest> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// An app's backend module stands for the app (its proof is bound to the app's name), but
+    /// never makes another module the owner.
+    #[test]
+    fn backend_callers_are_their_app_but_never_the_owner() {
+        let app = |n: &str| Caller::App(n.to_owned());
+        assert_eq!(app("my_club_ui_backend").app_id().unwrap(), "my_club_ui");
+        assert_eq!(app("my_club_ui").app_id().unwrap(), "my_club_ui");
+        assert_eq!(app("_backend").app_id().unwrap(), "_backend");
+        assert_eq!(
+            app("logos_pioneers_backend").app_id().unwrap(),
+            "logos_pioneers_backend"
+        );
+        assert!(!app("logos_pioneers_backend").is_owner());
+        assert!(!app("my_club_ui_backend").is_owner());
+        assert!(app(OWNER_APP).is_owner() && Caller::Host.is_owner());
+        assert_eq!(
+            app("my_club_ui_backend").reported(),
+            Some("my_club_ui_backend")
+        );
+    }
+
+    /// The binding the wallet checks on chain is the one the app's JS verifier rebuilds
+    /// (sdk/gate/verify.mjs, fixed testnet inputs).
+    #[test]
+    fn the_binding_matches_the_js_verifier() {
+        let cfg = NetworkConfig {
+            zone_id: "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb".into(),
+            gate: "2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je".into(),
+            nft_program: "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w".into(),
+            ..NetworkConfig::default()
+        };
+        let nonce = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+        let col = "BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb";
+        for (app, purpose, want) in [
+            (
+                "my_club_ui",
+                "Open the members' lounge",
+                "b6c855b0809a3589f25b09f825952bec1361f144c46bff5b1fd276e71931154d",
+            ),
+            (
+                "my_club_ui",
+                "  -Open the lounge, \u{fc}n\u{ef}code \u{2713} ",
+                "7e2d78ab7e6d1a3d5159884c9a92b05b31abdec98e699a29141ec97b2368a967",
+            ),
+            (
+                "other_ui",
+                "Open the members' lounge",
+                "0fe9a5f68ccd79f1a90f249a28b4306f791d78f920b0036cd4e73107617e865c",
+            ),
+        ] {
+            let got = offchain_binding(&cfg, col, app, purpose, nonce).unwrap();
+            assert_eq!(hex::encode(got), want, "{app} {purpose:?}");
+        }
+    }
+
+    #[test]
+    fn a_pass_decodes_only_in_its_one_layout() {
+        let mut b = vec![1u8, 1];
+        b.extend([7u8; 32]);
+        b.extend(600_000u64.to_le_bytes());
+        b.extend(4_200_000u64.to_le_bytes());
+        assert_eq!(
+            decode_fact(&b),
+            Some((hex::encode([7u8; 32]), 600_000, 4_200_000))
+        );
+        assert_eq!(decode_fact(&b[..49]), None);
+        let mut bad = b.clone();
+        bad[0] = 2;
+        assert_eq!(decode_fact(&bad), None);
+    }
+
+    /// A pending off-chain request that waits out its approval while the proving tools are
+    /// missing ends failed PROVER_MISSING, not just "expired"; the room's still expire.
+    #[test]
+    fn waiting_out_without_the_prover_ends_prover_missing() {
+        let mut data = ProviderData {
+            requests: reqs(json!([
+                { "id": "a", "app": "my_club_ui", "kind": "membership_proof", "state": "pending",
+                  "created": 1, "expires": 2, "payload": { "mode": "offchain" },
+                  "proof_status": { "state": "awaiting-approval" } },
+                { "id": "b", "app": OWNER_APP, "kind": "membership_proof", "state": "pending",
+                  "created": 1, "expires": 2, "payload": { "mode": "onchain" },
+                  "proof_status": { "state": "awaiting-approval" } }
+            ])),
+            ..ProviderData::default()
+        };
+        SdkProvider::mark_tools_locked(&mut data, &ProofTools::Missing("none".into()));
+        assert_eq!(data.requests[0].proof_status["check"], "needs_prover");
+        assert!(data.requests[1].proof_status.get("check").is_none());
+        SdkProvider::sweep_locked(&mut data, 10);
+        assert_eq!(data.requests[0].state, "failed");
+        assert_eq!(data.requests[0].proof_status["code"], "PROVER_MISSING");
+        assert_eq!(data.requests[1].state, "expired");
+
+        // Installed again before it expired: it just expires.
+        let mut data = ProviderData {
+            requests: reqs(json!([
+                { "id": "a", "app": "my_club_ui", "kind": "membership_proof", "state": "pending",
+                  "created": 1, "expires": 2, "payload": { "mode": "offchain" },
+                  "proof_status": { "state": "awaiting-approval", "check": "needs_prover" } }
+            ])),
+            ..ProviderData::default()
+        };
+        SdkProvider::mark_tools_locked(&mut data, &ProofTools::Ready);
+        SdkProvider::sweep_locked(&mut data, 10);
+        assert_eq!(data.requests[0].state, "expired");
+        assert_eq!(ProofTools::Installing.check(), Some("downloading_prover"));
+        assert_eq!(ProofTools::Installing.word(), "installing");
+    }
+
+    /// This NFT has one pass: once another app's proof ran, the room's unused proof is gone.
+    #[test]
+    fn a_later_proof_for_another_app_retires_the_rooms_unused_proof() {
+        let far = now_ms() + 3_600_000;
+        let room = json!({
+            "id": "room", "app": OWNER_APP, "kind": "membership_proof", "state": "done",
+            "created": 1, "expires": 2, "proving_started_ms": 100,
+            "payload": { "mode": "onchain" },
+            "proof_status": { "state": "ready", "proof": { "slot": "ab".repeat(32), "expires_at": far } }
+        });
+        let later = json!({
+            "id": "app", "app": "my_club_ui", "kind": "membership_proof", "state": "running",
+            "created": 150, "expires": 2, "proving_started_ms": 200,
+            "payload": { "mode": "offchain" }, "proof_status": { "state": "proving" }
+        });
+        let alone = ProviderData {
+            requests: reqs(json!([room.clone()])),
+            ..ProviderData::default()
+        };
+        assert!(proof_unused(&alone, &alone.requests[0], now_ms()));
+        let both = ProviderData {
+            requests: reqs(json!([room, later])),
+            ..ProviderData::default()
+        };
+        assert!(!proof_unused(&both, &both.requests[0], now_ms()));
+    }
+
+    /// Another app's view of a ready proof is the five canonical fields.
+    #[test]
+    fn another_apps_view_has_the_five_proof_fields_only() {
+        let r = &reqs(json!([{
+            "id": "a", "app": "my_club_ui", "kind": "membership_proof", "state": "done",
+            "created": 1, "expires": 2, "payload": { "mode": "offchain" },
+            "proof_status": { "state": "ready", "proof": {
+                "gate": "G", "slot": "S", "not_before": 1, "expires_at": 2, "tx_hash": "T",
+                "slot_account": "A", "block": 9, "pay_net_debit": "5" } }
+        }]))[0];
+        let v = SdkProvider::app_request_view(r, 3);
+        let proof = v["status"]["proof"].as_object().unwrap();
+        let mut keys: Vec<&str> = proof.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["expires_at", "gate", "not_before", "slot", "tx_hash"]
+        );
+    }
+
+    #[test]
+    fn sheet_numbers_read_plainly() {
+        assert_eq!(lez_millions(9_500_000), "9.5M");
+        assert_eq!(lez_millions(10_000_000), "10M");
+        assert_eq!(ttl_words(3_600_000), "1 hour");
+        assert_eq!(ttl_words(21_600_000), "6 hours");
+        assert_eq!(pass_length(1), 3_600_000);
+        assert_eq!(pass_length(3_600_001), 21_600_000);
     }
 }

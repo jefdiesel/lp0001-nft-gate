@@ -224,6 +224,16 @@ case "$sub" in
     echo '{{"tx":"{TEST_TX}","block":15,"price":"0","treasury_delta":"0","pay_net_debit":"6340488","refund_pending":"3962805","new_nft_pending":0,"holds_nft":true,"dry_run_fee":"6340488","dry_run_reserve":"10303293"}}'
     ;;
   prove)
+    # An app's off-chain proof (helper 0.4.0): records its arguments, one per line, and binds
+    # the pass to what the test wrote in offchain-binding.
+    case " $* " in *" --offchain "*)
+      printf '%s\n' "$@" > "$wdir/offchain-args"
+      if [ -f "$wdir/offchain-fail" ]; then cat "$wdir/offchain-fail" >&2; exit 1; fi
+      b=$(cat "$wdir/offchain-binding" 2>/dev/null || echo 00)
+      echo "{{\"tx\":\"{TEST_TX}\",\"block\":30,\"slot\":\"{TEST_SLOT}\",\"slot_pda\":\"{TEST_GATE}\",\"binding\":\"$b\",\"caller_identity\":\"x\",\"not_before\":1200000,\"expires_at\":4800000,\"pay_net_debit\":\"4600000\",\"refund_pending\":\"0\",\"dry_run_fee\":\"4600000\",\"dry_run_reserve\":\"9000000\"}}"
+      exit 0
+      ;;
+    esac
     if [ "$mode" = "prove_not_seen" ] || [ -f "$wdir/sent-proof" ]; then
       echo "NOT_SEEN_YET {TEST_TX}: sent, not in a block yet. Do not resend."
       if [ -f "$wdir/sent-proof" ]; then cat "$wdir/sent-proof"; fi
@@ -1565,7 +1575,7 @@ fn username_check_validates_reads_room_marker_and_lns_status() {
 fn default_tool_downloads_pin_mac_and_linux() {
     use crate::config::{is_valid_sha256, MODULE_VERSION};
 
-    assert_eq!(MODULE_VERSION, "0.6.2");
+    assert_eq!(MODULE_VERSION, "0.7.0");
     let cfg = NetworkConfig::default();
 
     let mac = &cfg.tools.darwin_arm64;
@@ -7542,4 +7552,541 @@ fn collection_prover_failures_map_to_proving_tools_words_only_for_the_prover() {
     ] {
         assert!(!sounds_prover_missing(raw), "{raw}");
     }
+}
+
+// ── 0.7.0: off-chain membership proofs for other apps ─────────────────────────
+
+const APP_NONCE: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+/// A sequencer for off-chain proofs: `getTransaction` says TEST_TX landed in block 30 and
+/// `getAccountView` of the slot account (the fake helper's TEST_GATE) answers `fact`, if any.
+fn spawn_fact_chain(fact: Arc<Mutex<Option<Vec<u8>>>>) -> FakeServer {
+    spawn_http_server(move |_, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        match req["method"].as_str().unwrap_or("") {
+            "getTransaction" => (200, json!({ "result": [{}, 30] }).to_string()),
+            "getAccountView" => {
+                let states = match fact.lock().unwrap().clone() {
+                    Some(raw) => json!({ TEST_GATE: raw }),
+                    None => json!({}),
+                };
+                (
+                    200,
+                    json!({ "result": { "data": { "actor_states": states } } }).to_string(),
+                )
+            }
+            _ => (200, json!({ "result": null }).to_string()),
+        }
+    })
+}
+
+/// A pass as the gate writes it: `[1, 1] ‖ binding ‖ not_before ‖ expires_at` (u64 LE).
+fn fact_bytes(binding_hex: &str, not_before: u64, expires_at: u64) -> Vec<u8> {
+    let mut out = vec![1u8, 1];
+    out.extend(hex::decode(binding_hex).unwrap());
+    out.extend(not_before.to_le_bytes());
+    out.extend(expires_at.to_le_bytes());
+    out
+}
+
+fn env_of(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap()
+}
+
+/// Polls an off-chain proof as `caller` until `done(view)` or 10 s.
+fn wait_offchain(
+    core: &mut PioneersCore,
+    caller: &Caller,
+    id: &str,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    for _ in 0..400 {
+        let v = env_of(&core.membership_proof_status(caller, id));
+        if done(&v) {
+            return v;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("off-chain proof {id} did not get there in time");
+}
+
+fn offchain_ask(purpose: &str) -> String {
+    json!({
+        "program": TEST_NFT,
+        "collection": TEST_COL,
+        "purpose": purpose,
+        "nonce": APP_NONCE,
+        "ttl": 3_600_000
+    })
+    .to_string()
+}
+
+/// T1/T2: a third-party app (reported as `my_club_ui_backend`) asks off chain. The proof is
+/// bound to "my_club_ui", the zone, and the purpose and nonce exactly as sent; the app gets
+/// the five canonical fields, and only once the pass reads back from chain with that binding.
+#[test]
+fn offchain_proof_for_another_app_is_bound_to_its_name_and_ready_only_once_its_pass_reads_back() {
+    let dir = temp_dir("offchain");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let fact = Arc::new(Mutex::new(None));
+    let chain = spawn_fact_chain(fact.clone());
+    let cfg = test_cfg(&chain.url, "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper));
+    let _ = status_synced(&mut core);
+    let wdir = dir.join("wallet");
+    std::fs::write(wdir.join("holds"), "").unwrap();
+
+    let app = Caller::App("my_club_ui_backend".to_owned());
+    let other = Caller::App("other_ui".to_owned());
+    let owner = Caller::App(OWNER_APP.to_owned());
+
+    // get_config: public, with the proof block the gate SDK reads (no account data).
+    let config = env_of(&core.get_config());
+    let mp = &config["value"]["membership_proof"];
+    assert_eq!(mp["gate"], TEST_GATE);
+    assert_eq!(mp["collections"], json!([TEST_COL]));
+    assert_eq!(mp["prover"], "ready");
+    assert_eq!(config["value"]["zone"]["zone_id"], cfg.zone_id.as_str());
+    assert_eq!(config["value"]["wallet_sdk"]["app"], OWNER_APP);
+    for leak in [TEST_PUB, TEST_PRIV, "balance"] {
+        assert!(
+            !config.to_string().contains(leak),
+            "get_config shows {leak}"
+        );
+    }
+
+    // Edge spaces and a leading '-' are kept: the app's verifier rebuilds these exact bytes.
+    let purpose = "  -Open the lounge, \u{fc}n\u{ef}code \u{2713} ";
+    let asked = env_of(&core.request_membership_proof(&app, &offchain_ask(purpose)));
+    assert_eq!(asked["success"], true, "{asked}");
+    let id = asked["value"]["request"].as_str().unwrap().to_owned();
+    assert_eq!(asked["value"]["status"]["state"], "awaiting-approval");
+    assert!(asked["value"]["status"].get("check").is_none(), "{asked}");
+
+    // The sheet: the old keys stay, the new ones are added.
+    let pending = env_of(&core.pending_requests(&owner));
+    let item = pending["value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert_eq!(item["app"], "my_club_ui");
+    assert!(item.get("check").is_none());
+    let sheet = &item["sheet"];
+    for key in [
+        "title",
+        "app",
+        "mode",
+        "program",
+        "collection",
+        "purpose",
+        "username",
+        "what_becomes_public",
+        "what_stays_private",
+        "proving_note",
+        "caller",
+        "collection_name",
+        "this_app_learns",
+        "chain_sees",
+        "nobody_learns",
+        "cost",
+        "time",
+        "note",
+    ] {
+        assert!(sheet.get(key).is_some(), "sheet has no {key}: {sheet}");
+    }
+    assert_eq!(sheet["purpose"], purpose);
+    assert_eq!(sheet["caller"], "my_club_ui_backend");
+    assert_eq!(sheet["app"], "my_club_ui");
+    assert_eq!(sheet["mode"], "offchain");
+    assert_eq!(sheet["collection_name"], "Logos Pioneers");
+    assert!(sheet["title"]
+        .as_str()
+        .unwrap()
+        .starts_with("my_club_ui asks you"));
+    let text = sheet.to_string();
+    assert!(!text.contains("fresh"), "a pass is never fresh: {text}");
+    assert!(!text.contains("collection becomes public"), "{text}");
+
+    // Another app can't read it; the owner can (the approval sheet).
+    assert_eq!(
+        env_of(&core.membership_proof_status(&other, &id))["success"],
+        false
+    );
+    assert_eq!(
+        env_of(&core.membership_proof_status(&owner, &id))["success"],
+        true
+    );
+
+    let want = crate::sdk::offchain_binding(&cfg, TEST_COL, "my_club_ui", purpose, APP_NONCE)
+        .map(hex::encode)
+        .unwrap();
+    std::fs::write(wdir.join("offchain-binding"), &want).unwrap();
+    let ok = env_of(&core.approve_request(&owner, &id, ""));
+    assert_eq!(ok["success"], true, "{ok}");
+
+    // Landed, but its pass isn't readable yet: not ready.
+    let sent = wait_offchain(&mut core, &app, &id, |v| v["value"]["state"] == "sent");
+    assert_eq!(
+        sent["value"]["status"]["state"], "waiting-for-block",
+        "{sent}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let still = env_of(&core.membership_proof_status(&app, &id));
+    assert_eq!(still["value"]["state"], "sent", "{still}");
+
+    // The pass reads back with this request's binding: ready, with its own window.
+    let nb = crate::jobs::now_ms() - crate::jobs::now_ms() % 600_000;
+    *fact.lock().unwrap() = Some(fact_bytes(&want, nb, nb + 3_600_000));
+    let ready = wait_offchain(&mut core, &app, &id, |v| v["value"]["state"] != "sent");
+    assert_eq!(ready["value"]["state"], "done", "{ready}");
+    assert_eq!(ready["value"]["status"]["state"], "ready");
+    let proof = &ready["value"]["status"]["proof"];
+    let mut keys: Vec<&str> = proof
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["expires_at", "gate", "not_before", "slot", "tx_hash"],
+        "{proof}"
+    );
+    assert_eq!(proof["gate"], TEST_GATE);
+    assert_eq!(proof["slot"], TEST_SLOT);
+    assert_eq!(proof["tx_hash"], TEST_TX);
+    assert_eq!(proof["not_before"], nb);
+    assert_eq!(proof["expires_at"], nb + 3_600_000);
+    assert!(!ready.to_string().contains(TEST_PRIV));
+    assert!(!ready.to_string().contains("pay_net_debit"));
+
+    // What the helper was given: the app's name, the purpose as the hex of its exact bytes.
+    let args = std::fs::read_to_string(wdir.join("offchain-args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    assert!(args.contains(&"--offchain"), "{args:?}");
+    assert!(args.contains(&"--caller-identity=my_club_ui"), "{args:?}");
+    let purpose_hex = format!("--purpose-hex={}", hex::encode(purpose.as_bytes()));
+    assert!(args.contains(&purpose_hex.as_str()), "{args:?}");
+    let nonce_arg = format!("--app-nonce={APP_NONCE}");
+    assert!(args.contains(&nonce_arg.as_str()), "{args:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T2: a proof whose binding isn't the request's is never handed out: from the helper (at
+/// once) or on chain (once the wait is over).
+#[test]
+fn offchain_proof_with_another_binding_ends_unexpected_outcome() {
+    let dir = temp_dir("offchain-bad");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let fact = Arc::new(Mutex::new(None));
+    let chain = spawn_fact_chain(fact.clone());
+    let cfg = test_cfg(&chain.url, "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper));
+    let _ = status_synced(&mut core);
+    let wdir = dir.join("wallet");
+    std::fs::write(wdir.join("holds"), "").unwrap();
+    let app = Caller::App("my_club_ui".to_owned());
+    let owner = Caller::Host;
+
+    // The helper reports another binding.
+    std::fs::write(wdir.join("offchain-binding"), "ab".repeat(32)).unwrap();
+    let id = env_of(&core.request_membership_proof(&app, &offchain_ask("Open")))["value"]
+        ["request"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        env_of(&core.approve_request(&owner, &id, ""))["success"],
+        true
+    );
+    let v = wait_offchain(&mut core, &app, &id, |v| v["value"]["state"] == "failed");
+    assert_eq!(v["value"]["status"]["code"], "UNEXPECTED_OUTCOME", "{v}");
+
+    // The helper is right, but the pass on chain carries another binding.
+    let want = crate::sdk::offchain_binding(&cfg, TEST_COL, "my_club_ui", "Open", APP_NONCE)
+        .map(hex::encode)
+        .unwrap();
+    std::fs::write(wdir.join("offchain-binding"), &want).unwrap();
+    let nb = crate::jobs::now_ms() - crate::jobs::now_ms() % 600_000;
+    *fact.lock().unwrap() = Some(fact_bytes(&"cd".repeat(32), nb, nb + 3_600_000));
+    let id = env_of(&core.request_membership_proof(&app, &offchain_ask("Open")))["value"]
+        ["request"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        env_of(&core.approve_request(&owner, &id, ""))["success"],
+        true
+    );
+    let v = wait_offchain(&mut core, &app, &id, |v| v["value"]["state"] == "failed");
+    assert_eq!(v["value"]["status"]["code"], "UNEXPECTED_OUTCOME", "{v}");
+    assert!(v["value"]["status"].get("proof").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T2: request-time refusals start with their code, as the gate SDK reads them.
+#[test]
+fn offchain_request_refusals_start_with_their_code() {
+    let dir = temp_dir("offchain-refuse");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let mut core = PioneersCore::with_config(
+        dir.clone(),
+        test_cfg("http://127.0.0.1:9", ""),
+        Some(helper),
+    );
+    let app = Caller::App("my_club_ui".to_owned());
+    let ask = |program: &str, collection: &str, purpose: &str, nonce: &str| {
+        json!({
+            "program": program, "collection": collection, "purpose": purpose,
+            "nonce": nonce, "ttl": 3_600_000
+        })
+        .to_string()
+    };
+    let refused = |core: &mut PioneersCore, body: String, code: &str| {
+        let v = env_of(&core.request_membership_proof(&app, &body));
+        assert_eq!(v["success"], false, "{v}");
+        let e = v["error"].as_str().unwrap();
+        assert!(e.starts_with(&format!("{code}: ")), "{e}");
+    };
+    refused(
+        &mut core,
+        ask(TEST_NFT, TEST_ROOM, "Open", APP_NONCE),
+        "UNSUPPORTED_COLLECTION",
+    );
+    refused(
+        &mut core,
+        ask(TEST_ROOM, TEST_COL, "Open", APP_NONCE),
+        "UNSUPPORTED_COLLECTION",
+    );
+    refused(
+        &mut core,
+        ask(TEST_NFT, TEST_COL, "Open", &format!(" {APP_NONCE}")),
+        "BAD_REQUEST",
+    );
+    refused(
+        &mut core,
+        ask(TEST_NFT, TEST_COL, "Open", &APP_NONCE[..62]),
+        "BAD_REQUEST",
+    );
+    refused(
+        &mut core,
+        ask(TEST_NFT, TEST_COL, "Open \u{202e}egnuol", APP_NONCE),
+        "BAD_REQUEST",
+    );
+    refused(
+        &mut core,
+        ask(TEST_NFT, TEST_COL, &"x".repeat(121), APP_NONCE),
+        "BAD_REQUEST",
+    );
+    refused(&mut core, "[]".to_owned(), "BAD_REQUEST");
+    let v = env_of(&core.request_membership_proof(&Caller::Unknown, &offchain_ask("Open")));
+    assert!(
+        v["error"].as_str().unwrap().starts_with("UNKNOWN_CALLER: "),
+        "{v}"
+    );
+    // An upper-case nonce is the same bytes: taken.
+    let v = env_of(&core.request_membership_proof(
+        &app,
+        &ask(TEST_NFT, TEST_COL, "", &APP_NONCE.to_ascii_uppercase()),
+    ));
+    assert_eq!(v["success"], true, "{v}");
+    for _ in 1..8 {
+        let _ = core.request_membership_proof(&app, &offchain_ask("Open"));
+    }
+    refused(&mut core, offchain_ask("Open"), "TOO_MANY_REQUESTS");
+
+    // Not deployed here (no gate): no collection is proven.
+    let mut cfg = test_cfg("http://127.0.0.1:9", "");
+    cfg.gate = String::new();
+    let mut bare = PioneersCore::with_config(temp_dir("offchain-nogate"), cfg, None);
+    let config = env_of(&bare.get_config());
+    assert_eq!(
+        config["value"]["membership_proof"]["collections"],
+        json!([])
+    );
+    let v = env_of(&bare.request_membership_proof(&app, &offchain_ask("Open")));
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("UNSUPPORTED_COLLECTION: "),
+        "{v}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T2/T3: without the proving tools a pending request says `needs_prover`, `get_config` says
+/// "missing", and approving it ends the request PROVER_MISSING (status.code), as the SDK reads.
+#[test]
+fn offchain_request_without_the_prover_says_needs_prover_then_prover_missing() {
+    let dir = temp_dir("offchain-noprover");
+    let mut core = PioneersCore::with_config(dir.clone(), test_cfg("http://127.0.0.1:9", ""), None);
+    let app = Caller::App("my_club_ui".to_owned());
+    let owner = Caller::App(OWNER_APP.to_owned());
+
+    assert_eq!(
+        env_of(&core.get_config())["value"]["membership_proof"]["prover"],
+        "missing"
+    );
+    let asked = env_of(&core.request_membership_proof(&app, &offchain_ask("Open")));
+    assert_eq!(asked["success"], true, "{asked}");
+    assert_eq!(asked["value"]["status"]["check"], "needs_prover", "{asked}");
+    let id = asked["value"]["request"].as_str().unwrap().to_owned();
+    let st = env_of(&core.membership_proof_status(&app, &id));
+    assert_eq!(st["value"]["status"]["check"], "needs_prover");
+    assert_eq!(st["value"]["state"], "pending");
+    let pending = env_of(&core.pending_requests(&owner));
+    let item = &pending["value"][0];
+    assert_eq!(item["check"], "needs_prover", "{item}");
+    assert_eq!(item["sheet"]["check"], "needs_prover");
+
+    let refused = env_of(&core.approve_request(&owner, &id, ""));
+    assert_eq!(refused["success"], false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("PROVER_MISSING: "),
+        "{refused}"
+    );
+    let st = env_of(&core.membership_proof_status(&app, &id));
+    assert_eq!(st["value"]["state"], "failed", "{st}");
+    assert_eq!(st["value"]["status"]["state"], "failed");
+    assert_eq!(st["value"]["status"]["code"], "PROVER_MISSING");
+    assert!(st["value"]["status"]["plain_message"]
+        .as_str()
+        .unwrap()
+        .contains("Install proving tools"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T3: another app reads the public config only; the wallet's status, jobs, held copies, the
+/// faucet, local pictures and the top-up are the owner's.
+#[test]
+fn status_jobs_holdings_faucet_and_topup_are_owner_only() {
+    let dir = temp_dir("owner-only");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let mut core = PioneersCore::with_config(
+        dir.clone(),
+        test_cfg("http://127.0.0.1:9", ""),
+        Some(helper),
+    );
+    for who in ["my_club_ui", "my_club_ui_backend", "logos_pioneers_backend"] {
+        let c = Caller::App(who.to_owned());
+        for out in [
+            core.status_as(&c),
+            core.job_as(&c, "job-1"),
+            core.collections_state_as(&c),
+            core.faucet_as(&c, ""),
+            core.prepare_picture_as(&c, "/etc/hosts"),
+            core.topup(&c, "request"),
+            core.topup(&c, "info"),
+        ] {
+            let v = env_of(&out);
+            assert_eq!(v["ok"], false, "{who}: {v}");
+            assert_eq!(v["error"], crate::OWNER_ONLY_MESSAGE, "{who}: {v}");
+        }
+    }
+    let st = env_of(&core.status_as(&Caller::Host));
+    assert_eq!(st["ok"], true, "{st}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The top-up: info gives only the route's numbers; each refusal code has plain words; a new
+/// account is asked again through its initial key.
+#[test]
+fn topup_info_request_and_refusal_words() {
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    let server = spawn_http_server(move |path, body| {
+        seen.lock().unwrap().push(format!("{path} {body}"));
+        if body.is_empty() {
+            return (
+                200,
+                json!({
+                    "amount": "10000000", "min_hours_between": 24, "per_window": 3,
+                    "window_days": 7, "per_day": 50, "paused": false, "left_today": 49,
+                    "for": "how this route checks its callers"
+                })
+                .to_string(),
+            );
+        }
+        let account = serde_json::from_str::<Value>(body).unwrap()["account"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        match account.as_str() {
+            "Soon1111111111111111111111111111" => (
+                429,
+                json!({ "error": "x", "code": "TOO_SOON", "retry_after": 3600 }).to_string(),
+            ),
+            "New11111111111111111111111111111" => (
+                400,
+                json!({ "error": "x", "code": "SEND_INITIAL_KEY" }).to_string(),
+            ),
+            k if k.starts_with("00") => (
+                200,
+                json!({ "account": "New1", "amount": "10000000", "tx": TEST_TX }).to_string(),
+            ),
+            _ => (
+                403,
+                json!({ "error": "x", "code": "NOT_A_PIONEER" }).to_string(),
+            ),
+        }
+    });
+    let base = format!("{}/faucet/pioneers", server.url);
+
+    let info = crate::faucet::topup_info(&base);
+    assert_eq!(info["ok"], true, "{info}");
+    assert_eq!(info["amount"], "10000000");
+    assert_eq!(info["left_today"], 49);
+    assert!(info.get("for").is_none(), "{info}");
+
+    let soon = crate::faucet::topup_request(&base, "Soon1111111111111111111111111111", None);
+    assert_eq!(soon["ok"], false);
+    assert_eq!(soon["code"], "TOO_SOON");
+    assert_eq!(soon["retry_after"], 3600);
+    assert_eq!(soon["words"], crate::faucet::topup_words("TOO_SOON"));
+
+    let key = format!("00{}", "ab".repeat(32));
+    let new = crate::faucet::topup_request(&base, "New11111111111111111111111111111", Some(&key));
+    assert_eq!(new["ok"], true, "{new}");
+    assert_eq!(new["code"], "SENT");
+    assert_eq!(new["tx"], TEST_TX);
+    assert!(
+        new["words"].as_str().unwrap().contains("10M test LEZ"),
+        "{new}"
+    );
+
+    let not = crate::faucet::topup_request(&base, "Other111111111111111111111111111", None);
+    assert_eq!(not["code"], "NOT_A_PIONEER");
+    for code in [
+        "TOO_SOON",
+        "WINDOW_LIMIT",
+        "NOT_A_PIONEER",
+        "DAILY_LIMIT",
+        "PAUSED",
+        "BUSY",
+        "CHAIN_UNREACHABLE",
+        "FAUCET_EMPTY",
+        "SEND_FAILED",
+        "SEND_HELD",
+    ] {
+        let w = crate::faucet::topup_words(code);
+        assert_ne!(w, crate::faucet::topup_words("SOMETHING_ELSE"), "{code}");
+        for word in ["address", "IP", "record", "checks"] {
+            assert!(!w.contains(word), "{code}: {w}");
+        }
+    }
+    let paths = calls.lock().unwrap().clone();
+    assert!(
+        paths
+            .iter()
+            .all(|p| p.starts_with("/faucet/pioneers/topup")),
+        "{paths:?}"
+    );
 }
