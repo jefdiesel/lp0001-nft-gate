@@ -1544,7 +1544,7 @@ const PINNED_HELPER_WORDS = (() => {
 })();
 
 test('0.8.2: an old helper refused at the quote: asked again shortly, then the core\'s words as they are', () => {
-  assert.equal(PINNED_HELPER_WORDS, 'This needs the helper that comes with Logos Pioneers 0.8.2. Reopen Logos Pioneers.');
+  assert.equal(PINNED_HELPER_WORDS, 'This claim needs Logos Pioneers 0.8.2. Update or reopen Logos Pioneers, then try again.');
   const f = finMain(NO_PROVER);
   f.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
   const refused = { ok: false, retry_soon: true, title: 'Gauntlet Run', message: PINNED_HELPER_WORDS,

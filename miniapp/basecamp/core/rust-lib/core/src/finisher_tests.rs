@@ -435,7 +435,7 @@ fn a_new_run_reuses_what_was_paid_for() {
     assert_eq!(finisher::estimate_costs(4000, true, true), (0, 0));
     assert_eq!(
         finisher::estimate_costs(4000, false, false),
-        (600_000 + 8 * 4000, 1_400_000)
+        (760_000 + 24 * 4000, 1_600_000)
     );
     // A run the referee refused for good is never sent again; a new run is stored instead.
     let mut spent = stored.clone();
@@ -601,16 +601,19 @@ fn fixture(label: &str) -> Fixture {
         &helper,
         &format!(
             r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo 'pioneers-cli 0.3.1'; exit 0; fi
-sub=""; prev=""; wdir=""; replay=""
+if [ "$1" = "--version" ]; then echo 'pioneers-cli 0.3.3'; exit 0; fi
+sub=""; prev=""; wdir=""; replay=""; pinned=""; then_holding=""
 for a in "$@"; do
   if [ "$prev" = "app" ]; then sub="$a"; fi
   if [ "$prev" = "--wallet-dir" ]; then wdir="$a"; fi
   if [ "$a" = "--replay" ]; then replay="replay"; fi
+  # Helper 0.3.3 (0.8.2): pinned fees, no simulation.
+  if [ "$a" = "--no-simulate" ]; then pinned="no-simulate"; fi
+  if [ "$a" = "--then-open-holding" ]; then then_holding="then-open-holding"; fi
   prev="$a"
 done
 mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
-echo "$sub $replay" >> "{log}"
+echo "$sub $replay $pinned $then_holding" >> "{log}"
 mode=$(cat "{dir}/holding-mode" 2>/dev/null)
 acct_mode=$(cat "{dir}/new-account-mode" 2>/dev/null)
 chunk_mode=$(cat "{dir}/chunk-mode" 2>/dev/null)
@@ -625,6 +628,9 @@ Do one of the following to fix this issue:
 risc0-zkvm version: 3.1.0
 r0vm server version: 3.0.5"
 revert="The transaction reverts when simulated and would still pay its fee, so it was not sent"
+# Helper 0.3.3's own balance check before the first send (nothing went out), and a sent piece
+# that reverted on chain (paid, not stored).
+short="Not enough LEZ: Public/{PUB} holds 1000, and this claim's sends may reserve up to 2400000. No transaction went out."
 # A helper that announces its sends (0.7.2); "hang-old" plays one from before.
 [ "$mode" = "hang-old" ] || echo "SENDS_MARKED 1" >&2
 case "$sub" in
@@ -640,12 +646,15 @@ case "$sub" in
     case "$chunk_mode" in
       no-r0vm) echo "FAILED: ChunkTech piece 0 send failed: $revert: $no_r0vm" >&2; exit 1 ;;
       old-r0vm) echo "FAILED: ChunkTech piece 0 send failed: $revert: $old_r0vm" >&2; exit 1 ;;
+      short) echo "FAILED: $short" >&2; exit 1 ;;
+      reverted) echo "SENDING_TX {tx}" >&2; echo "FAILED: REVERTED in block 41 (tx {tx}): the chunk program refused the piece" >&2; exit 1 ;;
     esac
     echo '{{"cid":"cid://{REPLAY_CID}","stored_size":300,"pieces":1}}' ;;
   holding-open)
     case "$mode" in
       no-r0vm) echo "FAILED: $revert: $no_r0vm" >&2; exit 1 ;;
       old-r0vm) echo "FAILED: $revert: $old_r0vm" >&2; exit 1 ;;
+      short) echo "FAILED: $short" >&2; exit 1 ;;
       hang|hang-old) exec sleep 30 ;;
       hang-bump) touch "{dir}/nonce-bumped"; exec sleep 30 ;;
       hang-sent) echo "SENDING_TX {tx}" >&2; exec sleep 30 ;;
@@ -699,7 +708,8 @@ impl Fixture {
     }
 
     /// How the fake helper's `chunk-upload` behaves next ("" = it stores the run record,
-    /// "no-r0vm" / "old-r0vm" = its first send's simulation fails for want of the prover).
+    /// "no-r0vm" / "old-r0vm" = a send's simulation fails for want of the prover, "short" = its
+    /// balance check refuses before any send, "reverted" = a sent piece reverted).
     fn chunk_mode(&self, mode: &str) {
         std::fs::write(self.dir.join("chunk-mode"), mode).unwrap();
     }
@@ -745,11 +755,17 @@ impl Fixture {
     }
 
     fn runs(&self, what: &str) -> usize {
+        self.run_lines(what).len()
+    }
+
+    /// The fake helper's runs of `what`, each with the flags it was given (0.8.2).
+    fn run_lines(&self, what: &str) -> Vec<String> {
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
             .filter(|l| l.starts_with(what))
-            .count()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
     }
 
     /// A core with mint v4 on (0.8.1 Completion NFTs).
@@ -865,10 +881,10 @@ fn a_finisher_claim_runs_end_to_end_and_a_retry_pays_nothing_twice() {
     assert_eq!(quote["account"], PUB);
     assert_eq!(quote["balance"], "50000000");
     assert_eq!(quote["enough"], true);
-    let storage = 600_000 + 8 * run.len() as u128;
+    let storage = 760_000 + 24 * run.len() as u128;
     assert_eq!(quote["costs"]["storage"], storage.to_string());
-    assert_eq!(quote["costs"]["holding"], "1400000");
-    assert_eq!(quote["costs"]["total"], (storage + 1_400_000).to_string());
+    assert_eq!(quote["costs"]["holding"], "1600000");
+    assert_eq!(quote["costs"]["total"], (storage + 1_600_000).to_string());
     assert_eq!(quote["collection"]["copies"], 100_000);
     assert_eq!(
         fx.runs("chunk-upload") + fx.runs("holding-open"),
@@ -2069,10 +2085,6 @@ fn failure_words_say_nothing_is_paid_twice_once_and_bad_request_has_try_again() 
         crate::jobs::HOLDING_FAILED_WORDS,
         crate::jobs::HOLDING_FAILED_MAYBE_WORDS,
         crate::jobs::NEW_ACCOUNT_FAILED_WORDS,
-        crate::jobs::PROVER_MISSING_PAID_WORDS,
-        crate::jobs::UPLOAD_PROVER_WORDS,
-        crate::jobs::HOLDING_PROVER_WORDS,
-        crate::jobs::HOLDING_PROVER_MAYBE_WORDS,
         finisher::NO_ANSWER_WORDS,
         finisher::CLAIM_LOST_WORDS,
         finisher::REFEREE_UNREACHABLE_WORDS,
@@ -2301,8 +2313,6 @@ fn answers_after_paying_never_say_nothing_was_paid_and_a_spent_claim_gives_its_r
         crate::jobs::HOLDING_NO_ANSWER_UNPAID_WORDS,
         crate::jobs::HOLDING_FAILED_WORDS,
         crate::jobs::HOLDING_SHORT_WORDS,
-        crate::jobs::HOLDING_PROVER_WORDS,
-        crate::jobs::PROVER_MISSING_WORDS,
         finisher::REPLAY_ROOT_FORM_WORDS,
     ] {
         let a = finisher::claim_answer(&paid, words);
@@ -2424,200 +2434,225 @@ fn remembered_game_names_are_merged_and_kept_small() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// ── The prover (r0vm) before anything is paid (0.7.2e) ──────────────────────
+// ── A game claim needs no proving tools (0.8.2) ──────────────────────────────
 
-/// RISC Zero's dev mode or a prover named from outside changes what counts as installed: the
-/// prover tests below only run without them (they never set either, as tests run in parallel).
-fn prover_env_is_set() -> bool {
-    std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1")
-        || std::env::var_os("RISC0_SERVER_PATH").is_some_and(|p| !p.is_empty())
-}
+/// A run of the helper's `chunk-upload` for a game claim, as the fake helper logs it.
+const PINNED_UPLOAD: &str = "chunk-upload replay no-simulate then-open-holding";
+const PINNED_HOLDING: &str = "holding-open no-simulate";
 
 #[cfg(unix)]
 #[test]
-fn a_claim_without_the_prover_stops_before_anything_is_paid_and_goes_on_once_installed() {
-    if prover_env_is_set() {
-        eprintln!("skipped: RISC0_DEV_MODE or RISC0_SERVER_PATH is set");
-        return;
-    }
+fn a_game_claim_without_the_proving_tools_goes_through_with_pinned_fees() {
     let fx = fixture("no-prover");
     let mut core = fx.core();
     let run = replay_text(GAME, ROOT, "WON");
+    // No r0vm anywhere the app looks: the claim neither asks for it nor waits for it.
     fx.r0vm_installed(false);
-    assert_eq!(
-        call(&mut core, "quote", &params(&run))["ok"],
-        true,
-        "the sheet still shows its price"
-    );
+    let quote = call(&mut core, "quote", &params(&run));
+    assert_eq!(quote["ok"], true, "{quote}");
+    assert!(quote.get("prover_missing").is_none(), "{quote}");
 
-    // No r0vm at all: nothing is stored, nothing is opened, and LNS Browser hears "refused".
     let started = start(&mut core, &params(&run));
     let job = wait_job(&mut core, &started);
-    assert_eq!(job["state"], "failed", "{job}");
-    assert_eq!(job["error"], crate::jobs::PROVER_MISSING_WORDS, "{job}");
-    assert_plain(crate::jobs::PROVER_MISSING_WORDS);
-    assert_eq!(job["result"]["prover_missing"], true, "{job}");
-    assert_eq!(job["result"]["can_retry"], true, "{job}");
-    let answer = &job["result"]["answer"];
-    assert_eq!(ok_state(answer), (json!(false), json!("refused")), "{job}");
-    assert_eq!(answer["message"], crate::jobs::PROVER_MISSING_WORDS);
-    assert_eq!(answer["replay_cid"], "");
-    assert_eq!(answer["number"], "");
-    assert_eq!(
-        (
-            fx.runs("chunk-upload"),
-            fx.runs("holding-open"),
-            fx.runs("new-public-account")
-        ),
-        (0, 0, 0),
-        "nothing sent"
-    );
-    let c = saved(&fx.dir, GAME);
-    assert!(
-        !c.upload_started && !c.holding_maybe_sent && !c.submitted,
-        "{c:?}"
-    );
-    assert!(!finisher::anything_started(&c));
-    let r = row(&mut core, GAME);
-    assert_eq!(r["can_retry"], true, "{r}");
-    assert_eq!(r["message"], crate::jobs::PROVER_MISSING_WORDS, "{r}");
-    assert!(r["answer"].is_null(), "nothing paid: {r}");
-
-    // Another version of r0vm (3.0.5) is no better: still nothing sent.
-    write_exec(
-        &fx.dir.join("fake-bin").join("r0vm"),
-        "#!/bin/sh\necho 'r0vm 3.0.5'\n# an older prover\n",
-    );
-    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
-    let job = wait_job(&mut core, &started);
-    assert_eq!(job["error"], crate::jobs::PROVER_MISSING_WORDS, "{job}");
-    assert_eq!(job["result"]["answer"]["state"], "refused", "{job}");
-    assert_eq!(fx.runs("chunk-upload") + fx.runs("holding-open"), 0);
-
-    // Installed: Try again stores the run, opens the holding and asks the referee (busy).
-    fx.r0vm_installed(true);
-    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
-    let job = wait_job(&mut core, &started);
+    // Stored, opened and handed to the referee (busy the first time).
     assert_eq!(job["result"]["code"], "BUSY", "{job}");
-    assert_eq!(job["result"]["prover_missing"], false, "{job}");
-    assert_eq!((fx.runs("chunk-upload"), fx.runs("holding-open")), (1, 1));
-    assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
+    assert!(job["result"].get("prover_missing").is_none(), "{job}");
+    assert_eq!(
+        (fx.run_lines("chunk-upload"), fx.run_lines("holding-open")),
+        (
+            vec![PINNED_UPLOAD.to_owned()],
+            vec![PINNED_HOLDING.to_owned()]
+        ),
+        "both sends with pinned fees, the holding's reserve checked before the first piece"
+    );
+    let r = row(&mut core, GAME);
+    assert!(!r["message"].as_str().unwrap().contains("proving"), "{r}");
 
-    // All paid for, only the referee left: no prover needed, so it ends without one.
-    fx.r0vm_installed(false);
+    // Try again ends it, still without the tools, and sends nothing twice.
     let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
     let job = wait_job(&mut core, &started);
     assert_eq!(job["state"], "done", "{job}");
     assert_eq!(job["result"]["answer"]["state"], "verified", "{job}");
-    assert_eq!(
-        (fx.runs("chunk-upload"), fx.runs("holding-open")),
-        (1, 1),
-        "nothing paid twice"
-    );
+    assert_eq!((fx.runs("chunk-upload"), fx.runs("holding-open")), (1, 1));
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
 #[cfg(unix)]
 #[test]
-fn a_claim_paid_in_part_without_the_prover_stays_working_and_sends_nothing() {
-    if prover_env_is_set() {
-        eprintln!("skipped: RISC0_DEV_MODE or RISC0_SERVER_PATH is set");
-        return;
-    }
-    let fx = fixture("no-prover-paid");
+fn a_holding_opened_already_is_not_counted_in_the_uploads_balance_check() {
+    let fx = fixture("pinned-held");
     let mut core = fx.core();
-    quick_limits(&mut core);
     let run = replay_text(GAME, ROOT, "WON");
-    // The run record is stored; opening the holding fails before anything goes out.
-    fx.holding_mode("timeout");
+    save(&fx.dir, GAME, |c| {
+        c.holding = HOLD.to_owned();
+        c.holding_open = true;
+    });
+    fx.open_holding_on_chain();
     let started = start(&mut core, &params(&run));
     let job = wait_job(&mut core, &started);
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
     assert_eq!(
-        job["error"],
-        crate::jobs::HOLDING_NO_ANSWER_UNPAID_WORDS,
-        "{job}"
+        fx.run_lines("chunk-upload"),
+        vec!["chunk-upload replay no-simulate".to_owned()]
     );
-    assert_eq!((fx.runs("chunk-upload"), fx.runs("holding-open")), (1, 1));
+    assert_eq!(fx.runs("holding-open"), 0, "already open");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
 
-    // The prover goes away: Try again sends nothing, and LNS Browser still hears "working".
-    fx.holding_mode("");
-    fx.r0vm_installed(false);
-    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+#[cfg(unix)]
+#[test]
+fn an_older_bundled_helper_is_never_used_for_a_game_claim() {
+    if std::env::var_os("PIONEERS_HELPER_BIN").is_some_and(|p| !p.is_empty()) {
+        eprintln!("skipped: PIONEERS_HELPER_BIN is set");
+        return;
+    }
+    let fx = fixture("old-helper");
+    let run = replay_text(GAME, ROOT, "WON");
+    // Pioneers 0.8.1's helper (0.3.2), bundled where the app finds it: it would simulate.
+    let bundled = fx.dir.join("bin").join("pioneers");
+    let script = std::fs::read_to_string(&fx.helper)
+        .unwrap()
+        .replace("pioneers-cli 0.3.3", "pioneers-cli 0.3.2");
+    write_exec(&bundled, &script);
+    let faucet = format!("{}/faucet/pioneers", fx.faucet.url);
+    let mut core = PioneersCore::with_config(fx.dir.clone(), v3_cfg(&fx.rpc.url, &faucet), None);
+    let quote = call(&mut core, "quote", &params(&run));
+    assert_eq!(quote["ok"], false, "{quote}");
+    assert_eq!(quote["retry_soon"], true, "{quote}");
+    assert_eq!(
+        quote["message"],
+        crate::prover::PINNED_HELPER_MESSAGE,
+        "{quote}"
+    );
+    let refused = start(&mut core, &params(&run));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"], crate::prover::PINNED_HELPER_MESSAGE);
+    assert_eq!(refused["answer"]["state"], "refused", "{refused}");
+    assert_plain(crate::prover::PINNED_HELPER_MESSAGE);
+    assert_eq!(fx.runs("chunk-upload") + fx.runs("holding-open"), 0);
+
+    // The 0.8.2 helper in its place (a new file, so its version is read again): the claim goes on.
+    std::fs::remove_file(&bundled).unwrap();
+    write_exec(
+        &bundled,
+        &format!(
+            "{}\n# 0.8.2\n",
+            script.replace("pioneers-cli 0.3.2", "pioneers-cli 0.3.3")
+        ),
+    );
+    let mut core = PioneersCore::with_config(fx.dir.clone(), v3_cfg(&fx.rpc.url, &faucet), None);
+    let started = start(&mut core, &params(&run));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    assert_eq!(fx.run_lines("chunk-upload"), vec![PINNED_UPLOAD.to_owned()]);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_balance_short_for_the_claims_sends_is_refused_before_any_send() {
+    let fx = fixture("pinned-short");
+    let mut core = fx.core();
+    let run = replay_text(GAME, ROOT, "WON");
+    fx.chunk_mode("short");
+    let started = start(&mut core, &params(&run));
     let job = wait_job(&mut core, &started);
     assert_eq!(job["state"], "failed", "{job}");
     assert_eq!(
         job["error"],
-        crate::jobs::PROVER_MISSING_PAID_WORDS,
+        crate::jobs::UPLOAD_SHORT_UNPAID_WORDS,
         "{job}"
     );
-    assert!(!crate::jobs::PROVER_MISSING_PAID_WORDS.contains("Nothing was paid"));
-    assert_plain(crate::jobs::PROVER_MISSING_PAID_WORDS);
-    assert_eq!(job["result"]["prover_missing"], true, "{job}");
-    assert_eq!(job["result"]["can_retry"], true, "{job}");
+    assert_plain(crate::jobs::UPLOAD_SHORT_UNPAID_WORDS);
+    // Nothing went out: nothing paid, so LNS Browser hears "refused" and the row offers Try again.
     let answer = &job["result"]["answer"];
-    assert_eq!(ok_state(answer), (json!(true), json!("working")), "{job}");
-    assert_eq!(answer["replay_cid"], REPLAY_CID);
-    let m = answer["message"].as_str().unwrap();
-    assert_eq!(m.matches("paid twice").count(), 1, "{m}");
+    assert_eq!(ok_state(answer), (json!(false), json!("refused")), "{job}");
+    assert_eq!(job["result"]["can_retry"], true, "{job}");
+    let c = saved(&fx.dir, GAME);
+    assert!(!finisher::anything_started(&c), "{c:?}");
     assert_eq!(
-        (fx.runs("chunk-upload"), fx.runs("holding-open")),
-        (1, 1),
-        "nothing sent"
+        (fx.runs("new-public-account"), fx.runs("holding-open")),
+        (0, 0),
+        "no holding made or opened"
     );
-    assert!(!saved(&fx.dir, GAME).holding_maybe_sent);
-    // A new start of the same run (from LNS Browser) is the same: working, nothing sent.
-    let started = start(&mut core, &params(&run));
+    // The holding's own check refuses the same way: nothing paid for it.
+    fx.chunk_mode("");
+    fx.holding_mode("short");
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
     let job = wait_job(&mut core, &started);
-    assert_eq!(
-        job["error"],
-        crate::jobs::PROVER_MISSING_PAID_WORDS,
-        "{job}"
-    );
-    assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
-    assert_eq!(fx.runs("chunk-upload") + fx.runs("holding-open"), 2);
+    assert_eq!(job["error"], crate::jobs::HOLDING_SHORT_WORDS, "{job}");
+    assert!(!saved(&fx.dir, GAME).holding_maybe_sent);
+    // With test LEZ: Try again goes on, and the run record is stored once.
+    fx.holding_mode("");
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    assert_eq!((fx.runs("chunk-upload"), fx.runs("holding-open")), (2, 2));
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
 #[cfg(unix)]
 #[test]
-fn a_helper_without_the_prover_gets_proving_tools_words_not_try_again_in_a_minute() {
-    // The r0vm beside the helper passes the check, but the helper's own run can't use it (as when
-    // an older r0vm on PATH is what the helper finds).
-    let fx = fixture("helper-no-prover");
+fn a_reverted_send_stops_the_upload_and_is_not_marked_stored() {
+    let fx = fixture("pinned-reverted");
     let mut core = fx.core();
     quick_limits(&mut core);
     let run = replay_text(GAME, ROOT, "WON");
-    for (mode, label) in [("no-r0vm", "none"), ("old-r0vm", "an older one")] {
+    fx.chunk_mode("reverted");
+    let started = start(&mut core, &params(&run));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(job["error"], crate::jobs::UPLOAD_FAILED_WORDS, "{job}");
+    // A send went out (and was paid): "working", with no address saved and nothing after it.
+    assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
+    let c = saved(&fx.dir, GAME);
+    assert!(c.upload_started, "{c:?}");
+    assert!(c.replay_cid.is_empty(), "not stored: {c:?}");
+    assert_eq!(
+        (fx.runs("new-public-account"), fx.runs("holding-open")),
+        (0, 0)
+    );
+    // Try again stores it (the helper checks on chain what landed first).
+    fx.chunk_mode("");
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let job = wait_job(&mut core, &started);
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    assert_eq!(fx.runs("chunk-upload"), 2);
+    assert_eq!(saved(&fx.dir, GAME).replay_cid, REPLAY_CID);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_helper_failure_naming_r0vm_gets_ordinary_words_not_the_proving_tools() {
+    // A game claim's sends are not simulated (0.8.2), so a failure that names r0vm anyway gets
+    // the step's own words and Try again, never a request to install the tools.
+    let fx = fixture("helper-r0vm-words");
+    let mut core = fx.core();
+    quick_limits(&mut core);
+    let run = replay_text(GAME, ROOT, "WON");
+    for mode in ["no-r0vm", "old-r0vm"] {
         fx.chunk_mode(mode);
         let started = start(&mut core, &params(&run));
         let job = wait_job(&mut core, &started);
         assert_eq!(
             job["error"],
-            crate::jobs::UPLOAD_PROVER_WORDS,
-            "{label}: {job}"
+            crate::jobs::UPLOAD_FAILED_WORDS,
+            "{mode}: {job}"
         );
-        assert_eq!(job["result"]["prover_missing"], true, "{job}");
         assert_eq!(job["result"]["can_retry"], true, "{job}");
-        // Storing had started: maybe paid, so "working".
-        assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
-        assert!(saved(&fx.dir, GAME).upload_started);
+        assert!(job["result"].get("prover_missing").is_none(), "{job}");
     }
-    assert_eq!(fx.runs("holding-open"), 0);
     fx.chunk_mode("");
-    for (mode, label) in [("no-r0vm", "none"), ("old-r0vm", "an older one")] {
+    for mode in ["no-r0vm", "old-r0vm"] {
         fx.holding_mode(mode);
         let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
         let job = wait_job(&mut core, &started);
-        // Nothing went out (no send line, the nonce did not move): said so for the holding.
         assert_eq!(
             job["error"],
-            crate::jobs::HOLDING_PROVER_WORDS,
-            "{label}: {job}"
+            crate::jobs::HOLDING_FAILED_WORDS,
+            "{mode}: {job}"
         );
-        assert_eq!(job["result"]["prover_missing"], true, "{job}");
-        let m = job["result"]["answer"]["message"].as_str().unwrap();
-        assert_eq!(job["result"]["answer"]["state"], "working", "{job}");
-        assert!(!m.contains("Nothing was paid"), "{m}");
         assert!(!saved(&fx.dir, GAME).holding_maybe_sent);
     }
     assert_eq!(
@@ -2629,61 +2664,77 @@ fn a_helper_without_the_prover_gets_proving_tools_words_not_try_again_in_a_minut
 }
 
 #[test]
-fn prover_failures_map_to_proving_tools_words_and_keep_the_maybe_sent_logic() {
+fn prover_failures_in_a_game_claim_keep_the_steps_own_words() {
     use crate::jobs::{holding_failure_words, upload_failure_words, HoldingAfter};
     use crate::wallet::CliError;
     let none = CliError::Failed("ChunkTech piece 0 send failed: The transaction reverts when simulated and would still pay its fee, so it was not sent: Failed to execute program: No such file or directory (os error 2)".to_owned());
-    let old_one_line = CliError::Failed("The transaction reverts when simulated and would still pay its fee, so it was not sent: Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate. Do one of the following to fix this issue: risc0-zkvm version: 3.1.0 r0vm server version: 3.0.5".to_owned());
-    // Only the last line of a message on several lines reaches the core.
     let old_last_line = CliError::Failed("r0vm server version: 3.0.5".to_owned());
-    for e in [&none, &old_one_line, &old_last_line] {
+    for e in [&none, &old_last_line] {
         assert_eq!(
             upload_failure_words(e, false),
-            crate::jobs::UPLOAD_PROVER_WORDS
+            crate::jobs::UPLOAD_FAILED_WORDS
         );
         assert_eq!(
             holding_failure_words(e, false, HoldingAfter::NothingPaid),
-            crate::jobs::HOLDING_PROVER_WORDS
+            crate::jobs::HOLDING_FAILED_WORDS
         );
         assert_eq!(
             holding_failure_words(e, false, HoldingAfter::Unknown),
-            crate::jobs::HOLDING_PROVER_MAYBE_WORDS
+            crate::jobs::HOLDING_FAILED_MAYBE_WORDS
         );
-        // Stopped at its limit: still the network's words, as before.
         assert_eq!(
             upload_failure_words(e, true),
             crate::jobs::UPLOAD_NO_ANSWER_WORDS
         );
-        assert_eq!(
-            holding_failure_words(e, true, HoldingAfter::Unknown),
-            crate::jobs::HOLDING_NO_ANSWER_MAYBE_WORDS
-        );
     }
-    // A program that failed for another reason keeps its words.
-    let other = CliError::Failed("Failed to execute program: guest panicked".to_owned());
+    // The helper's own shortfall words are "short", never "unreachable".
+    let short = CliError::Failed("Not enough LEZ: Public/x holds 1, and this claim's sends may reserve up to 2. No transaction went out.".to_owned());
     assert_eq!(
-        upload_failure_words(&other, false),
-        crate::jobs::UPLOAD_FAILED_WORDS
+        upload_failure_words(&short, false),
+        crate::jobs::UPLOAD_SHORT_WORDS
     );
     assert_eq!(
-        holding_failure_words(&other, false, HoldingAfter::NothingPaid),
-        crate::jobs::HOLDING_FAILED_WORDS
+        holding_failure_words(&short, false, HoldingAfter::NothingPaid),
+        crate::jobs::HOLDING_SHORT_WORDS
     );
-    let gone = CliError::Failed("No such file or directory (os error 2)".to_owned());
-    assert_eq!(
-        upload_failure_words(&gone, false),
-        crate::jobs::UPLOAD_FAILED_WORDS
-    );
-    // The maybe-sent words never say nothing was paid.
+}
+
+#[test]
+fn a_claim_saved_by_0_8_1_for_want_of_the_tools_shows_that_they_are_not_needed() {
+    let mut c = FinisherClaim {
+        game_id: GAME.to_owned(),
+        message: finisher::OLD_PROVER_WORDS[0].to_owned(),
+        ..Default::default()
+    };
+    let v = finisher::claim_view(&c);
+    assert_eq!(v["message"], finisher::TOOLS_NOT_NEEDED_WORDS, "{v}");
+    assert_eq!(v["can_retry"], true, "{v}");
+    c.upload_started = true;
+    c.replay_cid = REPLAY_CID.to_owned();
+    for old in finisher::OLD_PROVER_WORDS {
+        c.message = old.to_owned();
+        let v = finisher::claim_view(&c);
+        assert_eq!(v["message"], finisher::TOOLS_NOT_NEEDED_PAID_WORDS, "{v}");
+    }
     for w in [
-        crate::jobs::UPLOAD_PROVER_WORDS,
-        crate::jobs::HOLDING_PROVER_MAYBE_WORDS,
-        crate::jobs::PROVER_MISSING_PAID_WORDS,
+        finisher::TOOLS_NOT_NEEDED_WORDS,
+        finisher::TOOLS_NOT_NEEDED_PAID_WORDS,
     ] {
-        assert!(!w.contains("Nothing was paid"), "{w}");
         assert_plain(w);
+        assert!(w.contains("Try again"), "{w}");
     }
-    assert_plain(crate::jobs::HOLDING_PROVER_WORDS);
+    assert_eq!(
+        finisher::TOOLS_NOT_NEEDED_PAID_WORDS
+            .matches("paid twice")
+            .count(),
+        1
+    );
+    // Other words are shown as saved.
+    c.message = crate::jobs::UPLOAD_FAILED_WORDS.to_owned();
+    assert_eq!(
+        finisher::claim_view(&c)["message"],
+        crate::jobs::UPLOAD_FAILED_WORDS
+    );
 }
 
 // ── Completion NFTs (0.8.1) ──────────────────────────────────────────────────
@@ -3563,6 +3614,141 @@ fn a_completion_claim_runs_end_to_end_and_shows_the_runs_note() {
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
+/// A game's first Completion collection, made-up ids (0.8.2: Santa Run's Completion NFT moved
+/// to a new collection).
+const OLD_CMP_DEF: &str = "2GfWxto3yDb8f6WiYyQuWguDcG31HdrW8hYHqdGRtvVJ";
+const OLD_CMP_CONFIG: &str = "4Qpi7xogNu2baVE3rSaME9p6p65eWyavyFiVE16jKeb1";
+const OLD_CMP_HOLD: &str = "CY2h9HMhStcnSpJpSLu66LgRivypiN8GpGVpbq46K7Cd";
+
+#[cfg(unix)]
+#[test]
+fn a_completion_nft_of_a_moved_collection_doesnt_block_the_new_one_and_stays_held() {
+    let fx = fixture("cmp-moved");
+    fx.flag("games-completion", true);
+    let mut core = fx.core_v4();
+    // A copy of the game's old Completion collection, landed and held.
+    save(&fx.dir, GAME, |c| {
+        c.title = "Gauntlet Run".to_owned();
+        c.state = "landed".to_owned();
+        c.completion = true;
+        c.number = 4;
+        c.config = OLD_CMP_CONFIG.to_owned();
+        c.definition = OLD_CMP_DEF.to_owned();
+        c.holding = OLD_CMP_HOLD.to_owned();
+        c.holding_open = true;
+        c.submitted = true;
+        c.upload_started = true;
+        c.replay_cid = REPLAY_CID.to_owned();
+        c.replay_sha256 = "11".repeat(32);
+    });
+    crate::collections::CollectionsLocalState::update(&fx.dir, |st| {
+        st.record_copy(crate::collections::HeldCopyRecord {
+            config: OLD_CMP_CONFIG.to_owned(),
+            definition: OLD_CMP_DEF.to_owned(),
+            name: "Santa Run Completion".to_owned(),
+            holding: OLD_CMP_HOLD.to_owned(),
+            copy_number: 4,
+            mint_program: MINT_V4.to_owned(),
+            records_copies: true,
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    // The old copy is on chain: copy #4 in its holding.
+    let mut old_copy = vec![2u8];
+    old_copy.extend_from_slice(&bs58::decode(OLD_CMP_DEF).into_vec().unwrap());
+    old_copy.push(1);
+    fx.chain
+        .lock()
+        .unwrap()
+        .insert((OLD_CMP_HOLD.to_owned(), NFT.to_owned()), old_copy);
+    let run = replay_text(GAME, ROOT, "WON");
+
+    // The game lists another Completion collection now: the old copy doesn't count for it.
+    let quote = call(&mut core, "quote", &params(&run));
+    assert_eq!(quote["ok"], true, "{quote}");
+    assert_eq!(quote["already"], false, "{quote}");
+    assert_eq!(quote["nft"], "completion", "{quote}");
+    assert_eq!(
+        quote["reason"], "completion",
+        "not the upgrade words: {quote}"
+    );
+    assert_eq!(quote["collection"]["config"], CMP_CONFIG);
+    // A run with Continue is offered the Finisher NFT (no held Completion NFT of this game).
+    let cont = call(&mut core, "quote", &params(&continued_run()));
+    assert_eq!(cont["already"], false, "{cont}");
+    assert_eq!(cont["nft"], "finisher", "{cont}");
+
+    // Claimed: a new holding, opened for the listed collection.
+    let job = start_and_wait(&mut core, &with_nft(&params(&run), "completion"));
+    assert_eq!(job["result"]["code"], "BUSY", "{job}");
+    let c = saved(&fx.dir, GAME);
+    assert_eq!(
+        (c.config.as_str(), c.definition.as_str()),
+        (CMP_CONFIG, CMP_DEF)
+    );
+    assert_eq!(c.holding, HOLD, "a new holding");
+    assert!(
+        c.earned("11".repeat(32).as_str()),
+        "the old copy's run stays earned"
+    );
+    let job = start_and_wait(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    assert_eq!(job["state"], "done", "{job}");
+    fx.print_completion_copy();
+    let st = call(&mut core, "status", &json!({ "game_id": GAME }));
+    assert_eq!(st["claim"]["state"], "landed", "{st}");
+
+    // Both copies are held, checked on chain: the old one stays in Your copies.
+    let held: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    let copies = held["copies"].as_array().unwrap();
+    let old = copies
+        .iter()
+        .find(|c| c["config"] == OLD_CMP_CONFIG)
+        .unwrap_or_else(|| panic!("the old copy is listed: {held}"));
+    assert_eq!(old["copy_number"], 4, "{held}");
+    assert_eq!(old["verified_on_chain"], true, "{held}");
+    let new = copies.iter().find(|c| c["config"] == CMP_CONFIG);
+    assert_eq!(new.unwrap()["copy_number"], 2, "{held}");
+    // A landed copy of the listed collection is final, as before.
+    let later = call(&mut core, "quote", &params(&run.replace("120", "121")));
+    assert_eq!(later["already"], true, "{later}");
+    assert_eq!(fx.runs("chunk-upload"), 1);
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+#[test]
+fn only_a_landed_completion_nft_of_another_collection_counts_as_moved() {
+    let c = FinisherClaim {
+        game_id: GAME.to_owned(),
+        state: "landed".to_owned(),
+        completion: true,
+        definition: OLD_CMP_DEF.to_owned(),
+        ..Default::default()
+    };
+    assert!(finisher::completion_moved(&c, Some(CMP_DEF)));
+    assert!(
+        !finisher::completion_moved(&c, Some(OLD_CMP_DEF)),
+        "the same one"
+    );
+    assert!(!finisher::completion_moved(&c, None), "none listed now");
+    assert!(!finisher::completion_moved(&c, Some("")));
+    let finisher_nft = FinisherClaim {
+        completion: false,
+        ..c.clone()
+    };
+    assert!(!finisher::completion_moved(&finisher_nft, Some(CMP_DEF)));
+    let on_its_way = FinisherClaim {
+        state: "sent".to_owned(),
+        ..c.clone()
+    };
+    assert!(!finisher::completion_moved(&on_its_way, Some(CMP_DEF)));
+    let unknown = FinisherClaim {
+        definition: String::new(),
+        ..c
+    };
+    assert!(!finisher::completion_moved(&unknown, Some(CMP_DEF)));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_run_with_continue_earns_the_finisher_nft_and_one_run_never_earns_both() {
@@ -3613,7 +3799,7 @@ fn a_run_with_continue_earns_the_finisher_nft_and_one_run_never_earns_both() {
     assert_eq!(up["nft"], "completion", "{up}");
     assert_eq!(up["reason"], "upgrade");
     assert_eq!(up["reuse_holding"], false);
-    assert_eq!(up["costs"]["holding"], "1400000", "a new holding: {up}");
+    assert_eq!(up["costs"]["holding"], "1600000", "a new holding: {up}");
     // Leaving that sheet answers with the Finisher NFT LNS Browser was told of.
     assert_eq!(up["left_answer"]["state"], "landed", "{up}");
     assert_eq!(up["left_answer"]["ok"], true);

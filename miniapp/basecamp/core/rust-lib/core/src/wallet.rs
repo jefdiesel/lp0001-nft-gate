@@ -949,12 +949,18 @@ pub fn chunk_upload(
 /// Stores a game run record (`lns-game-replay/1`) on ChunkTech from the room account (helper
 /// 0.3.1, Finisher NFTs). `progress_file` lets a retry send only what is missing. Stopped at
 /// `limit` (0.7.2).
+/// Logos Pioneers 0.8.2 (helper 0.3.3): the sends declare pinned fees and are not simulated
+/// with RISC Zero's r0vm (`--no-simulate`), so a game claim needs no proving tools. With
+/// `then_open_holding` the helper also checks, before the first piece, that the account holds
+/// the reserve of the holding that is opened next.
+#[allow(clippy::too_many_arguments)]
 pub fn chunk_upload_replay(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
     file: &Path,
     progress_file: &Path,
+    then_open_holding: bool,
     limit: Duration,
     tx_wait: Duration,
 ) -> StepOutcome {
@@ -967,7 +973,11 @@ pub fn chunk_upload_replay(
         "--file".to_owned(),
         file.display().to_string(),
         "--replay".to_owned(),
+        "--no-simulate".to_owned(),
     ];
+    if then_open_holding {
+        args.push("--then-open-holding".to_owned());
+    }
     if let Some(prog) = cfg.chunk_programs.first().filter(|s| !s.trim().is_empty()) {
         args.push("--chunk-program".to_owned());
         args.push(prog.trim().to_owned());
@@ -979,7 +989,7 @@ pub fn chunk_upload_replay(
 
 /// Opens `holding` (a public account of this wallet) as an empty NFT holding of `definition`,
 /// paid by the room account (helper 0.3.1). An open holding is left as it is (`opened: false`).
-/// Stopped at `limit` (0.7.2).
+/// Stopped at `limit` (0.7.2). Pinned fees, not simulated (`--no-simulate`, helper 0.3.3).
 #[allow(clippy::too_many_arguments)]
 pub fn holding_open(
     data_dir: &Path,
@@ -1002,6 +1012,7 @@ pub fn holding_open(
         definition.trim().to_owned(),
         "--holding".to_owned(),
         holding.trim().to_owned(),
+        "--no-simulate".to_owned(),
     ];
     run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
 }

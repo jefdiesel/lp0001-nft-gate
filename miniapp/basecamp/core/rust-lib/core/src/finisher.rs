@@ -45,15 +45,19 @@ pub const STATE_FILE: &str = "finisher_state.json";
 pub const FINISHER_DIR: &str = "finisher";
 
 /// Fee estimates for the approval sheet (shown as "about"): storing a run record (a manifest and
-/// one or two pieces) and opening a holding (one public transaction and a new account). They
-/// cover the fee each transaction reserves (its max_fee), not only what it pays: the wallet
-/// needs the reserve in the account before it sends. Measured 2026-12-24 on testnet 0.4.1: a
-/// manifest declares about 10,100 gas, a piece about 7,500 + 0.21 per byte of run record, a
-/// holding about 52,000, at 13 to 17 LEZ a gas; the estimates assume 25. A 15,633-byte record
-/// and a new holding reserved 1,003,535 and paid 500,824.
-pub const STORE_OVERHEAD_ESTIMATE: u128 = 600_000;
-pub const STORE_PER_BYTE_ESTIMATE: u128 = 8;
-pub const HOLDING_ESTIMATE: u128 = 1_400_000;
+/// its piece) and opening a holding. They cover the fee each transaction reserves, not only what
+/// it pays: since 0.8.2 the helper refuses before the first send unless the account holds the
+/// reserve of every send at its fixed limit (helper 0.3.3, `network.rs` there), at the base fees
+/// of the moment. At 25 LEZ a gas (base fees were 8 on 2026-12-26, 13 to 17 on 2026-12-24):
+/// - a holding reserves 62,500 gas and at most 1,233 bytes: 1,593,325;
+/// - a manifest reserves 17,500 gas and at most 1,607 bytes, a piece 7,600 + 2,350 a KiB (one
+///   KiB more for rounding) and its bytes plus 1,245: 757,550 plus about 82 a byte of the piece;
+/// - a piece is the run record in zstd: Santa Run's 16,815-byte run took 2,535 bytes (6.6 times
+///   smaller). 24 a byte of run record covers a record that compresses at least 3.4 times; one
+///   that compresses less may be refused by the helper's own check, before anything is sent.
+pub const STORE_OVERHEAD_ESTIMATE: u128 = 760_000;
+pub const STORE_PER_BYTE_ESTIMATE: u128 = 24;
+pub const HOLDING_ESTIMATE: u128 = 1_600_000;
 
 const GAMES_TIMEOUT: Duration = Duration::from_secs(8);
 /// The referee answers a claim within about 30 s (it fetches and replays the run).
@@ -1066,9 +1070,12 @@ pub fn remember_game_names(data_dir: &Path, games: &[FinisherGame]) {
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     for g in games {
+        // The Completion collection too (0.8.2): a claim start decides from it whether a landed
+        // Completion NFT is still this game's ([`completion_moved`]).
+        let completion = g.completion.as_ref().map_or("", |c| c.collection.as_str());
         names.insert(
             g.game_id.clone(),
-            json!({ "name": g.name, "title": g.title }),
+            json!({ "name": g.name, "title": g.title, "completion": completion }),
         );
     }
     // Kept small: games the newest list leaves out go first.
@@ -1090,6 +1097,28 @@ pub fn remember_game_names(data_dir: &Path, games: &[FinisherGame]) {
 
 /// Each remembered game's title (or name), by game id: what a sheet with no price calls the game
 /// before its quote (0.7.2).
+/// The Completion collection (NFT definition) the referee's list last gave `game_id`, if any.
+pub fn remembered_completion(data_dir: &Path, game_id: &str) -> Option<String> {
+    let all = std::fs::read_to_string(data_dir.join(FINISHER_DIR).join(GAME_NAMES_FILE)).ok()?;
+    let all: Value = serde_json::from_str(&all).ok()?;
+    let def = all.get(game_id)?.get("completion")?.as_str()?.trim();
+    (!def.is_empty() && def.len() <= MAX_ROOT_CHARS).then(|| def.to_owned())
+}
+
+/// A landed Completion NFT of a collection that is no longer the game's Completion collection
+/// (0.8.2: Santa Run's Completion NFT moved to a new collection). `listed` is the collection the
+/// referee lists now. Its copy stays in Your copies, but it doesn't stand for the game's
+/// Completion NFT any more: a new run may claim the one listed now.
+pub fn completion_moved(c: &FinisherClaim, listed: Option<&str>) -> bool {
+    let had = c.definition.trim();
+    c.state == STATE_LANDED
+        && c.completion
+        && !had.is_empty()
+        && listed
+            .map(str::trim)
+            .is_some_and(|now| !now.is_empty() && now != had)
+}
+
 pub fn remembered_titles(data_dir: &Path) -> serde_json::Map<String, Value> {
     let Some(all) = std::fs::read_to_string(data_dir.join(FINISHER_DIR).join(GAME_NAMES_FILE))
         .ok()
@@ -1535,6 +1564,30 @@ fn says_nothing_paid_twice(words: &str) -> bool {
 
 /// A saved claim as the app shows it. `answer` is what LNS Browser is told about this game while
 /// Logos Pioneers is busy with another (null: nothing was paid for it).
+/// What Logos Pioneers 0.8.1 saved on a game claim that stopped for want of its proving tools.
+/// Since 0.8.2 a game claim doesn't need them, so the claims card shows [`TOOLS_NOT_NEEDED_WORDS`]
+/// (or [`TOOLS_NOT_NEEDED_PAID_WORDS`]) in their place, and Try again goes on without them.
+pub const OLD_PROVER_WORDS: [&str; 5] = [
+    "Logos Pioneers' proving tools aren't installed, so the claim can't be sent. Nothing was paid. Install them, then press Try again in Logos Pioneers → Collections.",
+    "Logos Pioneers' proving tools aren't installed, so the claim can't go on. Install them, then press Try again in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice.",
+    "Logos Pioneers' proving tools are missing or out of date, so your run record can't be stored. Install them, then press Try again in Logos Pioneers → Collections: what was sent is checked first, so nothing is paid twice.",
+    "Logos Pioneers' proving tools are missing or out of date, so your NFT holding can't be opened. Nothing was paid for it. Install them, then press Try again in Logos Pioneers → Collections: nothing is paid twice.",
+    "Logos Pioneers' proving tools are missing or out of date, so your NFT holding can't be opened. Install them, then press Try again in Logos Pioneers → Collections: the holding is checked first, so it is never paid for twice.",
+];
+pub const TOOLS_NOT_NEEDED_WORDS: &str = "This claim stopped because the proving tools weren't installed. A game NFT claim doesn't need them any more: press Try again. Nothing was paid.";
+pub const TOOLS_NOT_NEEDED_PAID_WORDS: &str = "This claim stopped because the proving tools weren't installed. A game NFT claim doesn't need them any more: press Try again. What was paid is kept, so nothing is paid twice.";
+
+/// The claim's words as the claims card shows them ([`OLD_PROVER_WORDS`] replaced).
+pub fn shown_message(c: &FinisherClaim) -> &str {
+    if !OLD_PROVER_WORDS.contains(&c.message.as_str()) {
+        c.message.as_str()
+    } else if anything_started(c) {
+        TOOLS_NOT_NEEDED_PAID_WORDS
+    } else {
+        TOOLS_NOT_NEEDED_WORDS
+    }
+}
+
 pub fn claim_view(c: &FinisherClaim) -> Value {
     json!({
         "game_id": c.game_id,
@@ -1550,7 +1603,7 @@ pub fn claim_view(c: &FinisherClaim) -> Value {
         "state": c.state,
         "number": c.number,
         "code": c.last_code,
-        "message": c.message,
+        "message": shown_message(c),
         "note": if c.state == "landed" { "" } else { c.note.as_str() },
         // Which NFT the claim is for (0.8.1): "Completion" or "Finisher".
         "completion": c.completion,

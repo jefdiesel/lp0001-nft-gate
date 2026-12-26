@@ -39,6 +39,12 @@ pub const PER_COPY_HELPER_MESSAGE: &str =
 pub const FINISHER_HELPER_VERSION: &str = "0.3.1";
 pub const FINISHER_HELPER_MESSAGE: &str =
     "This needs the helper that comes with Logos Pioneers 0.7.2. Reopen Logos Pioneers, or press Update proving tools.";
+/// Helper version that sends a game claim's run record and holding with pinned fees, without
+/// simulating them with RISC Zero's r0vm (`--no-simulate`, Logos Pioneers 0.8.2): a game NFT
+/// claim needs no proving tools. An older helper would simulate, so it is never used for one.
+pub const PINNED_HELPER_VERSION: &str = "0.3.3";
+pub const PINNED_HELPER_MESSAGE: &str =
+    "This claim needs Logos Pioneers 0.8.2. Update or reopen Logos Pioneers, then try again.";
 pub const HELPER_OUTDATED_MESSAGE: &str =
     "The Logos Pioneers helper is out of date. Press Update proving tools.";
 /// The shared prover folder under the home folder: one `risc0-<version>/r0vm` per version.
@@ -782,6 +788,19 @@ pub fn helper_supports_finisher(data_dir: &Path, helper_override: Option<&Path>)
         Some((path, false)) => helper_version_cached(&path)
             .as_deref()
             .is_some_and(|v| is_version_at_least(v, FINISHER_HELPER_VERSION)),
+    }
+}
+
+/// True when the helper sends a game claim with pinned fees ([`PINNED_HELPER_VERSION`], which
+/// also stores run records and opens holdings). Explicit `helper_override` and
+/// `PIONEERS_HELPER_BIN` dev/test paths always can.
+pub fn helper_supports_pinned_claims(data_dir: &Path, helper_override: Option<&Path>) -> bool {
+    match find_helper_with_source(data_dir, helper_override) {
+        None => false,
+        Some((_, true)) => true,
+        Some((path, false)) => helper_version_cached(&path)
+            .as_deref()
+            .is_some_and(|v| is_version_at_least(v, PINNED_HELPER_VERSION)),
     }
 }
 
