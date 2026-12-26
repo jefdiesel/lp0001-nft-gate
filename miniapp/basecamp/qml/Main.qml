@@ -7680,12 +7680,17 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
                     spacing: 10
 
-                    RowLayout {
+                    // The picture beside its facts; above them in a narrow window (390 px), where a
+                    // row of 240 px and the facts ran off the card's right edge (0.9).
+                    GridLayout {
+                        readonly property bool narrow: artCol.width < 520
                         Layout.fillWidth: true
-                        spacing: 18
+                        columns: narrow ? 1 : 2
+                        columnSpacing: 18
+                        rowSpacing: 14
 
                         Item {
-                            Layout.alignment: Qt.AlignTop
+                            Layout.alignment: Qt.AlignTop | Qt.AlignLeft
                             Layout.preferredWidth: 240
                             Layout.preferredHeight: 240
                             implicitWidth: 240
