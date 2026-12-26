@@ -1596,7 +1596,7 @@ pub const CLAIM_REFUSED_WAIT: Duration = Duration::from_secs(30);
 pub fn claim_already_paid_words(balance: Option<u128>, need: u128) -> String {
     match balance {
         Some(b) if b < need => format!(
-            "The faucet already paid this account for this collection, so it won't pay again. Your Pioneers account holds {} and a claim needs up to {}. Add {} more, then press Try again.",
+            "The faucet already paid this account for this collection, so it won't pay again. Your Pioneers account holds {} and a claim needs up to {}. Add {} more, then claim again.",
             lez_words(b),
             lez_words(need),
             lez_words(need - b)

@@ -91,12 +91,15 @@ again" although nothing was wrong.
     opens and on Refresh only. Each card has its number, character, score and time, and "Printed
     to" the account it was printed to (a copy can change hands, so it never says owner). Your own
     copies are marked "Yours". Sort by Score (high first), Time (fastest first) or Number. If the
-    list can't be read, your own copies show with a line saying so, and Refresh asks again;
+    list can't be read, your own copies show under "Your copies" with a line saying so, and Refresh asks again;
   - a **one-picture-per-copy** collection: every copy's own picture, #1 to #N, marked Printed or
     Not printed yet, under the heading "Copies";
   - any other collection: your copies and the printed count.
   Cards show 12 at a time ("Show 12 more"), and their pictures load one after another. Back
   returns to the list where it was.
+
+A claim the faucet had already paid for, with too little LEZ left, now ends "then claim again" (it said "press Try
+again"). After a claim from inside a collection view lands, its "You hold copy #N" line shows once.
 
 The Collections tab's notice for Pioneers who haven't entered the room now ends "Game NFTs, earned by finishing a
 game in LNS Browser, don't need it.": a game's Finisher and Completion NFTs never needed room entry, but the notice

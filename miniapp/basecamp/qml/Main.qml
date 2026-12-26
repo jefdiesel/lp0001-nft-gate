@@ -4821,7 +4821,9 @@ Item {
                         readonly property var item: root.colViewItem
                         // The claim's progress and result, beside its Claim (as in its list row).
                         readonly property string viewClaimNote: item === null || root.colClaimConfig !== item.config ? ""
-                            : (root.colClaimError !== "" ? root.colClaimError : root.colClaimLine)
+                            : (root.colClaimError !== "" ? root.colClaimError
+                                // A landed claim's "You hold copy #N of …" would repeat the line above it.
+                                : (!root.colClaimBusy && root.colViewHeld.length > 0 ? "" : root.colClaimLine))
                         readonly property string viewBusyLabel: root.colClaimLine === ColUi.LOST_CLAIM_LINE
                             || (item !== null && root.colClaimJobId !== "" && root.colClaimJobId === ColUi.sentClaimJob(root.colSentClaims, item.config)) ? "Checking…" : "Claiming…"
 
@@ -5001,7 +5003,9 @@ Item {
 
                             Text {
                                 textFormat: Text.PlainText
-                                text: root.colViewKind === "other" ? "Your copies" : (root.colViewKind === "percopy" ? "Copies" : "Printed copies")
+                                // A Completion collection whose list couldn't be read shows only your copies (colViewTotal counts them).
+                                text: root.colViewKind === "other" || (root.colViewKind === "completion" && !root.colViewListOk) ? "Your copies"
+                                    : (root.colViewKind === "percopy" ? "Copies" : "Printed copies")
                                 color: look.ink
                                 font.family: look.sans
                                 font.pixelSize: look.px(18)
