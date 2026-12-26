@@ -22,7 +22,7 @@ function pending(id, app, o = {}) {
     created: o.created || NOW - 60_000, expires: o.expires || NOW + 540_000, summary: 'Open the lounge',
     sheet: { title: 'Prove you hold a Logos Pioneers NFT', app, mode: o.mode || 'offchain', program: NFT,
       collection: o.collection || COL, purpose: o.purpose === undefined ? "Open the members' lounge" : o.purpose,
-      what_becomes_public: ['A pass showing you hold an NFT of collection ' + COL, 'A fresh proof slot on chain'],
+      what_becomes_public: ['A pass showing you hold an NFT of collection ' + COL, 'A proof slot on chain'],
       ...(o.ttl ? { ttl: o.ttl } : {}) },
   };
 }
@@ -498,4 +498,10 @@ test('Main: the sheet is placed above the tabs, and its file only lays out words
   assert.ok(sheet.includes('label: "Not now"'));
   assert.ok(sheet.includes('"Back to " + sheet.appName'));
   assert.ok(sheet.includes('label: "Get a top-up"'));
+});
+
+test('the room step says what becomes public plainly: a proof slot on chain, never "fresh"', () => {
+  const s = Ui.proofApprovalSummary('Public/BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH', '');
+  assert.ok(s.whatBecomesPublic.includes('A proof slot on chain (not linked to your private account)'));
+  for (const line of s.whatBecomesPublic) assert.doesNotMatch(line, /fresh/i);
 });

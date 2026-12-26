@@ -688,7 +688,7 @@ export function proofApprovalSummary(publicAccount, message) {
     var becomes = [
         "Your room account: " + (pub || "(public account)"),
         msg !== "" ? ('Your room note: "' + msg + '"') : "Your room note: (none)",
-        "A fresh proof slot on chain (not linked to your private account)"
+        "A proof slot on chain (not linked to your private account)"
     ]
     return {
         whatBecomesPublic: becomes,
