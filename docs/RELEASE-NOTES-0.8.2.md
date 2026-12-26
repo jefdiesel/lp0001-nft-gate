@@ -24,9 +24,10 @@ these sends a fixed gas limit and fee cap instead, so nothing is simulated.
 
   Each send's bytes are capped at its instruction plus 1,200 (784 measured at most).
 
-  On the testnet, a Santa Run Completion NFT claimed with no r0vm anywhere the app or helper
-  looks landed as #2 of Santa Run Christmas; its three sends paid 510,418 in all (the piece
-  101,944, the manifest 70,298, the holding 338,176), against the sheet's estimate of 2,765,384.
+  On the testnet, with no r0vm anywhere the app or helper looks, a Santa Run Completion NFT
+  landed as #2 of Santa Run Christmas and a Santa Run Finisher NFT as #2 of Santa Run Finishers.
+  Each claim's three sends paid about 511,000 in all (the piece about 102,000, the manifest about
+  70,500, the holding about 339,000), against the sheet's estimate of about 2,770,000.
 
   A send that reverts is charged its whole limit, so the limits are kept close to what is used.
   The fee cap (`max_fee`) is only a cap: it is the limit priced at the highest base fee the next
