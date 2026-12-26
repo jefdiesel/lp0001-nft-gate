@@ -3,7 +3,7 @@
 # Its own workspace: the wallet tree never slows the logic workspace's tests.
 [package]
 name = "gate-cli"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -34,6 +34,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "gif",
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
 lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 common = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+# The fee market rules (base fee climb, fee formula) for pinned game-claim sends (0.3.3).
+fee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 wallet = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 program_loader_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 system_accounts = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }

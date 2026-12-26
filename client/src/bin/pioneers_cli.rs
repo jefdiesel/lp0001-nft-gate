@@ -221,6 +221,14 @@ enum AppCommand {
         /// what was sent but not seen, and sends only what is missing.
         #[arg(long)]
         progress_file: Option<std::path::PathBuf>,
+        /// Game claims (0.3.3): declare each send's pinned gas limit and fee cap instead of
+        /// simulating it with RISC Zero's r0vm, after checking the balance covers every send.
+        #[arg(long, requires = "replay", conflicts_with = "art_list")]
+        no_simulate: bool,
+        /// With --no-simulate: the claim opens its NFT holding next from the same account, so
+        /// that send's reserve is checked too before the first piece goes out.
+        #[arg(long, requires = "no_simulate")]
+        then_open_holding: bool,
     },
     /// Initialize a new free collection on the Logos Pioneers mint program; outputs JSON.
     CollectionInit {
@@ -263,6 +271,37 @@ enum AppCommand {
         definition: String,
         #[arg(long)]
         holding: Option<String>,
+        /// Game claims (0.3.3): declare a pinned gas limit and fee cap instead of simulating the
+        /// send with RISC Zero's r0vm, after checking the holding and the balance.
+        #[arg(long)]
+        no_simulate: bool,
+    },
+    /// Test only: simulates a game claim's public sends (a run record's piece and manifest,
+    /// `InitializeHolding`, the fallback's transfer) with the wallet's own dry runs, and prints
+    /// what each measured as JSON. Sends nothing. Needs RISC Zero's r0vm.
+    #[command(hide = true)]
+    MeasureClaimSends {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        /// Reads the wallet password from this file (never printed) instead of the environment.
+        #[arg(long)]
+        password_file: Option<std::path::PathBuf>,
+        #[arg(long)]
+        chunk_program: Option<String>,
+        #[arg(long)]
+        nft_program: Option<String>,
+        /// A collection's NFT definition (repeat for more).
+        #[arg(long)]
+        definition: Vec<String>,
+        /// A run record (repeat for more).
+        #[arg(long)]
+        file: Vec<std::path::PathBuf>,
+        /// A record of this many bytes that doesn't compress, stored as it is (repeat for more).
+        #[arg(long)]
+        raw_bytes: Vec<usize>,
+        /// Pay from a fresh account of the wallet (kept in memory only) instead of the main one.
+        #[arg(long)]
+        fresh_payer: bool,
     },
     /// Claim 1 copy of a listed collection into a fresh unused public account; outputs JSON.
     CollectionClaim {
@@ -881,6 +920,8 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             art_list,
             replay,
             progress_file,
+            no_simulate,
+            then_open_holding,
         } => {
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
@@ -910,6 +951,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     art_list,
                     replay,
                     progress_file,
+                    pinned: no_simulate.then_some(ops::PinnedUpload { then_open_holding }),
                 },
             )
             .await?;
@@ -921,6 +963,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             nft_program,
             definition,
             holding,
+            no_simulate,
         } => {
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
@@ -946,10 +989,67 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     definition: def_id,
                     holding: holding_id,
                     payer: pub_id,
+                    pinned: no_simulate,
                 },
             )
             .await?;
             println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::MeasureClaimSends {
+            wallet_dir,
+            password_file,
+            chunk_program,
+            nft_program,
+            definition,
+            file,
+            raw_bytes,
+            fresh_payer,
+        } => {
+            let password = match password_file {
+                Some(path) => std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading {}", path.display()))?
+                    .trim()
+                    .to_owned(),
+                None => password,
+            };
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (pub_id, _priv_id) = ops::resolve_app_accounts(&wallet)?;
+            let parse = |what: &str, s: &str| {
+                s.trim()
+                    .trim_start_matches("Public/")
+                    .parse::<AccountId>()
+                    .map_err(|e| anyhow!("{what}: {e}"))
+            };
+            let chunk = chunk_program
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| profile.programs.lez_chunk.first().map(String::as_str))
+                .ok_or_else(|| anyhow!("chunk_program is required for this network profile"))?;
+            let nft = nft_program
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&profile.programs.nft);
+            let definitions = definition
+                .iter()
+                .map(|d| parse("definition", d))
+                .collect::<Result<Vec<_>>>()?;
+            let res = ops::measure_claim_sends(
+                &mut wallet,
+                &client,
+                ops::MeasureParams {
+                    chunk_program: parse("chunk_program", chunk)?,
+                    nft_program: parse("nft_program", nft)?,
+                    definitions,
+                    files: file,
+                    raw_sizes: raw_bytes,
+                    payer: pub_id,
+                    fresh_payer,
+                },
+            )
+            .await?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
             Ok(())
         }
         AppCommand::CollectionInit {
@@ -2378,6 +2478,75 @@ mod tests {
             "HpqdWyzk1111111111111111111111111111111111",
         ]);
         assert!(c10.is_ok());
+
+        // 0.3.3: a game claim's sends with pinned fees, not simulated.
+        let upload = |extra: &[&str]| {
+            let mut args = vec![
+                "pioneers-cli",
+                "app",
+                "chunk-upload",
+                "--wallet-dir",
+                "/tmp/w",
+                "--file",
+                "/tmp/replay.json",
+            ];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args)
+        };
+        let pinned = |cli: Cli| match cli.command {
+            Command::App {
+                cmd:
+                    AppCommand::ChunkUpload {
+                        no_simulate,
+                        then_open_holding,
+                        ..
+                    },
+            } => (no_simulate, then_open_holding),
+            _ => panic!("not a chunk-upload"),
+        };
+        assert_eq!(pinned(upload(&["--replay"]).unwrap()), (false, false));
+        assert_eq!(
+            pinned(upload(&["--replay", "--no-simulate"]).unwrap()),
+            (true, false)
+        );
+        assert_eq!(
+            pinned(upload(&["--replay", "--no-simulate", "--then-open-holding"]).unwrap()),
+            (true, true)
+        );
+        assert!(
+            upload(&["--no-simulate"]).is_err(),
+            "only a run record is sent with pinned fees"
+        );
+        assert!(
+            upload(&["--art-list", "--no-simulate"]).is_err(),
+            "a picture list is simulated"
+        );
+        assert!(
+            upload(&["--replay", "--then-open-holding"]).is_err(),
+            "the holding's check is part of the pinned mode"
+        );
+        let c11 = Cli::try_parse_from([
+            "pioneers-cli",
+            "app",
+            "holding-open",
+            "--wallet-dir",
+            "/tmp/w",
+            "--nft-program",
+            "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w",
+            "--definition",
+            "8txFF6wdRoe529AWqUGbH6Z2cF3xeTJ2pNZ8SuUALeGz",
+            "--no-simulate",
+        ])
+        .unwrap();
+        assert!(matches!(
+            c11.command,
+            Command::App {
+                cmd: AppCommand::HoldingOpen {
+                    no_simulate: true,
+                    ..
+                }
+            }
+        ));
     }
 
     #[test]
@@ -2386,6 +2555,6 @@ mod tests {
             .err()
             .expect("--version should exit with DisplayVersion");
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(err.to_string(), "pioneers-cli 0.3.2\n");
+        assert_eq!(err.to_string(), "pioneers-cli 0.3.3\n");
     }
 }

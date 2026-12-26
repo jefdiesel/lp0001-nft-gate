@@ -47,11 +47,12 @@ use wallet::{
     account::{AccountIdWithPrivacy, Label},
     config::{SequencerConnectionData, WalletConfigOverrides},
     program_facades::{native_token_transfer::NativeTokenTransfer, CreditDelivery},
-    AccountIdentity, AsyncDelivery, DryRunReport, ExecutionFailureKind, WalletCore,
-    WalletSequencerClient as _,
+    AccountIdentity, AccountMention, AsyncDelivery, DryRunReport, ExecutionFailureKind, FeeParams,
+    FeeStateQuote, WalletCore, WalletSequencerClient as _,
 };
 
 use crate::guard::{GuardFn, GuardedClient, OnSendFn};
+use crate::pinned::{self, PinnedSend};
 use crate::wait;
 
 pub type GuardedWallet = WalletCore<GuardedClient>;
@@ -1785,6 +1786,17 @@ pub struct ChunkUploadParams {
     /// Where to keep this upload's progress ([`ChunkUploadProgress`]). A resumed upload reads it,
     /// checks on chain whatever was sent but not confirmed, and sends only what is missing.
     pub progress_file: Option<PathBuf>,
+    /// Helper 0.3.3 (`--no-simulate`, a game run record only): each send declares a pinned
+    /// limit and fee cap instead of being simulated with RISC Zero's r0vm ([`pinned`]).
+    pub pinned: Option<PinnedUpload>,
+}
+
+/// How a pinned upload ([`ChunkUploadParams::pinned`]) is checked before its first send.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PinnedUpload {
+    /// The claim opens its NFT holding next, from the same payer: that send's reserve must be
+    /// in the account too before the first piece goes out (`--then-open-holding`).
+    pub then_open_holding: bool,
 }
 
 /// What a ChunkTech upload has sent so far, saved after every send (`--progress-file`), so a
@@ -2404,6 +2416,18 @@ pub async fn move_public_funds(
     to: AccountId,
     amount: u128,
 ) -> Result<MoveFundsResult> {
+    move_public_funds_with(wallet, client, from, to, amount, None).await
+}
+
+/// [`move_public_funds`], with pinned fees when `pinned` is given (helper 0.3.3: no simulation).
+async fn move_public_funds_with(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    from: AccountId,
+    to: AccountId,
+    amount: u128,
+    pinned: Option<(&PinnedPlan, PinnedSend)>,
+) -> Result<MoveFundsResult> {
     if amount == 0 {
         bail!("transfer amount must be greater than zero");
     }
@@ -2414,10 +2438,14 @@ pub async fn move_public_funds(
         AccountIdentity::PublicNoSign(to)
     };
     let from_before = read_balance(wallet, from).await?;
-    let (hash, _) = NativeTokenTransfer(wallet)
+    if let Some((plan, send)) = pinned {
+        wallet.set_fee_params(plan.fee_params(client, &send).await);
+    }
+    let moved = NativeTokenTransfer(wallet)
         .transfer(sender, recipient, amount, CreditDelivery::Automatic)
-        .await
-        .map_err(|e| anyhow!("public transfer failed: {e}"))?;
+        .await;
+    wallet.set_fee_params(FeeParams::default());
+    let (hash, _) = moved.map_err(|e| anyhow!("public transfer failed: {e}"))?;
     let block = finish_guarded(wallet, client, hash).await?;
     // The transfer landed: a failed read now only leaves its fee unknown (0.7.1).
     let fee_paid = match read_balance(wallet, from).await {
@@ -2504,6 +2532,14 @@ pub async fn upload_chunk_picture(
         }
     }
 
+    // Pinned (helper 0.3.3): what the simulation would have checked, checked before any send.
+    let plan = match params.pinned {
+        Some(how) => {
+            Some(plan_pinned_upload(wallet, client, &params, &packed, &existing, how).await?)
+        }
+        None => None,
+    };
+
     let mut piece_hashes: Vec<[u8; 32]> = Vec::with_capacity(packed.prepared.bundle.pieces.len());
     let mut piece_txs_hex: Vec<String> = Vec::with_capacity(packed.prepared.bundle.pieces.len());
     let mut piece_fee_total: u128 = 0;
@@ -2528,9 +2564,14 @@ pub async fn upload_chunk_picture(
         if let Some(path) = progress_path.as_deref() {
             client.set_on_send(Some(sending_hook(path, &root_hex, SentMark::Piece(index))));
         }
+        if let Some(plan) = plan.as_ref() {
+            let send = PinnedSend::piece(data.len(), bytes.len());
+            wallet.set_fee_params(plan.fee_params(client, &send).await);
+        }
         let sent = wallet
             .send_pub_tx_paid_by(mentions.clone(), 0, bytes, Some(params.payer))
             .await;
+        wallet.set_fee_params(FeeParams::default());
         client.set_on_send(None);
         let hash = sent.map_err(|e| anyhow!("ChunkTech piece {index} send failed: {e}"))?;
         if let (Some(prog), Some(path)) = (progress.as_mut(), progress_path.as_deref()) {
@@ -2561,9 +2602,14 @@ pub async fn upload_chunk_picture(
     if let Some(path) = progress_path.as_deref() {
         client.set_on_send(Some(sending_hook(path, &root_hex, SentMark::Manifest)));
     }
+    if let Some(plan) = plan.as_ref() {
+        let send = PinnedSend::manifest(manifest_bytes.len());
+        wallet.set_fee_params(plan.fee_params(client, &send).await);
+    }
     let sent = wallet
         .send_pub_tx_paid_by(mentions, 0, manifest_bytes, Some(params.payer))
         .await;
+    wallet.set_fee_params(FeeParams::default());
     client.set_on_send(None);
     let manifest_hash = sent.map_err(|e| anyhow!("ChunkTech manifest send failed: {e}"))?;
     if let (Some(prog), Some(path)) = (progress.as_mut(), progress_path.as_deref()) {
@@ -2593,6 +2639,122 @@ pub async fn upload_chunk_picture(
         manifest_fee_paid: manifest_fee_paid.to_string(),
         fee_paid: total_fee.to_string(),
     })
+}
+
+/// The fee quote a pinned upload or holding open was checked against, and the wallet's headroom.
+pub struct PinnedPlan {
+    quote: FeeStateQuote,
+    headroom_blocks: u64,
+}
+
+impl PinnedPlan {
+    /// The sequencer's fee quote now (an RPC error means nothing was sent yet).
+    async fn read(wallet: &GuardedWallet, client: &GuardedClient) -> Result<Self> {
+        let quote = client
+            .get_fee_state()
+            .await
+            .map_err(|e| anyhow!("{}", nothing_sent_words(&format!("get_fee_state: {e}"))))?;
+        Ok(Self {
+            quote,
+            headroom_blocks: wallet.config().fee_headroom_blocks,
+        })
+    }
+
+    /// The fee parameters for `send`, its cap priced off a fresh quote (the base fees may have
+    /// moved since the check), or off the checked one if the chain can't be read just now.
+    async fn fee_params(&self, client: &GuardedClient, send: &PinnedSend) -> FeeParams {
+        let fresh = client.get_fee_state().await.ok();
+        let quote = fresh.as_ref().unwrap_or(&self.quote);
+        send.fee_params(quote, self.headroom_blocks)
+    }
+
+    /// Refuses, before anything is sent, when `payer` holds less than `sends` need; otherwise
+    /// what it holds.
+    async fn check_balance(
+        &self,
+        wallet: &mut GuardedWallet,
+        payer: AccountId,
+        sends: &[PinnedSend],
+    ) -> Result<u128> {
+        let have = read_balance(wallet, payer)
+            .await
+            .map_err(|e| anyhow!("{}", nothing_sent_words(&e.to_string())))?;
+        let need = pinned::need(sends, &self.quote);
+        if have < need {
+            bail!("{}", pinned::short_words(&payer.to_string(), have, need));
+        }
+        Ok(have)
+    }
+}
+
+/// The bytes of an `InitializeHolding` of `definition` (its size is the same for any).
+pub fn holding_open_instruction(definition: AccountId) -> Result<Vec<u8>> {
+    Ok(borsh::to_vec(&nft_core::Message::InitializeHolding {
+        definition,
+    })?)
+}
+
+/// A pinned upload's checks (helper 0.3.3), before anything is sent: it is a game run record of
+/// the shape the limits were measured for, and the payer holds the reserve of every send still
+/// to go: the pieces not stored yet, the manifest and, with `then_open_holding`, the holding.
+async fn plan_pinned_upload(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: &ChunkUploadParams,
+    packed: &PackedPicture,
+    stored: &BTreeMap<u32, String>,
+    how: PinnedUpload,
+) -> Result<PinnedPlan> {
+    if !params.replay {
+        bail!("Pinned fees (--no-simulate) are only for a game run record (--replay).");
+    }
+    let bundle = &packed.prepared.bundle;
+    if bundle.total != 1 || bundle.pieces.len() != 1 {
+        bail!(
+            "A run record is stored in one piece; this one needs {}, so its limits are not pinned.",
+            bundle.total
+        );
+    }
+    if packed.info.filename.len() > pinned::MAX_PINNED_FILENAME {
+        bail!("The run record's file name is too long for pinned fees.");
+    }
+    let mut sends = Vec::new();
+    for (i, data) in bundle.pieces.iter().enumerate() {
+        let index = u32::try_from(i)?;
+        if data.len() > pinned::MAX_PINNED_PIECE {
+            bail!("The run record is too large for pinned fees.");
+        }
+        if stored.contains_key(&index) {
+            continue;
+        }
+        let inst = lez_chunk_core::Instruction::Piece {
+            root: bundle.root,
+            index,
+            total: bundle.total,
+            data: data.clone(),
+        };
+        sends.push(PinnedSend::piece(data.len(), borsh::to_vec(&inst)?.len()));
+    }
+    // Piece hashes are 32 bytes whatever they are: the manifest's size is known now.
+    let manifest = packed
+        .prepared
+        .manifest(
+            packed.version,
+            packed.info.filename.clone(),
+            packed.info.mime.clone(),
+            vec![[0u8; 32]; bundle.pieces.len()],
+        )
+        .map_err(|e| anyhow!("building ChunkTech manifest: {e}"))?;
+    let manifest_len = borsh::to_vec(&lez_chunk_core::Instruction::Manifest(manifest))?.len();
+    sends.push(PinnedSend::manifest(manifest_len));
+    if how.then_open_holding {
+        sends.push(PinnedSend::holding_open(
+            holding_open_instruction(params.chunk_program)?.len(),
+        ));
+    }
+    let plan = PinnedPlan::read(wallet, client).await?;
+    plan.check_balance(wallet, params.payer, &sends).await?;
+    Ok(plan)
 }
 
 /// Initializes a new free (price 0) collection on the Logos Pioneers mint program.
@@ -3075,6 +3237,9 @@ pub struct HoldingOpenParams {
     pub holding: Option<AccountId>,
     /// Pays the fee (the wallet's main public account).
     pub payer: AccountId,
+    /// Helper 0.3.3 (`--no-simulate`): the send declares a pinned limit and fee cap instead of
+    /// being simulated with RISC Zero's r0vm ([`pinned`]).
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3166,13 +3331,14 @@ pub async fn open_holding(
             .select_program_actor_state(params.nft_program)
             .without_authorization(),
     ];
-    let bytes = borsh::to_vec(&nft_core::Message::InitializeHolding {
-        definition: params.definition,
-    })?;
+    let bytes = holding_open_instruction(params.definition)?;
 
     let mut effective_payer = params.payer;
     let mut two_signer = true;
     let mut move_fee_paid: u128 = 0;
+    if params.pinned {
+        return open_holding_pinned(wallet, client, &params, holding, accounts, bytes).await;
+    }
     wallet.set_dry_run(true);
     let sim = wallet
         .send_pub_tx_paid_by(accounts.clone(), 0, bytes.clone(), Some(params.payer))
@@ -3201,9 +3367,35 @@ pub async fn open_holding(
         .send_pub_tx_paid_by(accounts, 0, bytes, Some(effective_payer))
         .await
         .map_err(|e| anyhow!("Opening the holding failed to send: {e}"))?;
+    holding_opened(
+        wallet,
+        client,
+        &params,
+        holding,
+        hash,
+        (effective_payer, payer_before),
+        move_fee_paid,
+        two_signer,
+    )
+    .await
+}
+
+/// After an `InitializeHolding` went out: waits for its block, reads what it cost and checks on
+/// chain that the holding is open.
+#[allow(clippy::too_many_arguments)]
+async fn holding_opened(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: &HoldingOpenParams,
+    holding: AccountId,
+    hash: HashType,
+    (payer, payer_before): (AccountId, u128),
+    move_fee_paid: u128,
+    two_signer: bool,
+) -> Result<HoldingOpenResult> {
     let block = finish_guarded(wallet, client, hash).await?;
     // It landed: a failed read now only leaves the fee unknown.
-    let fee_paid = match read_balance(wallet, effective_payer).await {
+    let fee_paid = match read_balance(wallet, payer).await {
         Ok(after) => payer_before.saturating_sub(after).to_string(),
         Err(e) => {
             eprintln!("warning: balance not readable after holding open {hash}: {e}");
@@ -3228,6 +3420,333 @@ pub async fn open_holding(
         move_fee_paid: move_fee_paid.to_string(),
         two_signer,
     })
+}
+
+/// [`open_holding`] with pinned fees (helper 0.3.3): no simulation. What it checked is checked
+/// here before anything is sent: the holding is this wallet's and empty (read by the caller just
+/// now), and the payer holds the send's reserve. The holding signs and the payer pays (two
+/// signers). Only when the wallet won't build or sign that, before anything went out, is the
+/// holding funded first to pay itself; never after a send.
+async fn open_holding_pinned(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: &HoldingOpenParams,
+    holding: AccountId,
+    accounts: Vec<AccountMention>,
+    bytes: Vec<u8>,
+) -> Result<HoldingOpenResult> {
+    if !holds_public_key(wallet, holding) {
+        bail!("This wallet has no key for account {holding}, so it can't open it.");
+    }
+    let plan = PinnedPlan::read(wallet, client).await?;
+    let send = PinnedSend::holding_open(bytes.len());
+    let payer_before = plan.check_balance(wallet, params.payer, &[send]).await?;
+    let tried = client.sends_tried();
+    wallet.set_fee_params(plan.fee_params(client, &send).await);
+    let sent = wallet
+        .send_pub_tx_paid_by(accounts.clone(), 0, bytes.clone(), Some(params.payer))
+        .await;
+    wallet.set_fee_params(FeeParams::default());
+    let err = match sent {
+        Ok(hash) => {
+            let paid_by = (params.payer, payer_before);
+            return holding_opened(wallet, client, params, holding, hash, paid_by, 0, true).await;
+        }
+        Err(e) => e,
+    };
+    if client.sends_tried() != tried {
+        // It reached the sequencer: it may land, so nothing else is sent for it.
+        bail!("Opening the holding failed to send: {err}");
+    }
+    if let DryRunRefusal::Transport(why) = classify_dry_run_error(&err) {
+        bail!("{}", nothing_sent_words(&why));
+    }
+    // The wallet refused to build or sign the two-signer send, and nothing went out: the
+    // holding is funded (only what it lacks) and pays for itself. Both sends checked first.
+    let have = read_balance(wallet, holding)
+        .await
+        .map_err(|e| anyhow!("{}", nothing_sent_words(&e.to_string())))?;
+    let top_up = fallback_top_up(have);
+    let own = PinnedSend::holding_open(bytes.len());
+    if top_up > 0 {
+        plan.check_balance(wallet, params.payer, &[PinnedSend::transfer(top_up)])
+            .await?;
+    }
+    let after_top_up = have.saturating_add(top_up);
+    let own_need = pinned::need(&[own], &plan.quote);
+    if after_top_up < own_need {
+        bail!(
+            "{}",
+            pinned::short_words(&holding.to_string(), after_top_up, own_need)
+        );
+    }
+    let move_fee_paid = if top_up > 0 {
+        let moved = move_public_funds_with(
+            wallet,
+            client,
+            params.payer,
+            holding,
+            top_up,
+            Some((&plan, PinnedSend::transfer(top_up))),
+        )
+        .await?;
+        moved.fee_paid.parse::<u128>().unwrap_or(0)
+    } else {
+        0
+    };
+    let holding_before = read_balance(wallet, holding).await.unwrap_or(after_top_up);
+    wallet.set_fee_params(plan.fee_params(client, &own).await);
+    let sent = wallet
+        .send_pub_tx_paid_by(accounts, 0, bytes, Some(holding))
+        .await;
+    wallet.set_fee_params(FeeParams::default());
+    let hash = sent.map_err(|e| anyhow!("Opening the holding failed to send: {e}"))?;
+    let paid_by = (holding, holding_before);
+    holding_opened(
+        wallet,
+        client,
+        params,
+        holding,
+        hash,
+        paid_by,
+        move_fee_paid,
+        false,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Measuring a game claim's public sends (helper 0.3.3, test only): the wallet's own simulation of
+// each, dry runs only. Gives the cycles the pinned limits in `network.rs` were set from.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct MeasureParams {
+    pub chunk_program: AccountId,
+    pub nft_program: AccountId,
+    /// Collections' NFT definitions to simulate `InitializeHolding` for.
+    pub definitions: Vec<AccountId>,
+    /// Run records to simulate storing (their piece and manifest).
+    pub files: Vec<PathBuf>,
+    /// Also simulate storing records of these many bytes that don't compress (the largest piece
+    /// a run record can make is 256 KiB, stored as it is).
+    pub raw_sizes: Vec<usize>,
+    /// The wallet's main public account.
+    pub payer: AccountId,
+    /// Pay from a fresh account of this wallet, never stored, instead of `payer`.
+    pub fresh_payer: bool,
+}
+
+/// What the wallet's simulation of one send said.
+#[derive(Debug, Clone, Serialize)]
+pub struct MeasuredSend {
+    pub what: String,
+    pub instruction_bytes: u64,
+    /// The bytes it carries (a piece's data; 0 otherwise).
+    pub data_bytes: u64,
+    pub cycles: u64,
+    pub wire_bytes: u64,
+    pub declared_gas: u64,
+    pub fee_at_head: String,
+    pub reserve_at_head: String,
+    pub base_fee_exec: u64,
+    pub base_fee_stor: u64,
+    /// Why the action would revert ("" when it wouldn't), or why it could not be simulated.
+    pub revert: String,
+    pub error: String,
+}
+
+/// `len` bytes that don't compress (xorshift), for measuring the largest pieces.
+fn noise(len: usize) -> Vec<u8> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15 ^ len as u64;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 32) as u8
+        })
+        .collect()
+}
+
+fn measured(
+    what: &str,
+    instruction_bytes: usize,
+    data_bytes: usize,
+    sim: std::result::Result<HashType, ExecutionFailureKind>,
+) -> MeasuredSend {
+    let mut m = MeasuredSend {
+        what: what.to_owned(),
+        instruction_bytes: instruction_bytes as u64,
+        data_bytes: data_bytes as u64,
+        cycles: 0,
+        wire_bytes: 0,
+        declared_gas: 0,
+        fee_at_head: String::new(),
+        reserve_at_head: String::new(),
+        base_fee_exec: 0,
+        base_fee_stor: 0,
+        revert: String::new(),
+        error: String::new(),
+    };
+    match sim {
+        Err(ExecutionFailureKind::DryRun(report)) => {
+            if let DryRunReport::Public {
+                fee,
+                quote,
+                cycles,
+                wire_bytes,
+                fee_at_head,
+                reserve_at_head,
+                revert_reason,
+                ..
+            } = *report
+            {
+                m.cycles = cycles;
+                m.wire_bytes = wire_bytes;
+                m.declared_gas = fee.gas_limit;
+                m.fee_at_head = fee_at_head.to_string();
+                m.reserve_at_head = reserve_at_head.to_string();
+                m.base_fee_exec = quote.base_fee_exec;
+                m.base_fee_stor = quote.base_fee_stor;
+                m.revert = revert_reason.unwrap_or_default();
+            } else {
+                m.error = "a private dry-run report".to_owned();
+            }
+        }
+        Err(e) => m.error = e.to_string(),
+        Ok(_) => m.error = "SENT (it should never be)".to_owned(),
+    }
+    m
+}
+
+/// Simulates every public send of a game claim and reports each (test only). Never sends: the
+/// wallet is in dry-run mode, and the client refuses any transaction anyway.
+pub async fn measure_claim_sends(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    p: MeasureParams,
+) -> Result<serde_json::Value> {
+    client.set_guard(Some(Box::new(|_: &LeeTransaction| {
+        Err("measuring only: nothing is sent".to_owned())
+    })));
+    wallet.set_dry_run(true);
+    let payer = if p.fresh_payer {
+        wallet.create_new_account_public(None).0
+    } else {
+        p.payer
+    };
+    let balance = read_balance(wallet, payer).await.unwrap_or(0);
+    let mut out: Vec<MeasuredSend> = Vec::new();
+    let payer_chunk = AccountIdentity::Public(payer).select_program_actor_state(p.chunk_program);
+    let mut records: Vec<(String, PackedPicture)> = Vec::new();
+    for file in &p.files {
+        records.push((file.display().to_string(), validate_and_pack_replay(file)?));
+    }
+    for &size in &p.raw_sizes {
+        if size == 0 || size as u64 > MAX_REPLAY_BYTES {
+            bail!("--raw-bytes must be 1 to {MAX_REPLAY_BYTES}");
+        }
+        let packed = pack_for_chunk(
+            Path::new("replay.json"),
+            "replay.json".to_owned(),
+            REPLAY_MIME,
+            &noise(size),
+            0,
+            0,
+        )?;
+        records.push((format!("{size} raw bytes"), packed));
+    }
+    for (name, packed) in &records {
+        let bundle = &packed.prepared.bundle;
+        for (i, data) in bundle.pieces.iter().enumerate() {
+            let inst = lez_chunk_core::Instruction::Piece {
+                root: bundle.root,
+                index: u32::try_from(i)?,
+                total: bundle.total,
+                data: data.clone(),
+            };
+            let bytes = borsh::to_vec(&inst)?;
+            let n = bytes.len();
+            let sim = wallet
+                .send_pub_tx_paid_by(vec![payer_chunk.clone()], 0, bytes, Some(payer))
+                .await;
+            out.push(measured(
+                &format!("piece {i} of {name}"),
+                n,
+                data.len(),
+                sim,
+            ));
+        }
+        // The manifest, with the file's own name and with the longest name allowed.
+        for filename in [packed.info.filename.clone(), "r".repeat(MAX_FILENAME)] {
+            let manifest = packed
+                .prepared
+                .manifest(
+                    packed.version,
+                    filename.clone(),
+                    packed.info.mime.clone(),
+                    vec![[7u8; 32]; bundle.pieces.len()],
+                )
+                .map_err(|e| anyhow!("building ChunkTech manifest: {e}"))?;
+            let bytes = borsh::to_vec(&lez_chunk_core::Instruction::Manifest(manifest))?;
+            let n = bytes.len();
+            let sim = wallet
+                .send_pub_tx_paid_by(vec![payer_chunk.clone()], 0, bytes, Some(payer))
+                .await;
+            let what = format!("manifest of {name} (name {} bytes)", filename.len());
+            out.push(measured(&what, n, 0, sim));
+        }
+    }
+    for definition in &p.definitions {
+        // A fresh holding of this wallet, only in memory: never stored, never funded.
+        let holding = wallet.create_new_account_public(None).0;
+        let accounts = vec![
+            AccountIdentity::Public(holding).select_program_actor_state(p.nft_program),
+            AccountIdentity::PublicNoSign(*definition)
+                .select_program_actor_state(p.nft_program)
+                .without_authorization(),
+        ];
+        let bytes = holding_open_instruction(*definition)?;
+        let n = bytes.len();
+        let sim = wallet
+            .send_pub_tx_paid_by(accounts.clone(), 0, bytes.clone(), Some(payer))
+            .await;
+        out.push(measured(
+            &format!("holding-open of {definition}, two signers"),
+            n,
+            0,
+            sim,
+        ));
+        let sim = wallet
+            .send_pub_tx_paid_by(accounts, 0, bytes, Some(holding))
+            .await;
+        out.push(measured(
+            &format!("holding-open of {definition}, the holding pays"),
+            n,
+            0,
+            sim,
+        ));
+        let sim = NativeTokenTransfer(wallet)
+            .transfer(
+                AccountIdentity::Public(payer),
+                AccountIdentity::Public(holding),
+                FALLBACK_NEW_ACCOUNT_FUNDING,
+                CreditDelivery::Automatic,
+            )
+            .await
+            .map(|(h, _)| h);
+        out.push(measured("transfer to a fresh holding", 0, 0, sim));
+    }
+    wallet.set_dry_run(false);
+    client.set_guard(None);
+    Ok(serde_json::json!({
+        "payer": payer.to_string(),
+        "fresh_payer": p.fresh_payer,
+        "payer_balance": balance.to_string(),
+        "headroom_blocks": wallet.config().fee_headroom_blocks,
+        "sends": out,
+    }))
 }
 
 /// The copy number in a copy record of any mint version, if the record is for this collection and holding.

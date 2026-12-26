@@ -10,9 +10,11 @@
 //! - `RoomMessage::Act` entry + `EntryRecord` / `RoomState` reads
 //! - `NOT_SEEN_YET` post-submission inclusion polling (`wait`)
 //! - Prover discovery (`prover_status`)
+//! - Pinned fees for a game claim's public sends, sent without a simulation (`pinned`, 0.3.3)
 
 pub mod guard;
 pub mod network;
 pub mod ops;
+pub mod pinned;
 pub mod wait;
 pub mod zone;

@@ -2411,12 +2411,13 @@ dependencies = [
 
 [[package]]
 name = "gate-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "borsh",
  "clap",
  "common",
+ "fee_core",
  "gate_core",
  "gate_interface",
  "gate_verify",

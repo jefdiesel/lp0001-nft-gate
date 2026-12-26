@@ -76,6 +76,16 @@ impl GuardedClient {
             .insert(hash.to_owned())
     }
 
+    /// How many transactions this run has forwarded (or tried to) to the sequencer. A guard's
+    /// refusal is not counted: it never left. Read before and after a send (0.3.3), it tells
+    /// whether a failed send got as far as the sequencer.
+    pub fn sends_tried(&self) -> usize {
+        self.attempted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
     /// Sets (or clears) the hook told each transaction's hash before it is forwarded.
     pub fn set_on_send(&self, hook: Option<OnSendFn>) {
         *self

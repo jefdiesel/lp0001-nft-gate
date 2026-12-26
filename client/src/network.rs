@@ -31,6 +31,47 @@ pub struct ProfilePrograms {
     pub lez_chunk: Vec<String>,
 }
 
+// ── Pinned gas limits for a game claim's public sends (helper 0.3.3, `--no-simulate`) ───────
+//
+// A game claim stores its run record on ChunkTech (`lez_chunk` above: one piece, then the
+// manifest) and opens an NFT holding on Logos's reference NFT program (`nft`, `DCRRy1…mw6w`,
+// `InitializeHolding`). These sends declare the limits below instead of being simulated with
+// RISC Zero's r0vm first (see `pinned.rs`). A send that runs past its limit reverts and is
+// charged the whole limit, so each is 1.5 times the most cycles measured, rounded up.
+//
+// Measured 2026-12-26 by dry run (`pioneers-cli app measure-claim-sends`: the LEZ v0.4.1
+// wallet's own simulation, `DryRunReport::Public`, nothing sent) on the official testnet,
+// against ChunkTech `Gh1qTEPB…CRVb` and the reference NFT program, paid by a funded test
+// account and by a fresh one (the same cycles; a fresh payer's transaction is 33 bytes longer):
+// - a piece: 5,050 cycles for 1 byte, 6,603 for 1 KiB, 30,021 for 16 KiB, 104,998 for 64 KiB,
+//   204,958 for 128 KiB and 404,844 for 256 KiB (data that doesn't compress), so about
+//   5,050 + 1,562 a KiB; a 16,815-byte Santa Run run (2,535 bytes in zstd) used 8,863;
+// - a manifest: 8,110 to 8,211 cycles with the name `replay.json`, 11,413 to 11,664 with a
+//   256-byte name;
+// - `InitializeHolding`: 41,488 cycles with two signers and with the holding paying, for both of
+//   Santa Run's collections (`r5Zgjo…29g`, `7zJXMM…R32V`), never reverting;
+// - a native transfer: 0 cycles (it runs as protocol code);
+// - charged bytes beyond the instruction: 440 with one signer, 473 with one new signer, 538
+//   for a new holding paying alone, 751 with two signers one of them a new holding, 784 with two
+//   new signers.
+
+/// A ChunkTech piece declares `GAME_PIECE_GAS_BASE + GAME_PIECE_GAS_PER_KIB × KiB carried`:
+/// 1.5 times the measured line, so 609,200 for 256 KiB (404,844 measured) and 14,650 for the
+/// measured run (8,863).
+pub const GAME_PIECE_GAS_BASE: u64 = 7_600;
+pub const GAME_PIECE_GAS_PER_KIB: u64 = 2_350;
+/// A ChunkTech manifest of one piece, with a file name of up to 256 bytes (11,664 measured).
+pub const GAME_MANIFEST_GAS_LIMIT: u64 = 17_500;
+/// `InitializeHolding` with two signers (the holding and the payer) or the holding alone
+/// (41,488 measured).
+pub const HOLDING_OPEN_GAS_LIMIT: u64 = 62_500;
+/// The native transfer that funds a holding when the wallet won't build the two-signer send
+/// (0 measured: a little room in case protocol code is ever counted).
+pub const FALLBACK_TRANSFER_GAS_LIMIT: u64 = 1_000;
+/// Bytes a signed public transaction is charged beyond its instruction (accounts, nonces,
+/// signatures, a new signer's initial key): 784 measured at most.
+pub const PUBLIC_TX_OVERHEAD_BYTES: u64 = 1_200;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct NetworkProfile {
     pub name: String,
