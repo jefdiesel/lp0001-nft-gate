@@ -852,7 +852,7 @@ test('B12: Basecamp QML sandbox guard refuses data:/http(s): and unpackaged Imag
   const qmlDir = new URL('../basecamp/qml/', import.meta.url);
   const qmlFiles = listQmlFilesRecursive(qmlDir);
   assert.ok(qmlFiles.some((f) => f.rel === 'Main.qml'));
-  assert.ok(qmlFiles.some((f) => f.rel === 'SdkProofView.qml'));
+  assert.ok(qmlFiles.some((f) => f.rel === 'ProofRequestSheet.qml'));
   assert.ok(qmlFiles.some((f) => f.rel === 'kit/Look.qml'));
 
   for (const { rel, url } of qmlFiles) {
