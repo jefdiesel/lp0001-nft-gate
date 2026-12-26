@@ -37,12 +37,16 @@ function pending(id, app, o = {}) {
     Object.assign(sheet, {
       title: `${app} asks you to prove you hold a Logos Pioneers NFT`, caller: o.caller || app,
       collection_name: 'Logos Pioneers', ttl: o.ttl || 3_600_000, what_becomes_public: CORE_CHAIN_SEES,
-      this_app_learns: ['That this wallet holds a Logos Pioneers NFT', 'Until when the pass is good (1 hour from proving)',
+      this_app_learns: ['That this wallet holds a Logos Pioneers NFT',
+        'Until when the pass is good: up to 1 hour from when you approve (a pass starts at the last whole 10 minutes)',
         'A pass number that stays the same each time this NFT is proven, for any app'],
       chain_sees: o.chainSees || CORE_CHAIN_SEES, nobody_learns: o.nobody || CORE_NOBODY,
-      cost: 'About 4.6M test LEZ in fees. The wallet needs about 9.5M on hand.', time: o.time || CORE_TIME,
+      cost: 'About 5.4M test LEZ in fees (at most 9.5M). The wallet needs 9.5M on hand to start.', time: o.time || CORE_TIME,
+      cost_likely: o.likely === undefined ? '5400000' : o.likely, cost_at_most: '9500000', cost_on_hand: '9500000',
+      pass_ms: Ui.passLengthMs(o.ttl || 3_600_000), pass_quant_ms: 600_000, pass_skew_ms: 30_000,
       note: "A new proof replaces this NFT's earlier pass, also one made for the room.",
     });
+    if (o.displayName !== undefined) sheet.display_name = o.displayName;
   } else if (o.ttl) {
     sheet.ttl = o.ttl;
   }
@@ -105,7 +109,9 @@ test('readProofRequests: only off-chain proofs from other apps, still waiting, o
   assert.equal(r.items[0].collection, COL);
   assert.equal(Ui.hasProofRequest(r.items, 'late'), true);
   assert.equal(Ui.hasProofRequest(r.items, 'own'), false);
-  // A refused or unreadable read changes nothing.
+  // A refused or unreadable read changes nothing (the core's one owner-only answer, 0.7.0).
+  const ownerOnly = JSON.stringify({ ok: false, success: false, value: null, code: 'OWNER_ONLY', error: 'OWNER_ONLY: Only the Logos Pioneers app can do this.' });
+  assert.equal(Ui.readProofRequests(ownerOnly, NOW).ok, false);
   assert.equal(Ui.readProofRequests(envErr('only the Logos Pioneers app can do this'), NOW).ok, false);
   assert.equal(Ui.readProofRequests('', NOW).ok, false);
   assert.equal(Ui.readProofRequests(JSON.stringify(JSON.stringify({ success: true, value: [pending('a', 'x_ui')] })), NOW).items.length, 1);
@@ -137,15 +143,17 @@ test('sheet (core 0.7.0): who asks, the collection, why, what the app learns, wh
   assert.match(m.askedByNote, /as Basecamp reports it/);
   assert.match(m.collection, /^Logos Pioneers · BbxXG4…/);
   assert.equal(m.purpose, "Open the members' lounge");
-  // The app learns: the holding, the pass length the core makes, and the stable pass number.
-  assert.deepEqual(m.learnsList, ['That you hold a Logos Pioneers NFT.', 'That the pass lasts 1 hour from when it is made.',
+  // The app learns: the holding, until when the pass is good, and the stable pass number. NOW is a
+  // whole 10 minutes, so a pass made now starts 10 minutes back (30 s guard) and ends 50 minutes on.
+  assert.deepEqual(m.learnsList, ['That you hold a Logos Pioneers NFT.',
+    `That the pass is good until about ${Ui.clockTime(NOW + 3_000_000, NOW)} (up to 1 hour from when you approve).`,
     Ui.PROOF_SHEET_PASS_NUMBER_LINE]);
   assert.match(Ui.PROOF_SHEET_PASS_NUMBER_LINE, /two apps that compare notes can tell the same holding proved to both/);
   // The core's facts: what the chain sees (the fee and the move too) and what nobody learns.
   assert.deepEqual(m.publicList, CORE_CHAIN_SEES);
   assert.deepEqual(m.hiddenList, CORE_NOBODY);
-  // The cost in this wallet's own numbers, with the reserve the core needs on hand.
-  assert.equal(m.cost, "About 4,600,000 LEZ in network fees, taken from this wallet's private account, which needs about 9,500,000 LEZ in it for the proof.");
+  // The core's quote (likely at the base fees now, at most), with the reserve it needs on hand.
+  assert.equal(m.cost, "About 5,400,000 LEZ in network fees (at most 9,500,000), taken from this wallet's private account, which needs about 9,500,000 LEZ in it for the proof.");
   assert.equal(m.have, 'You have 13,000,000 test LEZ.');
   // The core's time, and keep Basecamp open.
   assert.equal(m.time, CORE_TIME + " Keep Basecamp open until it's done.");
@@ -160,8 +168,14 @@ test('sheet (core 0.7.0): who asks, the collection, why, what the app learns, wh
 
 test('sheet: the core\'s lines are the ones sdk.rs writes; the app\'s numbers are core/config.rs\'s', () => {
   for (const line of [...CORE_CHAIN_SEES, ...CORE_NOBODY, CORE_TIME]) assert.ok(SDK_RS.includes(`"${line}"`), line);
-  assert.ok(SDK_RS.includes('"About 4.6M test LEZ in fees. The wallet needs about {} on hand."'));
-  assert.equal(Ui.COST_ESTIMATE.proveNet, '4600000');
+  assert.ok(SDK_RS.includes('"About {} test LEZ in fees (at most {}). The wallet needs {} on hand to start."'));
+  assert.ok(SDK_RS.includes('Until when the pass is good: up to {} from when you approve'));
+  // The app's fallback is the core's likely fee at 8/8 (sdk.rs PROOF_GAS_*), and its window rule.
+  const gas = (name) => Number((new RegExp(`pub const ${name}: u128 = ([0-9_]+);`).exec(SDK_RS) || [])[1].replace(/_/g, ''));
+  assert.equal(Ui.COST_ESTIMATE.proveNet, String(Math.ceil((gas('PROOF_GAS_EXEC') + gas('PROOF_GAS_STOR')) * 8 / 100_000) * 100_000));
+  assert.ok(Number(Ui.COST_ESTIMATE.proveNet) >= 5_288_392, 'covers the first real proof');
+  const ms = (name) => Number((new RegExp(`pub const ${name}: u64 = ([0-9_]+);`).exec(SDK_RS) || [])[1].replace(/_/g, ''));
+  assert.deepEqual([Ui.PASS_QUANT_MS, Ui.PASS_SKEW_MS], [ms('PASS_QUANT_MS'), ms('PASS_SKEW_MS')]);
   const num = (name) => (new RegExp(`pub const ${name}: u128 = ([0-9_]+);`).exec(CONFIG_RS) || [])[1].replace(/_/g, '');
   assert.equal(Ui.PROOF_RESERVE, num('DEFAULT_PROVE_FEE_RESERVE'));
   assert.equal(Ui.SHIELD_FEE, num('DEFAULT_SHIELD_FEE_RESERVE'));
@@ -193,10 +207,11 @@ test('sheet: a core list with a line the sheet can\'t show is replaced whole by 
 
 test('sheet: the pass length the helper makes (1, 6 or 24 hours, rounded up); no reason given', () => {
   const learns = (ttl) => Ui.proofSheetModel(Ui.readProofRequests(env([pending('r1', 'my_club_ui', { ttl, purpose: '' })]), NOW).items[0], ctx).learnsList[1];
-  assert.equal(learns(21_600_000), 'That the pass lasts 6 hours from when it is made.');
-  assert.equal(learns(7_200_000), 'That the pass lasts 6 hours from when it is made.', 'a 2-hour ask makes a 6-hour pass');
-  assert.equal(learns(600_000), 'That the pass lasts 1 hour from when it is made.');
-  assert.equal(learns(86_400_000), 'That the pass lasts 24 hours from when it is made.');
+  const until = (h) => Ui.clockTime(NOW - 600_000 + h * 3_600_000, NOW);
+  assert.equal(learns(21_600_000), `That the pass is good until about ${until(6)} (up to 6 hours from when you approve).`);
+  assert.equal(learns(7_200_000), `That the pass is good until about ${until(6)} (up to 6 hours from when you approve).`, 'a 2-hour ask makes a 6-hour pass');
+  assert.equal(learns(600_000), `That the pass is good until about ${until(1)} (up to 1 hour from when you approve).`);
+  assert.equal(learns(86_400_000), `That the pass is good until about ${until(24)} (up to 24 hours from when you approve).`);
   assert.deepEqual([Ui.passLengthMs(0), Ui.passLengthMs(3_600_001), Ui.passLengthMs(21_600_001)], [0, 21_600_000, 86_400_000]);
   const req = Ui.readProofRequests(env([pending('r1', 'my_club_ui', { purpose: '' })]), NOW).items[0];
   assert.equal(Ui.proofSheetModel(req, ctx).purpose, 'No reason given.');
@@ -307,9 +322,12 @@ test('progress words: proving, the block, done, and each failure ends in what to
   assert.equal(p({ state: 'proving', elapsed_seconds: 190 }).line, 'Proving on this computer · 3 min of about 8');
   assert.equal(p({ state: 'proving', elapsed_seconds: 700 }).line, 'Proving on this computer · 11 min (it can take longer)');
   assert.equal(p({ state: 'sending' }).line, 'Sending the proof…');
-  assert.equal(p({ state: 'waiting-for-block' }).line, 'Waiting for a block');
+  assert.equal(p({ state: 'waiting-for-block', sent: 'proof', tx_hash: 'ab' }).line, 'Sent · waiting for a block');
   assert.match(p({ state: 'waiting-for-block', sent: 'shield' }).line, /Moving LEZ into your private account/);
   assert.deepEqual(p({ state: 'ready', proof: {} }), { phase: 'done', line: 'Done. my_club_ui has its pass.', tone: 'good', detail: '' });
+  // With the pass's own end, as the chain has it.
+  assert.equal(Ui.proofSheetProgress({ state: 'ready', proof: { expires_at: NOW + 2_760_000 } }, 'My Club (my_club_ui)', false, NOW).line,
+    `Done. My Club (my_club_ui) has its pass, good until ${Ui.clockTime(NOW + 2_760_000, NOW)}.`);
   const f = p({ state: 'failed', code: 'FEE_RESERVE', plain_message: 'Not enough\ntest LEZ' });
   assert.equal(f.phase, 'failed');
   assert.match(f.line, /Add test LEZ to this wallet, then try again in my_club_ui/);
@@ -334,6 +352,57 @@ test('progress words: proving, the block, done, and each failure ends in what to
   const other = Ui.readProgressReply(envErr('No such request.'));
   assert.deepEqual([other.missing, other.gone], [false, false]);
   assert.match(Ui.progressUnknownLine('my_club_ui'), /^Approved\..*my_club_ui shows how it goes\.$/);
+});
+
+test('sheet: the app named as its package does, beside its module name; never alone', () => {
+  const req = Ui.readProofRequests(env([pending('r1', 'my_club_ui', { displayName: 'My Club‮\u0007' })]), NOW).items[0];
+  assert.equal(req.displayName, 'My Club');
+  const m = Ui.proofSheetModel(req, ctx);
+  assert.equal(m.app, 'my_club_ui', 'the binding stays the module name');
+  assert.equal(m.appLabel, 'My Club (my_club_ui)');
+  assert.equal(m.title, 'My Club (my_club_ui) asks you to prove you hold a Logos Pioneers NFT');
+  assert.equal(m.askedBy, 'My Club (my_club_ui) · Not in the Registry');
+  assert.match(m.askedByNote, /module name as Basecamp reports it, which the proof is bound to/);
+  // No name, or one that is only spaces and marks: the module name alone.
+  for (const displayName of [undefined, ' ​ ', 42]) {
+    const plain = Ui.proofSheetModel(Ui.readProofRequests(env([pending('r2', 'my_club_ui', { displayName })]), NOW).items[0], ctx);
+    assert.equal(plain.appLabel, 'my_club_ui');
+    assert.equal(plain.askedBy, 'my_club_ui · Not in the Registry');
+  }
+  assert.equal(Ui.readProofRequests(env([pending('r3', 'a_ui', { displayName: 'B'.repeat(80) })]), NOW).items[0].displayName.length, 40);
+});
+
+test('sheet: the fee quote from the core, likely and at most; a core that couldn\'t read the base fees', () => {
+  const noLikely = Ui.readProofRequests(env([pending('r1', 'my_club_ui', { likely: null })]), NOW).items[0];
+  assert.equal(noLikely.costLikely, '');
+  assert.match(Ui.proofSheetModel(noLikely, ctx).cost, /^At most 9,500,000 LEZ in network fees, taken from/);
+  // An older core (no quote): the app's own figures, the same rule.
+  const old = Ui.readProofRequests(env([pending('r2', 'my_club_ui', { old: true })]), NOW).items[0];
+  assert.match(Ui.proofSheetModel(old, ctx).cost, /^About 5,400,000 LEZ in network fees \(at most 9,500,000\)/);
+});
+
+test('one LEZ total everywhere: spendable (public + private), plus what is on its way', () => {
+  assert.equal(Ui.lezTotalLine('23836336', '6872531', '0'), '30,708,867 LEZ');
+  assert.equal(Ui.lezTotalLine('23836336', '6872531', '3510565'), '30,708,867 LEZ, plus 3,510,565 on its way');
+  assert.equal(Ui.lezTotalLine('23836336', '6872531', '3510565', 'test LEZ'), '30,708,867 test LEZ, plus 3,510,565 on its way');
+  // The sheet, the card and step 1 say the same.
+  const req = Ui.readProofRequests(env([pending('r1', 'my_club_ui')]), NOW).items[0];
+  const m = Ui.proofSheetModel(req, { ...ctx, publicBalance: '23836336', privateBalance: '6872531', pendingPrivate: '3510565' });
+  assert.equal(m.have, 'You have 30,708,867 test LEZ, plus 3,510,565 on its way.');
+  const card = Ui.pioneerItemView({ holds: true, entered: false, publicBalance: '23836336', privateBalance: '6872531', pendingPrivate: '3510565', balancesKnown: true });
+  assert.equal(card.facts.filter((f) => f.label === 'Test LEZ')[0].value, '30,708,867 LEZ, plus 3,510,565 on its way');
+  const steps = Ui.pioneerSteps({ publicBalance: '23836336', privateBalance: '6872531', pendingPrivateBalance: '3510565' });
+  assert.equal(steps.steps.filter((st) => st.id === 'faucet')[0].line, '30,708,867 test LEZ ready, plus 3,510,565 on its way');
+  // What a proof can afford still counts the pending part.
+  assert.equal(Ui.proofFunding('0', '6000000', '3510565'), 'enough');
+});
+
+test('back: the app came forward, so the "Opening…" line goes', () => {
+  assert.equal(Ui.launchCameForward({ ok: true }), true);
+  assert.equal(Ui.launchCameForward(JSON.stringify({ success: true, value: null })), true);
+  assert.equal(Ui.launchCameForward({ ok: false, error: 'not installed' }), false);
+  assert.equal(Ui.launchCameForward(undefined), false);
+  assert.equal(Ui.launchCameForward('garbage'), false);
 });
 
 test('request gone, more waiting, back', () => {
@@ -378,7 +447,18 @@ test('top-up: words for each refusal code, and for a top-up sent', () => {
   assert.match(Ui.topupRefusalLine('BUSY', ''), /busy sending. Try again in a minute/);
   assert.match(Ui.topupRefusalLine('SEND_FAILED', ''), /couldn't send the top-up. Try again in a few minutes/);
   const sent = Ui.readTopupReply(JSON.stringify({ ok: true, amount: '20000000', tx: 'ab' }));
-  assert.deepEqual([sent.ok, sent.line], [true, 'A top-up of 20,000,000 LEZ is on its way. It arrives in about a minute.']);
+  assert.deepEqual([sent.ok, sent.line, sent.nextMs], [true, 'A top-up of 20,000,000 LEZ is on its way. It arrives in a few minutes.', 0]);
+  // Core 0.7.0: when the next one can be asked for.
+  const next = Ui.readTopupReply(JSON.stringify({ ok: true, code: 'SENT', amount: '20000000', tx: 'ab', next_topup_ms: NOW + 86_400_000 }));
+  assert.equal(next.nextMs, NOW + 86_400_000);
+  assert.equal(Ui.topupNextLine(next.nextMs, NOW), `Next top-up after ${Ui.clockTime(NOW + 86_400_000, NOW)}.`);
+  assert.match(Ui.topupNextLine(next.nextMs, NOW), /^Next top-up after tomorrow [0-9]{2}:[0-9]{2}\.$/);
+  assert.equal(Ui.topupNextLine(NOW - 1, NOW), '');
+  assert.equal(Ui.topupNextLine(0, NOW), '');
+  // On its way, then arrived once the public balance went up.
+  assert.equal(Ui.topupArrived('2050000', '2050000'), false);
+  assert.equal(Ui.topupArrived('2050000', '22050000'), true);
+  assert.equal(Ui.topupArrivedLine('20000000'), 'Arrived: 20,000,000 LEZ is in your public account.');
   assert.equal(Ui.readTopupReply(JSON.stringify({ ok: false, code: 'WINDOW_LIMIT', error: 'x', retry_after: '2027-01-12 09:00 UTC' })).line,
     "You've had 3 top-ups in the last 30 days, the most there is. Try again after 2027-01-12 09:00 UTC.");
   assert.equal(Ui.readTopupReply(envErr('TOO_SOON: This account had a top-up less than 24 hours ago.')).code, 'TOO_SOON');
@@ -407,7 +487,8 @@ test('top-up: words for each refusal code, and for a top-up sent', () => {
 test('top-up: the route\'s own amount and limits from topup("info"), else the faucet\'s defaults', () => {
   const info = Ui.readTopupInfo(JSON.stringify({ ok: true, amount: '20000000', min_hours_between: '24', per_window: '3',
     window_days: '30', per_day: '500', paused: false, left_today: '412' }));
-  assert.deepEqual(info, { ok: true, amount: '20000000', hoursBetween: 24, perWindow: 3, windowDays: 30, perDay: 500, paused: false, leftToday: 412 });
+  assert.deepEqual(info, { ok: true, amount: '20000000', hoursBetween: 24, perWindow: 3, windowDays: 30, perDay: 500, paused: false, leftToday: 412, nextMs: 0 });
+  assert.equal(Ui.readTopupInfo(JSON.stringify({ ok: true, amount: '20000000', next_topup_ms: NOW + 1000 })).nextMs, NOW + 1000);
   assert.equal(Ui.topupRulesLine(info), 'A top-up adds 20,000,000 LEZ: once a day, up to 3 times in 30 days.');
   assert.equal(Ui.topupRulesLine(null), Ui.topupRulesLine(info), 'the defaults are the faucet\'s numbers');
   // Other numbers from the faucet, as numbers or text.
@@ -483,15 +564,17 @@ test('Main: Approve gives feedback at once, follows the proof, ends done, and Ba
   assert.equal(main.sheetLine, 'Proving on this computer · 3 min of about 8');
   clock.now += 3000;
   main.pollSheetProgress();
-  take('membership_proof_status', 'r1').reply(env({ state: 'sent', status: { state: 'waiting-for-block' } }));
-  assert.equal(main.sheetLine, 'Waiting for a block');
+  // Core 0.7.0 says the proof went out while its helper still waits for the block.
+  take('membership_proof_status', 'r1').reply(env({ state: 'running', status: { state: 'waiting-for-block', sent: 'proof', tx_hash: 'ab' } }));
+  assert.equal(main.sheetLine, 'Sent · waiting for a block');
   main.pollSheetProgress();
-  take('membership_proof_status', 'r1').reply(env({ state: 'done', status: { state: 'ready', proof: {} } }));
+  take('membership_proof_status', 'r1').reply(env({ state: 'done', status: { state: 'ready', proof: { expires_at: 4_000_000_000_000 } } }));
   assert.equal(main.sheetPhase, 'done');
-  assert.equal(main.sheetLine, 'Done. my_club_ui has its pass.');
+  assert.match(main.sheetLine, /^Done\. my_club_ui has its pass, good until .+[0-9]{2}:[0-9]{2}\.$/);
   main.backToRequester();
   assert.equal(JSON.stringify(launches), JSON.stringify([{ intent: 'basecamp.apps.launch', payload: { app: 'my_club_ui' } }]));
-  assert.match(main.sheetBackLine, /^Opening my_club_ui…/);
+  // Basecamp said ok: the app is in front, so "Opening…" is gone.
+  assert.equal(main.sheetBackLine, '');
   // A new request may now take the sheet's place; the answered one never comes back.
   main.pollProofRequests();
   take('pending_requests').reply(env([pending('r1', 'my_club_ui'), pending('r3', 'quiz_ui')]));
@@ -611,6 +694,42 @@ test('Main: Get a top-up is busy at once and ends in plain words', () => {
   assert.equal(old.main.topupBusy, false);
   assert.equal(old.main.topupLine, Ui.TOPUP_NOT_YET_LINE);
   assert.throws(() => old.take('topup', 'info'));
+});
+
+test('Main: a sent top-up is "on its way", then "Arrived"; the next one\'s time shows', () => {
+  const { main, take } = app({ publicBalance: '2050000' });
+  main.requestTopup();
+  take('topup', 'request').reply(JSON.stringify({ ok: true, code: 'SENT', amount: '20000000', tx: 'ab', next_topup_ms: NOW + 86_400_000 }));
+  assert.equal(main.topupLine, 'A top-up of 20,000,000 LEZ is on its way. It arrives in a few minutes.');
+  assert.equal(main.topupWaiting, true);
+  assert.equal(main.topupNextMs, NOW + 86_400_000);
+  assert.match(main.topupNextLine, /^Next top-up after tomorrow [0-9]{2}:[0-9]{2}\.$/);
+  // A read with the old balance changes nothing; the top-up landing does.
+  main.noteTopupArrival();
+  assert.equal(main.topupWaiting, true);
+  main.publicBalance = '22050000';
+  main.noteTopupArrival();
+  assert.equal(main.topupLine, 'Arrived: 20,000,000 LEZ is in your public account.');
+  assert.equal(main.topupWaiting, false);
+});
+
+test('Main: Back names the app as its package does and opens it by its module name', () => {
+  const quiet = [];
+  const { main, take } = app({ activeBridge: { request: (intent, payload, cb) => { quiet.push({ payload, cb }); } } });
+  main.pollProofRequests();
+  take('pending_requests').reply(env([pending('r1', 'my_club_ui', { displayName: 'My Club' })]));
+  assert.equal(main.proofSheet.title, 'My Club (my_club_ui) asks you to prove you hold a Logos Pioneers NFT');
+  main.declineAppRequest();
+  take('reject_request').reply(env({ request: 'r1', state: 'rejected', status: { state: 'rejected' } }));
+  main.backToRequester();
+  assert.equal(quiet[0].payload.app, 'my_club_ui');
+  // No answer yet: the line says what to do if it doesn't come forward.
+  assert.match(main.sheetBackLine, /^Opening My Club \(my_club_ui\)… If it doesn't come forward/);
+  quiet[0].cb({ ok: false, error: 'not installed' });
+  assert.equal(main.sheetBackLine, "Open My Club (my_club_ui) from Basecamp's menu.");
+  main.backToRequester();
+  quiet[1].cb({ ok: true });
+  assert.equal(main.sheetBackLine, '');
 });
 
 test('Main: the route\'s limits are read once when Get a top-up is offered, never on a timer', () => {

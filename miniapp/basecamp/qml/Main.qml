@@ -151,6 +151,8 @@ Item {
     // The core can't say how another app's proof goes (no owner read of it yet).
     property bool sheetProgressUnknown: false
     property double sheetNowMs: 0
+    // The sheet is asking (Approve or Not now still to press): the page is held at its top.
+    readonly property bool sheetAsking: sheetPhase === "ask" || sheetPhase === "approving" || sheetPhase === "declining"
     readonly property var proofSheet: Ui.proofSheetModel(sheetReq, {
         collection: collectionId,
         program: nftProgram,
@@ -173,6 +175,15 @@ Item {
     // until then (the words use the faucet's defaults).
     property var topupInfo: null
     property bool topupInfoAsked: false
+    // A sent top-up on its way: the public balance when it was sent, and its amount (0.9). The
+    // green line turns into "Arrived" once the balance goes up.
+    property bool topupWaiting: false
+    property string topupBeforePublic: "0"
+    property string topupAmount: ""
+    // When this wallet may ask for its next top-up (ms; 0: now or unknown).
+    property double topupNextMs: 0
+    readonly property string topupNextLine: Ui.topupNextLine(topupNextMs, sheetNowMs > 0 ? Math.max(sheetNowMs, Date.now()) : Date.now())
+    onPublicBalanceChanged: noteTopupArrival()
     readonly property bool topupOfferedNow: Ui.proofSheetCallable("topup", stubMode !== "")
         && Ui.topupOffered({ namesWallet: usingNamesWallet, faucetClaimed: faucetClaimedNow, holdsNft: holdsNft })
     onTopupOfferedNowChanged: if (topupOfferedNow) loadTopupInfo(false)
@@ -562,6 +573,7 @@ Item {
         firstLine: roomFirstLine,
         publicBalance: publicBalance,
         privateBalance: privateBalance,
+        pendingPrivate: pendingPrivateBalance,
         balancesKnown: balancesKnown,
         roomFull: roomFull,
         nextStep: stepsModel.steps.filter(function(st) { return st.id === stepsModel.current })[0] || null
@@ -2394,7 +2406,7 @@ Item {
         topupTone = ""
         // The balance and the proving tools as they are now, for the cost and the buttons.
         if (!usingNamesWallet) refreshCoreStatus(null)
-        if (typeof flick !== "undefined" && flick) flick.contentY = 0
+        // The page is held with the sheet at its top while it asks (the Binding by `flick`).
     }
 
     function clearProofSheet() {
@@ -2456,7 +2468,7 @@ Item {
     }
 
     function applySheetStatus(status) {
-        var p = Ui.proofSheetProgress(status, sheetReq !== null ? sheetReq.app : "", topupOfferedNow)
+        var p = Ui.proofSheetProgress(status, proofSheet ? proofSheet.appLabel : (sheetReq !== null ? sheetReq.app : ""), topupOfferedNow, Date.now())
         sheetPhase = p.phase
         sheetLine = p.line
         sheetLineTone = p.tone
@@ -2519,17 +2531,23 @@ Item {
         }, 15000)
     }
 
-    // Brings the asking app forward (Basecamp's basecamp.apps.launch, listed under `uses`).
+    // Brings the asking app forward (Basecamp's basecamp.apps.launch, listed under `uses`): by
+    // its module name; the words use its label. "ok means you are there": the line then goes.
     function backToRequester() {
         if (sheetReq === null) return
-        var app = sheetReq.app
+        var req = sheetReq
+        var app = req.app
+        var label = proofSheet ? proofSheet.appLabel : app
         sheetLeft = true
         var b = resolveBridge()
         if (b && b.request) {
-            sheetBackLine = Ui.openingAppLine(app)
-            b.request("basecamp.apps.launch", { app: app }, function() {})
+            sheetBackLine = Ui.openingAppLine(label)
+            b.request("basecamp.apps.launch", { app: app }, function(reply) {
+                if (sheetReq !== req) return
+                sheetBackLine = Ui.launchCameForward(reply) ? "" : "Open " + label + " from Basecamp's menu."
+            })
         } else {
-            sheetBackLine = "Open " + app + " from Basecamp's menu."
+            sheetBackLine = "Open " + label + " from Basecamp's menu."
         }
     }
 
@@ -2570,7 +2588,10 @@ Item {
         var c = Ui.proofSheetCall("topupInfo")
         callModule(c.module, c.method, c.args, function(raw) {
             var info = Ui.readTopupInfo(raw)
-            if (info.ok) topupInfo = info
+            if (info.ok) {
+                topupInfo = info
+                if (info.nextMs > 0) topupNextMs = info.nextMs
+            }
         }, 20000)
     }
 
@@ -2586,6 +2607,7 @@ Item {
             return
         }
         var before = currentWalletSnapshot()
+        var publicBefore = publicBalance
         var c = Ui.proofSheetCall("topup")
         callModule(c.module, c.method, c.args, function(raw) {
             topupBusy = false
@@ -2593,12 +2615,25 @@ Item {
             topupLine = res.line
             topupTone = res.ok ? "good" : "bad"
             if (res.ok) {
+                topupBeforePublic = publicBefore
+                topupAmount = res.amount
+                topupWaiting = true
+                if (res.nextMs > 0) topupNextMs = res.nextMs
                 watchTx("faucet", before)
                 refreshBalancesAfterFaucet()
             }
             // Today's count and the pause may have changed.
             if (!res.missing) loadTopupInfo(true)
         }, 30000)
+    }
+
+    // A sent top-up's "on its way" line becomes "Arrived" once the public balance went up.
+    function noteTopupArrival() {
+        if (topupWaiting && Ui.topupArrived(topupBeforePublic, publicBalance)) {
+            topupWaiting = false
+            topupTone = "good"
+            topupLine = Ui.topupArrivedLine(topupAmount)
+        }
     }
 
     // ── Faucet claim (active wallet's public account -> /faucet/pioneers) ────
@@ -4704,12 +4739,24 @@ Item {
         color: look.slate
     }
 
+    // While a proof request asks (0.9), the page is held with the sheet at the top of the window,
+    // where it fits: its buttons can't scroll out of view.
+    Binding {
+        target: flick
+        property: "contentY"
+        value: Math.max(0, proofSheetItem.y + mainCol.y - look.edge)
+        when: root.sheetAsking
+        restoreMode: Binding.RestoreNone
+    }
+
     Flickable {
         id: flick
         anchors.fill: parent
         contentWidth: width
         contentHeight: mainCol.implicitHeight + look.edge * 2
         clip: true
+        // Held while a proof request asks (0.9): see the sheet below.
+        interactive: !root.sheetAsking
         // Animated pictures check whether they are on screen (0.8.2).
         onContentYChanged: root.picViewMoved()
         onContentHeightChanged: root.picViewMoved()
@@ -4733,8 +4780,12 @@ Item {
             }
 
             // Another app's membership proof request (0.9): above every tab, first thing seen.
+            // While it asks, the page is held at its top and it fits the window, so Approve and
+            // Not now are always in view; its facts scroll inside it.
             ProofRequestSheet {
+                id: proofSheetItem
                 look: root.look
+                maxHeight: flick.height - look.edge * 2
                 model: root.proofSheet
                 phase: root.sheetPhase
                 line: root.sheetLine
@@ -9230,7 +9281,7 @@ Item {
                     FactRow {
                         look: root.look
                         key: "Private balance"
-                        value: root.balancesKnown ? Ui.formatLez(root.privateBalance) : "…"
+                        value: root.balancesKnown ? Ui.formatLez(root.privateBalance) + Ui.onItsWayTail(root.pendingPrivateBalance) : "…"
                     }
 
                     Text {
@@ -9286,6 +9337,18 @@ Item {
                         color: root.topupTone === "good" ? look.good : (root.topupTone === "bad" ? look.brass : look.ink)
                         font.family: look.sans
                         font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Once a day: when this wallet may ask again.
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.topupOfferedNow && root.topupNextLine !== "" && (root.sheetPhase === "" || root.sheetPhase === "gone")
+                        Layout.fillWidth: true
+                        text: root.topupNextLine
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
                         wrapMode: Text.Wrap
                     }
 

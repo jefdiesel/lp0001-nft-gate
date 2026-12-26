@@ -154,6 +154,18 @@ export function findClaim(claims, gameId) {
     return null
 }
 
+// Answer states (0.7.2, agreed with LNS Browser). `ok: true` is one of the first four: once
+// anything was spent or sent (the run record's upload, the holding, the referee asked), the
+// claim is never answered as refused. `ok: false` only when nothing was started.
+export var STATE_WORKING = "working"
+export var STATE_VERIFIED = "verified"
+export var STATE_SENT = "sent"
+export var STATE_LANDED = "landed"
+export var STATE_REFUSED = "refused"
+export var STATE_CANCELLED = "cancelled"
+var OK_STATES = [STATE_WORKING, STATE_VERIFIED, STATE_SENT, STATE_LANDED]
+var NOT_OK_STATES = [STATE_REFUSED, STATE_CANCELLED]
+
 // `claims` with `claim` (a full claim from the core, as `finisher("status")` gives it) in place
 // of its game's saved claim, or added first when the list has none (0.8.2). The claims card
 // then says what the sheet says at once, without waiting for the next claims list.
@@ -341,18 +353,6 @@ export function plainParams(params) {
     }
     return out
 }
-
-// Answer states (0.7.2, agreed with LNS Browser). `ok: true` is one of the first four: once
-// anything was spent or sent (the run record's upload, the holding, the referee asked), the
-// claim is never answered as refused. `ok: false` only when nothing was started.
-export var STATE_WORKING = "working"
-export var STATE_VERIFIED = "verified"
-export var STATE_SENT = "sent"
-export var STATE_LANDED = "landed"
-export var STATE_REFUSED = "refused"
-export var STATE_CANCELLED = "cancelled"
-var OK_STATES = [STATE_WORKING, STATE_VERIFIED, STATE_SENT, STATE_LANDED]
-var NOT_OK_STATES = [STATE_REFUSED, STATE_CANCELLED]
 
 // The answer object LNS Browser reads (`res.data`): {ok, state, message, replay_cid, number},
 // every field but `ok` a string. A state that doesn't fit `ok` is replaced by the plain one.

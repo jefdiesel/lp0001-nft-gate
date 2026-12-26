@@ -22,7 +22,8 @@ export var COST_ESTIMATE = {
     claimNet: "6300000",
     claimOnHand: "10300000",
     claimPathWithShield: "15800000",
-    proveNet: "4600000",
+    // An app's proof (2026-12-26: 5,288,392 at base fees 8/8), as the core quotes it.
+    proveNet: "5400000",
     proveOnHand: "8600000",
     postNet: "1450000",
     postOnHand: "1800000",
@@ -187,6 +188,8 @@ export function formatEntryNumber(num) {
 // the number is your place in the room, so it exists only once you have entered. The private account's id
 // is never shown here: the card sits beside your room entry, and a screenshot must not tie the two.
 export var ITEM_PRIVATE_LINE = "Private · held by a private account of this wallet"
+/// The LNS name fact once name hand-overs stopped (after entry #14, see PIONEER_NAMES_HANDED).
+export var NAME_HANDOVERS_PAUSED = "Hand-overs paused"
 
 function nextStepLine(step) {
     if (!step || typeof step !== "object") return ""
@@ -196,11 +199,30 @@ function nextStepLine(step) {
     return "Next: " + n + ". " + t + ", below."
 }
 
+/// One rule for every LEZ total this app shows (0.9): what the wallet can spend now (public +
+/// private), then "plus N on its way" while change from a send is still pending. What a step
+/// can afford still counts the pending part (canAffordClaim, proofFunding).
+export function spendableLez(publicBal, privateBal) {
+    return addDecimalStrings(normalizeDigits(publicBal), normalizeDigits(privateBal))
+}
+
+/// ", plus 3,510,565 on its way" while LEZ is pending, else "".
+export function onItsWayTail(pendingPrivateBal) {
+    var pending = normalizeDigits(pendingPrivateBal)
+    return pending !== "0" ? ", plus " + formatCount(pending) + " on its way" : ""
+}
+
+/// "30,708,867 LEZ", or "30,708,867 LEZ, plus 3,510,565 on its way" (`unit`: the word after the
+/// number, "LEZ" when not given).
+export function lezTotalLine(publicBal, privateBal, pendingPrivateBal, unit) {
+    var word = typeof unit === "string" && unit !== "" ? unit : "LEZ"
+    return formatCount(spendableLez(publicBal, privateBal)) + " " + word + onItsWayTail(pendingPrivateBal)
+}
+
 function balanceFact(o) {
     if (o.publicBalance === undefined && o.privateBalance === undefined) return null
     if (o.balancesKnown === false) return { label: "Test LEZ", value: "…" }
-    var total = addDecimalStrings(normalizeDigits(o.publicBalance), normalizeDigits(o.privateBalance))
-    return { label: "Test LEZ", value: formatLez(total) }
+    return { label: "Test LEZ", value: lezTotalLine(o.publicBalance, o.privateBalance, o.pendingPrivate) }
 }
 
 export function pioneerItemView(o) {
@@ -273,7 +295,6 @@ export function xPostLength(text) {
 
 // Name hand-overs stopped after entry #14 (the Pioneers page says the same).
 export var PIONEER_NAMES_HANDED = 14
-export var NAME_HANDOVERS_PAUSED = "Hand-overs paused"
 export var PIONEER_NAME_BEFORE_LINE =
     "Entrants #1 to #14 hold the permanent LNS name for their number (pioneer0001 to pioneer0014). " +
     "Name hand-overs for later entrants are paused, so for now the name may not reach your wallet."
@@ -761,7 +782,7 @@ export function pioneerSteps(state) {
                 step1Line = formatCount(faucetAmt) + " test LEZ received"
             }
         } else if (canClaim) {
-            step1Line = formatCount(totalBal) + " test LEZ ready"
+            step1Line = formatCount(spendableLez(pubBal, privBal)) + " test LEZ ready" + onItsWayTail(pendPriv)
         } else {
             step1Line = "Test LEZ ready"
         }
@@ -1562,6 +1583,22 @@ function cleanAppName(raw) {
     return s
 }
 
+/// An app's display name from its package (the core's sheet): no control, zero-width or
+/// direction characters, spaces collapsed, at most 40 characters; "" when none.
+function cleanDisplayName(raw) {
+    if (typeof raw !== "string") return ""
+    var s = raw.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, " ")
+    s = s.replace(/\s+/g, " ").trim()
+    if (s.length > 40) s = s.slice(0, 40).trim()
+    return s
+}
+
+/// A whole number of LEZ units given as text or a number, "" when it isn't one.
+function digitsOf(raw) {
+    var t = typeof raw === "number" && isFinite(raw) && raw >= 0 ? String(Math.floor(raw)) : (typeof raw === "string" ? raw.trim() : "")
+    return /^[0-9]{1,30}$/.test(t) ? normalizeDigits(t) : ""
+}
+
 /// A collection's name from the core's sheet: plain words, at most 60 characters.
 function cleanCollectionName(raw) {
     var s = cleanLine(raw, 61)
@@ -1629,8 +1666,19 @@ export function readProofRequests(raw, nowMs, selfApp) {
             program: String(sheet.program || ""),
             collection: String(sheet.collection || ""),
             purpose: cleanLine(sheet.purpose, 120),
+            // The name the app's package gives it (core 0.7.0), "" when unread: always shown
+            // with the module name, which the proof is bound to.
+            displayName: cleanDisplayName(sheet.display_name),
             // The length the app asked for (ms); the pass is that rounded up to 1, 6 or 24 h.
             ttlMs: ttl > 0 ? ttl : 0,
+            // How the wallet sets the pass window (core 0.7.0), for "good until about HH:MM".
+            passMs: countOf(sheet.pass_ms),
+            passQuantMs: countOf(sheet.pass_quant_ms),
+            passSkewMs: countOf(sheet.pass_skew_ms),
+            // The fee quote (core 0.7.0): likely at the base fees now, and at most.
+            costLikely: digitsOf(sheet.cost_likely),
+            costAtMost: digitsOf(sheet.cost_at_most),
+            costOnHand: digitsOf(sheet.cost_on_hand),
             // The core's own facts (0.7.0 sheet), each "" or [] when it gives none.
             collectionName: cleanCollectionName(sheet.collection_name),
             chainSees: coreSheetList(sheet.chain_sees, null),
@@ -1696,6 +1744,51 @@ function passLengthWords(ms) {
     return h === 1 ? "1 hour" : h + " hours"
 }
 
+/// The wallet's pass window rule (core sdk.rs PASS_QUANT_MS, PASS_SKEW_MS): a pass made now
+/// starts at the last whole 10 minutes, 30 s back (a clock a little ahead is not trusted).
+export var PASS_QUANT_MS = 600000
+export var PASS_SKEW_MS = 30000
+
+/// When a pass made at `nowMs` ends (ms): floor(now - skew, quant) + its length, as the wallet
+/// sets it when proving starts. 0 when the length is unknown.
+export function passEndsAt(nowMs, lengthMs, quantMs, skewMs) {
+    var len = passLengthMs(lengthMs)
+    var q = typeof quantMs === "number" && quantMs > 0 ? quantMs : PASS_QUANT_MS
+    var k = typeof skewMs === "number" && skewMs >= 0 ? skewMs : PASS_SKEW_MS
+    var now = Number(nowMs) || 0
+    if (len <= 0 || now <= 0) return 0
+    var start = Math.floor(Math.max(0, now - k) / q) * q
+    return start + len
+}
+
+function two(n) { return (n < 10 ? "0" : "") + String(n) }
+
+/// "14:00", "tomorrow 14:00" or "Mon 3 Jan 14:00" for a time in Unix ms (local time), as the
+/// gate SDK words it.
+export function clockTime(ms, nowMs) {
+    var d = new Date(Number(ms))
+    var hm = two(d.getHours()) + ":" + two(d.getMinutes())
+    var now = new Date(nowMs === undefined || nowMs === null ? Date.now() : Number(nowMs))
+    var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    var t = d.getTime()
+    if (t >= dayStart && t < dayStart + 86400000) return hm
+    if (t >= dayStart + 86400000 && t < dayStart + 2 * 86400000) return "tomorrow " + hm
+    var days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    return days[d.getDay()] + " " + String(d.getDate()) + " " + months[d.getMonth()] + " " + hm
+}
+
+/// What the sheet says about the pass before it is made: "That the pass is good until about
+/// 18:20 (up to 1 hour from when you approve)."; the time moves on while the sheet waits.
+export function passUntilLine(req, nowMs) {
+    var r = req || {}
+    var length = passLengthWords(r.passMs > 0 ? r.passMs : r.ttlMs)
+    if (length === "") return "When the pass ends."
+    var ends = passEndsAt(nowMs, r.passMs > 0 ? r.passMs : r.ttlMs, r.passQuantMs, r.passSkewMs)
+    if (ends <= 0) return "That the pass is good for up to " + length + " from when you approve."
+    return "That the pass is good until about " + clockTime(ends, nowMs) + " (up to " + length + " from when you approve)."
+}
+
 export var PROOF_SHEET_COLLECTION_NAME = "Logos Pioneers"
 export var PROOF_SHEET_NOT_LISTED = "Not in the Registry"
 /// What the asking app learns. The pass length comes from the request (core: the pass is the
@@ -1736,10 +1829,9 @@ export function proofSheetModel(req, opts) {
     var collectionLine = ours
         ? name + " · " + shortAccount(req.collection)
         : "A collection this wallet can't prove · " + (req.collection !== "" ? shortAccount(req.collection) : "none given")
-    var length = passLengthWords(req.ttlMs)
     var learnsList = [
         "That you hold a " + name + " NFT.",
-        length !== "" ? "That the pass lasts " + length + " from when it is made." : "When the pass ends.",
+        passUntilLine(req, o.nowMs),
         PROOF_SHEET_PASS_NUMBER_LINE
     ]
     var chainSees = Array.isArray(req.chainSees) && req.chainSees.length > 0 ? req.chainSees : PROOF_SHEET_PUBLIC_LIST
@@ -1747,12 +1839,12 @@ export function proofSheetModel(req, opts) {
 
     var funding = proofFunding(o.publicBalance, o.privateBalance, o.pendingPrivate)
     var known = o.balancesKnown !== false
-    var have = addDecimalStrings(addDecimalStrings(o.publicBalance, o.privateBalance), o.pendingPrivate || "0")
-    var cost = "About " + formatLez(COST_ESTIMATE.proveNet) + " in network fees, taken from this wallet's private account, which needs about "
-        + formatLez(PROOF_RESERVE) + " in it for the proof"
+    var onHand = String(req.costOnHand || "") !== "" ? String(req.costOnHand) : PROOF_RESERVE
+    var cost = proofFeeWords(req) + ", taken from this wallet's private account, which needs about "
+        + formatLez(onHand) + " in it for the proof"
     if (known && funding === "shield") cost += ". Moving LEZ into it first costs about " + formatLez(SHIELD_FEE) + " more"
     cost += "."
-    var haveLine = known ? "You have " + formatCount(have) + " test LEZ." : "Reading your balance…"
+    var haveLine = known ? "You have " + lezTotalLine(o.publicBalance, o.privateBalance, o.pendingPrivate, "test LEZ") + "." : "Reading your balance…"
     var time = (String(req.time || "") !== "" ? String(req.time) : PROOF_SHEET_TIME_LINE) + " " + PROOF_SHEET_KEEP_OPEN
 
     var downloading = req.check === "downloading_prover"
@@ -1771,11 +1863,17 @@ export function proofSheetModel(req, opts) {
     var mins = Math.max(1, Math.ceil(leftMs / 60000))
     var endsLine = leftMs > 0 ? "Waiting for your answer · this request ends in " + (mins === 1 ? "1 minute" : mins + " minutes") + "." : ""
 
+    var label = appLabel(req)
     return {
         app: app,
-        title: app + " asks you to prove you hold a " + name + " NFT",
-        askedBy: app + (req.caller && req.caller !== app ? " (Basecamp reports " + req.caller + ")" : "") + " · " + PROOF_SHEET_NOT_LISTED,
-        askedByNote: "The app's name as Basecamp reports it.",
+        // The app as the sheet names it: its package's name beside its module name.
+        appLabel: label,
+        title: label + " asks you to prove you hold a " + name + " NFT",
+        askedBy: (String(req.displayName || "") !== "" ? String(req.displayName) + " (" + app + ")" : app)
+            + (req.caller && req.caller !== app ? " (Basecamp reports " + req.caller + ")" : "") + " · " + PROOF_SHEET_NOT_LISTED,
+        askedByNote: String(req.displayName || "") !== ""
+            ? "The name in brackets is the app's module name as Basecamp reports it, which the proof is bound to. The other name is its package's own and nobody checks it."
+            : "The app's name as Basecamp reports it.",
         collection: collectionLine,
         collectionOk: ours,
         purpose: req.purpose !== "" ? req.purpose : "No reason given.",
@@ -1792,6 +1890,26 @@ export function proofSheetModel(req, opts) {
         blocker: blocker,
         canApprove: blocker === ""
     }
+}
+
+/// The app as the sheet names it: "My Club (my_club_ui)", or the module name alone.
+export function appLabel(req) {
+    var r = req || {}
+    var app = String(r.app || "")
+    var d = String(r.displayName || "")
+    return d !== "" && d !== app ? d + " (" + app + ")" : app
+}
+
+/// The fee words, as the game claim sheet has them: the core's quote when it gives one ("About
+/// 5,400,000 LEZ in network fees (at most 9,500,000)": likely at the base fees now), "At most …"
+/// when it couldn't read the base fees, else this app's own figures.
+export function proofFeeWords(req) {
+    var r = req || {}
+    var likely = String(r.costLikely || "")
+    var most = String(r.costAtMost || "")
+    if (likely !== "" && most !== "") return "About " + formatLez(likely) + " in network fees (at most " + formatCount(most) + ")"
+    if (most !== "") return "At most " + formatLez(most) + " in network fees"
+    return "About " + formatLez(COST_ESTIMATE.proveNet) + " in network fees (at most " + formatCount(PROOF_RESERVE) + ")"
 }
 
 export function proofSheetMoreLine(n) {
@@ -1909,14 +2027,31 @@ export function openingAppLine(app) {
     return "Opening " + String(app || "the app") + "… If it doesn't come forward, open it from Basecamp's menu."
 }
 
+/// The proof went out and the helper waits for its block (core 0.7.0 says so at once).
+export var PROOF_SENT_LINE = "Sent · waiting for a block"
+
+/// Whether Basecamp's answer to basecamp.apps.launch says the app came forward ("ok means
+/// you are there"): a reply that isn't a refusal.
+export function launchCameForward(reply) {
+    var v = reply
+    if (typeof v === "string") { try { v = JSON.parse(v) } catch (e) { return false } }
+    if (!isPlainObject(v)) return false
+    if (v.ok === false || v.success === false) return false
+    return v.ok === true || v.success === true
+}
+
 /// A proof's state once approved, for the sheet: `{phase, line, tone, detail}` where phase is
 /// "progress", "done" or "failed". `status` is the canonical proof status
 /// ({state, elapsed_seconds, code, plain_message, sent}).
-export function proofSheetProgress(status, app, topupReady) {
+export function proofSheetProgress(status, app, topupReady, nowMs) {
     var s = isPlainObject(status) ? status : {}
     var st = String(s.state || "")
     var name = String(app || "the app")
-    if (st === "ready") return { phase: "done", line: "Done. " + name + " has its pass.", tone: "good", detail: "" }
+    if (st === "ready") {
+        var ends = isPlainObject(s.proof) ? Number(s.proof.expires_at) || 0 : 0
+        var until = ends > 0 ? ", good until " + clockTime(ends, nowMs) : ""
+        return { phase: "done", line: "Done. " + name + " has its pass" + until + ".", tone: "good", detail: "" }
+    }
     if (st === "failed") return { phase: "failed", line: proofFailureLine(String(s.code || ""), name, topupReady), tone: "bad", detail: cleanLine(s.plain_message, 240) }
     if (st === "rejected") return { phase: "failed", line: declinedLine(name), tone: "", detail: "" }
     if (st === "cancelled") return { phase: "failed", line: name + " stopped the request. Nothing was proved.", tone: "", detail: "" }
@@ -1930,7 +2065,7 @@ export function proofSheetProgress(status, app, topupReady) {
     if (st === "sending") return { phase: "progress", line: "Sending the proof…", tone: "", detail: "" }
     if (st === "waiting-for-block") {
         if (s.sent === "shield") return { phase: "progress", line: "Moving LEZ into your private account · waiting for a block", tone: "", detail: "" }
-        return { phase: "progress", line: "Waiting for a block", tone: "", detail: "" }
+        return { phase: "progress", line: PROOF_SENT_LINE, tone: "", detail: "" }
     }
     return { phase: "progress", line: "Checking your wallet…", tone: "", detail: "" }
 }
@@ -2001,7 +2136,7 @@ export function readTopupInfo(raw) {
     var v = parseReply(raw)
     if (isPlainObject(v) && v.success !== undefined) v = v.success === true && isPlainObject(v.value) ? v.value : null
     if (!isPlainObject(v) || v.ok !== true) {
-        return { ok: false, amount: "", hoursBetween: -1, perWindow: -1, windowDays: -1, perDay: -1, paused: false, leftToday: -1 }
+        return { ok: false, amount: "", hoursBetween: -1, perWindow: -1, windowDays: -1, perDay: -1, paused: false, leftToday: -1, nextMs: 0 }
     }
     var a = typeof v.amount === "number" ? String(v.amount) : (typeof v.amount === "string" ? v.amount.trim() : "")
     var amount = /^[0-9]{1,30}$/.test(a) ? normalizeDigits(a) : ""
@@ -2013,7 +2148,9 @@ export function readTopupInfo(raw) {
         windowDays: countOf(v.window_days),
         perDay: countOf(v.per_day),
         paused: v.paused === true,
-        leftToday: countOf(v.left_today)
+        leftToday: countOf(v.left_today),
+        // When this wallet may ask again (core 0.7.0, ms; 0: now or unknown).
+        nextMs: countOf(v.next_topup_ms) > 0 ? countOf(v.next_topup_ms) : 0
     }
 }
 
@@ -2088,7 +2225,26 @@ export function topupRefusalLine(code, retryAfter, info, coreWords) {
 
 export function topupSentLine(amount) {
     var a = normalizeDigits(amount)
-    return "A top-up of " + formatLez(a !== "0" ? a : TOPUP_AMOUNT) + " is on its way. It arrives in about a minute."
+    return "A top-up of " + formatLez(a !== "0" ? a : TOPUP_AMOUNT) + " is on its way. It arrives in a few minutes."
+}
+
+/// Once the public balance has gone up after a top-up was sent.
+export function topupArrivedLine(amount) {
+    var a = normalizeDigits(amount)
+    return "Arrived: " + formatLez(a !== "0" ? a : TOPUP_AMOUNT) + " is in your public account."
+}
+
+/// Whether a sent top-up has arrived: the public balance is above what it was when sent.
+export function topupArrived(publicBefore, publicNow) {
+    return compareDecimalStrings(normalizeDigits(publicNow), normalizeDigits(publicBefore)) > 0
+}
+
+/// "Next top-up after tomorrow 18:05." while that time is still to come, else "".
+export function topupNextLine(nextMs, nowMs) {
+    var t = Number(nextMs) || 0
+    var now = Number(nowMs) || Date.now()
+    if (t <= now) return ""
+    return "Next top-up after " + clockTime(t, now) + "."
 }
 
 /// What a top-up reply means: `{ok, line, amount, code, missing}`. Takes the core's answer
@@ -2110,7 +2266,8 @@ export function readTopupReply(raw, info) {
         return { ok: false, line: missing ? TOPUP_NOT_YET_LINE : topupRefusalLine("", "", info, ""), amount: "0", code: "", missing: missing }
     }
     if (v.ok === true || (v.ok === undefined && v.tx && !v.error)) {
-        return { ok: true, line: topupSentLine(v.amount), amount: normalizeDigits(v.amount), code: "", missing: false }
+        var next = countOf(v.next_topup_ms)
+        return { ok: true, line: topupSentLine(v.amount), amount: normalizeDigits(v.amount), code: "", missing: false, nextMs: next > 0 ? next : 0 }
     }
     var code = String(v.code || "")
     if (code === "") {

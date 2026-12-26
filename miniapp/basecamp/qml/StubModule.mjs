@@ -1089,31 +1089,43 @@ function stubOldSheetRequest(id, app, collection, created, expires) {
     }
 }
 
+var STUB_CHAIN_SEES = ["A pass at this NFT's pass number: a code bound to this app's request, and until when it is good",
+    "A private transaction that pays the fee",
+    "If the private account needs fee money: a move of test LEZ from your public account to your private account"]
+// The display names in the stub apps' package manifests (core 0.7.0 reads them).
+var STUB_DISPLAY_NAMES = { my_club_ui: "My Club" }
+
 /// A pending request as core 0.7.0 gives it (sdk.rs request_membership_proof): `caller` is the
 /// module name Basecamp reported (it may end in _backend), `ttl` the asked length in ms.
 function stubSheetRequest(id, app, collection, created, expires, caller, ttl) {
     var q = stubOldSheetRequest(id, app, collection, created, expires)
     var t = ttl || 3600000
+    var len = t <= 3600000 ? 3600000 : (t <= 21600000 ? 21600000 : 86400000)
     var sh = q.sheet
-    sh.title = app + " asks you to prove you hold a Logos Pioneers NFT"
+    var shown = STUB_DISPLAY_NAMES[app] ? STUB_DISPLAY_NAMES[app] + " (" + app + ")" : app
+    sh.title = shown + " asks you to prove you hold a Logos Pioneers NFT"
+    if (STUB_DISPLAY_NAMES[app]) sh.display_name = STUB_DISPLAY_NAMES[app]
     sh.caller = caller || app
     sh.collection_name = "Logos Pioneers"
     sh.ttl = t
+    sh.pass_ms = len
+    sh.pass_quant_ms = 600000
+    sh.pass_skew_ms = 30000
     sh.what_becomes_public = STUB_CHAIN_SEES
     sh.this_app_learns = ["That this wallet holds a Logos Pioneers NFT",
-        "Until when the pass is good (" + (t <= 3600000 ? "1 hour" : (t <= 21600000 ? "6 hours" : "24 hours")) + " from proving)",
+        "Until when the pass is good: up to " + (len === 3600000 ? "1 hour" : (len === 21600000 ? "6 hours" : "24 hours"))
+            + " from when you approve (a pass starts at the last whole 10 minutes)",
         "A pass number that stays the same each time this NFT is proven, for any app"]
     sh.chain_sees = STUB_CHAIN_SEES
     sh.nobody_learns = ["Which Logos Pioneers NFT you hold", "Which private account holds it", "Your balances"]
-    sh.cost = "About 4.6M test LEZ in fees. The wallet needs about 9.5M on hand."
+    sh.cost = "About 5.4M test LEZ in fees (at most 9.5M). The wallet needs 9.5M on hand to start."
+    sh.cost_likely = "5400000"
+    sh.cost_at_most = "9500000"
+    sh.cost_on_hand = "9500000"
     sh.time = "About 8 minutes of proving on this computer, using about 7.5 GB of memory."
     sh.note = "A new proof replaces this NFT's earlier pass, also one made for the room."
     return q
 }
-
-var STUB_CHAIN_SEES = ["A pass at this NFT's pass number: a code bound to this app's request, and until when it is good",
-    "A private transaction that pays the fee",
-    "If the private account needs fee money: a move of test LEZ from your public account to your private account"]
 
 // A game claim quote's `costs` as core 0.7.0 gives them (jobs.rs): the caps the account must
 // hold, and what the claim likely pays at base fees of 8 (finisher.rs likely_costs), or null
@@ -1143,7 +1155,7 @@ function stubTopupReply(mode) {
         if (after) out.retry_after = after
         return JSON.stringify(out)
     }
-    if (m === "topup-sent" || m === "sheet-topup-sent") return JSON.stringify({ ok: true, code: "SENT", words: "Sent 20M test LEZ. It arrives in about a minute.", account: STUB_PUB, amount: "20000000", tx: STUB_TX })
+    if (m === "topup-sent" || m === "sheet-topup-sent") return JSON.stringify({ ok: true, code: "SENT", words: "Sent 20M test LEZ. It arrives in a few minutes.", account: STUB_PUB, amount: "20000000", tx: STUB_TX, next_topup_ms: Date.now() + 86400000 })
     if (m === "topup-too-soon" || m === "sheet-topup-refused") return no("TOO_SOON", "This wallet had a top-up recently. Try again later.", "2026-12-27 14:05 UTC")
     if (m === "topup-window") return no("WINDOW_LIMIT", "This wallet has had all its top-ups for now. Try again later.", "2027-01-12 09:00 UTC")
     if (m === "topup-not-pioneer") return no("NOT_A_PIONEER", "Top-ups are for wallets that had the Logos Pioneers grant. Get the grant first.")
@@ -1554,6 +1566,8 @@ export function createStubBridge(mode) {
         state.proverReady = m !== "sheet-ask-prover"
         state.pubBal = m === "sheet-ask-nonft" ? "25000000" : (shortOfLez ? "2050000" : "3500000")
         state.privBal = m === "sheet-ask-nonft" ? "0" : (shortOfLez ? "4900000" : "9500000")
+        // The fee move to the private account is on its way: the totals add "plus … on its way".
+        state.pendingPriv = m === "sheet-shield" ? "4600000" : "0"
         var opened = Date.now()
         state.sheetPolls = 0
         var makeReq = m === "sheet-ask-oldcore" ? stubOldSheetRequest : stubSheetRequest
@@ -1669,7 +1683,7 @@ export function createStubBridge(mode) {
                     home: true
                 },
                 module_version: "0.7.0",
-                features: ["request_access_with", "sent_state", "private_call", "membership_proof", "membership_proof_onchain", "reverse"],
+                features: ["request_access_with", "sent_state", "private_call", "membership_proof", "reverse"],
                 wallet_sdk: { name: "names-wallet", version: "1.1", app: "logos_pioneers" }
             })
         }
@@ -1708,7 +1722,7 @@ export function createStubBridge(mode) {
                 balances: {
                     public: state.pubBal,
                     private: state.privBal,
-                    pending_private_native: "0",
+                    pending_private_native: state.pendingPriv || "0",
                     full_run_needed: "25000000"
                 },
                 holding: { holds_nft: state.holdsNft, checked: !state.syncing },
@@ -1860,8 +1874,10 @@ export function createStubBridge(mode) {
             if (pm === "sheet-unfollowed") return envErr("No such membership proof request for this app.")
             var pst = { state: "proving", elapsed_seconds: 190 }
             if (pm === "sheet-shield") pst = { state: "waiting-for-block", sent: "shield" }
-            if (pm === "sheet-block") pst = { state: "waiting-for-block" }
-            if (pm === "sheet-done" || pm === "sheet-back") pst = { state: "ready", proof: { gate: STUB_GATE, slot: STUB_SLOT, not_before: 1000, expires_at: 3601000, tx_hash: STUB_TX } }
+            // Core 0.7.0: sent, its helper still waiting for the block (the request still running).
+            if (pm === "sheet-block") pst = { state: "waiting-for-block", sent: "proof", tx_hash: STUB_TX, plain_message: "The proof was sent. Waiting for it to reach a block." }
+            var nb = Math.floor((Date.now() - 30000) / 600000) * 600000
+            if (pm === "sheet-done" || pm === "sheet-back") pst = { state: "ready", proof: { gate: STUB_GATE, slot: STUB_SLOT, not_before: nb, expires_at: nb + 3600000, tx_hash: STUB_TX } }
             if (pm === "sheet-failed") pst = { state: "failed", code: "FEE_RESERVE", plain_message: "Not enough test LEZ yet: need 4600000 more in your private account (plus 5500000 move fee); short by 8050000. Claim test LEZ from the faucet first." }
             return envOk({ request: String(a[0] || ""), kind: "membership_proof", state: pst.state === "ready" ? "done" : (pst.state === "failed" ? "failed" : "running"), collection: STUB_COL, status: pst })
         }
