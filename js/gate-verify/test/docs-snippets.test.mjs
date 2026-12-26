@@ -12,8 +12,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../../..');
 
 const PACKAGE_MAP = {
-  '@lez-nft-gate/gate-verify': resolve(REPO_ROOT, 'js/gate-verify/src/index.mjs'),
-  '@lez-nft-gate/wallet-shim': resolve(REPO_ROOT, 'js/wallet-shim/src/membership.mjs'),
+  '@lp0001-nft-gate/gate-verify': resolve(REPO_ROOT, 'js/gate-verify/src/index.mjs'),
+  '@lp0001-nft-gate/wallet-shim': resolve(REPO_ROOT, 'js/wallet-shim/src/membership.mjs'),
 };
 
 /** Extract all ```js fenced code blocks from a markdown file. */

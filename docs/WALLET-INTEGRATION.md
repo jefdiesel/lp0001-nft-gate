@@ -180,8 +180,8 @@ For a standalone CLI reference outside Basecamp, see `client/` (`gate-cli prove`
 ## 7. The dApp side (`js/wallet-shim`)
 
 ```js
-import { createMembershipClient } from '@lez-nft-gate/wallet-shim';
-import { verifyOffchain, b58decode32, hex, unhex } from '@lez-nft-gate/gate-verify';
+import { createMembershipClient } from '@lp0001-nft-gate/wallet-shim';
+import { verifyOffchain, b58decode32, hex, unhex } from '@lp0001-nft-gate/gate-verify';
 
 const enc = (s) => new TextEncoder().encode(s);
 const transport = {

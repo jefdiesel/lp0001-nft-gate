@@ -51,7 +51,7 @@ holders. The chain state a verifier reads is the slot PDA's `Fact`.
 ## Off-chain verification
 
 ```js
-import { verifyOffchain, b58decode32, unhex, PLAIN } from '@lez-nft-gate/gate-verify';
+import { verifyOffchain, b58decode32, unhex, PLAIN } from '@lp0001-nft-gate/gate-verify';
 
 const enc = new TextEncoder();
 const pinned = {
@@ -85,7 +85,7 @@ Use `verifyOnchain` (which calls `verifyOnchainUse` whenever `eventsUrl` is prov
 back to `verifyOnchainTx` when no indexer is available):
 
 ```js
-import { verifyOnchain, b58decode32, unhex, PLAIN } from '@lez-nft-gate/gate-verify';
+import { verifyOnchain, b58decode32, unhex, PLAIN } from '@lp0001-nft-gate/gate-verify';
 
 const v = await verifyOnchain({
   rpcUrl: 'https://testnet.lez.logos.co',

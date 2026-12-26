@@ -1,4 +1,4 @@
-# lez-nft-gate
+# lp0001-nft-gate
 
 LP-0001 private NFT collection-membership proof on LEZ v0.4.1 (RISC Zero 3.1.0): prove "I hold an
 NFT of collection C" without disclosing which NFT or which account holds it, and verify the proof

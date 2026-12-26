@@ -1,5 +1,5 @@
 {
-  "name": "@lez-nft-gate/gate-verify",
+  "name": "@lp0001-nft-gate/gate-verify",
   "version": "0.1.0",
   "description": "LP-0001 app-code verifier: check a private NFT membership proof against an LEZ RPC, with no transaction. Trusts the RPC and the sequencer.",
   "license": "MIT OR Apache-2.0",

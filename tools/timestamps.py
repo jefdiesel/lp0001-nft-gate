@@ -7,7 +7,7 @@ import base64, json, struct, sys, urllib.request
 url = sys.argv[1]
 def call(method, params):
     req = urllib.request.Request(url, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
-                                 {"content-type": "application/json", "user-agent": "lez-nft-gate-t14"})
+                                 {"content-type": "application/json", "user-agent": "lp0001-nft-gate-t14"})
     return json.load(urllib.request.urlopen(req, timeout=30))["result"]
 
 last = call("getLastBlockId", [])

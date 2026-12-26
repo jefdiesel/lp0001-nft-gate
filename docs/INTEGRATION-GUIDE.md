@@ -4,7 +4,7 @@ This guide shows a third-party dApp or LEZ program author how to:
 
 1. Request a **private collection-membership proof** through the Names Wallet Provider SDK
    **without requesting account access** (`membership-proof` capability only).
-2. Verify that proof **in application code** (`@lez-nft-gate/gate-verify`, off-chain, no
+2. Verify that proof **in application code** (`@lp0001-nft-gate/gate-verify`, off-chain, no
    transaction and no server required).
 3. Gate an action **on LEZ** in your own program (`crates/consumer_program`) and re-check an
    on-chain gated action in application code (`verifyOnchain` / `verifyOnchainUse` /
