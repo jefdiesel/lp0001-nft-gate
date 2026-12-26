@@ -386,6 +386,29 @@ function lez(raw) {
     return plainCount(raw) + " LEZ"
 }
 
+// Where a game claim quote gives what each part likely costs, beside its fee cap in `costs`
+// (0.9). PLACEHOLDER names until the core says its own: `q[object][key]` for key storage,
+// holding and total, as decimal strings like `costs`. One edit here when the names come.
+export var QUOTE_LIKELY = { object: "likely_costs", placeholder: true }
+
+// What the quote says `key` likely costs, or -1 when it doesn't say (an older core).
+export function likelyCost(quote, key) {
+    var q = quote || {}
+    var o = q[QUOTE_LIKELY.object]
+    if (!o || typeof o !== "object") return -1
+    var raw = o[key]
+    if (raw === undefined || raw === null || String(raw) === "" || !isFinite(Number(raw))) return -1
+    return Math.max(0, Number(raw))
+}
+
+// "about X (at most Y)" when the likely cost is below the cap, else "about Y" (the cap alone,
+// as before the quote said a likely cost).
+export function costWords(likely, cap) {
+    var c = Math.max(0, Number(cap) || 0)
+    if (likely >= 0 && likely < c) return "about " + lez(likely) + " (at most " + lez(c) + ")"
+    return "about " + lez(c)
+}
+
 // The approval sheet's contents from a core quote. `quote` is {ok, title, account, balance,
 // enough, costs: {storage, holding, total}, reuse_replay, replay_bytes, ...}. `liveBalance`
 // (the main account's balance read since, as a string) shows what it holds now: after a
@@ -396,22 +419,30 @@ export function sheetModel(quote, liveBalance, randomPictureDefinitions) {
     var storage = Math.max(0, Number(costs.storage) || 0)
     var holding = Math.max(0, Number(costs.holding) || 0)
     var total = Math.max(0, Number(costs.total) || (storage + holding))
+    // What each part likely costs, when the quote says (0.9): "about X (at most Y)".
+    var likelyStorage = likelyCost(q, "storage")
+    var likelyHolding = likelyCost(q, "holding")
+    var likelyTotal = likelyCost(q, "total")
     var lines = []
     if (q.reuse_replay === true) {
         lines.push({ label: "Run record", value: "already stored: nothing to pay" })
     } else if (q.finish_earlier === true) {
         // An earlier run of this game was being stored: that one is finished, never a second
         // record paid for (0.7.2).
-        lines.push({ label: "Run record", value: "about " + lez(storage) + " at most, to finish storing your earlier run" })
+        lines.push({ label: "Run record", value: likelyStorage >= 0
+            ? costWords(likelyStorage, storage) + ", to finish storing your earlier run"
+            : "about " + lez(storage) + " at most, to finish storing your earlier run" })
     } else {
-        lines.push({ label: "Run record", value: "about " + lez(storage) + " to store it (" + plainCount(q.replay_bytes) + " bytes)" })
+        lines.push({ label: "Run record", value: likelyStorage >= 0
+            ? costWords(likelyStorage, storage) + " to store its " + plainCount(q.replay_bytes) + " bytes"
+            : "about " + lez(storage) + " to store it (" + plainCount(q.replay_bytes) + " bytes)" })
     }
     if (holding > 0) {
-        lines.push({ label: "NFT holding", value: "about " + lez(holding) + " to open it" })
+        lines.push({ label: "NFT holding", value: costWords(likelyHolding, holding) + " to open it" })
     } else {
         lines.push({ label: "NFT holding", value: "already open: nothing to pay" })
     }
-    lines.push({ label: "Total", value: total > 0 ? "about " + lez(total) : "nothing to pay" })
+    lines.push({ label: "Total", value: total > 0 ? costWords(likelyTotal, total) : "nothing to pay" })
     var known = q.balance !== undefined && q.balance !== null && String(q.balance) !== ""
     var bal = known ? Math.max(0, Number(q.balance) || 0) : 0
     var tooLittle = known && bal < total
@@ -439,6 +470,8 @@ export function sheetModel(quote, liveBalance, randomPictureDefinitions) {
         accountLine: accountLine,
         lines: lines,
         total: total,
+        // What it likely costs (-1 when the quote doesn't say); whether it holds enough stays the cap's.
+        likelyTotal: likelyTotal >= 0 && likelyTotal < total ? likelyTotal : -1,
         needsMore: tooLittle,
         shortLine: shortLine,
         description: cleanText(q.collection && q.collection.description, 280)

@@ -2244,3 +2244,22 @@ test('0.9: the sheet shows one line for a claim on its way: the referee\'s newer
   assert.equal(FinUi.onItsWayLine({ message: verified, note: '' }), verified);
   assert.equal(FinUi.onItsWayLine({ state: 'verified', number: 3 }), 'Verified. Finisher NFT #3 is on its way.');
 });
+
+test('0.9: the game claim sheet says "about X (at most Y)" once the quote gives a likely cost (placeholder field)', () => {
+  assert.equal(FinUi.QUOTE_LIKELY.placeholder, true, 'the core has not named its field yet');
+  // Today's quote: the caps alone, as in 0.8.2.
+  const now = FinUi.sheetModel(FIN_QUOTE);
+  assert.deepEqual(now.lines.map((l) => l.value), ['about 3,100,000 LEZ to store it (4,000 bytes)', 'about 2,000,000 LEZ to open it', 'about 5,100,000 LEZ']);
+  assert.equal(now.likelyTotal, -1);
+  const q = { ...FIN_QUOTE, [FinUi.QUOTE_LIKELY.object]: { storage: '1200000', holding: '2000000', total: '3200000' } };
+  const m = FinUi.sheetModel(q);
+  assert.deepEqual(m.lines.map((l) => l.value), [
+    'about 1,200,000 LEZ (at most 3,100,000 LEZ) to store its 4,000 bytes',
+    'about 2,000,000 LEZ to open it',
+    'about 3,200,000 LEZ (at most 5,100,000 LEZ)',
+  ]);
+  assert.equal(m.likelyTotal, 3200000);
+  assert.equal(m.total, 5100000, 'enough or not is still judged on the cap');
+  assert.equal(FinUi.likelyCost({ [FinUi.QUOTE_LIKELY.object]: { total: 'x' } }, 'total'), -1);
+  assert.equal(FinUi.costWords(-1, '7'), 'about 7 LEZ');
+});
