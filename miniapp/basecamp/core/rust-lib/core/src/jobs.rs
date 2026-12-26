@@ -4970,6 +4970,11 @@ pub fn finisher_quote(
     };
     let (storage, holding_fee) = finisher::estimate_costs(replay_bytes, reuse_replay, holding_open);
     let total = storage + holding_fee;
+    // What it likely pays at today's base fees: the sheet says "about X (at most total)".
+    let likely = read_base_fees(cfg).map(|(exec, stor)| {
+        let (s, h) = finisher::likely_costs(replay_bytes, reuse_replay, holding_open, exec, stor);
+        (s, h, exec, stor)
+    });
     // Paid for in part already (any run's record of this game, or its holding): leaving the
     // sheet answers "working" too, so LNS Browser never pays twice (0.7.2: judged per game).
     let left_answer = saved
@@ -5001,10 +5006,18 @@ pub fn finisher_quote(
         "account": accounts.public,
         "balance": balance.map(|b| b.to_string()).unwrap_or_default(),
         "enough": balance.map(|b| b >= total),
+        // `total` (= `at_most`) is what the sends reserve, which the account must hold;
+        // `likely_*` what they likely pay at the base fees now (null when those can't be read).
         "costs": {
             "storage": storage.to_string(),
             "holding": holding_fee.to_string(),
-            "total": total.to_string()
+            "total": total.to_string(),
+            "at_most": total.to_string(),
+            "likely_storage": likely.map(|l| l.0.to_string()),
+            "likely_holding": likely.map(|l| l.1.to_string()),
+            "likely_total": likely.map(|l| (l.0 + l.1).to_string()),
+            "base_fee_exec": likely.map(|l| l.2),
+            "base_fee_stor": likely.map(|l| l.3)
         },
         "reuse_replay": reuse_replay,
         "finish_earlier": finish_earlier,
@@ -5028,6 +5041,15 @@ pub fn finisher_quote(
             "copies": col.copies
         }
     })
+}
+
+/// The chain's base fees now (`getFeeState`: a cycle, a byte), within 5 s; None when not read.
+fn read_base_fees(cfg: &NetworkConfig) -> Option<(u64, u64)> {
+    let v =
+        crate::rpc::raw_rpc_call_within(&cfg.rpc, "getFeeState", json!([]), Duration::from_secs(5))
+            .ok()?;
+    let fee = |k: &str| v[k].as_u64().filter(|n| *n > 0);
+    Some((fee("base_fee_exec")?, fee("base_fee_stor")?))
 }
 
 /// `finisher("balance")`: what the main Pioneers account holds now (the sheet's "holds N LEZ"

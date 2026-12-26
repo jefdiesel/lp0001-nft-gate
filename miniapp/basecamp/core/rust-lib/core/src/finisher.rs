@@ -1291,6 +1291,50 @@ pub fn estimate_costs(replay_bytes: u64, reuse_replay: bool, holding_open: bool)
     (storage, holding)
 }
 
+/// What a claim likely pays (0.7.0 core): the cycles and bytes its sends were measured to use
+/// (2026-12-26, `client/src/network.rs`), at the chain's base fees now. The estimate above is
+/// what the sends reserve ("at most"); a claim is charged only what it uses, about a fifth.
+/// - a piece: 5,050 cycles + 1,562 a KiB of the piece, and its bytes + 45 + 440;
+/// - a manifest: 8,211 cycles, and 407 + 440 bytes;
+/// - opening a holding: 41,488 cycles, and 33 + 751 bytes.
+///
+/// The piece is the run record in zstd; a sixth of the record's size covers Santa Run's (6.6
+/// times smaller). Santa Run at base fees of 8: about 515,000 (paid: 504,000 to 513,000).
+pub const PIECE_CYCLES_BASE: u128 = 5_050;
+pub const PIECE_CYCLES_PER_KIB: u128 = 1_562;
+pub const PIECE_EXTRA_BYTES: u128 = 45 + 440;
+pub const MANIFEST_CYCLES: u128 = 8_211;
+pub const MANIFEST_BYTES: u128 = 407 + 440;
+pub const HOLDING_CYCLES: u128 = 41_488;
+pub const HOLDING_BYTES: u128 = 33 + 751;
+pub const RUN_RECORD_SQUEEZE: u64 = 6;
+
+/// About what the claim likely pays at base fees `exec` (a cycle) and `stor` (a byte), as
+/// (storage, holding), for the same parts as [`estimate_costs`].
+pub fn likely_costs(
+    replay_bytes: u64,
+    reuse_replay: bool,
+    holding_open: bool,
+    exec: u64,
+    stor: u64,
+) -> (u128, u128) {
+    let (exec, stor) = (u128::from(exec), u128::from(stor));
+    let storage = if reuse_replay {
+        0
+    } else {
+        let piece = u128::from(replay_bytes.div_ceil(RUN_RECORD_SQUEEZE).max(1));
+        let kib = piece.div_ceil(1024);
+        (PIECE_CYCLES_BASE + PIECE_CYCLES_PER_KIB * kib + MANIFEST_CYCLES) * exec
+            + (piece + PIECE_EXTRA_BYTES + MANIFEST_BYTES) * stor
+    };
+    let holding = if holding_open {
+        0
+    } else {
+        HOLDING_CYCLES * exec + HOLDING_BYTES * stor
+    };
+    (storage, holding)
+}
+
 // ── Which NFT a run is claimed for (0.8.1) ──────────────────────────────────
 
 /// A run with Continue handed over while this game's claim for the Completion NFT waits with its

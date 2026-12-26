@@ -433,6 +433,14 @@ fn a_new_run_reuses_what_was_paid_for() {
         }
     );
     assert_eq!(finisher::estimate_costs(4000, true, true), (0, 0));
+    // Santa Run's 16,815-byte run at base fees of 8 paid 504,000 to 513,000; the cap reserved
+    // about 2.76M.
+    let (ls, lh) = finisher::likely_costs(16_815, false, false, 8, 8);
+    assert!((500_000..530_000).contains(&(ls + lh)), "{ls} + {lh}");
+    let (cs, ch) = finisher::estimate_costs(16_815, false, false);
+    assert!((2_700_000..2_800_000).contains(&(cs + ch)), "{cs} + {ch}");
+    assert_eq!(finisher::likely_costs(16_815, true, true, 8, 8), (0, 0));
+    assert_eq!(finisher::likely_costs(16_815, false, true, 8, 8).1, 0);
     assert_eq!(
         finisher::estimate_costs(4000, false, false),
         (760_000 + 24 * 4000, 1_600_000)
@@ -495,6 +503,13 @@ fn fixture(label: &str) -> Fixture {
     let bumped = dir.join("nonce-bumped");
     let rpc = spawn_http_server(move |_, body| {
         let req: Value = serde_json::from_str(body).unwrap_or_default();
+        if req["method"] == "getFeeState" {
+            return (
+                200,
+                json!({ "result": { "height": 1, "base_fee_exec": 8, "base_fee_stor": 8 } })
+                    .to_string(),
+            );
+        }
         if req["method"] == "getAccount" {
             let n = 14 + usize::from(bumped.exists());
             return (
@@ -885,6 +900,14 @@ fn a_finisher_claim_runs_end_to_end_and_a_retry_pays_nothing_twice() {
     assert_eq!(quote["costs"]["storage"], storage.to_string());
     assert_eq!(quote["costs"]["holding"], "1600000");
     assert_eq!(quote["costs"]["total"], (storage + 1_600_000).to_string());
+    // "about X (at most Y)": the cap stays, the likely cost is the measured use at base fee 8.
+    assert_eq!(quote["costs"]["at_most"], quote["costs"]["total"]);
+    let (ls, lh) = finisher::likely_costs(run.len() as u64, false, false, 8, 8);
+    assert_eq!(quote["costs"]["likely_storage"], ls.to_string());
+    assert_eq!(quote["costs"]["likely_holding"], lh.to_string());
+    assert_eq!(quote["costs"]["likely_total"], (ls + lh).to_string());
+    assert_eq!(quote["costs"]["base_fee_exec"], 8);
+    assert!(ls + lh < storage + 1_600_000);
     assert_eq!(quote["collection"]["copies"], 100_000);
     assert_eq!(
         fx.runs("chunk-upload") + fx.runs("holding-open"),
