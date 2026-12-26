@@ -1,11 +1,15 @@
-> **Notice:** This document is being rewritten for phase 2 (clean-clone LEZ v0.4.1 local-chain demo script); the legacy runbook below is superseded.
-
 # Reproducible demo
 
-The ordered commands from `RUN-AFTER-3AM.txt` and `tests/onchain/`, with what each should print.
-Written 2026-11-20. **Nothing below has run yet**: the chain steps have not been run, and the real
-proof has not been made. Copy one line at a time. Stop at the first failure; do not continue past
-a failed check.
+**Status (2026-12-26).** This is the earlier local-chain runbook, written on 2026-11-20 before
+anything in it had run, and kept for reference; it has not been updated since. Real proofs have
+run on the official LEZ v0.4.1 testnet since: the gate (`2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je`)
+and the reference consumer (`DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw`) were deployed there on
+2026-12-16, and the Logos Pioneers room (`4TDED2KZZ3tCWF2786uX7hgtUNTfuHpvN3fuav6p1mG2`) has had
+real entries, each a private membership proof checked on chain, since 2026-12-17. A single
+clean-clone demo script with real proving is still to come.
+
+The ordered commands from `tests/onchain/`, with what each should print. Copy one line at a time.
+Stop at the first failure; do not continue past a failed check.
 
 Tags: **[laptop] = no chain**, **[chain] = needs the throwaway chain on 3310**,
 **[proving] = needs real proving (owner's word only)**. Steps 1, 2 and 11 need no chain. Steps 3-10,

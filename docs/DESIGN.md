@@ -109,15 +109,17 @@ Nine outcome codes (`gate_core::Outcome`, identical across Rust, JS, WASM, QML, 
 |---|---|---|
 | Shared core, `check()` | `crates/gate_core` (`no_std`, no LEZ deps) | tested natively (`cargo test --workspace`) |
 | Wire types & `nft_ref` | `crates/gate_interface` | tested via `gate_program` & `consumer_program` |
-| Gate program | `crates/gate_program`, guest `guests/gate` | tested natively against real `nft_program::handle_message` (`1a549ea9`); not deployed on official testnet |
-| Reference consumer | `crates/consumer_program`, guest `guests/consumer` | tested natively; not deployed on official testnet |
+| Gate program | `crates/gate_program`, guest `guests/gate` | tested natively against real `nft_program::handle_message` (`1a549ea9`); deployed immutable on the official testnet as `2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je` (2026-12-16) |
+| Reference consumer | `crates/consumer_program`, guest `guests/consumer` | tested natively; deployed immutable on the official testnet as `DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw` (2026-12-16) |
 | Off-chain verifiers | `crates/gate_verify`, `js/gate-verify`, `crates/gate_wasm`, `miniapp/basecamp/qml/verify.mjs` | all four tested and in agreement on every vector in `vectors/*.json` |
 | Wallet rules | `crates/gate_wallet_rules` | tested natively (pre-checks, `plan_for_submission`, `outcome_check`) |
 | Logos Storage client | `crates/storage_client` | tested offline against local mock HTTP server |
-| CLI client | `client/` (`gate-cli`) | retargeted to reference NFT; local-chain run in progress |
+| CLI client | `client/` (`gate-cli`, `pioneers-cli`) | `gate-cli` retargeted to the reference NFT; `pioneers-cli` is the helper shipped inside Logos Pioneers |
 | dApp SDK shim | `js/wallet-shim` | tested against canonical Names Wallet `app_view()` wire schema |
-| Mini-app (web + Basecamp) | `miniapp/web/`, `miniapp/basecamp/` (`flake.nix`, `qml/verify.mjs`) | JS/verifier/UX tests pass; not yet published to module catalog or deployed on testnet |
-| Chain tests T00–T15 | `tests/onchain/` | local-chain v0.4.1 run in progress; no real proof on v0.4.1 yet |
+| Mini-app (web + Basecamp) | `miniapp/web/`, `miniapp/basecamp/` (`flake.nix`, `qml/verify.mjs`) | JS/verifier/UX tests pass; the Basecamp app is Logos Pioneers, whose signed releases are listed in the Program Registry |
+| Logos Pioneers room and mint | `programs/room`, `programs/mint` | room `4TDED2KZZ3tCWF2786uX7hgtUNTfuHpvN3fuav6p1mG2` and collection `BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb` on the official testnet; real room entries (private proofs checked on chain) since 2026-12-17 |
+| Members gate SDK | `sdk/gate/` | tested (`node --test sdk/gate/test/*.test.mjs`); starter template at https://github.com/jefdiesel/members-app-template |
+| Chain tests T00–T15 | `tests/onchain/` | scripts for a local chain; a single clean-clone run with real proving is still to come (real proofs have run on the official testnet through the room) |
 
 ## Security assumptions and trust
 

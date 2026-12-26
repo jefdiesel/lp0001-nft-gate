@@ -16,12 +16,26 @@ and is not an NFT program. Proofs bind to the LEZ **zone id** (`getZoneId`,
 `channel_id`. Network profiles live in `networks/` (`lez-testnet` default; `local` for loopback
 testing).
 
-**Current status:** Native Rust tests, the `gate_wasm` WASM build, JS verifier and wallet-shim
-tests, and both mini-app test suites pass on LEZ v0.4.1 against the shared golden vectors, and all
-four verifier implementations (`gate_verify`, `js/gate-verify`, `gate_wasm`, and the QML-safe
-`miniapp/basecamp/qml/verify.mjs`) agree on every vector. Neither the gate nor the reference
-consumer is deployed on the official testnet yet, and no real ZK proof has run on LEZ v0.4.1 yet
-(local-chain end-to-end tests and proving runs are in progress).
+**Current status (official LEZ v0.4.1 testnet):**
+
+- Deployed: the immutable gate `2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je` and reference
+  consumer `DBsDMikoWrG3XNycqcDCHKCzezk3AGATirxnrsejxukw` (2026-12-16), the Logos Pioneers room
+  program `4TDED2KZZ3tCWF2786uX7hgtUNTfuHpvN3fuav6p1mG2` and the Logos Pioneers collection
+  `BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb` (ids in `networks/lez-testnet.json` and
+  `miniapp/basecamp/qml/networks.mjs`).
+- Real proofs: the room has had real entries since 2026-12-17. Each is a private membership
+  proof made in the entrant's Logos Pioneers app, checked on chain by the room program.
+- Logos Pioneers, the Basecamp app in `miniapp/basecamp/`, has signed releases listed in the
+  Program Registry.
+- For other apps: the members gate SDK in [sdk/gate/](sdk/gate/README.md) and the starter
+  template at https://github.com/jefdiesel/members-app-template.
+- Tests: native Rust tests, the `gate_wasm` build, the JS verifier and wallet-shim tests and the
+  mini-app suites pass against the shared golden vectors, and all four verifiers (`gate_verify`,
+  `js/gate-verify`, `gate_wasm` and the QML-safe `miniapp/basecamp/qml/verify.mjs`) agree on
+  every vector.
+
+Still missing: a wallet that completes a third-party app's proof request (planned for Logos
+Pioneers 0.9), and a single clean-clone demo script with real proving.
 
 ## Documentation
 
@@ -38,9 +52,10 @@ consumer is deployed on the official testnet yet, and no real ZK proof has run o
 - [js/gate-verify/README.md](js/gate-verify/README.md) — off-chain JS/WASM verifier API, inputs,
   and RPC trust boundary.
 - [miniapp/README.md](miniapp/README.md) and [miniapp/basecamp/README.md](miniapp/basecamp/README.md)
-  — Members' door reference mini-app (static web page and Basecamp `ui_qml` module).
-- [docs/DEMO.md](docs/DEMO.md) — end-to-end local-chain demo guide (currently being rewritten for
-  LEZ v0.4.1).
+  — the reference mini-app: a static web verifier page and the Logos Pioneers Basecamp app.
+- [sdk/gate/README.md](sdk/gate/README.md) — the members gate SDK for third-party Basecamp apps.
+- [docs/DEMO.md](docs/DEMO.md) — the earlier local-chain runbook (a clean-clone demo with real
+  proving is still to come).
 
 ## Quick start (clean clone)
 
@@ -61,8 +76,8 @@ rustup target add wasm32-unknown-unknown
 cargo build -p gate_wasm --target wasm32-unknown-unknown --release
 cp target/wasm32-unknown-unknown/release/gate_wasm.wasm js/gate-verify/gate_wasm.wasm
 
-# 4. Run all JS verifier, WASM agreement, docs-snippets, wallet-shim, and mini-app tests
-node --test js/gate-verify/test/*.test.mjs js/wallet-shim/test/*.test.mjs miniapp/test/*.test.mjs
+# 4. Run all members gate SDK, JS verifier, WASM agreement, docs-snippets, wallet-shim, and mini-app tests
+node --test sdk/gate/test/*.test.mjs js/gate-verify/test/*.test.mjs js/wallet-shim/test/*.test.mjs miniapp/test/*.test.mjs
 ```
 
 To run the `storage_client` tests on their own:
@@ -86,7 +101,9 @@ cargo test -p storage_client
 | `client/` | `gate-cli` on the stock LEZ v0.4.1 wallet crate (separate Cargo workspace): `prove`, `act`, `verify`, `gated`, `read-slot`, `zone-id`, `nft ...` |
 | `js/gate-verify` | Off-chain verifier library, JS + WASM wrapper ([js/gate-verify/README.md](js/gate-verify/README.md)) |
 | `js/wallet-shim` | `membership-proof` dApp SDK shim for the Names Wallet provider module |
-| `miniapp/` | Members' door reference token-gating app: static web page (`miniapp/web/`) and Basecamp `ui_qml` module (`miniapp/basecamp/`, `flake.nix`, QML-safe `verify.mjs`) |
+| `miniapp/` | Reference token-gating app: static web verifier page (`miniapp/web/`) and the Logos Pioneers Basecamp app (`miniapp/basecamp/`: `ui_qml` app, `core/` wallet module, QML-safe `verify.mjs`) |
+| `sdk/gate/` | Members gate SDK for third-party Basecamp apps ([sdk/gate/README.md](sdk/gate/README.md)) |
+| `programs/` | Logos Pioneers mint and room programs |
 | `networks/` | Network profiles (`lez-testnet.json`, `local.json`, `lez-versions.json`) |
 | `tests/onchain/` | Local-chain setup, deploy, and T00–T15 test scripts |
 | `tests-only/` | Hostile NFT stand-in for T04 ([tests-only/README.md](tests-only/README.md)); never deployed outside local tests |
@@ -112,15 +129,15 @@ cargo test -p storage_client
 
 An NFT's inline metadata comes from its `Definition` on the reference NFT program (`name`,
 `standard`, `uri` ≤ 256 bytes, `creators` ≤ 256 bytes). This gate never fetches remote URIs; media
-display and fetching live in the companion Names Wallet (branch `lp0001-wallet`,
-`docs/wallet/NFT.md`), where:
+display and fetching live in the companion Names Wallet
+([jefdiesel/logos-names](https://github.com/jefdiesel/logos-names) `docs/wallet/NFT.md`), where:
 
 - Unreadable or missing metadata is surfaced explicitly as unreadable rather than hidden.
 - Remote media fetching is **off by default** and enabled only per collection by explicit user
   consent (with a second confirmation for private-only holdings, disclosing what an HTTPS request
   reveals). The wallet stays fully usable with media fetching disabled.
-- The wallet supports uploading and fetching PNG media/metadata (up to 1 MiB) via a local loopback
-  Logos Storage node using `logos:<cid>#sha256=<64 hex>`.
+- For a `logos:<cid>#sha256=<64 hex>` URI the wallet fetches the PNG (up to 1 MiB) only from the
+  person's own loopback Logos Storage node and refuses it unless its SHA-256 matches.
 
 In this repository, `crates/storage_client` provides a standalone, chain-free Rust client for the
 Logos Storage REST API (`POST /api/storage/v1/data` returning a base58btc CID,

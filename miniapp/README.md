@@ -1,7 +1,7 @@
 # Logos Pioneers: the LP-0001 app
 
-The LP-0001 reference token-gating application, built in two forms (not yet deployed on official
-testnet 0.4):
+The LP-0001 reference token-gating application, built in two forms (the Basecamp app runs against
+the gate, consumer and room deployed on the official testnet 0.4):
 
 - [`web/`](web/index.html): a static page (HTML + ES modules, no server, no Worker). Serve the repo
   root with any static server and open `miniapp/web/`. In Basecamp it talks to Names Wallet through

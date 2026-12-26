@@ -1,8 +1,8 @@
 # Wallet integration: the `membership-proof` capability
 
 This document describes the canonical wire protocol between a third-party dApp and the **Names
-Wallet** (`names` core module, branch `lp0001-wallet`, `docs/wallet/NFT.md` and
-`docs/wallet/PROVIDER-SDK.md`) for private LP-0001 collection-membership proofs.
+Wallet** (`names` core module; [jefdiesel/logos-names](https://github.com/jefdiesel/logos-names) main,
+`docs/wallet/NFT.md` and `docs/wallet/PROVIDER-SDK.md`) for private LP-0001 collection-membership proofs.
 
 The dApp-side client lives here in [js/wallet-shim/src/membership.mjs](../js/wallet-shim/src/membership.mjs)
 (`createMembershipClient`), tested in
