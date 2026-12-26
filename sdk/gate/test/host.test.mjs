@@ -2,8 +2,9 @@
 // gate.mjs against hand-made Basecamp bridges and wallets that answer in ways the practice
 // wallet doesn't: request-time refusals, busy and unclear answers, a wallet that adds fields
 // or leaves some out, unknown codes, Names as the second wallet, the channel given as the
-// zone, the old callModule bridge, a backend that answers at once, and a backend that repeats
-// its random number. No XMLHttpRequest is ever made.
+// zone, the old callModule bridge, a backend that answers at once, a backend that repeats
+// its random number, and wallets that aren't installed (Basecamp answers by timeout). No
+// XMLHttpRequest is ever made.
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -284,4 +285,159 @@ test('the backend\'s rpc answer forms: {result}, {error}, a JSON-RPC body, and n
     c.run(() => end !== null);
     assert.equal(end, code);
   }
+});
+
+// ── Finding the wallet when some aren't installed ──
+// Basecamp 0.4.2 answers a call to a module that isn't installed only when the call times out,
+// with {"error":"timeout"} (seen in a real run), and has no call that says what is installed.
+
+const PIONEERS = 'logos_pioneers_core';
+const NAMES_MODULE = 'names';
+const readyConfig = (app, prover = 'ready') => env({ zone: { zone_id: NETWORK.zoneId }, features: ['membership_proof'],
+  wallet_sdk: { name: 'names-wallet', version: '1.1', app },
+  membership_proof: { gate: NETWORK.gate, collections: [NETWORK.collection], prover } });
+
+/**
+ * Basecamp with only some wallets installed. `answers[module]` is 'practice' (the practice
+ * wallet answers), or a function (method, args) giving raw text (after 5 ms), 'practice', or
+ * undefined for no answer; a module not listed, or no answer, gets Basecamp's timeout when the
+ * call's own time runs out. `bridge: 'silent'` answers nothing at all, ever.
+ */
+function basecamp(answers, scenario = 'approve', bridgeKind = '') {
+  const c = clock();
+  const stub = Stub.create({ scenario, app: APP, later: c.later, now: c.now });
+  const sent = [];
+  const bridge = {
+    ...stub.bridge,
+    callModuleAsync(module, method, args, cb, ms) {
+      sent.push({ module, method, at: c.now() });
+      if (bridgeKind === 'silent') return;
+      const a = answers[module];
+      const raw = typeof a === 'function' ? a(method, args) : a;
+      if (raw === 'practice') { stub.bridge.callModuleAsync(module, method, args, cb, ms); return; }
+      if (typeof raw === 'string') { c.later(() => cb(raw), 5); return; }
+      c.later(() => cb(JSON.stringify({ error: 'timeout', module, method })), ms);
+    },
+  };
+  const g = Gate.create({ app: APP, purpose: PURPOSE, bridge, backend: stub.backend, later: c.later, now: c.now, pollMs: 250 });
+  const asked = (module, method = 'get_config') => sent.filter((s) => s.module === module && s.method === method);
+  const check = () => {
+    const t0 = c.now();
+    const from = sent.length;
+    let w = null;
+    g.check((x) => { w = x; });
+    c.run(() => w !== null);
+    return { ...w, took: c.now() - t0, sent: sent.slice(from) };
+  };
+  return { g, c, stub, sent, asked, check };
+}
+
+test('no wallet installed: each wallet is asked once, both at once, and "No wallet found" comes after one timeout', () => {
+  assert.equal(Gate.PROBE_MS, 30000);
+  const t = basecamp({});
+  const w = t.check();
+  assert.equal(w.code, 'NO_WALLET');
+  assert.equal(w.words, "No wallet found. Install Logos Pioneers from Basecamp's package list, then open this app again.");
+  assert.equal(w.took, Gate.PROBE_MS, 'one timeout, not one per retry or per wallet');
+  assert.deepEqual(w.sent.map((s) => [s.module, s.method, s.at - w.sent[0].at]),
+    [[PIONEERS, 'get_config', 0], [NAMES_MODULE, 'get_config', 0]], 'asked once each, at the same time');
+
+  // With nothing answering, a check again waits again, so a wallet installed since is found;
+  // once one answers, the one still missing isn't waited for.
+  const ans = {};
+  const t2 = basecamp(ans);
+  assert.equal(t2.check().took, Gate.PROBE_MS);
+  assert.equal(t2.check().took, Gate.PROBE_MS);
+  ans[NAMES_MODULE] = (method) => (method === 'get_config' ? readyConfig('names_ui') : undefined);
+  const found = t2.check();
+  assert.equal(found.state, 'ready');
+  assert.equal(found.words, 'Names found. Ready.');
+  assert.equal(found.took, 5);
+});
+
+test('a ready Logos Pioneers is used at once, without waiting for a missing Names, and proves', () => {
+  const t = basecamp({ [PIONEERS]: 'practice' });
+  const w = t.check();
+  assert.equal(w.state, 'ready');
+  assert.equal(w.words, 'Logos Pioneers Wallet found. Ready.');
+  assert.ok(w.took < 100, `took ${w.took} ms`);
+  assert.equal(t.asked(NAMES_MODULE).length, 1, 'Names was asked, once');
+  const end = prove(t);
+  assert.ok(end.pass, 'the pass arrives');
+  assert.ok(t.asked(PIONEERS, 'request_membership_proof').length === 1);
+  assert.equal(t.asked(NAMES_MODULE, 'request_membership_proof').length, 0);
+});
+
+test('a finding short of ready waits one timeout for a wallet that may be better, then not again', () => {
+  for (const [scenario, code] of [['prover_missing', 'NEEDS_PROVER'], ['old_wallet', 'UNSUPPORTED']]) {
+    const t = basecamp({ [PIONEERS]: 'practice' }, scenario);
+    const first = t.check();
+    assert.equal(first.code, code, scenario);
+    assert.equal(first.took, Gate.PROBE_MS, scenario + ': Names gets one timeout to answer');
+    const again = t.check();
+    assert.equal(again.code, code, scenario);
+    assert.ok(again.took < 100, `${scenario}: Names timed out last time, so it isn't waited for (${again.took} ms)`);
+  }
+  // Prove with the proving tools missing: the request goes to the wallet without a wait.
+  const t = basecamp({ [PIONEERS]: 'practice' }, 'prover_missing');
+  t.check();
+  const t0 = t.c.now();
+  const end = prove(t);
+  assert.equal(end.error.code, 'PROVER_MISSING');
+  const asked = t.asked(PIONEERS, 'request_membership_proof');
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].at - t0 < 100, `asked after ${asked[0].at - t0} ms`);
+});
+
+test('Logos Pioneers missing and Names ready: Names is used READY_WAIT_MS after it answers, then at once', () => {
+  assert.equal(Gate.READY_WAIT_MS, 3000);
+  const t = basecamp({ [NAMES_MODULE]: (method) => (method === 'get_config' ? readyConfig('names_ui') : undefined) });
+  const w = t.check();
+  assert.equal(w.state, 'ready');
+  assert.equal(w.words, 'Names found. Ready.');
+  assert.equal(w.took, 5 + Gate.READY_WAIT_MS, 'Pioneers, listed first, gets a short while to answer');
+  const again = t.check();
+  assert.equal(again.state, 'ready');
+  assert.equal(again.took, 5, 'Pioneers timed out last time: not waited for');
+});
+
+test('both ready: Logos Pioneers, listed first, is used even when Names answers first', () => {
+  const t = basecamp({ [PIONEERS]: 'practice', [NAMES_MODULE]: (method) => (method === 'get_config' ? readyConfig('names_ui') : undefined) });
+  const w = t.check();
+  assert.equal(w.state, 'ready');
+  assert.equal(t.g.wallet, PIONEERS);
+  assert.equal(w.words, 'Logos Pioneers Wallet found. Ready.');
+  assert.ok(w.took < 100);
+});
+
+test('an empty or odd answer is still asked again; one that never gets clear counts as no wallet', () => {
+  let n = 0;
+  const t = basecamp({ [PIONEERS]: (method) => (method === 'get_config' && n++ < 2 ? '' : 'practice') });
+  const w = t.check();
+  assert.equal(w.state, 'ready');
+  assert.equal(t.asked(PIONEERS).length, 3, 'two empty answers, then the real one');
+  assert.equal(w.took, 5 + 1500 + 5 + 3000 + 20, 'asked again 1.5 s, then 3 s after');
+
+  const odd = basecamp({ [PIONEERS]: () => 'something odd', [NAMES_MODULE]: () => JSON.stringify({ busy: true }) });
+  const w2 = odd.check();
+  assert.equal(w2.code, 'NO_WALLET');
+  assert.equal(odd.asked(PIONEERS).length, 6, 'the first ask and five more');
+  assert.equal(odd.asked(NAMES_MODULE).length, 6, 'busy is asked again too');
+  assert.ok(w2.took < Gate.PROBE_MS, `${w2.took} ms`);
+});
+
+test('prove() with no wallet answering fails NO_WALLET after one timeout, asking nothing else', () => {
+  const t = basecamp({});
+  const t0 = t.c.now();
+  const end = prove(t);
+  assert.equal(end.error.code, 'NO_WALLET');
+  assert.equal(t.c.now() - t0, Gate.PROBE_MS);
+  assert.deepEqual([...new Set(t.sent.map((s) => s.method))], ['get_config']);
+});
+
+test('a bridge that never answers still ends in "No wallet found", just after the timeout', () => {
+  const t = basecamp({}, 'approve', 'silent');
+  const w = t.check();
+  assert.equal(w.code, 'NO_WALLET');
+  assert.equal(w.took, Gate.PROBE_MS + 2000);
 });

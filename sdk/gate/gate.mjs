@@ -44,6 +44,13 @@ export var PRACTICE_POLL_MS = 1000
 /// How many more times a fresh proof is read from the chain when the read fails or finds
 /// nothing yet (one poll apart).
 export var CHAIN_RETRIES = 5
+/// How long each wallet gets to answer get_config when finding one (ms). Basecamp has no call
+/// that says whether a module is installed: it answers a call to a missing one only when this
+/// runs out, with {"error":"timeout"}. So with no wallet installed, "No wallet found" comes
+/// after this long. An installed wallet that is still starting has this long to answer.
+export var PROBE_MS = 30000
+/// Once a wallet says it is ready, how long the ones listed before it still get (ms).
+export var READY_WAIT_MS = 3000
 export var MAX_PURPOSE = 120
 export var CODES = Words.CODES
 export var HIDES = Words.HIDES
@@ -85,6 +92,13 @@ function codePoints(text) {
         if (c < 0xdc00 || c > 0xdfff) n++
     }
     return n
+}
+
+/// Basecamp's own answer when nothing came back in time: {"error":"timeout"} (with the module
+/// and method), never a wallet's reply, which is {success, value, error}.
+function timedOut(raw) {
+    var v = parsed(raw)
+    return isObject(v) && v.error === "timeout" && v.success === undefined && v.value === undefined
 }
 
 function minor(version) {
@@ -296,6 +310,8 @@ export function create(options) {
     var runs = 0
     var endToken = 0
     var usedNonces = {}
+    // The wallets whose last get_config timed out (most likely not installed).
+    var silent = {}
 
     function names() {
         return {
@@ -342,24 +358,87 @@ export function create(options) {
         return out("needs_prover", "NEEDS_PROVER")
     }
 
-    function findWallet(done) {
-        var best = null
-        var i = 0
-        function next() {
-            if (i >= candidates.length) {
-                done(best ? best : { state: "no_wallet", code: "NO_WALLET", wallet: null })
+    // One wallet's get_config: done(true, config) with its answer; done(false, null, true) when
+    // Basecamp's timeout answered (nothing came back); done(false, null, false) when it isn't
+    // there or said no. A busy or unclear answer is asked again, as the SDK does; the timeout
+    // is not, since it's all a module that isn't installed ever gives.
+    function probe(module, tries, done) {
+        var over = false
+        function once(ok, config, quiet) {
+            if (over) return
+            over = true
+            done(ok, config, quiet)
+        }
+        var asked = host.call(module, "get_config", [], function(raw) {
+            var quiet = timedOut(raw)
+            if (over) {
+                if (!quiet) delete silent[module]
                 return
             }
-            var cand = candidates[i]
-            i++
-            sdk.call("get_config", [], function(config) {
-                var r = judge(cand, config)
-                if (r.state === "ready") { done(r); return }
-                if (!best || RANK[r.code] < RANK[best.code]) best = r
-                next()
-            }, function() { next() }, { module: cand.module, quiet: true })
+            if (quiet) { once(false, null, true); return }
+            var r = SDK.reply(raw)
+            if (r.ok) { once(true, r.value, false); return }
+            if ((r.busy || r.unclear) && tries < SDK.RETRIES) {
+                over = true
+                run(function() { probe(module, tries + 1, done) }, SDK.RETRY_MS * (tries + 1))
+                return
+            }
+            once(false, null, false)
+        }, PROBE_MS)
+        if (asked === false) { once(false, null, false); return }
+        // In case a bridge never answers at all.
+        run(function() { once(false, null, true) }, PROBE_MS + 2000)
+    }
+
+    // Every wallet is asked at once. The first one in order that is ready is used as soon as
+    // every one before it has answered (or READY_WAIT_MS after it said ready); with none ready,
+    // the finding nearest to ready, once all have answered. A wallet that timed out last time
+    // isn't waited for again while another has answered.
+    function findWallet(done) {
+        var n = candidates.length
+        var answers = []
+        var answered = false
+        var readyWaited = false
+        var waitingReady = false
+        var over = false
+        function decide() {
+            if (over) return
+            var best = null
+            for (var i = 0; i < n; i++) {
+                var a = answers[i]
+                if (a === undefined) {
+                    if (readyWaited || (answered && silent[candidates[i].module] === true)) continue
+                    return
+                }
+                if (a === null) continue
+                if (a.state === "ready") { over = true; done(a); return }
+                if (!best || RANK[a.code] < RANK[best.code]) best = a
+            }
+            over = true
+            done(best ? best : { state: "no_wallet", code: "NO_WALLET", wallet: null })
         }
-        next()
+        candidates.forEach(function(cand, i) {
+            probe(cand.module, 0, function(ok, config, quiet) {
+                if (quiet) silent[cand.module] = true
+                else delete silent[cand.module]
+                if (over) return
+                answers[i] = ok ? judge(cand, config) : null
+                if (answers[i] !== null) answered = true
+                decide()
+                if (!over && answers[i] !== null && answers[i].state === "ready" && !waitingReady) {
+                    waitingReady = true
+                    run(function() {
+                        if (over) return
+                        // Those still quiet count as timed out, until they answer.
+                        for (var j = 0; j < n; j++) {
+                            if (answers[j] === undefined) silent[candidates[j].module] = true
+                        }
+                        readyWaited = true
+                        decide()
+                    }, READY_WAIT_MS)
+                }
+            })
+        })
     }
 
     function useWallet(r) {
