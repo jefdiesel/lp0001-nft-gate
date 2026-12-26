@@ -345,18 +345,54 @@ pub fn r0vm_candidates(
     out
 }
 
-/// True when `p` runs and says it is exactly `r0vm` [`REQUIRED_R0VM_VERSION`]. Any other version,
-/// or no answer, counts as missing.
+/// True when `p` runs, exits 0 and its `--version` line is `r0vm` [`REQUIRED_R0VM_VERSION`]
+/// (`r0vm 3.1.0`, `risc0-r0vm 3.1.0` or `3.1.0`). Any other answer, an error exit or no answer
+/// counts as missing ([`r0vm_problem`] says which).
 pub fn r0vm_version_ok(p: &Path) -> bool {
-    is_executable(p)
-        && r0vm_version_cached(p)
-            .as_deref()
-            .and_then(parse_semver)
-            .is_some_and(|v| Some(v) == parse_semver(REQUIRED_R0VM_VERSION))
+    r0vm_problem(p).is_none()
 }
 
-/// Finds `r0vm`: `env_server` (`RISC0_SERVER_PATH`, dev/tests: used as given), then the first
-/// candidate of [`r0vm_candidates`] that is the right version.
+/// Why `p` isn't a usable r0vm [`REQUIRED_R0VM_VERSION`], in plain words; None when it is.
+pub fn r0vm_problem(p: &Path) -> Option<String> {
+    if !is_executable(p) {
+        return Some(format!(
+            "{} isn't a program this computer can run.",
+            p.display()
+        ));
+    }
+    match r0vm_version_cached(p) {
+        None => Some(format!(
+            "{} didn't answer --version (it stopped with an error or said nothing), so it isn't used.",
+            p.display()
+        )),
+        Some(line) if !is_r0vm_version_line(&line) => Some(format!(
+            "{} says \"{}\", not r0vm {REQUIRED_R0VM_VERSION}, so it isn't used.",
+            p.display(),
+            crate::rpc::preview(&line)
+        )),
+        Some(_) => None,
+    }
+}
+
+/// `r0vm 3.1.0`, `risc0-r0vm 3.1.0` or a bare `3.1.0`: the first line of `--version`.
+fn is_r0vm_version_line(text: &str) -> bool {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let named = match words.as_slice() {
+        [_] => true,
+        [name, _] => *name == "r0vm" || name.ends_with("-r0vm"),
+        _ => false,
+    };
+    named && parse_semver(line).is_some_and(|v| Some(v) == parse_semver(REQUIRED_R0VM_VERSION))
+}
+
+/// Finds `r0vm`: `env_server` (`RISC0_SERVER_PATH`), then the first candidate of
+/// [`r0vm_candidates`] that is the right version. Each must pass [`r0vm_version_ok`]: a
+/// prover named from outside that fails its `--version` is not ready either (0.7.0).
 pub fn find_r0vm_with(
     env_server: Option<&std::ffi::OsStr>,
     home: Option<&Path>,
@@ -365,13 +401,31 @@ pub fn find_r0vm_with(
 ) -> Option<PathBuf> {
     if let Some(env_p) = env_server {
         let p = PathBuf::from(env_p);
-        if !p.as_os_str().is_empty() && is_executable(&p) {
+        if !p.as_os_str().is_empty() && r0vm_version_ok(&p) {
             return Some(p);
         }
     }
     r0vm_candidates(home, data_dir, helper)
         .into_iter()
         .find(|p| r0vm_version_ok(p))
+}
+
+/// Why no r0vm was found although one is there (named by `RISC0_SERVER_PATH` or in one of
+/// [`r0vm_candidates`]) but fails [`r0vm_version_ok`]; None when there is none at all.
+pub fn r0vm_rejected_with(
+    env_server: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+    data_dir: &Path,
+    helper: Option<&Path>,
+) -> Option<String> {
+    let named = env_server
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty());
+    named
+        .into_iter()
+        .chain(r0vm_candidates(home, data_dir, helper))
+        .filter(|p| p.exists())
+        .find_map(|p| r0vm_problem(&p))
 }
 
 /// Whether RISC Zero's `r0vm` prover is available, and where (see [`find_r0vm_with`]).
@@ -893,6 +947,15 @@ pub fn inspect_prover_with_env(
         }
     } else if !helper_installed {
         "The Logos Pioneers helper isn't in place yet. Press Install proving tools.".to_owned()
+    } else if let Some(why) = r0vm_rejected_with(
+        std::env::var_os("RISC0_SERVER_PATH").as_deref(),
+        prover_home(cfg).as_deref(),
+        data_dir,
+        helper.as_deref(),
+    ) {
+        format!(
+            "RISC Zero's prover (r0vm {REQUIRED_R0VM_VERSION}) isn't ready: {why} Press Install proving tools."
+        )
     } else {
         format!(
             "RISC Zero's prover (r0vm {REQUIRED_R0VM_VERSION}) isn't installed yet, so private claiming and proving can't run. It's shared with Names Wallet, so it's installed once."

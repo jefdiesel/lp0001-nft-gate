@@ -3090,13 +3090,71 @@ fn shared_prover_lookup_order_names_reuse_and_wrong_version() {
     write_executable_script(&own, good);
     assert_eq!(find_r0vm_with(None, None, &data, None), Some(own.clone()));
 
-    // RISC0_SERVER_PATH (dev/tests) is used as given.
+    // RISC0_SERVER_PATH must answer as r0vm 3.1.0 too (0.7.0): a stub that exits 1, or says
+    // anything else, is not ready, with a plain reason.
+    use crate::prover::{r0vm_problem, r0vm_rejected_with};
     let dev = data.join("dev-r0vm");
-    write_executable_script(&dev, "#!/bin/sh\necho anything\n");
+    let empty_home = temp_dir("lookup-empty-home");
+    let empty_data = temp_dir("lookup-empty-data");
+    let named =
+        |p: &Path| find_r0vm_with(Some(p.as_os_str()), Some(&empty_home), &empty_data, None);
+    for (script, says) in [
+        (
+            "#!/bin/sh\necho 'r0vm 3.1.0'\nexit 1\n",
+            "didn't answer --version",
+        ),
+        ("#!/bin/sh\nexit 1\n", "didn't answer --version"),
+        ("#!/bin/sh\necho anything\n", "not r0vm 3.1.0"),
+        (
+            "#!/bin/sh\necho 'r0vm 3.1.0 but not really'\n",
+            "not r0vm 3.1.0",
+        ),
+        ("#!/bin/sh\necho 'cargo 3.1.0'\n", "not r0vm 3.1.0"),
+    ] {
+        write_executable_script(&dev, script);
+        assert_eq!(named(&dev), None, "{script}");
+        let why = r0vm_problem(&dev).unwrap();
+        assert!(why.contains(says), "{script}: {why}");
+        let rejected =
+            r0vm_rejected_with(Some(dev.as_os_str()), Some(&empty_home), &empty_data, None);
+        assert_eq!(rejected.as_deref(), Some(why.as_str()));
+    }
+    for good_line in ["r0vm 3.1.0", "risc0-r0vm 3.1.0", "3.1.0"] {
+        write_executable_script(&dev, &format!("#!/bin/sh\necho '{good_line}'\n"));
+        assert_eq!(named(&dev), Some(dev.clone()), "{good_line}");
+        assert_eq!(r0vm_problem(&dev), None);
+    }
     assert_eq!(
-        find_r0vm_with(Some(dev.as_os_str()), Some(&home), &data, None),
-        Some(dev.clone())
+        r0vm_rejected_with(None, Some(&empty_home), &empty_data, None),
+        None,
+        "nothing there: just not installed"
     );
+    // Readiness says why: the outside 0.8.2 test's stub that exits 1 is not ready.
+    if !prover_env_set() {
+        let stub_home = temp_dir("lookup-stub-home");
+        let stub_data = temp_dir("lookup-stub-data");
+        write_executable_script(
+            &shared_r0vm_path(&stub_home),
+            "#!/bin/sh\necho 'r0vm 3.1.0'\nexit 1\n",
+        );
+        write_executable_script(
+            &bin_dir(&stub_data).join("pioneers"),
+            "#!/bin/sh\necho 'pioneers-cli 0.4.0'\n",
+        );
+        let mut stub_cfg = test_cfg("http://127.0.0.1:9", "");
+        stub_cfg.prover_home = stub_home.display().to_string();
+        let info = crate::prover::inspect_prover(&stub_data, &stub_cfg, None);
+        assert!(!info.ready, "{}", info.message);
+        assert!(!info.r0vm_installed);
+        assert!(
+            info.message.contains("isn't ready")
+                && info.message.contains("didn't answer --version"),
+            "{}",
+            info.message
+        );
+        let _ = std::fs::remove_dir_all(&stub_home);
+        let _ = std::fs::remove_dir_all(&stub_data);
+    }
 
     // A status from the core reports the shared path once it's good again.
     write_executable_script(&shared, good);

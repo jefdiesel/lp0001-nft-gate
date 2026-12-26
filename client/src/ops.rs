@@ -384,9 +384,30 @@ pub struct TxCheckResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProverStatus {
     pub dev_mode: bool,
+    /// An r0vm that exits 0 and says it is r0vm [`REQUIRED_R0VM_VERSION`] (or dev mode).
     pub has_prover: bool,
     pub prover_path: Option<String>,
     pub r0vm_version: Option<String>,
+    /// Why there is no usable prover, in plain words (helper 0.4.0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// The r0vm the proofs need.
+pub const REQUIRED_R0VM_VERSION: &str = "3.1.0";
+
+/// `r0vm 3.1.0`, `risc0-r0vm 3.1.0` or a bare `3.1.0`: the first line of `r0vm --version`.
+pub fn is_r0vm_version_line(text: &str) -> bool {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [v] => *v == REQUIRED_R0VM_VERSION,
+        [name, v] => (*name == "r0vm" || name.ends_with("-r0vm")) && *v == REQUIRED_R0VM_VERSION,
+        _ => false,
+    }
 }
 
 pub fn wallet_paths(home_dir: &Path) -> (PathBuf, PathBuf) {
@@ -1940,11 +1961,33 @@ pub fn prover_status(binary_path: Option<&Path>) -> ProverStatus {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     });
+    let version_ok = r0vm_version.as_deref().is_some_and(is_r0vm_version_line);
+    let problem = match (&found, &r0vm_version) {
+        _ if version_ok => None,
+        (None, _) => {
+            Some("No r0vm was found next to the helper or at RISC0_SERVER_PATH.".to_owned())
+        }
+        (Some(p), None) => Some(format!(
+            "{} didn't answer --version (it stopped with an error or said nothing).",
+            p.display()
+        )),
+        (Some(p), Some(line)) => Some(format!(
+            "{} says \"{}\", not r0vm {REQUIRED_R0VM_VERSION}.",
+            p.display(),
+            line.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect::<String>()
+        )),
+    };
     ProverStatus {
         dev_mode,
-        has_prover: dev_mode || found.is_some(),
+        has_prover: dev_mode || version_ok,
         prover_path: found.map(|p| p.display().to_string()),
         r0vm_version,
+        problem,
     }
 }
 
@@ -4584,6 +4627,55 @@ mod tests {
         let st = prover_status(Some(&helper));
         assert!(st.has_prover);
         assert_eq!(st.r0vm_version.as_deref(), Some("r0vm 3.1.0"));
+        assert!(st.problem.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An r0vm counts only when `--version` exits 0 with an r0vm 3.1.0 line: a stub that
+    /// exits 1 (even after printing the version) or says something else is no prover.
+    #[test]
+    fn prover_status_needs_a_clean_r0vm_3_1_0_answer() {
+        if std::env::var_os("RISC0_SERVER_PATH").is_some()
+            || std::env::var("RISC0_DEV_MODE").as_deref() == Ok("1")
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pioneers-prover-stub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("pioneers");
+        std::fs::write(&helper, "#!/bin/sh\necho ok\n").unwrap();
+        let r0vm = dir.join("r0vm");
+        let run = |script: &str| {
+            let _ = std::fs::remove_file(&r0vm);
+            std::fs::write(&r0vm, script).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&r0vm, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            prover_status(Some(&helper))
+        };
+        for bad in [
+            "#!/bin/sh\necho 'r0vm 3.1.0'\nexit 1\n",
+            "#!/bin/sh\nexit 1\n",
+            "#!/bin/sh\necho anything\n",
+            "#!/bin/sh\necho 'cargo 3.1.0'\n",
+            "#!/bin/sh\necho 'r0vm 3.0.2'\n",
+        ] {
+            let st = run(bad);
+            assert!(!st.has_prover, "{bad}");
+            assert!(st.problem.is_some(), "{bad}");
+        }
+        assert!(run("#!/bin/sh\necho 'r0vm 3.1.0'\nexit 1\n")
+            .problem
+            .unwrap()
+            .contains("didn't answer --version"));
+        for good in ["r0vm 3.1.0", "risc0-r0vm 3.1.0", "3.1.0"] {
+            let st = run(&format!("#!/bin/sh\necho '{good}'\n"));
+            assert!(st.has_prover && st.problem.is_none(), "{good}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
