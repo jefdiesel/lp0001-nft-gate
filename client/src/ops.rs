@@ -452,7 +452,7 @@ pub async fn read_balance(wallet: &mut GuardedWallet, account: AccountId) -> Res
     let view = wallet
         .get_account_view(Actor::native_balance(account))
         .await
-        .map_err(|e| anyhow!("get_account_view({account}): {e}"))?;
+        .with_context(|| format!("get_account_view({account})"))?;
     Ok(view.and_then(|a| a.data.native_balance().ok()).unwrap_or(0))
 }
 
@@ -464,7 +464,7 @@ pub async fn public_actor_state(
     let view = wallet
         .get_account_view(Actor::new(account, program))
         .await
-        .map_err(|e| anyhow!("get_account_view({account}, {program}): {e}"))?;
+        .with_context(|| format!("get_account_view({account}, {program})"))?;
     Ok(view.map_or_else(Vec::new, |a| a.data.actor_state(program).to_vec()))
 }
 
@@ -473,7 +473,8 @@ const STATUS_UNREACHABLE: &str = "Could not reach the network to check your acco
 
 fn status_unreachable(cause: anyhow::Error) -> anyhow::Error {
     eprintln!("{cause:#}");
-    anyhow!(STATUS_UNREACHABLE)
+    // The last cause says what to fix ("Connection refused", "invalid peer certificate"; 0.3.4).
+    anyhow!("{STATUS_UNREACHABLE} ({})", cause.root_cause())
 }
 
 /// The app wallet's balances, holding and room entry. A read that fails is an error, never a
@@ -4017,7 +4018,9 @@ mod tests {
         let err = read_app_status(&mut wallet, None, None, None)
             .await
             .unwrap_err();
-        assert_eq!(format!("{err:#}"), STATUS_UNREACHABLE);
+        let words = format!("{err:#}");
+        assert!(words.starts_with(STATUS_UNREACHABLE), "{words}");
+        assert!(words.contains("refused"), "{words}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -12,6 +12,7 @@
 //! - Prover discovery (`prover_status`)
 //! - Pinned fees for a game claim's public sends, sent without a simulation (`pinned`, 0.3.3)
 
+pub mod certs;
 pub mod guard;
 pub mod network;
 pub mod ops;

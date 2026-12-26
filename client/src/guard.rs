@@ -128,7 +128,16 @@ impl std::fmt::Display for GuardError {
     }
 }
 
-impl std::error::Error for GuardError {}
+impl std::error::Error for GuardError {
+    /// What is under the client's own words (0.3.4): "client error (Connect)" alone hides
+    /// whether the connection was refused or the certificate check failed.
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Client(e) => e.source(),
+            Self::Refused(_) => None,
+        }
+    }
+}
 
 impl From<GuardError> for ExecutionFailureKind {
     fn from(e: GuardError) -> Self {
