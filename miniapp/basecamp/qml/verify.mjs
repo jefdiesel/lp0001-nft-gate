@@ -8,7 +8,9 @@
 //   - No optional chaining or nullish coalescing
 //   - No Java reserved words as identifiers
 //   - Bytes as plain arrays of numbers (0..255); timestamps as plain JS numbers (< 2^53 ms)
-//   - JSON-RPC over XMLHttpRequest (getAccountView, getLastBlockId, getBlock)
+//   - JSON-RPC over XMLHttpRequest (getAccountView, getLastBlockId, getBlock), or over the
+//     app's own `rpc(method, params, done)` hook when one is given (Basecamp gives QML no
+//     network, so an app's C++ backend makes the three reads)
 //
 // TRUST: this trusts the RPC it reads for slot state, block time, and that the gate account runs
 // the pinned immutable image. LEZ block headers carry no state root, so this verifier cannot
@@ -397,6 +399,10 @@ export function blockTimestamp(b64) {
 /**
  * Perform one JSON-RPC 2.0 POST call using XMLHttpRequest.
  * `onDone(errorStringOrNull, resultOrNull)` is invoked exactly once.
+ *
+ * When `opts.rpc` is a function, it makes the call instead and no XMLHttpRequest is made:
+ * `opts.rpc(method, params, done)`, where `done(errorOrNull, result)` gives the JSON-RPC
+ * `result` (any error text, or null). `url` is then not used.
  */
 export function rpcCallXhr(url, method, params, onDone, opts) {
     var settled = false
@@ -404,6 +410,20 @@ export function rpcCallXhr(url, method, params, onDone, opts) {
         if (settled) return
         settled = true
         onDone(err, res)
+    }
+    if (opts && typeof opts.rpc === "function") {
+        try {
+            opts.rpc(method, params, function(hookErr, hookRes) {
+                if (hookErr) {
+                    finish(method + ": " + String(hookErr && hookErr.message ? hookErr.message : hookErr), null)
+                    return
+                }
+                finish(null, hookRes === undefined ? null : hookRes)
+            })
+        } catch (eHook) {
+            finish(method + ": " + String(eHook && eHook.message ? eHook.message : eHook), null)
+        }
+        return
     }
     var xhr
     try {
@@ -531,6 +551,8 @@ function asUtf8Bytes(val) {
  *   - `proof`: `{ gate, slot }` (32-byte arrays, or base58 gate / 64-hex slot)
  *   - `use`: `{ callerIdentity, purpose, nonce }` (app's own values; never taken from the proof)
  *   - `createXhr` / `timeoutMs`: optional XHR factory / timeout
+ *   - `rpc`: optional `rpc(method, params, done)` hook that makes the three reads instead of
+ *     XMLHttpRequest (see rpcCallXhr); `rpcUrl` may then be empty
  *
  * Calls `onDone({ name, code, fact, now, pda, blockId, rpc, error })`.
  */
@@ -588,14 +610,14 @@ export function verifyOffchainXhr(args, onDone) {
         return
     }
 
-    if (!rpcUrl) {
+    if (!rpcUrl && typeof a.rpc !== "function") {
         fail("RPC_UNAVAILABLE", 7, "no RPC URL configured for this network")
         return
     }
 
     var ctx = contextOffchain(zoneId, pinnedGate, callerIdentity, purpose, nonce)
     var expected = binding(nftProgram, collection, ctx)
-    var xhrOpts = { createXhr: a.createXhr, timeoutMs: a.timeoutMs }
+    var xhrOpts = { createXhr: a.createXhr, timeoutMs: a.timeoutMs, rpc: a.rpc }
 
     readChainXhr(rpcUrl, pinnedGate, proofSlot, function(err, chain) {
         if (err) {
