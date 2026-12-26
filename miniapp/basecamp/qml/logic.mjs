@@ -5,7 +5,7 @@
 // no nullish coalescing, no Java reserved words.
 // Wallet contract matches Names (`provider_proof.rs` app_view / Status::view / WalletError).
 // Wallet plumbing (find/open Names, busy retry) is not here: Main.qml uses the copied
-// Names Wallet SDK (./NamesWallet.qml and ./NamesWalletSDK.mjs) for that.
+// Names Wallet SDK (./NamesWalletSDK.mjs) for that.
 
 import {
     QUANT_MS,

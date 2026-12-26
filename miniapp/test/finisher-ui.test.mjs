@@ -162,11 +162,12 @@ test('saved claims read as one plain line each, with Try again only where it can
   assert.equal(sent.tone, 'pending');
   assert.equal(sent.canRetry, false);
   assert.equal(sent.onItsWay, true);
-  assert.equal(sent.note, '');
+  // One line, the newest state (0.9): the referee's note replaces "Verified" when it has one.
   const waiting = FinUi.claimRow({ game_id: GAME, state: 'verified', note: 'You finished Gauntlet Run: the referee is waiting for its funds.' });
-  assert.equal(waiting.line, 'Verified. Your Finisher NFT is on its way.');
-  assert.equal(waiting.note, 'You finished Gauntlet Run: the referee is waiting for its funds.');
-  assert.equal(FinUi.claimRow({ state: 'landed', number: 2, note: 'old words' }).note, '');
+  assert.equal(waiting.line, 'You finished Gauntlet Run: the referee is waiting for its funds.');
+  assert.equal(waiting.note, undefined, 'no second line');
+  assert.equal(FinUi.claimRow({ state: 'landed', number: 2, note: 'old words' }).line, 'You hold Finisher NFT #2.');
+  assert.match(FinUi.claimRow({ state: 'sent', unreachable: true, note: 'old words' }).line, /couldn't be reached/);
   const busy = FinUi.claimRow({ game_id: GAME, title: '', message: 'The referee is busy.', can_retry: true });
   assert.equal(busy.title, 'this game');
   assert.equal(busy.tone, 'pending');

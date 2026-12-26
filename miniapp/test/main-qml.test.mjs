@@ -1657,13 +1657,15 @@ test('0.8.2: a claim job that ends landed or on its way changes its row from the
     replay_cid: 'zrun', message: ON_ITS_WAY_WORDS } });
   const row = FinUi.claimRow(g.m.finClaimsShown[0]);
   assert.deepEqual([row.onItsWay, row.canRetry, row.line], [true, false, 'Verified. Finisher NFT #4 is on its way.']);
-  // A first claim has no row yet: none is made up (the list brings it, with its title).
+  // A first claim has no row yet: it gets one from the sheet's game and this answer (0.9; 0.8.2
+  // waited for the list, and the row was missing for a while).
   const h = finMain();
   openSheet(h);
   startClaim(h);
   h.m.pollFinisherJob();
   h.h.take('job').reply({ ok: true, state: 'done', words: LANDED_WORDS, result: { game_id: G, state: 'landed', number: 4, message: LANDED_WORDS } });
-  assert.equal(h.m.finClaims.length, 0);
+  assert.deepEqual([h.m.finClaims.length, h.m.finClaims[0].title, h.m.finClaims[0].state], [1, 'Gauntlet Run', 'landed']);
+  assert.deepEqual(h.m.finClaimsShown, [], 'landed: in Your copies, not in the card');
 });
 
 test('0.8.2: Check now, a quote and a start that find the claim accepted change its row at once', () => {
@@ -1679,7 +1681,7 @@ test('0.8.2: Check now, a quote and a start that find the claim accepted change 
   n.m.takeFinisherClaims([finClaim()]);
   n.m.watchFinisherCopy();
   n.h.take('finisher', 'status').reply({ ok: true, claim: finClaim({ note: 'Printing: 2 ahead of yours.' }) });
-  assert.equal(FinUi.claimRow(n.m.finClaimsShown[0]).note, 'Printing: 2 ahead of yours.');
+  assert.equal(FinUi.claimRow(n.m.finClaimsShown[0]).line, 'Printing: 2 ahead of yours.');
   // A quote that finds it accepted already.
   const q = finMain();
   q.m.takeFinisherClaims([finClaim()]);
@@ -2161,4 +2163,103 @@ test('0.8.0 review: a claim a status read finds on chain (after a reopen) says s
     o.h.take('status').reply({ ...proverStatus(false), active_job: job });
     assert.deepEqual([o.m.colClaimLine, o.m.colClaimError, o.m.colSentClaims.length], ['', '', 1], JSON.stringify(job));
   }
+});
+
+test('0.9: a first claim gets its row the moment it is verified, kept through older claims lists', () => {
+  const f = finMain();
+  const G = FIN_QUOTE.game_id.toLowerCase();
+  // The claims list read when the sheet opened knew nothing of this game.
+  f.m.refreshFinisherClaims();
+  const early = f.h.take('finisher', 'claims');
+  openSheet(f);
+  startClaim(f);
+  f.m.pollFinisherJob();
+  f.h.take('job').reply({ ok: true, state: 'done', words: 'Verified. Your Finisher NFT #2 is on its way.',
+    result: { state: 'verified', number: 2, replay_cid: 'zrun', answer: { ok: true, state: 'verified', message: 'Verified.', replay_cid: 'zrun', number: '2' } } });
+  assert.equal(f.m.finClaimsShown.length, 1, 'its row shows at once');
+  const row = FinUi.claimRow(f.m.finClaimsShown[0]);
+  assert.deepEqual([row.gameId, row.title, row.onItsWay], [G, 'Gauntlet Run', true]);
+  assert.match(row.line, /Finisher NFT #2 is on its way/);
+  // The list asked before the claim existed answers late: the row stays.
+  early.reply({ ok: true, claims: [] });
+  assert.equal(f.m.finClaimsShown.length, 1, 'an older list never takes the row away');
+  // The list asked at once on the change: the core's own row (with the referee's note) replaces it.
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [{ game_id: G, title: 'Gauntlet Run', state: 'verified', number: 2,
+    message: 'Verified.', note: 'You finished Gauntlet Run: your Finisher NFT is being printed on chain.' }] });
+  assert.equal(FinUi.claimRow(f.m.finClaimsShown[0]).line, 'You finished Gauntlet Run: your Finisher NFT is being printed on chain.');
+  // Past CLAIM_HOLD_MS the core's list decides alone.
+  f.h.clock.now += FinUi.CLAIM_HOLD_MS + 1;
+  f.m.takeFinisherClaims([]);
+  assert.equal(f.m.finClaimsShown.length, 0);
+});
+
+test('0.9: a state change seen by the watch asks for the claims list at once', () => {
+  const f = finMain();
+  const A = 'fe1ceb2d5b6231c208f69ac7aabaf102';
+  f.m.takeFinisherClaims([{ game_id: A, title: 'Gauntlet Run', state: 'verified', number: 2 }]);
+  f.m.watchFinisherCopy();
+  f.h.take('finisher', 'status').reply({ ok: true, claim: { game_id: A, title: 'Gauntlet Run', state: 'sent', number: 2 } });
+  assert.equal(f.h.waiting('finisher'), 1, 'claims asked');
+  // An older list (still "verified") doesn't move the row back.
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [{ game_id: A, title: 'Gauntlet Run', state: 'verified', number: 2 }] });
+  assert.equal(f.m.finClaims[0].state, 'sent');
+  // The same state again: no extra list.
+  f.m.watchFinisherCopy();
+  f.h.take('finisher', 'status').reply({ ok: true, claim: { game_id: A, title: 'Gauntlet Run', state: 'sent', number: 2 } });
+  assert.equal(f.h.waiting('finisher'), 0);
+});
+
+test('0.9: upsertClaim and mergeClaims', () => {
+  const A = 'aa';
+  const added = FinUi.upsertClaim([], A, { state: 'verified', number: 3 }, { title: 'Santa Run', completion: true });
+  assert.deepEqual([added[0].game_id, added[0].title, added[0].completion, added[0].state], [A, 'Santa Run', true, 'verified']);
+  assert.deepEqual(FinUi.upsertClaim([], '', { state: 'verified' }), []);
+  const patched = FinUi.upsertClaim([{ game_id: A, title: 'Santa Run', state: '', note: 'x' }], A, { state: 'sent' });
+  assert.deepEqual([patched.length, patched[0].state, patched[0].note], [1, 'sent', 'x']);
+  const held = { [A]: true };
+  assert.equal(FinUi.mergeClaims(added, [], held).length, 1);
+  assert.equal(FinUi.mergeClaims(added, [], {}).length, 0, 'not held: the list decides');
+  assert.equal(FinUi.mergeClaims(added, [{ game_id: A, state: 'landed' }], held)[0].state, 'landed', 'a later state wins');
+  assert.equal(FinUi.mergeClaims([{ game_id: A, state: '' }], [], held).length, 0, 'only accepted claims are kept');
+  assert.equal(FinUi.claimStateChanged(added, { game_id: A, state: 'verified' }), false);
+  assert.equal(FinUi.claimStateChanged(added, { game_id: A, state: 'sent' }), true);
+  assert.equal(FinUi.claimStateChanged([], { game_id: A, state: 'verified' }), true);
+});
+
+test('0.9: the sheet shows one line for a claim on its way: the referee\'s newer note replaces "Verified"', () => {
+  const f = finMain();
+  const G = FIN_QUOTE.game_id.toLowerCase();
+  openSheet(f);
+  startClaim(f);
+  f.m.pollFinisherJob();
+  const verified = 'Verified. Your Completion NFT is on its way: see Logos Pioneers → Collections.';
+  f.h.take('job').reply({ ok: true, state: 'done', words: verified,
+    result: { state: 'verified', number: 0, replay_cid: 'zrun', answer: { ok: true, state: 'verified', message: verified, replay_cid: 'zrun', number: '' } } });
+  assert.equal(f.m.finIntent.line, verified);
+  f.h.take('finisher', 'claims').reply({ ok: true, claims: [] });
+  const printing = 'You finished Santa Run: your Completion NFT is being printed on chain.';
+  f.m.watchFinisherCopy();
+  f.h.take('finisher', 'status').reply({ ok: true, claim: { game_id: G, state: 'sent', message: verified, note: printing } });
+  assert.equal(f.m.finIntent.line, printing, 'one line, the newer state');
+  assert.equal(FinUi.onItsWayLine({ message: verified, note: '' }), verified);
+  assert.equal(FinUi.onItsWayLine({ state: 'verified', number: 3 }), 'Verified. Finisher NFT #3 is on its way.');
+});
+
+test('0.9: the game claim sheet says "about X (at most Y)" once the quote gives a likely cost (placeholder field)', () => {
+  assert.equal(FinUi.QUOTE_LIKELY.placeholder, true, 'the core has not named its field yet');
+  // Today's quote: the caps alone, as in 0.8.2.
+  const now = FinUi.sheetModel(FIN_QUOTE);
+  assert.deepEqual(now.lines.map((l) => l.value), ['about 3,100,000 LEZ to store it (4,000 bytes)', 'about 2,000,000 LEZ to open it', 'about 5,100,000 LEZ']);
+  assert.equal(now.likelyTotal, -1);
+  const q = { ...FIN_QUOTE, [FinUi.QUOTE_LIKELY.object]: { storage: '1200000', holding: '2000000', total: '3200000' } };
+  const m = FinUi.sheetModel(q);
+  assert.deepEqual(m.lines.map((l) => l.value), [
+    'about 1,200,000 LEZ (at most 3,100,000 LEZ) to store its 4,000 bytes',
+    'about 2,000,000 LEZ to open it',
+    'about 3,200,000 LEZ (at most 5,100,000 LEZ)',
+  ]);
+  assert.equal(m.likelyTotal, 3200000);
+  assert.equal(m.total, 5100000, 'enough or not is still judged on the cap');
+  assert.equal(FinUi.likelyCost({ [FinUi.QUOTE_LIKELY.object]: { total: 'x' } }, 'total'), -1);
+  assert.equal(FinUi.costWords(-1, '7'), 'about 7 LEZ');
 });

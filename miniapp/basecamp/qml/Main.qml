@@ -129,6 +129,49 @@ Item {
     property string copyFeedback: ""
     property string copyFeedbackFor: ""
 
+    // ── Proof requests from other apps (0.9, LP-0001 T4) ─────────────────────
+    // The request on the sheet (an item of Ui.readProofRequests), and how many wait behind it.
+    property var sheetReq: null
+    property int sheetMore: 0
+    // "" (no sheet), ask, approving, declining, progress, done, failed, declined, or gone.
+    property string sheetPhase: ""
+    property string sheetLine: ""
+    property string sheetLineTone: ""
+    property string sheetDetail: ""
+    property string sheetFailCode: ""
+    property string sheetGoneLine: ""
+    property string sheetBackLine: ""
+    // Back or Close was pressed on an answered sheet: the next request may take its place.
+    property bool sheetLeft: false
+    // Requests answered here (approved or declined): never shown again.
+    property var sheetAnswered: ({})
+    // When a read was sent and not answered yet (ms; 0: none): one at a time.
+    property double sheetPollSentMs: 0
+    property double sheetProgressSentMs: 0
+    // The core can't say how another app's proof goes (no owner read of it yet).
+    property bool sheetProgressUnknown: false
+    property double sheetNowMs: 0
+    readonly property var proofSheet: Ui.proofSheetModel(sheetReq, {
+        collection: collectionId,
+        program: nftProgram,
+        publicBalance: publicBalance,
+        privateBalance: privateBalance,
+        pendingPrivate: pendingPrivateBalance,
+        balancesKnown: !usingNamesWallet && coreSync.known,
+        proverReady: proverReady,
+        holdsNftKnown: !usingNamesWallet && coreSync.known,
+        holdsNft: holdsNft,
+        // Its words point at Get a top-up only when the button can show.
+        topupReady: Ui.proofSheetCallable("topup", stubMode !== ""),
+        nowMs: sheetNowMs
+    })
+    // Get a top-up (the faucet's /faucet/pioneers/topup, asked through the core).
+    property bool topupBusy: false
+    property string topupLine: ""
+    property string topupTone: ""
+    readonly property bool topupOfferedNow: Ui.proofSheetCallable("topup", stubMode !== "")
+        && Ui.topupOffered({ namesWallet: usingNamesWallet, faucetClaimed: faucetClaimedNow, holdsNft: holdsNft })
+
     // ── In-app approval sheets (for built-in wallet SDK requests) ────────────
     property var pendingAccessRequest: null
     property var pendingClaimRequest: null
@@ -374,6 +417,9 @@ Item {
     property bool finFaucetBusy: false
     property string finFaucetLine: ""
     property var finClaims: []
+    // Claims seen accepted moments ago, {game id: until ms} (0.9): a claims list asked before the
+    // change keeps their rows (FinUi.mergeClaims).
+    property var finClaimHeld: ({})
     // After the referee accepted: ask until the copy is in a block (or POLL_FOR_MS passed), for
     // every claim on its way at once (0.7.2): {game_id: until ms}, asked in turn.
     property var finWatchUntil: ({})
@@ -646,6 +692,25 @@ Item {
         repeat: true
         running: root.activeProofReq !== null && root.enterBusy && root.pendingProofRequest === null
         onTriggered: root.pollMembershipProof()
+    }
+
+    // Other apps' proof requests: read every 2 s while the app is open (0.9).
+    Timer {
+        id: proofSheetPollTimer
+        interval: Ui.PROOF_SHEET_POLL_MS
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: root.pollProofRequests()
+    }
+
+    // An approved request from another app: follow its proof until it ends.
+    Timer {
+        interval: Ui.PROOF_SHEET_PROGRESS_MS
+        repeat: true
+        running: root.sheetPhase === "progress" && !root.sheetProgressUnknown
+        triggeredOnStart: true
+        onTriggered: root.pollSheetProgress()
     }
 
     Timer {
@@ -1101,8 +1166,11 @@ Item {
                 var line = String(res.message || "")
                 finPatch({ done: true, quote: null, line: line, lineTone: String(res.state || "") === "landed" ? "good" : "pending" })
                 // Its row in the claims card says the same at once (0.8.2).
-                if (FinUi.acceptedState(res.state)) finClaims = FinUi.patchClaim(finClaims, finSheetGame(), { state: res.state,
-                    number: res.number, message: line, replay_cid: res.replay_cid, answer: res.answer })
+                if (FinUi.acceptedState(res.state)) {
+                    finClaims = FinUi.upsertClaim(finClaims, finSheetGame(), { state: res.state,
+                        number: res.number, message: line, replay_cid: res.replay_cid, answer: res.answer }, finClaimBase(finSheetGame()))
+                    holdClaim(finSheetGame(), true)
+                }
                 answerFinisherWith(FinUi.fromCore(res.answer, { ok: true, message: line, replayCid: res.replay_cid,
                     state: res.state, number: res.number }))
                 refreshFinisherClaims()
@@ -1163,6 +1231,7 @@ Item {
                 finClaimBusy = false
                 // The core's saved claim: its row says what the sheet says at once (0.8.2).
                 finClaims = FinUi.withClaim(finClaims, res.already)
+                holdClaim(gameId, FinUi.acceptedState(res.already.state))
                 var view = FinUi.claimRow(res.already)
                 var line = String(res.already.message || view.line)
                 showFinLine(gameId, line, view.onItsWay ? "pending" : "good")
@@ -1212,10 +1281,14 @@ Item {
                 showFinLine(finJobGame, String(job.words || result.message || ""), String(result.state || "") === "landed" ? "good" : "pending")
                 // Its row in the claims card says the same from this answer (0.8.2), not only once
                 // the claims list asked below gets through: the core answers one call at a time,
-                // and a list that waits too long behind the others is dropped.
-                if (FinUi.acceptedState(result.state)) finClaims = FinUi.patchClaim(finClaims, finJobGame, { state: result.state, number: result.number,
-                    message: finLine, replay_cid: result.replay_cid, answer: result.answer, code: "",
-                    can_retry: false, lost: false, unreachable: false })
+                // and a list that waits too long behind the others is dropped. A first claim of the
+                // game has no row yet: it gets one now (0.9), kept through the lists that follow.
+                if (FinUi.acceptedState(result.state)) {
+                    finClaims = FinUi.upsertClaim(finClaims, finJobGame, { state: result.state, number: result.number,
+                        message: finLine, replay_cid: result.replay_cid, answer: result.answer, code: "",
+                        can_retry: false, lost: false, unreachable: false }, finClaimBase(finJobGame))
+                    holdClaim(finJobGame, true)
+                }
                 if (finIntent && finSheetGame() === finJobGame) {
                     finPatch({ done: true })
                     answerFinisherWith(FinUi.fromCore(result.answer, { ok: true, message: finLine,
@@ -1322,10 +1395,14 @@ Item {
             var res = parseJson(raw)
             if (!res || res.ok !== true || !res.claim) return
             var c = res.claim
+            // A new state (verified, sent, landed, or given up): the list is asked at once (0.9).
+            var changed = FinUi.claimStateChanged(finClaims, c)
             // The claims card says what the sheet says, from this same answer (0.8.2): never
             // "on its way" under a sheet that says it landed, while the claims list asked below
             // waits behind the other calls (or is dropped when it waits too long).
             finClaims = FinUi.withClaim(finClaims, c)
+            holdClaim(game, FinUi.acceptedState(c.state))
+            if (changed && !finWatching(game)) refreshFinisherClaims()
             if (!finWatching(game)) return
             if (String(c.state || "") === "landed") {
                 stopWatchingFinisher(game)
@@ -1333,8 +1410,9 @@ Item {
                 refreshFinisherClaims()
                 refreshCollections(null)
             } else if (FinUi.acceptedState(c.state)) {
-                // Still on its way: the referee's own words say where it is.
-                if (String(c.note || "") !== "") showSheetLine(game, String(c.message || "") + " " + String(c.note), "pending")
+                // Still on its way: the referee's own words say where it is, in place of the
+                // "Verified" line (0.9: one line, the newer state).
+                if (String(c.note || "") !== "") showSheetLine(game, FinUi.onItsWayLine(c), "pending")
                 // The referee lost it and it is being sent again: watched long enough, once, for
                 // the core to give up (GIVE_UP_AFTER) and offer Try again (0.7.2).
                 if (c.lost === true && finWatchRenewed[game] !== true) {
@@ -1345,7 +1423,7 @@ Item {
                     finWatchRenewed = renewed
                     watchFinisherGame(game)
                 }
-                if (String(c.note || "") !== "" || c.lost === true || c.unreachable === true) refreshFinisherClaims()
+                if (changed || String(c.note || "") !== "" || c.lost === true || c.unreachable === true) refreshFinisherClaims()
             } else {
                 // The referee gave up on printing it, or no longer has it: the claims card says
                 // why and offers Try again.
@@ -1365,7 +1443,10 @@ Item {
             finCheckingGame = ""
             var c = res && res.ok === true && res.claim ? res.claim : null
             // Its row says what the core just said (0.8.2).
-            if (c) finClaims = FinUi.withClaim(finClaims, c)
+            if (c) {
+                finClaims = FinUi.withClaim(finClaims, c)
+                holdClaim(game, FinUi.acceptedState(c.state))
+            }
             if (c && String(c.state || "") === "landed") refreshCollections(null)
             // The referee lost it and it is being sent again: watched, so the resends go on and
             // Try again shows once the core gives up (0.7.2).
@@ -1382,7 +1463,36 @@ Item {
         }, 15000)
     }
 
-    function takeFinisherClaims(claims) {
+    // What a claim's row starts from when the list has none yet: the sheet's game title and NFT.
+    function finClaimBase(game) {
+        var g = String(game || "").toLowerCase()
+        var q = finIntent && finSheetGame() === g ? finIntent.quote : null
+        var title = q && typeof q.title === "string" && q.title !== "" ? q.title
+            : (finIntent && finSheetGame() === g ? String(finIntent.title || "") : "")
+        return { title: title, completion: q !== null && q !== undefined && q.nft === "completion" }
+    }
+
+    // Keeps (`on`) or lets go of a claim's row against older claims lists (0.9).
+    function holdClaim(game, on) {
+        var g = String(game || "").toLowerCase()
+        if (g === "") return
+        var next = {}
+        var k = Object.keys(finClaimHeld)
+        for (var i = 0; i < k.length; i++) if (k[i] !== g) next[k[i]] = finClaimHeld[k[i]]
+        if (on === true) next[g] = Date.now() + FinUi.CLAIM_HOLD_MS
+        finClaimHeld = next
+    }
+
+    function heldClaimGames() {
+        var now = Date.now()
+        var out = {}
+        var k = Object.keys(finClaimHeld)
+        for (var i = 0; i < k.length; i++) if (finClaimHeld[k[i]] > now) out[k[i]] = true
+        return out
+    }
+
+    function takeFinisherClaims(incoming) {
+        var claims = FinUi.mergeClaims(finClaims, incoming, heldClaimGames())
         finClaims = claims
         finClaimsRead = true
         // Copies still on its way (Pioneers was closed meanwhile): each is asked until it
@@ -1631,6 +1741,9 @@ Item {
             } else if (stubMode === "claim_done") {
                 activeClaimReq = { state: "done", phase: "done" }
                 claimLine = Ui.CLAIM_DONE_LINE
+            } else if (Stub.isSheetStubMode(stubMode)) {
+                // Another app's proof request (0.9): the sheet's buttons pressed as a person would.
+                runSheetStubScript()
             } else if (FinUi.isFinisherStubMode(stubMode)) {
                 // A person who never entered the room finished a game in LNS Browser.
                 activeTab = ColUi.TAB_COLLECTIONS
@@ -2225,6 +2338,246 @@ Item {
         var id = pendingAccessRequest.id
         pendingAccessRequest = null
         callModule(Ui.CORE_MODULE, "reject_request", [id], function() {})
+    }
+
+    // ── Proof requests from other apps (0.9, LP-0001 T4) ─────────────────────
+    // Another app asked logos_pioneers_core for a membership proof and brought this app forward.
+    // The sheet says who asks and what each side learns before anything is proved; Approve or
+    // Not now answers it, and Back returns the person to that app. Calls: Ui.proofSheetCall.
+
+    function pollProofRequests() {
+        // One read at a time; one that never answered is given up after 30 s.
+        if (sheetPollSentMs > 0 && Date.now() - sheetPollSentMs < 30000) return
+        var c = Ui.proofSheetCall("pending")
+        sheetPollSentMs = Date.now()
+        callModule(c.module, c.method, c.args, function(raw) {
+            sheetPollSentMs = 0
+            var res = Ui.readProofRequests(raw, Date.now(), Ui.APP_NAME)
+            if (res.ok) applyProofRequests(res.items)
+        }, 15000)
+    }
+
+    function applyProofRequests(items) {
+        var now = Date.now()
+        sheetNowMs = now
+        var open = []
+        for (var i = 0; i < items.length; i++) {
+            if (sheetAnswered[items[i].id] !== true) open.push(items[i])
+        }
+        // The request on the sheet ended before it was answered here: expired, or withdrawn.
+        if (sheetReq !== null && sheetPhase === "ask" && !Ui.hasProofRequest(open, sheetReq.id)) {
+            var gone = sheetReq
+            clearProofSheet()
+            sheetPhase = "gone"
+            sheetGoneLine = Ui.requestGoneLine(gone.app, Ui.requestExpired(gone, now))
+        }
+        var answered = sheetPhase === "done" || sheetPhase === "failed" || sheetPhase === "declined"
+        var free = sheetReq === null || (answered && sheetLeft)
+        if (free && open.length > 0) openProofSheet(open[0])
+        var more = 0
+        for (var j = 0; j < open.length; j++) {
+            if (sheetReq === null || open[j].id !== sheetReq.id) more++
+        }
+        sheetMore = more
+    }
+
+    function openProofSheet(req) {
+        clearProofSheet()
+        sheetReq = req
+        sheetPhase = "ask"
+        topupLine = ""
+        topupTone = ""
+        // The balance and the proving tools as they are now, for the cost and the buttons.
+        if (!usingNamesWallet) refreshCoreStatus(null)
+        if (typeof flick !== "undefined" && flick) flick.contentY = 0
+    }
+
+    function clearProofSheet() {
+        sheetReq = null
+        sheetPhase = ""
+        sheetLine = ""
+        sheetLineTone = ""
+        sheetDetail = ""
+        sheetFailCode = ""
+        sheetGoneLine = ""
+        sheetBackLine = ""
+        sheetLeft = false
+        sheetProgressUnknown = false
+        sheetProgressSentMs = 0
+    }
+
+    function markSheetAnswered(id) {
+        var m = {}
+        for (var k in sheetAnswered) m[k] = sheetAnswered[k]
+        m[id] = true
+        sheetAnswered = m
+    }
+
+    function approveAppRequest() {
+        if (sheetReq === null || sheetPhase !== "ask" || !proofSheet || !proofSheet.canApprove) return
+        var req = sheetReq
+        sheetPhase = "approving"
+        sheetLine = Ui.PROOF_SHEET_STARTING_LINE
+        sheetLineTone = ""
+        var c = Ui.proofSheetCall("approve", req.id)
+        callModule(c.module, c.method, c.args, function(raw) {
+            if (sheetReq === null || sheetReq.id !== req.id || sheetPhase !== "approving") return
+            var res = Ui.readApproveReply(raw, req.app)
+            if (res.ok) {
+                markSheetAnswered(req.id)
+                applySheetStatus(res.status)
+                if (!Ui.proofSheetCallable("progress", stubMode !== "")) {
+                    sheetProgressUnknown = true
+                    sheetLine = Ui.progressUnknownLine(req.app)
+                }
+            } else if (res.ended) {
+                // The press ended it (no proving tools, say): the app hears the same code.
+                markSheetAnswered(req.id)
+                applySheetStatus({ state: "failed", code: res.code })
+            } else if (res.gone) {
+                markSheetAnswered(req.id)
+                clearProofSheet()
+                sheetPhase = "gone"
+                sheetGoneLine = res.line
+            } else {
+                // Nothing started and the request still waits: say why, and read the tools and
+                // the balance again (they may be why).
+                sheetPhase = "ask"
+                sheetLine = res.line
+                sheetLineTone = "bad"
+                if (!usingNamesWallet) refreshCoreStatus(null)
+            }
+        }, 30000)
+    }
+
+    function applySheetStatus(status) {
+        var p = Ui.proofSheetProgress(status, sheetReq !== null ? sheetReq.app : "", topupOfferedNow)
+        sheetPhase = p.phase
+        sheetLine = p.line
+        sheetLineTone = p.tone
+        sheetDetail = p.detail
+        sheetFailCode = p.phase === "failed" && status && status.code ? String(status.code) : ""
+        // The fees were spent, or the reason may be the balance: read the wallet again.
+        if (p.phase !== "progress" && !usingNamesWallet) refreshCoreStatus(null)
+    }
+
+    function pollSheetProgress() {
+        if (sheetReq === null || sheetPhase !== "progress" || sheetProgressUnknown) return
+        if (sheetProgressSentMs > 0 && Date.now() - sheetProgressSentMs < 30000) return
+        var req = sheetReq
+        if (!Ui.proofSheetCallable("progress", stubMode !== "")) {
+            sheetProgressUnknown = true
+            sheetLine = Ui.progressUnknownLine(req.app)
+            return
+        }
+        var c = Ui.proofSheetCall("progress", req.id)
+        sheetProgressSentMs = Date.now()
+        callModule(c.module, c.method, c.args, function(raw) {
+            sheetProgressSentMs = 0
+            if (sheetReq === null || sheetReq.id !== req.id || sheetPhase !== "progress") return
+            var res = Ui.readProgressReply(raw)
+            if (res.missing) {
+                sheetProgressUnknown = true
+                sheetLine = Ui.progressUnknownLine(req.app)
+            } else if (res.ok) {
+                applySheetStatus(res.status)
+            }
+        }, 15000)
+    }
+
+    function declineAppRequest() {
+        if (sheetReq === null || sheetPhase !== "ask") return
+        var req = sheetReq
+        sheetPhase = "declining"
+        sheetLine = Ui.PROOF_SHEET_TELLING_LINE
+        sheetLineTone = ""
+        var c = Ui.proofSheetCall("reject", req.id)
+        callModule(c.module, c.method, c.args, function(raw) {
+            if (sheetReq === null || sheetReq.id !== req.id || sheetPhase !== "declining") return
+            var res = Ui.readRejectReply(raw, req.app)
+            if (res.ok) {
+                markSheetAnswered(req.id)
+                sheetPhase = "declined"
+                sheetLine = res.line
+                sheetLineTone = ""
+            } else if (res.gone) {
+                markSheetAnswered(req.id)
+                clearProofSheet()
+                sheetPhase = "gone"
+                sheetGoneLine = res.line
+            } else {
+                sheetPhase = "ask"
+                sheetLine = res.line
+                sheetLineTone = "bad"
+            }
+        }, 15000)
+    }
+
+    // Brings the asking app forward (Basecamp's basecamp.apps.launch, listed under `uses`).
+    function backToRequester() {
+        if (sheetReq === null) return
+        var app = sheetReq.app
+        sheetLeft = true
+        var b = resolveBridge()
+        if (b && b.request) {
+            sheetBackLine = Ui.openingAppLine(app)
+            b.request("basecamp.apps.launch", { app: app }, function() {})
+        } else {
+            sheetBackLine = "Open " + app + " from Basecamp's menu."
+        }
+    }
+
+    function closeProofSheet() {
+        if (sheetPhase === "gone") {
+            sheetPhase = ""
+            sheetGoneLine = ""
+            return
+        }
+        if (sheetPhase !== "done" && sheetPhase !== "failed" && sheetPhase !== "declined") return
+        clearProofSheet()
+        // Another request may be waiting behind this one.
+        pollProofRequests()
+    }
+
+    // Practice data only (stubMode "sheet-*", "topup-*"): presses the sheet's buttons in order.
+    function runSheetStubScript() {
+        var s = Stub.sheetStubScript(stubMode)
+        runLater(function() {
+            if (s.wallet && typeof walletCard !== "undefined") {
+                flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, walletCard.y + mainCol.y - 24))
+            }
+            if (s.topup) requestTopup()
+            if (s.approve) approveAppRequest()
+            if (s.decline) declineAppRequest()
+            if (s.back) runLater(function() { backToRequester() }, 2500)
+        }, 1200)
+    }
+
+    // ── Get a top-up (an owner-only core call to the faucet's top-up route) ──
+
+    function requestTopup() {
+        if (topupBusy) return
+        topupBusy = true
+        topupTone = ""
+        topupLine = Ui.TOPUP_ASKING_LINE
+        if (!Ui.proofSheetCallable("topup", stubMode !== "")) {
+            topupBusy = false
+            topupTone = "bad"
+            topupLine = Ui.TOPUP_NOT_YET_LINE
+            return
+        }
+        var before = currentWalletSnapshot()
+        var c = Ui.proofSheetCall("topup")
+        callModule(c.module, c.method, c.args, function(raw) {
+            topupBusy = false
+            var res = Ui.readTopupReply(raw)
+            topupLine = res.line
+            topupTone = res.ok ? "good" : "bad"
+            if (res.ok) {
+                watchTx("faucet", before)
+                refreshBalancesAfterFaucet()
+            }
+        }, 30000)
     }
 
     // ── Faucet claim (active wallet's public account -> /faucet/pioneers) ────
@@ -4358,6 +4711,31 @@ Item {
                 networkDetail: Ui.walletBadgeLine(root.activeWalletModule)
             }
 
+            // Another app's membership proof request (0.9): above every tab, first thing seen.
+            ProofRequestSheet {
+                look: root.look
+                model: root.proofSheet
+                phase: root.sheetPhase
+                line: root.sheetLine
+                lineTone: root.sheetLineTone
+                detail: root.sheetDetail
+                moreLine: Ui.proofSheetMoreLine(root.sheetMore)
+                goneLine: root.sheetGoneLine
+                backLine: root.sheetBackLine
+                topupShown: root.topupOfferedNow && (root.sheetPhase !== "failed" || root.sheetFailCode === "FEE_RESERVE")
+                topupBusy: root.topupBusy
+                topupLine: root.sheetPhase !== "" && root.sheetPhase !== "gone" ? root.topupLine : ""
+                topupTone: root.topupTone
+                installBusy: root.installingProver
+                installLine: root.installLine
+                onApprove: root.approveAppRequest()
+                onDecline: root.declineAppRequest()
+                onBack: root.backToRequester()
+                onTopup: root.requestTopup()
+                onInstall: root.startInstallProver()
+                onClose: root.closeProofSheet()
+            }
+
             // Wraps onto a second line in a narrow window (three tabs, never squeezed or centred).
             Flow {
                 id: topTabBar
@@ -5610,17 +5988,6 @@ Item {
                                     text: finClaimRow.showsRunLine ? root.finLine : finClaimRow.row.line
                                     color: finClaimRow.showsRunLine && root.finLineTone === "bad" ? look.brass
                                         : (finClaimRow.row.tone === "good" ? look.good : (finClaimRow.row.tone === "pending" ? look.brass : look.dim))
-                                    font.family: look.sans
-                                    font.pixelSize: look.px(13)
-                                    wrapMode: Text.Wrap
-                                }
-
-                                Text {
-                                    textFormat: Text.PlainText
-                                    visible: finClaimRow.row.note !== ""
-                                    Layout.fillWidth: true
-                                    text: finClaimRow.row.note
-                                    color: look.dim
                                     font.family: look.sans
                                     font.pixelSize: look.px(13)
                                     wrapMode: Text.Wrap
@@ -7313,12 +7680,17 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
                     spacing: 10
 
-                    RowLayout {
+                    // The picture beside its facts; above them in a narrow window (390 px), where a
+                    // row of 240 px and the facts ran off the card's right edge (0.9).
+                    GridLayout {
+                        readonly property bool narrow: artCol.width < 520
                         Layout.fillWidth: true
-                        spacing: 18
+                        columns: narrow ? 1 : 2
+                        columnSpacing: 18
+                        rowSpacing: 14
 
                         Item {
-                            Layout.alignment: Qt.AlignTop
+                            Layout.alignment: Qt.AlignTop | Qt.AlignLeft
                             Layout.preferredWidth: 240
                             Layout.preferredHeight: 240
                             implicitWidth: 240
@@ -8858,6 +9230,40 @@ Item {
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Get a top-up (0.9): more test LEZ for proofs, for an account the faucet paid before.
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.topupOfferedNow
+                        Layout.fillWidth: true
+                        text: Ui.topupHintLine(root.publicBalance, root.privateBalance, root.pendingPrivateBalance)
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Action {
+                        objectName: "topupButton"
+                        look: root.look
+                        visible: root.topupOfferedNow
+                        label: Ui.TOPUP_LABEL
+                        busyLabel: Ui.TOPUP_BUSY_LABEL
+                        working: root.topupBusy
+                        enabledNow: !root.topupBusy
+                        onPressed: root.requestTopup()
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.topupOfferedNow && root.topupLine !== "" && (root.sheetPhase === "" || root.sheetPhase === "gone")
+                        Layout.fillWidth: true
+                        text: root.topupLine
+                        color: root.topupTone === "good" ? look.good : (root.topupTone === "bad" ? look.brass : look.ink)
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
 

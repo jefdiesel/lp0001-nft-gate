@@ -1036,6 +1036,67 @@ function stubReverseReply(account) {
     return envOk(hit)
 }
 
+// ── Proof requests from other apps (0.9, LP-0001 T4) ──
+// "sheet-*": another app ("my_club_ui") asked for a membership proof; the sheet in each state.
+// "topup-*": Get a top-up on the wallet card, with each faucet answer.
+export var SHEET_MODES = ["sheet-ask", "sheet-ask-short", "sheet-ask-prover", "sheet-ask-nonft", "sheet-ask-other",
+    "sheet-two", "sheet-refused", "sheet-proving", "sheet-shield", "sheet-block", "sheet-done", "sheet-back",
+    "sheet-failed", "sheet-declined", "sheet-expired", "sheet-cancelled", "sheet-unfollowed",
+    "sheet-topup-sent", "sheet-topup-refused"]
+export var TOPUP_MODES = ["topup-sent", "topup-too-soon", "topup-window", "topup-not-pioneer", "topup-daily",
+    "topup-paused", "topup-busy", "topup-other"]
+// Short of LEZ for a proof: 2,050,000 public and 4,900,000 private, as after a full run.
+var SHEET_SHORT_MODES = ["sheet-ask-short", "sheet-topup-sent", "sheet-topup-refused"]
+var STUB_SHEET_APP = "my_club_ui"
+var STUB_SHEET_PURPOSE = "Open the members' lounge"
+var STUB_SHEET_OTHER_COL = "5r9XoMmrjQzpZXzWQN7bD9oRYhK1yEuUp4mKHgx5rhwm"
+
+export function isSheetStubMode(mode) {
+    return SHEET_MODES.indexOf(String(mode || "")) >= 0 || TOPUP_MODES.indexOf(String(mode || "")) >= 0
+}
+
+/// What the app presses after it opens in `mode`, as a person would: {approve, decline, back,
+/// topup, wallet} (wallet: scroll to the wallet card).
+export function sheetStubScript(mode) {
+    var m = String(mode || "")
+    var approve = ["sheet-refused", "sheet-proving", "sheet-shield", "sheet-block", "sheet-done", "sheet-back",
+        "sheet-failed", "sheet-unfollowed"].indexOf(m) >= 0
+    return {
+        approve: approve,
+        decline: m === "sheet-declined",
+        back: m === "sheet-back",
+        topup: m === "sheet-topup-sent" || m === "sheet-topup-refused" || TOPUP_MODES.indexOf(m) >= 0,
+        wallet: TOPUP_MODES.indexOf(m) >= 0
+    }
+}
+
+function stubSheetRequest(id, app, collection, created, expires) {
+    return {
+        id: id, app: app, kind: "membership_proof", state: "pending", created: created, expires: expires,
+        summary: STUB_SHEET_PURPOSE,
+        sheet: {
+            // The core's own words, which the app never shows (wrong today: see LP-0001 design 2.3).
+            title: "Prove you hold a Logos Pioneers NFT", app: app, mode: "offchain", program: STUB_NFT,
+            collection: collection, purpose: STUB_SHEET_PURPOSE, username: "",
+            what_becomes_public: ["A pass showing you hold an NFT of collection " + collection],
+            what_stays_private: ["Which Logos Pioneers NFT you hold"],
+            proving_note: ""
+        }
+    }
+}
+
+function stubTopupReply(mode) {
+    var m = String(mode || "")
+    if (m === "topup-sent" || m === "sheet-topup-sent") return JSON.stringify({ ok: true, amount: "20000000", tx: STUB_TX })
+    if (m === "topup-too-soon" || m === "sheet-topup-refused") return JSON.stringify({ ok: false, code: "TOO_SOON", error: "This account had a top-up less than 24 hours ago.", retry_after: "2026-12-27 14:05 UTC" })
+    if (m === "topup-window") return JSON.stringify({ ok: false, code: "WINDOW_LIMIT", error: "This account had 3 top-ups in the last 30 days.", retry_after: "2027-01-12 09:00 UTC" })
+    if (m === "topup-not-pioneer") return JSON.stringify({ ok: false, code: "NOT_A_PIONEER", error: "Top-ups are only for public accounts the Logos Pioneers grant funded." })
+    if (m === "topup-daily") return JSON.stringify({ ok: false, code: "DAILY_LIMIT", error: "Today's top-ups are all given out." })
+    if (m === "topup-paused") return JSON.stringify({ ok: false, code: "PAUSED", error: "This route is paused for now." })
+    if (m === "topup-busy") return JSON.stringify({ ok: false, code: "BUSY", busy: true, error: "the faucet is busy sending; try again in a minute" })
+    return JSON.stringify({ ok: false, code: "SEND_FAILED", error: "the transfer could not be sent; try again shortly" })
+}
+
 /**
  * Creates a fake Basecamp `logos` bridge (`callModuleAsync` + `callModule` + `request`)
  * implementing both `logos_pioneers_core` and (optionally) `names` for plain `qml` previews
@@ -1421,6 +1482,21 @@ export function createStubBridge(mode) {
         sentClaims: [],
         seq: 1
     }
+    // The sheet modes (0.9): a Pioneer who claimed, with the proving tools, and the request(s).
+    if (isSheetStubMode(m)) {
+        var shortOfLez = SHEET_SHORT_MODES.indexOf(m) >= 0 || TOPUP_MODES.indexOf(m) >= 0
+        state.faucetClaimed = true
+        state.holdsNft = m !== "sheet-ask-nonft"
+        state.proverReady = m !== "sheet-ask-prover"
+        state.pubBal = m === "sheet-ask-nonft" ? "25000000" : (shortOfLez ? "2050000" : "3500000")
+        state.privBal = m === "sheet-ask-nonft" ? "0" : (shortOfLez ? "4900000" : "9500000")
+        var opened = Date.now()
+        state.sheetPolls = 0
+        state.sheetRequests = TOPUP_MODES.indexOf(m) >= 0 ? [] : [stubSheetRequest("req-club-1", STUB_SHEET_APP,
+            m === "sheet-ask-other" ? STUB_SHEET_OTHER_COL : STUB_COL, opened - 75000,
+            m === "sheet-expired" ? opened + 3000 : opened + 525000)]
+        if (m === "sheet-two") state.sheetRequests.push(stubSheetRequest("req-quiz-2", "pioneer_quiz_ui", STUB_COL, opened - 20000, opened + 580000))
+    }
     if (m === "collections-sent-prover") {
         state.sentClaims = [{ config: STUB_COL_CFG_2, job_id: STUB_SENT_CLAIM_JOB }]
         state.jobs[STUB_SENT_CLAIM_JOB] = {
@@ -1680,6 +1756,51 @@ export function createStubBridge(mode) {
                 instructionHex: String(a[2] || "")
             }
             return envOk(state.requests[eid])
+        }
+        // ── Proof requests from other apps (0.9) ──
+        if (method === "pending_requests") {
+            var waiting = (state.sheetRequests || []).filter(function(q) { return q.state === "pending" })
+            state.sheetPolls = (state.sheetPolls || 0) + 1
+            // The app withdraws its request after the second read.
+            if (state.mode === "sheet-cancelled" && state.sheetPolls > 2) {
+                for (var wi = 0; wi < waiting.length; wi++) waiting[wi].state = "cancelled"
+                waiting = []
+            }
+            // This app's own room proof waits there too for a moment: never on the sheet.
+            return envOk(waiting.concat([stubSheetRequest("req-own-room", "logos_pioneers", STUB_COL, Date.now() - 1000, Date.now() + 599000)]).map(function(q) {
+                var own = q.app === "logos_pioneers"
+                return { id: q.id, app: q.app, kind: q.kind, state: q.state, created: q.created, expires: q.expires,
+                    summary: q.summary, sheet: own ? { mode: "onchain", collection: STUB_COL } : q.sheet }
+            }))
+        }
+        if ((method === "approve_request" || method === "reject_request") && String(a[0] || "").indexOf("req-") === 0
+            && String(a[0] || "") !== "req-own-room") {
+            var sq = null
+            for (var si = 0; si < (state.sheetRequests || []).length; si++) if (state.sheetRequests[si].id === String(a[0])) sq = state.sheetRequests[si]
+            if (!sq) return envErr("No such request.")
+            if (sq.state !== "pending") return envErr("Request is already '" + sq.state + "'.")
+            if (method === "reject_request") {
+                sq.state = "rejected"
+                return envOk({ request: sq.id, kind: sq.kind, state: "rejected", status: { state: "rejected" } })
+            }
+            // Today's core refuses an off-chain proof for another app.
+            if (state.mode === "sheet-refused") return envErr("Use an on-chain membership proof request for entering the Logos Pioneers room.")
+            sq.state = "running"
+            return envOk({ request: sq.id, kind: sq.kind, state: "running", collection: STUB_COL, status: { state: "checking" } })
+        }
+        if (method === "membership_proof_status" && String(a[0] || "").indexOf("req-") === 0) {
+            var pm = state.mode
+            // Core 0.6.2 answers only the app that asked.
+            if (pm === "sheet-unfollowed") return envErr("No such membership proof request for this app.")
+            var pst = { state: "proving", elapsed_seconds: 190 }
+            if (pm === "sheet-shield") pst = { state: "waiting-for-block", sent: "shield" }
+            if (pm === "sheet-block") pst = { state: "waiting-for-block" }
+            if (pm === "sheet-done" || pm === "sheet-back") pst = { state: "ready", proof: { gate: STUB_GATE, slot: STUB_SLOT, not_before: 1000, expires_at: 3601000, tx_hash: STUB_TX } }
+            if (pm === "sheet-failed") pst = { state: "failed", code: "FEE_RESERVE", plain_message: "Not enough test LEZ yet: need 4600000 more in your private account (plus 5500000 move fee); short by 8050000. Claim test LEZ from the faucet first." }
+            return envOk({ request: String(a[0] || ""), kind: "membership_proof", state: pst.state === "ready" ? "done" : (pst.state === "failed" ? "failed" : "running"), collection: STUB_COL, status: pst })
+        }
+        if (method === "faucet_topup") {
+            return stubTopupReply(state.mode)
         }
         if (method === "approve_request") {
             var aid = String(a[0] || "")

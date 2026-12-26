@@ -196,6 +196,63 @@ export function patchClaim(claims, gameId, change) {
     return withClaim(list, next)
 }
 
+// How long a claim seen accepted moments ago (a finished claim job, the referee's status) keeps
+// its row against a claims list that doesn't show it yet (0.9): the core answers one call at a
+// time, so a list asked before the change can arrive after it.
+export var CLAIM_HOLD_MS = 60 * 1000
+
+function claimRank(state) {
+    var s = String(state || "")
+    if (s === STATE_LANDED) return 3
+    if (s === "sent") return 2
+    if (s === "verified") return 1
+    return 0
+}
+
+// `claims` with the saved claim of `gameId` changed by `change`, or, when the list has none yet
+// (a first claim of the game, its list read before it started), a new one from `base`
+// ({title, completion}) and `change` (0.9): its row shows the moment the referee accepts, not
+// once a later claims list gets through.
+export function upsertClaim(claims, gameId, change, base) {
+    var list = Array.isArray(claims) ? claims : []
+    if (findClaim(list, gameId)) return patchClaim(list, gameId, change)
+    var g = String(gameId || "").trim().toLowerCase()
+    if (g === "" || !change || typeof change !== "object") return list
+    var b = base && typeof base === "object" ? base : {}
+    var next = { game_id: g, title: typeof b.title === "string" ? b.title : "", completion: b.completion === true, note: "" }
+    var c = Object.keys(change)
+    for (var j = 0; j < c.length; j++) {
+        if (change[c[j]] !== undefined) next[c[j]] = change[c[j]]
+    }
+    next.game_id = g
+    return withClaim(list, next)
+}
+
+// The core's claims list `incoming`, keeping each claim of `local` whose game is in `held`
+// ({game id: true}, the claims seen accepted moments ago) where the list doesn't show it yet or
+// shows it at an earlier state (0.9): its row never goes away and comes back.
+export function mergeClaims(local, incoming, held) {
+    var out = Array.isArray(incoming) ? incoming : []
+    var h = held && typeof held === "object" ? held : {}
+    var mine = Array.isArray(local) ? local : []
+    for (var i = 0; i < mine.length; i++) {
+        var c = mine[i] || {}
+        var g = String(c.game_id || "").toLowerCase()
+        if (g === "" || h[g] !== true || !acceptedState(c.state)) continue
+        var theirs = findClaim(out, g)
+        if (!theirs || claimRank(theirs.state) < claimRank(c.state)) out = withClaim(out, c)
+    }
+    return out
+}
+
+// Whether the core's `claim` (from finisher("status")) is new to `claims` or in another state.
+export function claimStateChanged(claims, claim) {
+    var c = claim && typeof claim === "object" ? claim : null
+    if (!c) return false
+    var old = findClaim(claims, c.game_id)
+    return !old || String(old.state || "") !== String(c.state || "")
+}
+
 // Right-to-left and other direction controls (U+061C, U+200E/F, U+202A-E, U+2066-9): a title
 // or app name with them could show reversed or run into the words around it (0.7.2).
 export function stripBidi(text) {
@@ -329,6 +386,29 @@ function lez(raw) {
     return plainCount(raw) + " LEZ"
 }
 
+// Where a game claim quote gives what each part likely costs, beside its fee cap in `costs`
+// (0.9). PLACEHOLDER names until the core says its own: `q[object][key]` for key storage,
+// holding and total, as decimal strings like `costs`. One edit here when the names come.
+export var QUOTE_LIKELY = { object: "likely_costs", placeholder: true }
+
+// What the quote says `key` likely costs, or -1 when it doesn't say (an older core).
+export function likelyCost(quote, key) {
+    var q = quote || {}
+    var o = q[QUOTE_LIKELY.object]
+    if (!o || typeof o !== "object") return -1
+    var raw = o[key]
+    if (raw === undefined || raw === null || String(raw) === "" || !isFinite(Number(raw))) return -1
+    return Math.max(0, Number(raw))
+}
+
+// "about X (at most Y)" when the likely cost is below the cap, else "about Y" (the cap alone,
+// as before the quote said a likely cost).
+export function costWords(likely, cap) {
+    var c = Math.max(0, Number(cap) || 0)
+    if (likely >= 0 && likely < c) return "about " + lez(likely) + " (at most " + lez(c) + ")"
+    return "about " + lez(c)
+}
+
 // The approval sheet's contents from a core quote. `quote` is {ok, title, account, balance,
 // enough, costs: {storage, holding, total}, reuse_replay, replay_bytes, ...}. `liveBalance`
 // (the main account's balance read since, as a string) shows what it holds now: after a
@@ -339,22 +419,30 @@ export function sheetModel(quote, liveBalance, randomPictureDefinitions) {
     var storage = Math.max(0, Number(costs.storage) || 0)
     var holding = Math.max(0, Number(costs.holding) || 0)
     var total = Math.max(0, Number(costs.total) || (storage + holding))
+    // What each part likely costs, when the quote says (0.9): "about X (at most Y)".
+    var likelyStorage = likelyCost(q, "storage")
+    var likelyHolding = likelyCost(q, "holding")
+    var likelyTotal = likelyCost(q, "total")
     var lines = []
     if (q.reuse_replay === true) {
         lines.push({ label: "Run record", value: "already stored: nothing to pay" })
     } else if (q.finish_earlier === true) {
         // An earlier run of this game was being stored: that one is finished, never a second
         // record paid for (0.7.2).
-        lines.push({ label: "Run record", value: "about " + lez(storage) + " at most, to finish storing your earlier run" })
+        lines.push({ label: "Run record", value: likelyStorage >= 0
+            ? costWords(likelyStorage, storage) + ", to finish storing your earlier run"
+            : "about " + lez(storage) + " at most, to finish storing your earlier run" })
     } else {
-        lines.push({ label: "Run record", value: "about " + lez(storage) + " to store it (" + plainCount(q.replay_bytes) + " bytes)" })
+        lines.push({ label: "Run record", value: likelyStorage >= 0
+            ? costWords(likelyStorage, storage) + " to store its " + plainCount(q.replay_bytes) + " bytes"
+            : "about " + lez(storage) + " to store it (" + plainCount(q.replay_bytes) + " bytes)" })
     }
     if (holding > 0) {
-        lines.push({ label: "NFT holding", value: "about " + lez(holding) + " to open it" })
+        lines.push({ label: "NFT holding", value: costWords(likelyHolding, holding) + " to open it" })
     } else {
         lines.push({ label: "NFT holding", value: "already open: nothing to pay" })
     }
-    lines.push({ label: "Total", value: total > 0 ? "about " + lez(total) : "nothing to pay" })
+    lines.push({ label: "Total", value: total > 0 ? costWords(likelyTotal, total) : "nothing to pay" })
     var known = q.balance !== undefined && q.balance !== null && String(q.balance) !== ""
     var bal = known ? Math.max(0, Number(q.balance) || 0) : 0
     var tooLittle = known && bal < total
@@ -382,6 +470,8 @@ export function sheetModel(quote, liveBalance, randomPictureDefinitions) {
         accountLine: accountLine,
         lines: lines,
         total: total,
+        // What it likely costs (-1 when the quote doesn't say); whether it holds enough stays the cap's.
+        likelyTotal: likelyTotal >= 0 && likelyTotal < total ? likelyTotal : -1,
         needsMore: tooLittle,
         shortLine: shortLine,
         description: cleanText(q.collection && q.collection.description, 280)
@@ -457,21 +547,20 @@ export function claimRow(c) {
         line = "Verified, but the referee no longer has your claim. Logos Pioneers is sending it again: nothing is paid again."
         tone = "pending"
     } else if (state === "verified" || state === "sent") {
-        line = n > 0 ? "Verified. " + what + " NFT #" + n + " is on its way." : "Verified. Your " + what + " NFT is on its way."
+        // One line, the newest state (0.9), as on the sheet: the referee's own note on where the
+        // copy is (or why its print keeps failing) when it has one, else "Verified".
+        line = cleanText(x.note, 300)
+            || (n > 0 ? "Verified. " + what + " NFT #" + n + " is on its way." : "Verified. Your " + what + " NFT is on its way.")
         tone = "pending"
     } else {
         line = cleanText(x.message, 300) || "Not finished yet."
         tone = x.can_retry === true ? "pending" : "dim"
     }
-    // The referee's own sentence while the copy is on its way (it has no failed state: a print
-    // that keeps failing stays verified with its reason).
-    var note = state === "landed" ? "" : cleanText(x.note, 300)
     return {
         gameId: String(x.game_id || ""),
         title: title,
         completion: x.completion === true,
         line: line,
-        note: note,
         tone: tone,
         canRetry: x.can_retry === true && !acceptedState(state),
         onItsWay: state === "verified" || state === "sent",
@@ -479,6 +568,14 @@ export function claimRow(c) {
         // Its last check got no answer: Check now shows even while it is watched (0.7.2).
         unreachable: x.unreachable === true && (state === "verified" || state === "sent")
     }
+}
+
+// The sheet's one line for a claim on its way, from the core's status (0.9): the referee's own
+// note when it has one ("…being printed on chain"), the newer word on where the copy is, else
+// the core's message. Never both: the two read as two answers at once.
+export function onItsWayLine(claim) {
+    var c = claim && typeof claim === "object" ? claim : {}
+    return cleanText(c.note, 300) || cleanText(c.message, 300) || claimRow(c).line
 }
 
 // The game's name from the core's claims reply (0.7.2): its saved claim's title, else the

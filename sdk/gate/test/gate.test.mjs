@@ -514,6 +514,8 @@ test('every code has plain words; none uses jargon or private details', () => {
     assert.ok(!jargon.test(w), 'jargon or private detail in: ' + w);
   }
   assert.equal(Gate.words('NO_SUCH_CODE'), 'Something went wrong. Try again.');
+  // Short of test LEZ: the person is sent to Logos Pioneers' Get a top-up button.
+  assert.equal(Gate.words('FEE_RESERVE', NAMES), "Your wallet doesn't have enough test LEZ for the network fee. Press Get a top-up in Logos Pioneers, then try again.");
   assert.equal(Gate.words('NOT_A_MEMBER', { collection: 'Club', wallet: 'Names' }), 'Your wallet has no Club NFT to prove with. Claim one in Names first.');
   assert.equal(Words.step('proving', 0), 'Proving on this computer · about 8 min');
   assert.equal(Words.step('proving', 185), 'Proving on this computer · 3 min of about 8');

@@ -7,10 +7,10 @@ which account), and claims or adds collections. It uses its own wallet even when
 is installed, until a Names Wallet release can claim and enter (`NAMES_WALLET_CAN_CLAIM` in
 `qml/pioneers_ui.mjs`).
 
-The off-chain proof flow described further down (verification, nonce, the screen) is
-`qml/SdkProofView.qml`, a reference view kept in the package: it asks Names Wallet for a proof
-with no account access and checks the returned pass itself against the network RPC.
-`qml/Main.qml` doesn't load it.
+Other Basecamp apps ask this app's wallet for a private membership proof through the members
+gate SDK (`sdk/gate/`, which says how an app asks and checks a pass). The app answers on its
+proof request sheet (`qml/ProofRequestSheet.qml`, 0.9; see "The proof request sheet" below).
+The old reference view `qml/SdkProofView.qml` was retired in 0.9.
 
 | | |
 |---|---|
@@ -50,64 +50,32 @@ for an unknown zone. Collection and consumer program ids can be entered in the a
 
 ## Off-chain verification and RPC trust
 
-When Names Wallet finishes an off-chain proof, `qml/verify.mjs` checks it directly in Qt's
-QML V4 JavaScript engine (pure-JS SHA-256, base58, base64, and `gate_core` derivations, no
-`BigInt`, no `TextEncoder`, no WebCrypto, no optional chaining or `??`):
+`qml/verify.mjs` is the QML-safe off-chain verifier (pure-JS SHA-256, base58, base64 and
+`gate_core` derivations; no `BigInt`, `TextEncoder`, WebCrypto, `?.` or `??`). The members gate
+SDK ships the same file (`sdk/gate/verify.mjs`, kept in step by `sdk/gate/tools/sync.mjs`) and
+reads the chain through the app's own backend, with a nonce from the system's secure random
+source: see `sdk/gate/README.md`. LEZ block headers carry no state root, so a verifier trusts its
+RPC for the slot state, the block time and the gate's image.
 
-1. Checks that `proof.gate` matches the network's pinned `gate` in `qml/networks.mjs` (if no
-   gate is pinned yet, refuses with `BINDING_MISMATCH`).
-2. Computes the expected off-chain context and binding from the app's own `zoneId`, `gate`,
-   caller identity (the app's own Basecamp module name, `logos_pioneers`: the wallet binds the
-   proof to the calling module), `purpose`, and session `nonce` — never from the proof
-   object.
-3. Queries the network's JSON-RPC over `XMLHttpRequest` (`getAccountView` for the slot PDA,
-   then `getLastBlockId` and `getBlock` for the latest block header timestamp at bytes `72..80`).
-4. Runs `check()` and displays the real outcome code (`OK`, `NO_FACT`, `MALFORMED`,
-   `BINDING_MISMATCH`, `NOT_YET_VALID`, `EXPIRED`, `RPC_UNAVAILABLE`, etc.), what the pass
-   establishes, what it does not reveal, and the RPC trust notice.
+## The proof request sheet (0.9)
 
-**RPC trust limit:** LEZ block headers carry no state root, so this app trusts the configured
-RPC for slot state, block time, and that the gate account runs the pinned immutable image.
+When another app asks for a membership proof (`request_membership_proof`) and brings Logos
+Pioneers forward, the app reads `pending_requests` every 2 s and shows the sheet above every tab,
+before anything is proved: who asks (the module name Basecamp reports, "Not in the Registry"
+until listings exist), the collection, the app's purpose, what becomes public (a short-lived pass
+whose number is the same each time the same NFT proves), what stays hidden (which NFT, which
+account, balances), the cost (about 4.6M LEZ, plus the move to the private account when needed)
+and the time (about 8 minutes on a Mac). Approve or Not now answers it; the proof's progress,
+the done or failed line, and **Back to <app>** (`basecamp.apps.launch`) follow. A request that
+expires (10 minutes) or that the app withdraws leaves one short line. Only off-chain requests
+from other apps open the sheet. Every core call it makes is in `Ui.PROOF_SHEET_API`
+(`qml/pioneers_ui.mjs`); `live: false` marks calls the core doesn't have yet.
 
-## Nonce randomness and local-verifier limit
-
-Qt 6 QML (`ui_qml`, without a C++ plugin) exposes no cryptographic random number generator
-under `Qt.` or `QtCore` (`QRandomGenerator::system()` and `QUuid::createUuid()` are C++-only).
-To produce a 32-byte session nonce without a native CSPRNG, `createNonceGenerator()` in
-`qml/verify.mjs` hashes eight `Math.random()` draws, `Date.now()`, a monotonic counter,
-`Qt.md5(...)` when running under Qt, and a rolling 32-byte internal pool through SHA-256.
-It also keeps an in-memory set of issued and consumed nonces so a nonce is never issued twice
-or accepted twice during a session (replaying a used nonce returns `BINDING_MISMATCH` before
-any RPC call).
-
-**Honest limit:** this is NOT a cryptographic CSPRNG and does not persist across app restarts.
-A local `ui_qml` app's verifier runs on the holder's own machine anyway, so an adversary who
-controls the holder's local process can already alter the local verdict. Any remote verifier
-(such as a server gating an API or a room) must generate its own 32-byte challenge nonce with
-an OS CSPRNG, enforce single-use replay protection server-side, and run verification itself.
-
-## The screen
-
-The page is one left-aligned column next to Basecamp's menu, at most 680 px wide and 56 px
-from the window edge (24 px when narrow), styled with the Names Wallet / Vest kit copied
-into `qml/kit/`. One primary button ("Check in this app") is strong; secondary controls
-are plain outline buttons or links. Every press gives immediate feedback and ends in a
-plain result.
-
-- **Check in this app** (primary, off-chain): sends `request_membership_proof` with
-  `program` (the network entry's `nftProgram`), `collection`, `purpose` (at most 120 chars),
-  `nonce`, and `ttl`, with no account, audience, or context field, then verifies the returned
-  pass on chain via `qml/verify.mjs`.
-- **On-chain use** ("Sign the members' book"): sends `onchain: { consumer, submission_id }`
-  from the resolved config (requires both a valid `consumer` and a valid 64-hex `submissionId`)
-  and maps older wallet builds' on-chain refusal plainly while leaving unknown errors unknown.
-- **Live status**: follows Names' `app_view()` contract (`status.state`:
-  `awaiting-approval`, `checking`, `proving` with `elapsed_seconds`, `sending`,
-  `waiting-for-block`, `ready`, `failed` with `code`/`plain_message`, `cancelled`, plus
-  top-level `rejected` and `expired`). A failed status read keeps polling and never
-  re-enables a second request.
-- **What a pass reveals**: states upfront and on the pass result card what is revealed,
-  what is not revealed, and the RPC trust boundary.
+**Get a top-up** (on the wallet card, and on the sheet when the balance is below the proof
+reserve) asks the faucet's top-up route for this wallet's own public account, with plain words
+for each refusal (once a day, 3 times in 30 days, Pioneers only, daily limit, paused, busy).
+It shows only once the core has its top-up call (`topup` in `PROOF_SHEET_API` is a placeholder
+name, `live: false`); until then the sheet says to add test LEZ.
 
 ## Tests
 

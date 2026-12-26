@@ -4,7 +4,7 @@
 // (exact JSON with nested `status`). No Qt runner is needed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 import {
   MAX_PURPOSE,
@@ -575,21 +575,24 @@ test('Progress wording, pass card, guide, sanitizeProof, formatters and PendingG
   assert.equal(guard.take('alice'), true);
 });
 
-// LP-0001 privacy: the standalone SDK proof view proves membership without ever asking for account access.
-test("SdkProofView never asks the wallet for account access", () => {
-  const qml = readFileSync(new URL('../basecamp/qml/SdkProofView.qml', import.meta.url), 'utf8');
+// LP-0001 privacy (0.9): the sheet for other apps' proof requests only lays out words. It makes no
+// module call and never asks for account access; Main.qml makes the calls (Ui.proofSheetCall).
+test("ProofRequestSheet makes no module call and never asks for account access", () => {
+  const qml = readFileSync(new URL('../basecamp/qml/ProofRequestSheet.qml', import.meta.url), 'utf8');
   for (const forbidden of [
-    'wallet.connect',
-    'wallet.check',
-    'wallet.balances',
+    'callModule',
+    'logos.',
+    'XMLHttpRequest',
     'request_access',
     'granted_accounts',
     'account_balances',
     'request_nft_access',
     'granted_nfts',
   ]) {
-    assert.ok(!qml.includes(forbidden), `${forbidden} must not appear in SdkProofView.qml`);
+    assert.ok(!qml.includes(forbidden), `${forbidden} must not appear in ProofRequestSheet.qml`);
   }
+  // The retired reference view (it bound proofs to this app and used a Math.random nonce).
+  assert.ok(!existsSync(new URL('../basecamp/qml/SdkProofView.qml', import.meta.url)));
 });
 
 function extractTextBlocks(source) {
@@ -615,9 +618,9 @@ function stripComments(source) {
     .replace(/(^|\s)\/\/.*$/gm, '$1');
 }
 
-test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml, pioneers_ui.mjs, logic.mjs, verify.mjs, networks.mjs, metadata.json and flake.nix', () => {
+test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestSheet.qml, pioneers_ui.mjs, logic.mjs, verify.mjs, networks.mjs, metadata.json and flake.nix', () => {
   const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
-  const sdkProofQml = readFileSync(new URL('../basecamp/qml/SdkProofView.qml', import.meta.url), 'utf8');
+  const sheetQml = readFileSync(new URL('../basecamp/qml/ProofRequestSheet.qml', import.meta.url), 'utf8');
   const pioneersUiMjs = readFileSync(new URL('../basecamp/qml/pioneers_ui.mjs', import.meta.url), 'utf8');
   const collectionsUiMjs = readFileSync(new URL('../basecamp/qml/collections_ui.mjs', import.meta.url), 'utf8');
   const finisherUiMjs = readFileSync(new URL('../basecamp/qml/finisher_ui.mjs', import.meta.url), 'utf8');
@@ -634,7 +637,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
 
   for (const [name, src] of [
     ['qml/Main.qml', mainQml],
-    ['qml/SdkProofView.qml', sdkProofQml],
+    ['qml/ProofRequestSheet.qml', sheetQml],
     ['qml/pioneers_ui.mjs', pioneersUiMjs],
     ['qml/collections_ui.mjs', collectionsUiMjs],
     ['qml/finisher_ui.mjs', finisherUiMjs],
@@ -664,8 +667,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
   // Left-aligned column next to Basecamp's menu, never centred.
   assert.ok(mainQml.includes('look.edge') && mainQml.includes('look.pageWidth'));
   assert.ok(!mainQml.includes('anchors.horizontalCenter'));
-  assert.ok(sdkProofQml.includes('look.edge') && sdkProofQml.includes('look.pageWidth'));
-  assert.ok(!sdkProofQml.includes('anchors.horizontalCenter'));
+  assert.ok(!sheetQml.includes('anchors.horizontalCenter'));
 
   // Main.qml must not use XMLHttpRequest (Basecamp QML sandbox denies network) and must have
   // a separate proof approval ("Prove and enter") and zero forbidden product words.
@@ -681,21 +683,19 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, SdkProofView.qml
     assert.ok(!banned.test(coreMetaRaw), `core/metadata.json must not contain ${banned}`);
   }
 
-  // Preserved SdkProofView.qml keeps the real off-chain verifier path intact.
-  const sdkProofCode = stripComments(sdkProofQml);
-  assert.ok(sdkProofCode.includes('Verify.verifyOffchainOnceXhr'), 'SdkProofView.qml must verify returned proofs via Verify.verifyOffchainOnceXhr');
-  assert.ok(sdkProofCode.includes('Verify.createNonceGenerator'), 'SdkProofView.qml must use Verify.createNonceGenerator');
-  assert.ok(!sdkProofCode.includes('Math.random'), 'SdkProofView.qml must not call Math.random directly');
-  assert.ok(!/replay protection/i.test(sdkProofCode), 'SdkProofView.qml must not claim cryptographic replay protection on screen');
+  for (const banned of [/\bdemo\b/i, /\bdoor\b/i, /\bspike\b/i, /\bfresh\b/i]) {
+    assert.ok(!banned.test(sheetQml), `ProofRequestSheet.qml must not contain ${banned}`);
+  }
+  assert.ok(!/"[1-9A-HJ-NP-Za-km-z]{32,44}"/.test(sheetQml), 'ProofRequestSheet.qml must not hard-code a base58 ID');
 
-  // Every Text in Main.qml, SdkProofView.qml and every kit component sets textFormat: Text.PlainText.
+  // Every Text in Main.qml, ProofRequestSheet.qml and every kit component sets textFormat: Text.PlainText.
   const kitFiles = [
     'Action.qml', 'BackButton.qml', 'FactRow.qml', 'Field.qml',
     'Link.qml', 'Look.qml', 'PageHeader.qml', 'RunsOn.qml', 'TechDetails.qml',
   ];
   for (const [name, src] of [
     ['qml/Main.qml', mainQml],
-    ['qml/SdkProofView.qml', sdkProofQml],
+    ['qml/ProofRequestSheet.qml', sheetQml],
     ...kitFiles.map((f) => [`qml/kit/${f}`, readFileSync(new URL(`../basecamp/qml/kit/${f}`, import.meta.url), 'utf8')]),
   ]) {
     for (const block of extractTextBlocks(src)) {
