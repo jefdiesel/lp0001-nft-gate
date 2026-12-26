@@ -200,6 +200,8 @@ pub struct CompletionNote {
     pub lives_lost: u64,
     /// The run record (`cid://…`; "" when the note gives none).
     pub replay: String,
+    /// The optional traits it gives ([`NOTE_TRAITS`] order), as plain text.
+    pub traits: Vec<(&'static str, String)>,
 }
 
 pub(crate) fn note_text(v: &Value, max_chars: usize) -> Option<String> {
@@ -224,6 +226,64 @@ pub(crate) fn note_cid(v: &Value) -> Option<String> {
 /// A whole number from 0 to `cap` (JSON floats, negatives, strings and bigger numbers are not).
 pub(crate) fn note_number(v: &Value, cap: u64) -> Option<u64> {
     v.as_u64().filter(|n| *n <= cap)
+}
+
+// ── Optional traits (0.8.2) ─────────────────────────────────────────────────
+
+/// How an optional trait reads: short text, or a whole number from 1 to the cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraitKind {
+    Text,
+    Number(u64),
+}
+
+/// Most characters of a text trait: longer text is cut there.
+pub const NOTE_MAX_TRAIT_CHARS: usize = 48;
+/// Highest picture number (`no`) a copy may give.
+pub const NOTE_MAX_PICTURE_NO: u64 = 100_000;
+
+/// A Completion copy's optional traits, in the order the app shows them: each may be in the
+/// referee's note and in its list of printed copies. A new trait is one more line here and one
+/// in collections_ui.mjs (`NOTE_TRAITS`).
+pub const NOTE_TRAITS: &[(&str, TraitKind)] = &[
+    ("scene", TraitKind::Text),
+    ("hat", TraitKind::Text),
+    ("outfit", TraitKind::Text),
+    ("no", TraitKind::Number(NOTE_MAX_PICTURE_NO)),
+];
+
+/// One trait as text: plain text without control or direction characters, cut to
+/// [`NOTE_MAX_TRAIT_CHARS`]; a number from 1 to its cap. None when it can't be read or is empty.
+pub(crate) fn note_trait(v: &Value, kind: TraitKind) -> Option<String> {
+    match kind {
+        TraitKind::Text => {
+            let clean = crate::finisher::clean_text(v.as_str()?, NOTE_MAX_TRAIT_CHARS);
+            (!clean.is_empty()).then_some(clean)
+        }
+        TraitKind::Number(cap) => v
+            .as_u64()
+            .filter(|n| (1..=cap).contains(n))
+            .map(|n| n.to_string()),
+    }
+}
+
+/// The traits a note or list entry gives, in [`NOTE_TRAITS`] order. A trait that is missing or
+/// can't be read is left out on its own: the copy and its other traits still show.
+pub(crate) fn note_traits(o: &serde_json::Map<String, Value>) -> Vec<(&'static str, String)> {
+    NOTE_TRAITS
+        .iter()
+        .filter_map(|(key, kind)| Some((*key, note_trait(o.get(*key)?, *kind)?)))
+        .collect()
+}
+
+/// Puts the traits a copy gives in its view, as text; a trait it doesn't give isn't there (an
+/// older copy's view is as before 0.8.2).
+pub(crate) fn insert_traits(view: &mut Value, traits: &[(&'static str, String)]) {
+    if let Some(obj) = view.as_object_mut() {
+        for (key, text) in traits {
+            obj.insert((*key).to_owned(), json!(text));
+        }
+    }
 }
 
 /// Reads a Completion copy's note (at most [`MAX_COPY_NOTE_BYTES`] of UTF-8 JSON, version 1).
@@ -259,6 +319,7 @@ pub fn parse_completion_note(bytes: &[u8]) -> Option<CompletionNote> {
         lives,
         lives_lost: note_number(o.get("lives_lost")?, NOTE_MAX_LIVES)?,
         replay,
+        traits: note_traits(o),
     })
 }
 
@@ -276,7 +337,7 @@ pub fn run_time_words(ms: u64) -> String {
 impl CompletionNote {
     /// What the app shows: every number as a string (QML has no 64-bit integers).
     pub fn view(&self) -> Value {
-        json!({
+        let mut view = json!({
             "game": self.game,
             "character": self.character,
             "picture": self.picture,
@@ -286,7 +347,9 @@ impl CompletionNote {
             "lives": self.lives.map(|l| l.to_string()).unwrap_or_default(),
             "lives_lost": self.lives_lost.to_string(),
             "replay": self.replay
-        })
+        });
+        insert_traits(&mut view, &self.traits);
+        view
     }
 }
 
@@ -1532,3 +1595,7 @@ pub fn validate_collection_name(name: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "traits_tests.rs"]
+mod traits_tests;

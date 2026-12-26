@@ -572,6 +572,8 @@ pub struct PrintedCopy {
     pub score: u64,
     pub time_ms: u64,
     pub lives_lost: u64,
+    /// The optional traits it lists (collections.rs `NOTE_TRAITS`), as plain text.
+    pub traits: Vec<(&'static str, String)>,
 }
 
 /// A game's printed Completion copies, from the referee's list (untrusted).
@@ -588,7 +590,7 @@ pub struct PrintedCopies {
 impl PrintedCopy {
     /// What the app shows: every number as a string, the time as m:ss.cc.
     pub fn view(&self) -> Value {
-        json!({
+        let mut view = json!({
             "number": self.number.to_string(),
             "holding": self.holding,
             "character": self.character,
@@ -597,7 +599,9 @@ impl PrintedCopy {
             "time": crate::collections::run_time_words(self.time_ms),
             "time_ms": self.time_ms.to_string(),
             "lives_lost": self.lives_lost.to_string()
-        })
+        });
+        crate::collections::insert_traits(&mut view, &self.traits);
+        view
     }
 }
 
@@ -628,6 +632,7 @@ fn printed_copy(c: &Value, printed: u64) -> Option<PrintedCopy> {
         score: note_number(c.get("score")?, NOTE_MAX_SCORE)?,
         time_ms: note_number(c.get("time_ms")?, NOTE_MAX_TIME_MS)?,
         lives_lost: note_number(c.get("lives_lost")?, NOTE_MAX_LIVES)?,
+        traits: crate::collections::note_traits(c.as_object()?),
     })
 }
 
