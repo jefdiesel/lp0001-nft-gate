@@ -467,8 +467,12 @@ mod tests {
                 let v: serde_json::Value = serde_json::from_str(&out).unwrap();
                 assert_eq!(v["ok"], false, "{name} {method}: {v}");
                 assert_eq!(
-                    v["error"],
-                    pioneers_core::OWNER_ONLY_MESSAGE,
+                    v,
+                    pioneers_core::owner_only_refusal(),
+                    "{name} {method}: {v}"
+                );
+                assert_eq!(
+                    v["error"], "OWNER_ONLY: Only the Logos Pioneers app can do this.",
                     "{name} {method}: {v}"
                 );
                 for leak in ["public", "private", "balance", "accounts", "holds_nft"] {

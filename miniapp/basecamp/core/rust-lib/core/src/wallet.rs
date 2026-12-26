@@ -51,6 +51,10 @@ pub const SENDING_MARK: &str = "SENDING_TX ";
 pub const SENDS_MARKED_LINE: &str = "SENDS_MARKED 1";
 /// Before the hash of a send the sequencer answered with an error: it was not taken.
 const SEND_REFUSED_MARK: &str = "SEND_REFUSED ";
+/// The line (stderr) a proof's helper run writes just before it sends the proof (helper 0.4.0,
+/// core 0.7.0), with its slot, slot account, window and binding as JSON: the app can say "sent,
+/// waiting for a block" and read the pass from chain before the helper has finished.
+pub const SENDING_PROOF_MARK: &str = "SENDING_PROOF ";
 /// The helper's own wait for one sent transaction to show in a block, in milliseconds.
 pub const WAIT_MS_ENV: &str = "GATE_CLI_WAIT_MS";
 
@@ -242,6 +246,8 @@ struct Ran {
 
 /// Told each transaction's hash just before it goes out ([`SENDING_MARK`]).
 type OnSend<'a> = &'a (dyn Fn(&str) + Sync);
+/// Told each line the helper writes on stderr, as it is written.
+type OnLine<'a> = &'a (dyn Fn(&str) + Sync);
 
 fn spawn_helper(
     data_dir: &Path,
@@ -249,7 +255,7 @@ fn spawn_helper(
     helper_override: Option<&Path>,
     args: &[String],
     opts: &RunOpts,
-    on_send: Option<OnSend<'_>>,
+    on_line: Option<OnLine<'_>>,
 ) -> Result<(Ran, String), CliError> {
     let helper = find_helper(data_dir, helper_override).ok_or_else(|| {
         CliError::Failed(
@@ -298,8 +304,8 @@ fn spawn_helper(
     let start_failed = |e: std::io::Error| {
         CliError::Failed(format!("Logos Pioneers could not start its tools ({e})."))
     };
-    if let Some(on_send) = on_send {
-        let ran = run_watching_sends(cmd, on_send).map_err(start_failed)?;
+    if let Some(on_line) = on_line {
+        let ran = run_watching_lines(cmd, on_line).map_err(start_failed)?;
         return Ok((ran, password));
     }
     let Some(limit) = opts.limit else {
@@ -319,8 +325,8 @@ fn spawn_helper(
     ))
 }
 
-/// Runs `cmd` to its end, passing each [`SENDING_MARK`] hash to `on_send` as it is written.
-fn run_watching_sends(mut cmd: Command, on_send: OnSend<'_>) -> std::io::Result<Ran> {
+/// Runs `cmd` to its end, passing each line it writes on stderr to `on_line` as it is written.
+fn run_watching_lines(mut cmd: Command, on_line: OnLine<'_>) -> std::io::Result<Ran> {
     use std::io::{BufRead, BufReader, Read};
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let mut out_pipe = child.stdout.take();
@@ -333,9 +339,7 @@ fn run_watching_sends(mut cmd: Command, on_send: OnSend<'_>) -> std::io::Result<
             let mut raw = Vec::new();
             while matches!(lines.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
                 let line = String::from_utf8_lossy(&raw).to_string();
-                if let Some(hash) = line.trim().strip_prefix(SENDING_MARK) {
-                    on_send(hash.trim());
-                }
+                on_line(line.trim());
                 text.push_str(&line);
                 raw.clear();
             }
@@ -820,11 +824,16 @@ pub struct OffchainAsk {
 /// returning the slot, window and binding of a proof that was sent but not seen in a block yet.
 /// The app's values go as single `--name=value` arguments and the purpose as the hex of its
 /// UTF-8 bytes, so nothing can trim it or read it as another option.
+///
+/// `on_sent(hash, proof)` is told as the proof goes out, while the helper still waits for its
+/// block (core 0.7.0): `proof` is the helper's [`SENDING_PROOF_MARK`] line. A send without that
+/// line before it (an older helper) is not told.
 pub fn prove_offchain_sent(
     data_dir: &Path,
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
     ask: &OffchainAsk,
+    on_sent: &(dyn Fn(&str, &Value) + Sync),
 ) -> (Result<Value, CliError>, Option<Value>) {
     let wdir = wallet_dir(data_dir);
     let args = vec![
@@ -849,13 +858,38 @@ pub fn prove_offchain_sent(
         format!("--purpose-hex={}", hex::encode(ask.purpose.as_bytes())),
         format!("--app-nonce={}", ask.nonce),
     ];
-    let mut stdout = String::new();
-    let res = run_wallet_tx_output(data_dir, cfg, helper_override, &args, &mut stdout);
-    let sent = stdout
+    let proof: Mutex<Option<Value>> = Mutex::new(None);
+    let watch = |line: &str| {
+        if let Some(json) = line.strip_prefix(SENDING_PROOF_MARK) {
+            let v = serde_json::from_str::<Value>(json.trim())
+                .ok()
+                .filter(Value::is_object);
+            *proof.lock().unwrap_or_else(|e| e.into_inner()) = v;
+        } else if let Some(hash) = line.strip_prefix(SENDING_MARK) {
+            let p = proof.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(p) = p {
+                on_sent(hash.trim(), &p);
+            }
+        }
+    };
+    if let Err(e) = ensure_helper_up_to_date(data_dir, helper_override) {
+        return (Err(e), None);
+    }
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let opts = RunOpts::default();
+    let res = spawn_helper(data_dir, cfg, helper_override, &args, &opts, Some(&watch));
+    sync::mark_changed(data_dir);
+    let (ran, password) = match res {
+        Ok(v) => v,
+        Err(e) => return (Err(e), None),
+    };
+    let sent = ran
+        .stdout
         .lines()
         .find_map(|line| line.trim().strip_prefix("SENT_PROOF "))
         .and_then(|json| serde_json::from_str(json).ok());
-    (res, sent)
+    (read_helper_answer(&ran, &password), sent)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -892,7 +926,12 @@ pub fn enter_room(
     let lock = wallet_lock(data_dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let opts = RunOpts::default();
-    let res = spawn_helper(data_dir, cfg, helper_override, &args, &opts, Some(on_send)).and_then(
+    let watch = |line: &str| {
+        if let Some(hash) = line.strip_prefix(SENDING_MARK) {
+            on_send(hash.trim());
+        }
+    };
+    let res = spawn_helper(data_dir, cfg, helper_override, &args, &opts, Some(&watch)).and_then(
         |(ran, password)| read_helper_answer(&ran, &password).map_err(|e| lost_after_send(&ran, e)),
     );
     sync::mark_changed(data_dir);
@@ -1386,6 +1425,7 @@ fn last_nonempty_line_but_marks(text: &str) -> Option<String> {
             !l.is_empty()
                 && !l.starts_with(SENDING_MARK.trim_end())
                 && !l.starts_with(SEND_REFUSED_MARK.trim_end())
+                && !l.starts_with(SENDING_PROOF_MARK.trim_end())
                 && *l != SENDS_MARKED_LINE
         })
         .map(str::to_owned)

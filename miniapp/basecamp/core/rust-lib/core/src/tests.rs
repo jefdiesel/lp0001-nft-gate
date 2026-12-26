@@ -230,6 +230,12 @@ case "$sub" in
       printf '%s\n' "$@" > "$wdir/offchain-args"
       if [ -f "$wdir/offchain-fail" ]; then cat "$wdir/offchain-fail" >&2; exit 1; fi
       b=$(cat "$wdir/offchain-binding" 2>/dev/null || echo 00)
+      # Helper 0.4.0: the proof's slot, window and binding, then the send mark, on stderr just
+      # before it is sent; "prove-waits" keeps it at work after that (its block, the wallet).
+      echo "SENDS_MARKED 1" >&2
+      echo "SENDING_PROOF {{\"slot\":\"{TEST_SLOT}\",\"slot_pda\":\"{TEST_GATE}\",\"not_before\":1200000,\"expires_at\":4800000,\"binding\":\"$b\"}}" >&2
+      echo "SENDING_TX {TEST_TX}" >&2
+      while [ -f "$wdir/prove-waits" ]; do sleep 0.05; done
       echo "{{\"tx\":\"{TEST_TX}\",\"block\":30,\"slot\":\"{TEST_SLOT}\",\"slot_pda\":\"{TEST_GATE}\",\"binding\":\"$b\",\"caller_identity\":\"x\",\"not_before\":1200000,\"expires_at\":4800000,\"pay_net_debit\":\"4600000\",\"refund_pending\":\"0\",\"dry_run_fee\":\"4600000\",\"dry_run_reserve\":\"9000000\"}}"
       exit 0
       ;;
@@ -5481,7 +5487,6 @@ fn unseen_create_does_not_block_and_discard_closes_it() {
 fn owner_only_methods_refuse_other_callers() {
     use crate::config::UserSettings;
     use crate::prover::bin_dir;
-    use crate::OWNER_ONLY_MESSAGE;
     let dir = temp_dir("owner-only");
     let stage = temp_dir("owner-only-stage");
     let src = stage.join("pioneers");
@@ -5503,18 +5508,20 @@ fn owner_only_methods_refuse_other_callers() {
             ("install", install.as_str()),
             ("collection_claim", claim.as_str()),
         ] {
-            let r: Value = serde_json::from_str(&core.start(&stranger, op, args)).unwrap();
-            assert_eq!(r["ok"], false, "{op}: {r}");
-            assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{op}: {r}");
+            assert_owner_only(&core.start(&stranger, op, args), op);
         }
-        let r: Value =
-            serde_json::from_str(&core.set_faucet_url(&stranger, "http://evil.example.org/faucet"))
-                .unwrap();
-        assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{r}");
-        let r: Value = serde_json::from_str(&core.clear_pending_create(&stranger)).unwrap();
-        assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{r}");
-        let r: Value = serde_json::from_str(&core.mark_post_copied(&stranger, TEST_PUB)).unwrap();
-        assert_eq!(r["error"], OWNER_ONLY_MESSAGE, "{r}");
+        assert_owner_only(
+            &core.set_faucet_url(&stranger, "http://evil.example.org/faucet"),
+            "set_faucet_url",
+        );
+        assert_owner_only(
+            &core.clear_pending_create(&stranger),
+            "clear_pending_create",
+        );
+        assert_owner_only(
+            &core.mark_post_copied(&stranger, TEST_PUB),
+            "mark_post_copied",
+        );
     }
     let settings = UserSettings::load(&dir);
     assert!(settings.custom_faucet_url.is_empty());
@@ -7834,6 +7841,250 @@ fn offchain_proof_for_another_app_is_bound_to_its_name_and_ready_only_once_its_p
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Core 0.7.0: once the helper says the proof went out, the app reads "waiting for a block"
+/// while the helper still runs, and the request is done as soon as its pass reads back from
+/// chain, before the helper has finished; the helper's own answer later doesn't change that.
+#[test]
+fn offchain_proof_waits_for_a_block_once_sent_and_is_done_before_its_helper_ends() {
+    let dir = temp_dir("offchain-early");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let fact = Arc::new(Mutex::new(None));
+    let chain = spawn_fact_chain(fact.clone());
+    let cfg = test_cfg(&chain.url, "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper));
+    let _ = status_synced(&mut core);
+    let wdir = dir.join("wallet");
+    std::fs::write(wdir.join("holds"), "").unwrap();
+    let app = Caller::App("my_club_ui".to_owned());
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let want = crate::sdk::offchain_binding(&cfg, TEST_COL, "my_club_ui", "Open", APP_NONCE)
+        .map(hex::encode)
+        .unwrap();
+    std::fs::write(wdir.join("offchain-binding"), &want).unwrap();
+    std::fs::write(wdir.join("prove-waits"), "").unwrap();
+    let id = env_of(&core.request_membership_proof(&app, &offchain_ask("Open")))["value"]
+        ["request"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        env_of(&core.approve_request(&owner, &id, ""))["success"],
+        true
+    );
+
+    // Sent, its helper still at work: the app reads the stage, the request is still running.
+    let sent = wait_offchain(&mut core, &app, &id, |v| {
+        v["value"]["status"]["state"] == "waiting-for-block"
+    });
+    assert_eq!(sent["value"]["state"], "running", "{sent}");
+    assert_eq!(sent["value"]["status"]["sent"], "proof", "{sent}");
+    assert_eq!(sent["value"]["status"]["tx_hash"], TEST_TX, "{sent}");
+    // The owner's sheet reads the same.
+    let seen = env_of(&core.membership_proof_status(&owner, &id));
+    assert_eq!(seen["value"]["status"]["state"], "waiting-for-block");
+    // In a block, but the pass isn't readable yet: still waiting, never failed.
+    std::thread::sleep(Duration::from_millis(200));
+    let still = env_of(&core.membership_proof_status(&app, &id));
+    assert_eq!(still["value"]["state"], "running", "{still}");
+    assert_eq!(still["value"]["status"]["state"], "waiting-for-block");
+
+    // The pass reads back: done, while the helper still runs.
+    let nb = crate::jobs::now_ms() - crate::jobs::now_ms() % 600_000;
+    *fact.lock().unwrap() = Some(fact_bytes(&want, nb, nb + 3_600_000));
+    let ready = wait_offchain(&mut core, &app, &id, |v| v["value"]["state"] == "done");
+    assert_eq!(ready["value"]["status"]["state"], "ready", "{ready}");
+    assert_eq!(ready["value"]["status"]["proof"]["tx_hash"], TEST_TX);
+    assert_eq!(
+        ready["value"]["status"]["proof"]["expires_at"],
+        nb + 3_600_000
+    );
+    assert!(wdir.join("prove-waits").exists());
+
+    // The helper ends with its own answer: done is kept.
+    std::fs::remove_file(wdir.join("prove-waits")).unwrap();
+    for _ in 0..200 {
+        if !wdir.join(".helper-running").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let after = env_of(&core.membership_proof_status(&app, &id));
+    assert_eq!(after["value"]["state"], "done", "{after}");
+    assert_eq!(after["value"]["status"]["state"], "ready", "{after}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Core 0.7.0: the sheet names the asking app as its package does, next to its module name;
+/// a manifest that is not that app's, too big or unreadable leaves the module name alone.
+#[test]
+fn the_sheet_names_the_app_as_its_package_does_beside_its_module_name() {
+    let user = temp_dir("display-name");
+    let data = user
+        .join("module_data")
+        .join("logos_pioneers_core")
+        .join("ab12");
+    std::fs::create_dir_all(&data).unwrap();
+    let put = |sub: &str, app: &str, body: &str| {
+        let d = user.join(sub).join(app);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("manifest.json"), body).unwrap();
+    };
+    put(
+        "plugins",
+        "my_club_ui",
+        r#"{"name":"my_club_ui","display_name":"My  Club\u202e"}"#,
+    );
+    put(
+        "plugins",
+        "liar_ui",
+        r#"{"name":"logos_pioneers","display_name":"Logos Pioneers"}"#,
+    );
+    put(
+        "modules",
+        "core_only",
+        r#"{"name":"core_only","display_name":"Core Only"}"#,
+    );
+    put(
+        "plugins",
+        "blank_ui",
+        r#"{"name":"blank_ui","display_name":" \u200b "}"#,
+    );
+    put(
+        "plugins",
+        "long_ui",
+        &format!(
+            r#"{{"name":"long_ui","display_name":"{}"}}"#,
+            "A".repeat(90)
+        ),
+    );
+    put(
+        "plugins",
+        "big_ui",
+        &format!(
+            r#"{{"name":"big_ui","display_name":"Big","pad":"{}"}}"#,
+            "x".repeat(70_000)
+        ),
+    );
+    let name = |app: &str| crate::sdk::requester_display_name(&data, app);
+    assert_eq!(name("my_club_ui").as_deref(), Some("My Club"));
+    assert_eq!(name("core_only").as_deref(), Some("Core Only"));
+    assert_eq!(name("liar_ui"), None, "a manifest of another name");
+    assert_eq!(name("blank_ui"), None);
+    assert_eq!(name("long_ui").unwrap().chars().count(), 40);
+    assert_eq!(name("big_ui"), None, "too big to read");
+    assert_eq!(name("missing_ui"), None);
+    for bad in ["..", ".", "../plugins/my_club_ui", "my_club_ui/..", ""] {
+        assert_eq!(name(bad), None, "{bad}");
+    }
+    // Not the Basecamp layout: no name.
+    let other = user.join("elsewhere").join("ab12");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(
+        crate::sdk::requester_display_name(&other, "my_club_ui"),
+        None
+    );
+    assert_eq!(
+        crate::sdk::clean_display_name("\u{2066}Club\u{2069}\n Night\u{0007}").as_deref(),
+        Some("Club Night")
+    );
+
+    // On the sheet: the title has both, and display_name is its own key.
+    let cfg = test_cfg("http://127.0.0.1:9", "");
+    let mut core = PioneersCore::with_config(data.clone(), cfg, None);
+    let app = Caller::App("my_club_ui".to_owned());
+    let _ = core.request_membership_proof(&app, &offchain_ask("Open"));
+    let pending = env_of(&core.pending_requests(&Caller::App(OWNER_APP.to_owned())));
+    let sheet = &pending["value"][0]["sheet"];
+    assert_eq!(sheet["display_name"], "My Club", "{sheet}");
+    assert_eq!(sheet["app"], "my_club_ui");
+    assert!(
+        sheet["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("My Club (my_club_ui) asks you"),
+        "{sheet}"
+    );
+    let _ = std::fs::remove_dir_all(&user);
+}
+
+/// Core 0.7.0: the proof sheet quotes the likely fee at the base fees now and the most it needs
+/// on hand; at the testnet's 8/8 the likely fee covers the 5,288,392 the first proof paid.
+#[test]
+fn the_proof_sheet_quotes_a_likely_fee_that_covers_a_real_proof() {
+    use crate::sdk::{proof_quote, ProofQuote};
+    let q = proof_quote(9_500_000, Some((8, 8)));
+    assert!(q.likely.unwrap() >= 5_288_392, "{q:?}");
+    assert_eq!(q.likely, Some(5_400_000));
+    assert_eq!(q.at_most, 9_500_000);
+    assert_eq!(
+        q.words(),
+        "About 5.4M test LEZ in fees (at most 9.5M). The wallet needs 9.5M on hand to start."
+    );
+    // Fees up: the most is never below the likely fee.
+    let high = proof_quote(9_500_000, Some((20, 20)));
+    assert_eq!(high.at_most, high.likely.unwrap());
+    // Base fees unread: the most only.
+    assert_eq!(
+        proof_quote(9_500_000, None),
+        ProofQuote {
+            likely: None,
+            at_most: 9_500_000
+        }
+    );
+
+    // On the sheet, read from the chain's getFeeState.
+    let chain = spawn_http_server(|_, body| {
+        let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        match req["method"].as_str().unwrap_or("") {
+            "getFeeState" => (
+                200,
+                json!({ "result": { "base_fee_exec": 8, "base_fee_stor": 8 } }).to_string(),
+            ),
+            _ => (200, json!({ "result": null }).to_string()),
+        }
+    });
+    let mut core =
+        PioneersCore::with_config(temp_dir("proof-quote"), test_cfg(&chain.url, ""), None);
+    let app = Caller::App("my_club_ui".to_owned());
+    let _ = core.request_membership_proof(&app, &offchain_ask("Open"));
+    let pending = env_of(&core.pending_requests(&Caller::App(OWNER_APP.to_owned())));
+    let sheet = &pending["value"][0]["sheet"];
+    assert_eq!(sheet["cost_likely"], "5400000", "{sheet}");
+    assert_eq!(sheet["cost_at_most"], "9500000", "{sheet}");
+    assert!(
+        sheet["cost"].as_str().unwrap().starts_with("About 5.4M"),
+        "{sheet}"
+    );
+    // How the app says "good until about HH:MM".
+    assert_eq!(sheet["pass_ms"], 3_600_000);
+    assert_eq!(sheet["pass_quant_ms"], 600_000);
+    assert_eq!(sheet["pass_skew_ms"], 30_000);
+    let learns = sheet["this_app_learns"].to_string();
+    assert!(
+        learns.contains("up to 1 hour from when you approve"),
+        "{learns}"
+    );
+    assert!(!learns.contains("from proving"), "{learns}");
+}
+
+/// 0.7.0: get_config doesn't offer on-chain proofs to other apps.
+#[test]
+fn get_config_does_not_offer_onchain_proofs() {
+    let mut core = PioneersCore::with_config(
+        temp_dir("config-features"),
+        test_cfg("http://127.0.0.1:9", ""),
+        None,
+    );
+    let v = env_of(&core.get_config());
+    let features = v["value"]["features"].as_array().unwrap();
+    assert!(features.iter().any(|f| f == "membership_proof"), "{v}");
+    assert!(
+        !features.iter().any(|f| f == "membership_proof_onchain"),
+        "{v}"
+    );
+}
+
 /// T2: a proof whose binding isn't the request's is never handed out: from the helper (at
 /// once) or on chain (once the wait is over).
 #[test]
@@ -8044,13 +8295,134 @@ fn status_jobs_holdings_faucet_and_topup_are_owner_only() {
             core.topup(&c, "request"),
             core.topup(&c, "info"),
         ] {
-            let v = env_of(&out);
-            assert_eq!(v["ok"], false, "{who}: {v}");
-            assert_eq!(v["error"], crate::OWNER_ONLY_MESSAGE, "{who}: {v}");
+            assert_owner_only(&out, who);
         }
     }
     let st = env_of(&core.status_as(&Caller::Host));
     assert_eq!(st["ok"], true, "{st}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The one refusal every owner-only method gives another caller (0.7.0): both reply shapes,
+/// `code` OWNER_ONLY and the words after it.
+fn assert_owner_only(raw: &str, what: &str) {
+    let v = env_of(raw);
+    assert_eq!(v, crate::owner_only_refusal(), "{what}: {v}");
+    assert_eq!(v["ok"], false, "{what}");
+    assert_eq!(v["success"], false, "{what}");
+    assert_eq!(v["code"], "OWNER_ONLY", "{what}");
+    assert_eq!(
+        v["error"], "OWNER_ONLY: Only the Logos Pioneers app can do this.",
+        "{what}"
+    );
+}
+
+/// 0.7.0: every owner-only method, called by another app (or its backend, or an unknown
+/// caller), gives the same OWNER_ONLY answer, whichever reply shape the method has.
+#[test]
+fn every_owner_only_method_refuses_with_one_answer() {
+    let dir = temp_dir("owner-only-all");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let mut core = PioneersCore::with_config(
+        dir.clone(),
+        test_cfg("http://127.0.0.1:9", "http://127.0.0.1:9/faucet/pioneers"),
+        Some(helper),
+    );
+    for c in [
+        Caller::App("my_club_ui".to_owned()),
+        Caller::App("my_club_ui_backend".to_owned()),
+        Caller::App("logos_pioneers_backend".to_owned()),
+        Caller::Unknown,
+    ] {
+        let who = format!("{c:?}");
+        let calls: Vec<(&str, String)> = vec![
+            ("status", core.status_as(&c)),
+            ("job", core.job_as(&c, "job-1")),
+            ("collections_state", core.collections_state_as(&c)),
+            ("faucet", core.faucet_as(&c, "")),
+            ("prepare_picture", core.prepare_picture_as(&c, "/etc/hosts")),
+            ("topup info", core.topup(&c, "info")),
+            ("topup request", core.topup(&c, "request")),
+            ("start", core.start(&c, "install", "{}")),
+            ("mark_post_copied", core.mark_post_copied(&c, TEST_PUB)),
+            (
+                "set_faucet_url",
+                core.set_faucet_url(&c, "https://example.org/f"),
+            ),
+            ("finisher", core.finisher(&c, "quote", "{}")),
+            ("clear_pending_create", core.clear_pending_create(&c)),
+            (
+                "portraits_generate",
+                core.portraits_generate(&c, "seed", "1"),
+            ),
+            (
+                "portraits_replace",
+                core.portraits_replace(&c, "seed", "{}"),
+            ),
+            ("portraits_save", core.portraits_save(&c, "seed", "[]")),
+            ("pending_requests", core.pending_requests(&c)),
+            ("approve_request", core.approve_request(&c, "r1", "")),
+            ("reject_request", core.reject_request(&c, "r1")),
+        ];
+        for (method, out) in calls {
+            assert_owner_only(&out, &format!("{who} {method}"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 0.9.0: a sent top-up arrives "in a few minutes", and after one the core says when this
+/// account may ask for the next (`next_topup_ms` in the reply and in info: the faucet's gap
+/// after it), also after a restart.
+#[test]
+fn a_sent_topup_says_when_the_next_one_can_be_asked_for() {
+    let server = spawn_http_server(|_, body| {
+        if body.is_empty() {
+            return (
+                200,
+                json!({
+                    "amount": "20000000", "min_hours_between": "24", "per_window": "3",
+                    "window_days": "30", "per_day": "500", "paused": false, "left_today": "498"
+                })
+                .to_string(),
+            );
+        }
+        (
+            200,
+            json!({ "account": TEST_PUB, "amount": "20000000", "tx": TEST_TX }).to_string(),
+        )
+    });
+    let dir = temp_dir("topup-next");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let cfg = test_cfg(
+        "http://127.0.0.1:9",
+        &format!("{}/faucet/pioneers", server.url),
+    );
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper.clone()));
+    let _ = status_synced(&mut core);
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let before = env_of(&core.topup(&owner, "info"));
+    assert_eq!(before["ok"], true, "{before}");
+    assert!(before.get("next_topup_ms").is_none(), "{before}");
+    let t0 = crate::jobs::now_ms();
+    let sent = env_of(&core.topup(&owner, "request"));
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert!(
+        sent["words"]
+            .as_str()
+            .unwrap()
+            .ends_with("It arrives in a few minutes."),
+        "{sent}"
+    );
+    let next = sent["next_topup_ms"].as_u64().unwrap();
+    assert!(next >= t0 + 24 * 3_600_000, "{sent}");
+    assert!(next <= crate::jobs::now_ms() + 24 * 3_600_000, "{sent}");
+    let info = env_of(&core.topup(&owner, "info"));
+    assert_eq!(info["next_topup_ms"], next, "{info}");
+    drop(core);
+    let mut again = PioneersCore::with_config(dir.clone(), cfg, Some(helper));
+    let info = env_of(&again.topup(&owner, "info"));
+    assert_eq!(info["next_topup_ms"], next, "{info}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

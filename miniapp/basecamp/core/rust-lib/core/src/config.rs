@@ -342,6 +342,12 @@ pub struct UserSettings {
     /// so copying the post completes it). Newest last, at most `POST_COPIED_MAX`.
     #[serde(default)]
     pub post_copied: Vec<String>,
+    /// When this wallet's last top-up was sent (ms) and to which public account (0.9.0): the
+    /// faucet gives one a day, so the app can say when the next one can be asked for.
+    #[serde(default)]
+    pub topup_sent_ms: u64,
+    #[serde(default)]
+    pub topup_account: String,
 }
 
 pub const POST_COPIED_MAX: usize = 64;

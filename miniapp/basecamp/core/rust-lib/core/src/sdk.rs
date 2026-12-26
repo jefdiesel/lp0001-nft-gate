@@ -584,7 +584,6 @@ impl SdkProvider {
                 "private_call",
                 "nft_list",
                 "membership_proof",
-                "membership_proof_onchain",
                 "reverse"
             ],
             "wallet_sdk": {
@@ -1081,17 +1080,29 @@ impl SdkProvider {
         }
     }
 
-    /// Settles a `sent` request of `app` once its transaction is on chain.
+    /// Settles a `sent` request of `app` once its transaction is on chain, and an app's
+    /// off-chain proof whose helper is still at work once it has sent the proof (core 0.7.0):
+    /// that one only becomes done here, never failed (its helper says how it ended).
     fn settle_sent(&self, cfg: &NetworkConfig, app: &str, rid: &str) {
         let sent = {
             let data = self.state.lock().unwrap_or_else(|e| e.into_inner());
             data.requests
                 .iter()
-                .find(|r| r.id == rid && r.app == app && r.state == "sent")
+                .find(|r| {
+                    r.id == rid
+                        && r.app == app
+                        && (r.state == "sent" || proof_sent_while_running(r))
+                })
                 .cloned()
         };
         let Some(sent) = sent else { return };
         let Some(tx) = sent.tx.as_deref() else { return };
+        if sent.state == "running" {
+            if let Ok(Some(block_id)) = rpc::check_tx_on_chain(&cfg.rpc, tx) {
+                self.settle_offchain_landed(cfg, &sent, block_id);
+            }
+            return;
+        }
         // Read before the transaction: an entry that lands in between is then seen below.
         let passed = nonce_passed(cfg, &sent);
         let seen = rpc::check_tx_on_chain(&cfg.rpc, tx);
@@ -1194,7 +1205,7 @@ impl SdkProvider {
         };
         sync::mark_changed(&self.data_dir);
         self.update_req(&sent.id, |r| {
-            if r.state != "sent" {
+            if r.state != "sent" && !proof_sent_while_running(r) {
                 return;
             }
             match fact {
@@ -1206,6 +1217,8 @@ impl SdkProvider {
                         offchain_plain_words(r);
                     }
                 }
+                // Its helper is still at work: asked again at the next check.
+                _ if r.state == "running" => {}
                 _ => {
                     let since = r.payload["fact_missing_ms"].as_u64().unwrap_or_else(now_ms);
                     r.payload["fact_missing_ms"] = json!(since);
@@ -1660,24 +1673,39 @@ impl SdkProvider {
         if offchain {
             // Added keys only (0.7.0): the room's sheet reads the ones above.
             let o = sheet.as_object_mut().unwrap();
+            // The name its package gives it, always next to the module name the proof is
+            // bound to (a display name is neither unique nor checked).
+            let display = requester_display_name(&self.data_dir, &app);
+            let shown = match &display {
+                Some(d) => format!("{d} ({app})"),
+                None => app.clone(),
+            };
             o.insert(
                 "title".into(),
                 json!(format!(
-                    "{app} asks you to prove you hold a Logos Pioneers NFT"
+                    "{shown} asks you to prove you hold a Logos Pioneers NFT"
                 )),
             );
+            if let Some(d) = &display {
+                o.insert("display_name".into(), json!(d));
+            }
             o.insert(
                 "caller".into(),
                 json!(caller.reported().unwrap_or(app.as_str())),
             );
             o.insert("collection_name".into(), json!(COLLECTION_NAME));
             o.insert("ttl".into(), json!(ttl));
+            // How the wallet sets the pass window when proving starts, so the app can say
+            // "good until about HH:MM": floor(now - pass_skew_ms, pass_quant_ms) + pass_ms.
+            o.insert("pass_ms".into(), json!(pass_length(ttl)));
+            o.insert("pass_quant_ms".into(), json!(PASS_QUANT_MS));
+            o.insert("pass_skew_ms".into(), json!(PASS_SKEW_MS));
             o.insert(
                 "this_app_learns".into(),
                 json!([
                     "That this wallet holds a Logos Pioneers NFT",
                     format!(
-                        "Until when the pass is good ({} from proving)",
+                        "Until when the pass is good: up to {} from when you approve (a pass starts at the last whole 10 minutes)",
                         ttl_words(pass_length(ttl))
                     ),
                     "A pass number that stays the same each time this NFT is proven, for any app"
@@ -1692,12 +1720,16 @@ impl SdkProvider {
                     "Your balances"
                 ]),
             );
+            let quote = proof_quote(cfg.prove_fee_reserve, crate::jobs::base_fees_now(cfg));
+            o.insert("cost".into(), json!(quote.words()));
             o.insert(
-                "cost".into(),
-                json!(format!(
-                    "About 4.6M test LEZ in fees. The wallet needs about {} on hand.",
-                    lez_millions(cfg.prove_fee_reserve)
-                )),
+                "cost_likely".into(),
+                json!(quote.likely.map(|n| n.to_string())),
+            );
+            o.insert("cost_at_most".into(), json!(quote.at_most.to_string()));
+            o.insert(
+                "cost_on_hand".into(),
+                json!(cfg.prove_fee_reserve.to_string()),
             );
             o.insert(
                 "time".into(),
@@ -1804,7 +1836,7 @@ impl SdkProvider {
     /// in the item and in its sheet.
     pub fn pending_requests(&self, caller: &Caller, tools: &ProofTools) -> Value {
         if !caller.is_owner() {
-            return err_env("only the Logos Pioneers app can do this");
+            return crate::owner_only_refusal();
         }
         let now = now_ms();
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1850,7 +1882,7 @@ impl SdkProvider {
 
     pub fn reject_request(&self, caller: &Caller, request_id: &str) -> Value {
         if !caller.is_owner() {
-            return err_env("only the Logos Pioneers app can do this");
+            return crate::owner_only_refusal();
         }
         let rid = request_id.trim();
         let now = now_ms();
@@ -1884,7 +1916,7 @@ impl SdkProvider {
         accounts_csv: &str,
     ) -> Value {
         if !caller.is_owner() {
-            return err_env("only the Logos Pioneers app can do this");
+            return crate::owner_only_refusal();
         }
         let rid = request_id.trim();
         let now = now_ms();
@@ -2683,8 +2715,13 @@ impl SdkProvider {
     /// get fixed plain words; the helper's own text (which can carry balances) goes to `error`,
     /// which only the owner sees.
     fn exec_offchain_proof(&self, id: &str, cfg: &NetworkConfig, helper_override: Option<&Path>) {
+        // Only a request still at work can fail here: its pass may have read back from chain
+        // (done) while the helper was still finishing.
         let fail = |code: &str, detail: Option<String>| {
             self.update_req(id, |r| {
+                if r.state != "running" {
+                    return;
+                }
                 r.state = "failed".to_owned();
                 r.error_code = Some(code.to_owned());
                 r.error = detail;
@@ -2789,8 +2826,40 @@ impl SdkProvider {
             r.proving_started_ms = Some(started);
             r.proof_status = json!({ "state": "proving", "elapsed_seconds": 0 });
         });
+        // Told as the proof goes out (core 0.7.0): from then on the app reads "sent, waiting for
+        // a block" and the request is done as soon as its pass reads back from chain, while the
+        // helper still waits for the block and updates the wallet.
+        let on_sent = |hash: &str, p: &Value| {
+            if !is_hex64(hash)
+                || p["binding"].as_str() != Some(binding.as_str())
+                || !p["slot"].as_str().is_some_and(is_hex64)
+            {
+                return;
+            }
+            self.update_req(id, |r| {
+                if r.state != "running" {
+                    return;
+                }
+                r.tx = Some(hash.to_owned());
+                r.sent_ms = Some(now_ms());
+                r.payload["sent_proof"] = json!({
+                    "gate": cfg.gate.trim(),
+                    "slot": p["slot"],
+                    "slot_account": p["slot_pda"],
+                    "not_before": p["not_before"],
+                    "expires_at": p["expires_at"],
+                    "tx_hash": hash
+                });
+                r.proof_status = json!({
+                    "state": "waiting-for-block",
+                    "sent": "proof",
+                    "tx_hash": hash,
+                    "plain_message": PROOF_SENT_WORDS
+                });
+            });
+        };
         let (proved, sent_proof) =
-            wallet::prove_offchain_sent(&self.data_dir, cfg, helper_override, &ask);
+            wallet::prove_offchain_sent(&self.data_dir, cfg, helper_override, &ask, &on_sent);
         let (tx, block, sent) = match proved {
             Ok(v) => {
                 let tx = v["tx"].as_str().unwrap_or_default().to_owned();
@@ -2816,10 +2885,14 @@ impl SdkProvider {
             );
         }
         self.update_req(id, |r| {
+            // Done already (its pass read back while the helper finished): kept.
+            if r.state != "running" {
+                return;
+            }
             r.state = "sent".to_owned();
             r.tx = Some(tx.clone());
             r.block = block;
-            r.sent_ms = Some(now_ms());
+            r.sent_ms = r.sent_ms.or(Some(now_ms()));
             r.payload["sent_proof"] = json!({
                 "gate": cfg.gate.trim(),
                 "slot": sent["slot"],
@@ -2832,7 +2905,7 @@ impl SdkProvider {
                 "state": "waiting-for-block",
                 "sent": "proof",
                 "tx_hash": tx,
-                "plain_message": "The proof was sent. Waiting for it to reach a block."
+                "plain_message": PROOF_SENT_WORDS
             });
         });
         // Landed already: ready once the pass reads back.
@@ -3018,11 +3091,156 @@ fn decode_fact(b: &[u8]) -> Option<(String, u64, u64)> {
 
 /// The pass length the helper makes for a requested TTL: the smallest of 1, 6 and 24 hours
 /// that covers it.
+/// The wallet's pass window rule (`gate_wallet_rules::plan`): a pass starts at
+/// `floor(now - PASS_SKEW_MS, PASS_QUANT_MS)` (never past the last block) when proving starts.
+pub const PASS_QUANT_MS: u64 = 600_000;
+pub const PASS_SKEW_MS: u64 = 30_000;
+
+/// What an app's off-chain proof used on chain (testnet, 2026-12-26: 423,216 execution and
+/// 237,833 storage gas), rounded up: the likely fee is this at the base fees now.
+pub const PROOF_GAS_EXEC: u128 = 430_000;
+pub const PROOF_GAS_STOR: u128 = 240_000;
+
+/// The fee quote on an app's proof sheet: `likely` at the base fees now (None when they can't be
+/// read), rounded up to 0.1M; `at_most` what the wallet must hold to start the proof
+/// (`prove_fee_reserve`, refused with FEE_RESERVE below it), never below `likely`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofQuote {
+    pub likely: Option<u128>,
+    pub at_most: u128,
+}
+
+impl ProofQuote {
+    pub fn words(&self) -> String {
+        match self.likely {
+            Some(l) => format!(
+                "About {} test LEZ in fees (at most {}). The wallet needs {} on hand to start.",
+                lez_millions(l),
+                lez_millions(self.at_most),
+                lez_millions(self.at_most)
+            ),
+            None => format!(
+                "At most {} test LEZ in fees. The wallet needs that much on hand to start.",
+                lez_millions(self.at_most)
+            ),
+        }
+    }
+}
+
+/// The quote for a proof at base fees `(exec, stor)` (per gas unit), see [`ProofQuote`].
+pub fn proof_quote(on_hand: u128, base_fees: Option<(u64, u64)>) -> ProofQuote {
+    let likely = base_fees.map(|(exec, stor)| {
+        let raw = PROOF_GAS_EXEC * u128::from(exec) + PROOF_GAS_STOR * u128::from(stor);
+        raw.div_ceil(100_000) * 100_000
+    });
+    ProofQuote {
+        likely,
+        at_most: on_hand.max(likely.unwrap_or(0)),
+    }
+}
+
+// ── The asking app's name as its package gives it (0.7.0) ──────────────────
+
+/// The longest display name a sheet shows, in characters.
+const DISPLAY_NAME_MAX_CHARS: usize = 40;
+/// A manifest larger than this is not read.
+const MANIFEST_MAX_BYTES: u64 = 64 * 1024;
+
+/// The display name in the installed package manifest of `app` (its module name), for the
+/// sheet: `<user>/plugins/<app>/manifest.json`, else `<user>/modules/<app>/manifest.json`, where
+/// `<user>` holds this module's data folder as `<user>/module_data/logos_pioneers_core/<id>`.
+/// Only a manifest whose `name` is `app` counts; the name loses control and direction
+/// characters and is cut to 40 characters. None when it can't be read: the sheet then shows the
+/// module name alone. A display name is neither unique nor checked, so it is never shown alone.
+pub(crate) fn requester_display_name(data_dir: &Path, app: &str) -> Option<String> {
+    if !is_module_name(app) {
+        return None;
+    }
+    let module_dir = data_dir.parent()?;
+    let module_data = module_dir.parent()?;
+    if module_dir.file_name()? != "logos_pioneers_core" || module_data.file_name()? != "module_data"
+    {
+        return None;
+    }
+    let user = module_data.parent()?;
+    for sub in ["plugins", "modules"] {
+        let path = user.join(sub).join(app).join("manifest.json");
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MANIFEST_MAX_BYTES {
+            continue;
+        }
+        let Some(v) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            continue;
+        };
+        if v["name"].as_str() != Some(app) {
+            continue;
+        }
+        if let Some(name) = v["display_name"].as_str().and_then(clean_display_name) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// A module name as Basecamp gives one: ASCII letters, digits, `_` and `-`, at most 64 (so never
+/// `.`, `..` or a path).
+fn is_module_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// `raw` without control, zero-width or direction characters, spaces collapsed, at most
+/// [`DISPLAY_NAME_MAX_CHARS`]; None when nothing is left.
+pub(crate) fn clean_display_name(raw: &str) -> Option<String> {
+    let kept: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect();
+    let words: Vec<&str> = kept.split_whitespace().collect();
+    let joined: String = words
+        .join(" ")
+        .chars()
+        .take(DISPLAY_NAME_MAX_CHARS)
+        .collect();
+    let name = joined.trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
 fn pass_length(ttl_ms: u64) -> u64 {
     [3_600_000, 21_600_000, 86_400_000]
         .into_iter()
         .find(|t| *t >= ttl_ms)
         .unwrap_or(ttl_ms)
+}
+
+/// What an app reads once its proof was sent, until the pass reads back from chain.
+pub const PROOF_SENT_WORDS: &str = "The proof was sent. Waiting for it to reach a block.";
+
+/// An app's off-chain proof whose helper has sent it and is still at work (core 0.7.0).
+fn proof_sent_while_running(r: &SdkRequest) -> bool {
+    r.state == "running"
+        && is_offchain(r)
+        && r.proof_status["state"].as_str() == Some("waiting-for-block")
+        && r.proof_status["tx_hash"].is_string()
+        && r.tx.as_deref().is_some_and(|t| !t.is_empty())
 }
 
 /// Whether `r` is an app's off-chain membership proof request (0.7.0).

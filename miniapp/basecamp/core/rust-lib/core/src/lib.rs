@@ -42,6 +42,9 @@ use crate::sdk::{Caller, ProofTools, SdkProvider};
 /// The answer to another app that calls one of the owner-only methods below.
 pub const OWNER_ONLY_MESSAGE: &str = "Only the Logos Pioneers app can do this.";
 
+/// The faucet's gap between two top-ups of one account when its info doesn't say (24 h).
+pub const TOPUP_DEFAULT_GAP_HOURS: u64 = 24;
+
 /// `start`, `set_faucet_url`, `clear_pending_create` and `mark_post_copied` act for the wallet
 /// (they send, spend, install the helper the wallet runs, or change settings), so only the
 /// owner app (`logos_pioneers`) or the host may call them, as with `approve_request`. Since
@@ -49,7 +52,23 @@ pub const OWNER_ONLY_MESSAGE: &str = "Only the Logos Pioneers app can do this.";
 /// `topup` are owner-only too (the `*_as` methods): they show or use this wallet's accounts,
 /// balances, holdings, jobs or local files.
 pub fn refuse_unless_owner(caller: &Caller) -> Option<String> {
-    (!caller.is_owner()).then(|| json!({ "ok": false, "error": OWNER_ONLY_MESSAGE }).to_string())
+    (!caller.is_owner()).then(|| owner_only_refusal().to_string())
+}
+
+/// The code an owner-only method's refusal starts with (0.7.0).
+pub const OWNER_ONLY_CODE: &str = "OWNER_ONLY";
+
+/// The one answer every owner-only method gives another caller (0.7.0), whichever reply shape
+/// the method has (`{ok, …}` or `{success, value, error}`): `error` is
+/// "OWNER_ONLY: Only the Logos Pioneers app can do this." and `code` is `OWNER_ONLY`.
+pub fn owner_only_refusal() -> serde_json::Value {
+    json!({
+        "ok": false,
+        "success": false,
+        "value": null,
+        "code": OWNER_ONLY_CODE,
+        "error": format!("{OWNER_ONLY_CODE}: {OWNER_ONLY_MESSAGE}")
+    })
 }
 
 pub struct PioneersCore {
@@ -367,7 +386,20 @@ impl PioneersCore {
         }
         let base = self.active_faucet_url();
         match action.trim() {
-            "" | "info" => faucet::topup_info(&base).to_string(),
+            "" | "info" => {
+                let mut info = faucet::topup_info(&base);
+                if info["ok"] == true {
+                    let hours = info["min_hours_between"]
+                        .as_str()
+                        .and_then(|h| h.trim().parse::<u64>().ok())
+                        .or_else(|| info["min_hours_between"].as_u64())
+                        .unwrap_or(TOPUP_DEFAULT_GAP_HOURS);
+                    if let Some(next) = self.next_topup_ms(hours) {
+                        info["next_topup_ms"] = json!(next);
+                    }
+                }
+                info.to_string()
+            }
             "request" => {
                 let Ok(acct) = wallet::accounts_now(
                     &self.data_dir,
@@ -382,9 +414,15 @@ impl PioneersCore {
                     .to_string();
                 };
                 let key = acct.public_initial_key.clone();
-                let out = faucet::topup_request(&base, &acct.public, Some(&key));
+                let mut out = faucet::topup_request(&base, &acct.public, Some(&key));
                 if out["ok"] == true {
                     sync::mark_changed(&self.data_dir);
+                    self.settings.topup_sent_ms = jobs::now_ms();
+                    self.settings.topup_account = acct.public.clone();
+                    let _ = self.settings.save(&self.data_dir);
+                    if let Some(next) = self.next_topup_ms(TOPUP_DEFAULT_GAP_HOURS) {
+                        out["next_topup_ms"] = json!(next);
+                    }
                 }
                 out.to_string()
             }
@@ -395,6 +433,21 @@ impl PioneersCore {
             })
             .to_string(),
         }
+    }
+
+    /// When this wallet's public account may ask for its next top-up (ms), if that is still to
+    /// come: its last top-up from here plus the faucet's gap (`hours`).
+    fn next_topup_ms(&self, hours: u64) -> Option<u64> {
+        let sent = self.settings.topup_sent_ms;
+        if sent == 0 {
+            return None;
+        }
+        let account = wallet::known_accounts(&self.data_dir)?.public;
+        if account.is_empty() || account != self.settings.topup_account {
+            return None;
+        }
+        let next = sent.saturating_add(hours.saturating_mul(3_600_000));
+        (next > jobs::now_ms()).then_some(next)
     }
 
     /// Answers at once from what is known: addresses from `accounts.json`, balances, holding and

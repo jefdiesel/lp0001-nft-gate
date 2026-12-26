@@ -643,7 +643,7 @@ pub fn topup_request(base_url: &str, account: &str, initial_key: Option<&str>) -
                 return json!({
                     "ok": true,
                     "code": "SENT",
-                    "words": format!("Sent {} test LEZ. It arrives in about a minute.", lez_amount(&amount)),
+                    "words": format!("Sent {} test LEZ. It arrives in a few minutes.", lez_amount(&amount)),
                     "account": account,
                     "amount": amount,
                     "tx": tx

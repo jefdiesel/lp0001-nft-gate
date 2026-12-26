@@ -5043,6 +5043,26 @@ pub fn finisher_quote(
     })
 }
 
+/// The chain's base fees, read at most once a minute (an app's proof sheet asks on each
+/// request): within 3 s; None when not read.
+pub fn base_fees_now(cfg: &NetworkConfig) -> Option<(u64, u64)> {
+    static LAST: std::sync::Mutex<Option<(String, u64, (u64, u64))>> = std::sync::Mutex::new(None);
+    let now = now_ms();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((rpc, at, fees)) = last.as_ref() {
+        if rpc == cfg.rpc.trim() && now.saturating_sub(*at) < 60_000 {
+            return Some(*fees);
+        }
+    }
+    let v =
+        crate::rpc::raw_rpc_call_within(&cfg.rpc, "getFeeState", json!([]), Duration::from_secs(3))
+            .ok()?;
+    let fee = |k: &str| v[k].as_u64().filter(|n| *n > 0);
+    let fees = (fee("base_fee_exec")?, fee("base_fee_stor")?);
+    *last = Some((cfg.rpc.trim().to_owned(), now, fees));
+    Some(fees)
+}
+
 /// The chain's base fees now (`getFeeState`: a cycle, a byte), within 5 s; None when not read.
 fn read_base_fees(cfg: &NetworkConfig) -> Option<(u64, u64)> {
     let v =

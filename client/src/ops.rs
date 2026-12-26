@@ -343,6 +343,17 @@ impl std::fmt::Display for SentProof {
     }
 }
 
+/// Written on stderr just before a proof is sent (0.4.0), then its [`SentProof`] as JSON: the
+/// app can say "sent, waiting for a block" and read the pass from chain while this helper still
+/// waits for the block and updates the wallet.
+pub const SENDING_PROOF_MARK: &str = "SENDING_PROOF";
+
+/// `SENDING_PROOF {json}` for `proof`.
+pub fn sending_proof_line(proof: &SentProof) -> String {
+    let json = serde_json::to_string(proof).unwrap_or_default();
+    format!("{SENDING_PROOF_MARK} {json}")
+}
+
 /// The helper's extra output line for a [`SentProof`] in `err`: `SENT_PROOF {json}`.
 pub fn sent_proof_line(err: &anyhow::Error) -> Option<String> {
     let json = serde_json::to_string(err.downcast_ref::<SentProof>()?).ok()?;
@@ -1641,6 +1652,16 @@ async fn prove_gate(
         .actor_state(params.nft_program)
         .to_vec();
     let nft_prog = params.nft_program;
+    eprintln!(
+        "{}",
+        sending_proof_line(&SentProof {
+            slot: gate_verify::hex(&slot),
+            slot_pda: pda.to_string(),
+            not_before,
+            expires_at,
+            binding: gate_verify::hex(&binding),
+        })
+    );
     let sent = wallet
         .send_tx_with_pre_check(
             build_accounts(),
@@ -4449,6 +4470,29 @@ mod tests {
         let json = line.strip_prefix("SENT_PROOF ").unwrap();
         assert_eq!(serde_json::from_str::<SentProof>(json).unwrap(), proof);
         assert_eq!(sent_proof_line(&anyhow::Error::from(not_seen)), None);
+    }
+
+    /// 0.4.0: the line written just before a proof is sent carries its slot, slot account,
+    /// window and binding as one JSON object on one line, as the app reads it.
+    #[test]
+    fn the_line_before_a_proof_is_sent_tells_its_slot_window_and_binding() {
+        let proof = SentProof {
+            slot: "51".repeat(32),
+            slot_pda: "Slot".to_owned(),
+            not_before: 1_200_000,
+            expires_at: 4_800_000,
+            binding: "b1".repeat(32),
+        };
+        let line = sending_proof_line(&proof);
+        assert!(!line.contains('\n'), "{line}");
+        let json = line.strip_prefix("SENDING_PROOF ").unwrap();
+        assert_eq!(serde_json::from_str::<SentProof>(json).unwrap(), proof);
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        for key in ["slot", "slot_pda", "not_before", "expires_at", "binding"] {
+            assert!(v.get(key).is_some(), "{key}: {v}");
+        }
+        // Not the send mark the app counts sends by.
+        assert!(!line.starts_with(crate::guard::SENDING_MARK));
     }
 
     #[test]
