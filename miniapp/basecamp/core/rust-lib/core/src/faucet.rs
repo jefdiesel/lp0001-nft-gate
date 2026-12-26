@@ -561,9 +561,7 @@ fn topup_refusal(err: ureq::Error) -> Value {
                 Value::Number(n) => out["retry_after"] = json!(n),
                 Value::String(s) => {
                     let s = s.trim();
-                    if !s.is_empty()
-                        && s.chars().count() <= 40
-                        && !s.chars().any(char::is_control)
+                    if !s.is_empty() && s.chars().count() <= 40 && !s.chars().any(char::is_control)
                     {
                         out["retry_after"] = json!(s);
                     }
