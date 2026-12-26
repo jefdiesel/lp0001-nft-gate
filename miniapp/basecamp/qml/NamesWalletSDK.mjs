@@ -376,7 +376,7 @@ export function create(host) {
 
     /// Show the person a name, or an account with its name, in the wallet's own lookup:
     /// Names comes forward on that name's card (the `names.open` intent, read only: nothing is
-    /// asked or changed). `nameOrAccount`: "jef", "jef.lez" or a base58 account ID.
+    /// asked or changed). `nameOrAccount`: "alice", "alice.lez" or a base58 account ID.
     /// done(r): {ok, error} once the wallet has it on screen ("unavailable" when it can't:
     /// check has("show_name")). Declare `{ "intent": "names.open" }` in metadata.json `uses`;
     /// Basecamp may ask the person once to let your app open it.
