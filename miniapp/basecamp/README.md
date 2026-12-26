@@ -61,16 +61,20 @@ RPC for the slot state, the block time and the gate's image.
 
 When another app asks for a membership proof (`request_membership_proof`) and brings Logos
 Pioneers forward, the app reads `pending_requests` every 2 s and shows the sheet above every tab,
-before anything is proved: who asks (the module name Basecamp reports, and the name it reported
+before anything is proved: who asks (the display name from the app's installed package, with
+the module name Basecamp reports beside it, which the proof is bound to; the name it reported
 when the app asked through its `_backend` module; "Not in the Registry" until listings exist),
-the collection, the app's purpose, what the app learns (that you hold the NFT, the pass length
-the helper makes: the asked length rounded up to 1, 6 or 24 hours, and a pass number that is the
-same each time the same NFT proves), what anyone watching the chain sees and what nobody learns
-(core 0.7.0's own lists), the cost (about 4.6M LEZ from the private account, which needs about
-9.5M for the proof, plus the move to it when needed) and the time (the core's: about 8 minutes on
-this computer). Approve or Not now answers it; the proof's progress (core 0.7.0 lets this app
-read any app's request), the done or failed line, and **Back to <app>** (`basecamp.apps.launch`)
-follow. A request that expires (10 minutes) or that the app withdraws leaves one short line.
+the collection, the app's purpose, what the app learns (that you hold the NFT, until about when
+the pass is good: the asked length rounded up to 1, 6 or 24 hours from the last whole 10 minutes,
+and a pass number that is the same each time the same NFT proves), what anyone watching the chain
+sees and what nobody learns (core 0.7.0's own lists), the cost (about 5.4M LEZ at the chain's
+base fees now, at most 9.5M, from the private account, which needs 9.5M for the proof, plus the
+move to it when needed) and the time (the core's: about 8 minutes on this computer). Approve and
+Not now stay in view below the sheet's text, which scrolls in a short window. The proof's
+progress follows (core 0.7.0 lets this app read any app's request): proving, then "Sent · waiting
+for a block", then the done line with the pass's end time, or the failed line, and **Back to
+<app>** (`basecamp.apps.launch`). A request that expires (10 minutes) or that the app withdraws
+leaves one short line.
 Only off-chain requests from other apps open the sheet. Every core call it makes is in
 `Ui.PROOF_SHEET_API` (`qml/pioneers_ui.mjs`).
 
@@ -78,7 +82,8 @@ Only off-chain requests from other apps open the sheet. Every core call it makes
 reserve) calls the core's owner-only `topup("request")`, which asks the faucet's top-up route
 for this wallet's own public account. The line beside it gives the route's amount and limits
 from `topup("info")` (read once when the button shows, and again after a press), and each
-refusal code has plain words.
+refusal code has plain words. A sent top-up says it arrives in a few minutes, turns into
+"Arrived" once the public balance goes up, and gives the time of the next top-up (one a day).
 
 ## Tests
 

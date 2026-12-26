@@ -20,25 +20,38 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
   waiting) and `UNKNOWN_CALLER:` (Basecamp didn't say who asked).
 - **The sheet, before anything is proved.** Logos Pioneers reads `pending_requests` every 2 s;
   when another app asks, the sheet opens above every tab. It shows:
-  - who asks: the module name Basecamp reports, the name it reported when the app asked through
-    its `_backend` module, and "Not in the Registry" (listings come later);
+  - who asks: the display name from the app's installed package with the module name Basecamp
+    reports beside it ("My Club (my_club_ui)"; the proof is bound to the module name, and an app
+    whose package has no display name shows its module name only), the name Basecamp reported when
+    the app asked through its `_backend` module, and "Not in the Registry" (listings come later);
   - the collection's name and the app's purpose;
-  - what the app learns: that you hold the NFT, how long the pass lasts, and a pass number that
-    is the same each time you prove with the same NFT;
+  - what the app learns: that you hold the NFT, until about when the pass is good ("until about
+    18:20 (up to 1 hour from when you approve)", worked out as the wallet does it), and a pass
+    number that is the same each time you prove with the same NFT;
   - what anyone watching the chain sees and what nobody learns, from the core's own lists;
-  - the cost: about 4,600,000 LEZ in network fees from this wallet's private account, which
-    needs about 9,500,000 LEZ in it for the proof, plus about 5,500,000 LEZ to move test LEZ into
-    it first when it is short;
+  - the cost: "about 5,400,000 LEZ in network fees (at most 9,500,000)" from this wallet's
+    private account, which needs 9,500,000 LEZ in it for the proof, plus about 5,500,000 LEZ to
+    move test LEZ into it first when it is short. The likely figure is the measured proof
+    (430,000 execution and 240,000 storage gas, rounded up) at the chain's base fees now; the
+    first real proof cost 5,288,392. When the fees can't be read the sheet gives only the "at
+    most" figure;
   - the time: about 8 minutes of proving on this computer, with about 7.5 GB of memory. Keep
     Basecamp open until it's done;
   - that a newer proof replaces the older pass.
+- **The sheet fits the window.** Its text scrolls inside it, with a scroll bar, a fade and "More
+  below · scroll to read it all"; Approve and Not now always stay in view below it (checked at
+  1512x859, 1400, 1000 and 390 px wide).
 - **Approve or Not now** give feedback at once. After Approve the sheet follows the proof to the
-  end (core 0.7.0 lets Logos Pioneers read any app's request), then shows the done or failed line
-  and **Back to <app>**. A request that waits out its 10 minutes, or that the app withdraws,
+  end (core 0.7.0 lets Logos Pioneers read any app's request): proving, "Sent · waiting for a
+  block" as soon as the proof is sent, then "Done. <app> has its pass, good until HH:MM." or the
+  failed line, and **Back to <app>**. Once the app comes forward, the "If it doesn't come
+  forward" line goes away. A request that waits out its 10 minutes, or that the app withdraws,
   leaves one short line. Only other apps' off-chain requests open the sheet; the room proof
   doesn't.
-- **The pass length** is the asked length rounded up to 1, 6 or 24 hours. The sheet says the
-  rounded length: an app that asks for 2 hours gets, and the sheet shows, a 6-hour pass.
+- **The pass length** is the asked length rounded up to 1, 6 or 24 hours, counted from the last
+  whole 10 minutes before the proof starts, so a pass lasts up to that long. The sheet says the
+  rounded length and the likely end time: an app that asks for 2 hours gets, and the sheet shows,
+  a pass of up to 6 hours.
 - **Without the proving tools** Approve is off and the sheet says why, or that they are still
   downloading. A request approved or waited out without them ends `PROVER_MISSING`.
 - **One pass per NFT.** Another app's proof retires the room's unused proof, and a room entry
@@ -62,6 +75,9 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
   limit, not a Pioneer, the day's top-ups given out, paused, busy, the chain or the faucet out of
   reach, the faucet empty, a send that failed, and a send the faucet can't confirm ("Check your
   balance in an hour before asking again"). A code the app doesn't know gets the core's words.
+- A sent top-up says "It arrives in a few minutes." When the public balance goes up, the line
+  turns into "Arrived: 20,000,000 LEZ is in your public account." The card then says "Next
+  top-up after HH:MM" (or "tomorrow HH:MM"), from the core's `next_topup_ms`.
 - The FEE_RESERVE words in the members gate SDK point to this button.
 
 ## Game claims
@@ -80,6 +96,11 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
 
 ## The app
 
+- **One LEZ total everywhere**: the wallet card, the Your Pioneer steps and the sheet count what
+  can be spent now (public plus private) and add "plus X on its way" while private LEZ is still
+  arriving.
+- The six "used before its declaration" warnings Qt printed while loading the app are gone, and
+  a test keeps every top-level variable declared above its first use.
 - **The Your Pioneer card fits a 390 px window**: below 520 px of card width the picture sits
   above the facts.
 - `SdkProofView.qml` and `NamesWallet.qml` are gone: nothing loaded them. Apps ask and check
@@ -90,15 +111,30 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
 - `request_membership_proof` takes off-chain requests from any app, as above. Pending requests
   carry `status.check` ("needs_prover", "downloading_prover"); off-chain sheets add `caller`,
   `collection_name`, `ttl`, `this_app_learns`, `chain_sees`, `nobody_learns`, `cost`, `time` and
-  `note`. The proof is ready only once the pass reads back from chain with the right binding;
-  the app gets `gate`, `slot`, `not_before`, `expires_at` and `tx_hash` and fixed plain words.
+  `note`, and `display_name` (the asking app's package name, when its installed manifest has
+  one and names the same module), `pass_ms`, `pass_quant_ms` and `pass_skew_ms` (to work out the
+  end time as the wallet does), and `cost_likely` (null when the base fees can't be read),
+  `cost_at_most` and `cost_on_hand`. The proof is ready only once the pass reads back from chain
+  with the right binding; the app gets `gate`, `slot`, `not_before`, `expires_at` and `tx_hash`
+  and fixed plain words.
+- Once the helper says it is sending the proof, the status is `waiting-for-block` with
+  `sent: "proof"` and the `tx_hash`, and the request is done as soon as the pass reads back from
+  chain, without waiting for the helper to finish its own wallet sync. In the first real run
+  that sync kept "done" about 2 minutes behind the block.
 - `membership_proof_status` answers Logos Pioneers for any app's request, and the asking app
   for its own.
 - `get_config` adds `membership_proof {gate, collections, prover}`, with no account, balance or
-  holding in it. `status`, `job`, `collections_state`, `faucet` and `prepare_picture` answer only
-  Basecamp and Logos Pioneers.
+  holding in it, and its features no longer list `membership_proof_onchain` (other apps can't ask
+  for on-chain proofs). `status`, `job`, `collections_state`, `faucet` and `prepare_picture`
+  answer only Basecamp and Logos Pioneers.
+- **One refusal for every owner-only method** (`status`, `pending_requests`, `approve_request`,
+  `reject_request`, `topup` and the rest) when another app calls it: `{"ok": false, "success":
+  false, "value": null, "code": "OWNER_ONLY", "error": "OWNER_ONLY: Only the Logos Pioneers app
+  can do this."}`.
 - `topup("info" | "request")`, owner-only, with plain words per code. A refusal keeps the
-  faucet's retry time when it is short plain text or a number.
+  faucet's retry time when it is short plain text or a number. A sent top-up and later `info`
+  answers carry `next_topup_ms`: the send time plus the route's hours between top-ups, for this
+  wallet's public account, while that time is still ahead.
 - The proving tools count as ready only for an r0vm that answers `--version` cleanly with
   3.1.0; the status says why another one isn't used.
 - `pending_requests` writes the request file only when a request changed. Loading and status
@@ -112,6 +148,9 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
   and nonce byte for byte. The result carries the binding, which the core checks before it trusts
   a pass.
 - `prover-status` needs the same clean r0vm 3.1.0 answer as the core.
+- Just before it sends an off-chain proof it prints `SENDING_PROOF {slot, slot_pda, not_before,
+  expires_at, binding}` on stderr, then the usual `SENDING_TX <hash>`, so the core knows the
+  proof is out before the helper ends.
 
 ## Members gate SDK 0.2.0
 
@@ -122,6 +161,7 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
 - A purpose with bidirectional controls (U+202A to U+202E, U+2066 to U+2069) is `APP_SETUP`
   before anything is asked. Plain right-to-left text still works. The practice wallet refuses it
   too.
+- The `waiting-for-block` step reads "Sent · waiting for a block".
 
 ## Known limits
 
@@ -133,6 +173,11 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
   using.
 - The pass number is the same for each NFT, so two apps that compare notes can tell the same
   holding proved to both. The sheet says so.
+- The faucet's top-up route doesn't say when an account may ask again, so the next top-up time
+  is this wallet's own count from its last sent top-up. A top-up sent from another copy of the
+  wallet isn't in it.
+- "At most" on the sheet is the fee reserve the wallet asks to have on hand. A proof could cost
+  more only if the chain's base fees rose sharply between the dry run and the send.
 - The top-up limits on the card are read when the button shows. If the faucet changes them while
   Logos Pioneers is open, the line is out of date until the next press.
 - A proof takes about 8 minutes and about 7.5 GB of memory, and Basecamp must stay open for it.
