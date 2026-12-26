@@ -51,7 +51,10 @@ mod linux {
     fn merged_pem() -> String {
         let system = rustls_native_certs::load_native_certs().certs;
         let mut pem = String::new();
-        for der in system.iter().chain(webpki_root_certs::TLS_SERVER_ROOT_CERTS) {
+        for der in system
+            .iter()
+            .chain(webpki_root_certs::TLS_SERVER_ROOT_CERTS)
+        {
             pem.push_str("-----BEGIN CERTIFICATE-----\n");
             let body = STANDARD.encode(der.as_ref());
             for line in body.as_bytes().chunks(64) {
@@ -75,7 +78,10 @@ mod linux {
             for _ in 0..2 {
                 let got = rustls_native_certs::load_native_certs();
                 assert!(got.errors.is_empty(), "{:?}", got.errors);
-                assert_eq!(got.certs.len(), webpki_root_certs::TLS_SERVER_ROOT_CERTS.len());
+                assert_eq!(
+                    got.certs.len(),
+                    webpki_root_certs::TLS_SERVER_ROOT_CERTS.len()
+                );
             }
         }
     }
