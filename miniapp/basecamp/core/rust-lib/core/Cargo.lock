@@ -539,6 +539,7 @@ dependencies = [
  "base64",
  "bs58",
  "getrandom",
+ "gif",
  "hex",
  "image",
  "png",

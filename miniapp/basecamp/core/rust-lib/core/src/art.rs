@@ -18,6 +18,8 @@ use sha2::{Digest as _, Sha256};
 use crate::config::NetworkConfig;
 use crate::rpc;
 
+pub mod anim;
+
 pub const DEFAULT_SIDE: u32 = 480;
 pub const MAX_SIDE: u32 = 480;
 pub const MAX_SOURCE_SIDE: u32 = 2048;
@@ -92,6 +94,9 @@ pub struct ArtCache {
     collection: HashMap<String, (DecodedArt, u32, u32)>,
     /// Per-copy picture lists (artlist.rs) by the list's canonical CID.
     lists: HashMap<String, Vec<String>>,
+    /// The verified bytes of GIF pictures small enough to animate (anim.rs), by canonical CID:
+    /// kept and dropped with `collection`, so at most 48 files of 256 KiB (12 MiB).
+    gif_sources: HashMap<String, std::sync::Arc<Vec<u8>>>,
 }
 
 impl ArtCache {
@@ -101,6 +106,24 @@ impl ArtCache {
         self.encoded.clear();
         self.collection.clear();
         self.lists.clear();
+        self.gif_sources.clear();
+    }
+
+    /// Keeps a verified GIF file's bytes for animating (only files within the animation cap).
+    fn remember_gif(&mut self, canonical: &str, mime: &str, bytes: &[u8]) {
+        if mime != "image/gif" || bytes.len() > anim::ANIM_MAX_FILE_BYTES {
+            return;
+        }
+        if self.gif_sources.len() >= COLLECTION_CACHE_ENTRIES {
+            self.gif_sources.clear();
+        }
+        self.gif_sources
+            .insert(canonical.to_owned(), std::sync::Arc::new(bytes.to_vec()));
+    }
+
+    /// The bytes of a kept GIF picture (canonical CID), if any.
+    pub fn gif_source(&self, canonical: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.gif_sources.get(canonical).cloned()
     }
 }
 
@@ -1119,6 +1142,8 @@ fn remember_collection_picture(
 ) {
     if cache.collection.len() >= COLLECTION_CACHE_ENTRIES {
         cache.collection.clear();
+        // A GIF's bytes go with its picture, so a cached picture never loses its animation.
+        cache.gif_sources.retain(|k, _| k == canonical);
     }
     cache.collection.insert(canonical.to_owned(), pic.clone());
 }
@@ -1145,17 +1170,7 @@ where
     } else {
         let file = fetch_chunk_file_with(base, chunk_programs, &mut get_tx)?;
         if !crate::artlist::looks_like_art_list(&file.bytes) {
-            let (mime, width, height, rgba) = decode_image_rgba(&file.bytes)?;
-            let pic = reduce_for_collection(DecodedArt {
-                cid: file.cid,
-                manifest_hash: file.manifest_hash,
-                mime: mime.to_owned(),
-                sha256: file.sha256,
-                stored_size: file.stored_size,
-                width,
-                height,
-                rgba,
-            });
+            let pic = decode_collection_file(cache, file)?;
             remember_collection_picture(cache, &canonical, &pic);
             return Ok((pic, None));
         }
@@ -1173,9 +1188,53 @@ where
     if let Some(hit) = cache.collection.get(&entry_canonical) {
         return Ok((hit.clone(), pick));
     }
-    let pic = reduce_for_collection(fetch_chunk_art_with(&entry, chunk_programs, get_tx)?);
+    let file = fetch_chunk_file_with(&entry, chunk_programs, get_tx)?;
+    if crate::artlist::looks_like_art_list(&file.bytes) {
+        return Err("That cid:// is a list of pictures, not one picture.".to_owned());
+    }
+    let pic = decode_collection_file(cache, file)?;
     remember_collection_picture(cache, &entry_canonical, &pic);
     Ok((pic, pick))
+}
+
+/// Decodes one verified picture file for the collection views, reduced to
+/// [`COLLECTION_MAX_SIDE`], and keeps a GIF's bytes for animating.
+fn decode_collection_file(
+    cache: &mut ArtCache,
+    file: ChunkFile,
+) -> Result<(DecodedArt, u32, u32), String> {
+    let (mime, width, height, rgba) = decode_image_rgba(&file.bytes)?;
+    cache.remember_gif(&file.cid, mime, &file.bytes);
+    Ok(reduce_for_collection(DecodedArt {
+        cid: file.cid,
+        manifest_hash: file.manifest_hash,
+        mime: mime.to_owned(),
+        sha256: file.sha256,
+        stored_size: file.stored_size,
+        width,
+        height,
+        rgba,
+    }))
+}
+
+/// The animation of a kept GIF picture for a reply of at most `max_side`: the `anim` object and
+/// the first frame (width, height, RGBA) at the atlas's frame size, or None for a still picture
+/// or one over a cap (the reply then shows the still as before).
+pub fn collection_animation(
+    cache: &ArtCache,
+    canonical: &str,
+    max_side: u32,
+) -> Option<(Value, (u32, u32, Vec<u8>))> {
+    let bytes = cache.gif_source(canonical)?;
+    let decoded = anim::decode_gif_animation(&bytes)?;
+    let budget = if max_side > COLLECTION_THUMB_SIDE {
+        anim::ATLAS_MAX_PIXELS
+    } else {
+        anim::ATLAS_MAX_PIXELS_THUMB
+    };
+    let atlas = anim::build_atlas(&decoded, max_side, budget)?;
+    let value = anim::anim_value(&decoded, &atlas);
+    Some((value, (atlas.frame_width, atlas.frame_height, atlas.first)))
 }
 
 /// Loads, verifies (ChunkTech Merkle + SHA-256 + image magic), and decodes any `cid://` image
@@ -1206,8 +1265,32 @@ pub fn load_cid_pixels(
 
     let ((art, source_width, source_height), pick) =
         collection_picture_with(&cfg.chunk_programs, cache, cid_raw, rpc_get_tx(rpc_url))?;
+    Ok(cid_pixels_value(
+        cache,
+        ref_key,
+        max_side,
+        &art,
+        (source_width, source_height),
+        pick,
+    ))
+}
 
-    let (width, height, scaled_rgba) = scale_smooth_fit(art.width, art.height, &art.rgba, max_side);
+/// Builds (and, for thumbnail sides, keeps) the `cid_pixels` reply of a decoded collection
+/// picture: the still smoothly scaled to `max_side`, or for an animated GIF (0.8.2) its `anim`
+/// atlas and the first frame at the atlas's frame size, nearest-neighbour.
+pub(crate) fn cid_pixels_value(
+    cache: &mut ArtCache,
+    ref_key: String,
+    max_side: u32,
+    art: &DecodedArt,
+    (source_width, source_height): (u32, u32),
+    pick: ListPick,
+) -> Value {
+    let animation = collection_animation(cache, &art.cid, max_side);
+    let (width, height, scaled_rgba) = match &animation {
+        Some((_, first)) => first.clone(),
+        None => scale_smooth_fit(art.width, art.height, &art.rgba, max_side),
+    };
     let rgba_b64 = base64::engine::general_purpose::STANDARD.encode(&scaled_rgba);
     let mut value = json!({
         "width": width,
@@ -1228,16 +1311,19 @@ pub fn load_cid_pixels(
             json!({ "cid": list_cid, "copy": n, "count": count }),
         );
     }
+    if let (Some((anim_json, _)), Some(obj)) = (animation, value.as_object_mut()) {
+        obj.insert("anim".to_owned(), anim_json);
+    }
     // Big-view replies (up to 512 px, ~1.4 MB of base64) are rebuilt from the reduced copy
     // instead of kept.
     if max_side > COLLECTION_THUMB_SIDE {
-        return Ok(value);
+        return value;
     }
     if cache.encoded.len() >= MAX_CACHE_ENTRIES * 8 {
         cache.encoded.clear();
     }
     cache.encoded.insert((ref_key, max_side), value.clone());
-    Ok(value)
+    value
 }
 
 /// Verifies a pasted `cid://` on chain: a valid ChunkTech v1/v2 image with strict magic

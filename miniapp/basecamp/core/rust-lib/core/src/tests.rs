@@ -4184,6 +4184,151 @@ fn per_copy_list_shows_copy_n_and_the_cover() {
 }
 
 #[test]
+fn cid_pixels_animates_gifs_and_leaves_stills_alone() {
+    use crate::art::{cid_pixels_value, collection_picture_with, decode_image_rgba, ArtCache};
+    use crate::config::DEFAULT_CHUNK_PROGRAMS;
+    use base64::Engine as _;
+
+    let prog = DEFAULT_CHUNK_PROGRAMS[0].to_owned();
+    let allowed = vec![prog.clone()];
+    let true_size = include_bytes!("testdata/anim-0001-40.gif").to_vec();
+    let drawn_larger = include_bytes!("testdata/anim-ice-cave-400.gif").to_vec();
+    let png = encode_tiny_png(4, 4, &[255, 0, 0, 255].repeat(16));
+    let mut still_gif = Vec::new();
+    {
+        let mut enc = gif::Encoder::new(&mut still_gif, 2, 2, &[0, 0, 0, 255, 0, 0]).unwrap();
+        enc.write_frame(&gif::Frame::from_indexed_pixels(
+            2,
+            2,
+            vec![1, 1, 1, 1],
+            None,
+        ))
+        .unwrap();
+    }
+    // Over the 256 KiB animation cap (bytes after the trailer): the still, as before.
+    let mut padded = true_size.clone();
+    padded.resize(300 * 1024, 0);
+
+    let mut map = std::collections::HashMap::new();
+    let mut add = |bytes: &[u8], mime: &str| {
+        let (cid, m) = synthetic_chunk_file(&prog, bytes, mime);
+        map.extend(m);
+        cid
+    };
+    let gif40 = add(&true_size, "image/gif");
+    let gif400 = add(&drawn_larger, "image/gif");
+    let png_cid = add(&png, "image/png");
+    let still = add(&still_gif, "image/gif");
+    let big = add(&padded, "image/gif");
+    let list_text = crate::artlist::build_art_list(&[gif40.clone(), png_cid.clone()]).unwrap();
+    let list = add(list_text.as_bytes(), "text/plain");
+
+    let mut cache = ArtCache::default();
+    let mut ask = |cid: &str, side: u32| {
+        let ((art, sw, sh), pick) =
+            collection_picture_with(&allowed, &mut cache, cid, |h| Ok(map.get(h).cloned()))
+                .unwrap();
+        cid_pixels_value(
+            &mut cache,
+            format!("{cid}/{side}"),
+            side,
+            &art,
+            (sw, sh),
+            pick,
+        )
+    };
+    let rgba = |v: &serde_json::Value| {
+        base64::engine::general_purpose::STANDARD
+            .decode(v["rgba_b64"].as_str().unwrap())
+            .unwrap()
+    };
+
+    let (_, _, _, first40) = decode_image_rgba(&true_size).unwrap();
+    for side in [160, 512, 160] {
+        let v = ask(&gif40, side);
+        let anim = &v["anim"];
+        assert!(anim["atlas"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert_eq!(
+            (anim["frame_width"].as_u64(), anim["frame_height"].as_u64()),
+            (Some(40), Some(40))
+        );
+        assert_eq!(
+            anim["delays_ms"].as_array().unwrap().len() as u64,
+            anim["frames"].as_u64().unwrap()
+        );
+        // The still beside it is the first frame, unchanged at 40 × 40.
+        assert_eq!(
+            (v["width"].as_u64(), v["height"].as_u64()),
+            (Some(40), Some(40))
+        );
+        assert_eq!(rgba(&v), first40);
+        assert_eq!(v["source_width"], 40);
+    }
+    // Drawn 10 times larger: the same 40 × 40 frames; the still is the first one, sharp.
+    let v = ask(&gif400, 160);
+    assert_eq!(v["anim"]["pixel"], 10);
+    assert_eq!(
+        (v["width"].as_u64(), v["source_width"].as_u64()),
+        (Some(40), Some(400))
+    );
+    // Stills: no anim, the same reply as before 0.8.2.
+    for cid in [&png_cid, &still, &big] {
+        let v = ask(cid, 160);
+        assert!(v.get("anim").is_none(), "{cid}");
+        assert!(v["width"].as_u64().unwrap() > 0);
+    }
+    assert_eq!(ask(&png_cid, 160)["width"], 4);
+    assert_eq!(ask(&big, 160)["width"], 40);
+    // A per-copy list: copy #1 is the GIF (animated), copy #2 the PNG.
+    assert!(ask(&format!("{list}#1"), 160).get("anim").is_some());
+    assert!(ask(&format!("{list}#2"), 160).get("anim").is_none());
+}
+
+/// Writes the app's stub pictures for animated pictures (qml/stub_anim_pixels.mjs) from real GIFs
+/// through the real cid_pixels path, when `PIONEERS_STUB_ANIM_DIR` (the GIFs) and
+/// `PIONEERS_STUB_ANIM_OUT` (the .mjs to write) are set. Does nothing otherwise.
+#[test]
+fn stub_anim_fixtures() {
+    use crate::art::{cid_pixels_value, collection_picture_with, ArtCache};
+    use crate::config::DEFAULT_CHUNK_PROGRAMS;
+    let (Ok(dir), Ok(out)) = (
+        std::env::var("PIONEERS_STUB_ANIM_DIR"),
+        std::env::var("PIONEERS_STUB_ANIM_OUT"),
+    ) else {
+        return;
+    };
+    let prog = DEFAULT_CHUNK_PROGRAMS[0].to_owned();
+    let allowed = vec![prog.clone()];
+    let mut cache = ArtCache::default();
+    let mut text = String::from(
+        "// SPDX-License-Identifier: MIT OR Apache-2.0\n// Stub pictures for animated pictures (0.8.2): five Santa Run Christmas pictures (40 × 40, 24\n// frames), as the core's cid_pixels answers them. Written by the core test `stub_anim_fixtures`\n// (tests.rs); don't edit by hand.\n\nexport var STUB_ANIM_URIS = [",
+    );
+    let mut values = Vec::new();
+    for name in ["0001", "0002", "0003", "0005", "0007"] {
+        let bytes = std::fs::read(format!("{dir}/{name}.gif")).expect("a stub GIF");
+        let (cid, map) = synthetic_chunk_file(&prog, &bytes, "image/gif");
+        let ((art, sw, sh), pick) =
+            collection_picture_with(&allowed, &mut cache, &cid, |h| Ok(map.get(h).cloned()))
+                .unwrap();
+        let v = cid_pixels_value(&mut cache, format!("{cid}/160"), 160, &art, (sw, sh), pick);
+        assert!(v.get("anim").is_some(), "{name} animates");
+        values.push((format!("cid://{cid}"), v));
+    }
+    let uris: Vec<String> = values.iter().map(|(c, _)| format!("{c:?}")).collect();
+    text.push_str(&uris.join(", "));
+    text.push_str("]\n\nexport var STUB_ANIM_PIXELS = {\n");
+    for (i, (cid, v)) in values.iter().enumerate() {
+        let sep = if i + 1 < values.len() { "," } else { "" };
+        text.push_str(&format!("    {cid:?}: {v}{sep}\n"));
+    }
+    text.push_str("}\n");
+    std::fs::write(&out, text).expect("write the stub pictures");
+}
+
+#[test]
 fn copy_pda_vector_matches_mint_core_and_records_decode_strictly() {
     use crate::collections::{copy_pda, decode_copy_record, read_copy_number_with};
 
