@@ -90,6 +90,9 @@ PAUSE_FILES = {
 PAUSE_ENV = {"developers": "FAUCET_DEVELOPERS_PAUSED", "topup": "FAUCET_TOPUP_PAUSED"}
 _TRUE_WORDS = ("1", "true", "yes", "on")
 
+# The operator commands leave a just-reserved payout alone this long: its send may still run.
+OPERATOR_MIN_RESERVED_AGE = 30 * 60
+
 # Payout statuses. Every status but "released" counts toward the limits.
 RESERVED = "reserved"  # recorded; the send is starting
 SENT = "sent"  # the send has a transaction hash
@@ -826,8 +829,11 @@ class DevFund:
     # After the send ────────────────────────────────────────────────────────
 
     def mark_sent(self, payout_id: str, tx: str, *, now: Optional[float] = None) -> bool:
+        """The send printed a transaction hash. A hash always wins: even a payout released in
+        the meantime counts again."""
+
         def change(p: Dict[str, Any]) -> bool:
-            if p["status"] not in (RESERVED, HELD):
+            if p["status"] not in (RESERVED, HELD, RELEASED):
                 return False
             p["status"], p["tx"] = SENT, str(tx)
             return True
@@ -845,17 +851,23 @@ class DevFund:
 
         return self._update(payout_id, now, change)
 
-    def release(self, payout_id: str, reason: str, *, now: Optional[float] = None) -> bool:
+    def release(
+        self, payout_id: str, reason: str, *, now: Optional[float] = None, min_reserved_age: float = 0
+    ) -> bool:
         """Only for a payout whose send certainly never reached the chain: it stops counting,
-        so the account may ask again."""
+        so the account may ask again. A `reserved` payout younger than `min_reserved_age`
+        seconds is left alone (its send may still be running)."""
+        when = self.clock() if now is None else now
 
         def change(p: Dict[str, Any]) -> bool:
             if p["status"] not in OPEN_STATUSES:
                 return False
+            if p["status"] == RESERVED and when - p["at"] < min_reserved_age:
+                return False
             p["status"], p["note"] = RELEASED, str(reason)[:200]
             return True
 
-        return self._update(payout_id, now, change)
+        return self._update(payout_id, when, change)
 
     def hold(self, payout_id: str, reason: str, *, now: Optional[float] = None) -> bool:
         """A send whose outcome is unknown: the reservation stays and keeps counting."""
@@ -913,10 +925,14 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 f"{p['amount']}  {p['account']}  tx={p.get('tx') or '-'}  {p.get('note', '')}"
             )
         return 0
-    if fund.release(args.id, args.reason):
+    if fund.release(args.id, args.reason, min_reserved_age=OPERATOR_MIN_RESERVED_AGE):
         print(f"released {args.id}")
         return 0
-    print(f"{args.id}: no open payout with that id", file=sys.stderr)
+    print(
+        f"{args.id}: not released: no held, unconfirmed or reserved payout with that id, or it was "
+        f"reserved less than {OPERATOR_MIN_RESERVED_AGE // 60} minutes ago and may still be sending",
+        file=sys.stderr,
+    )
     return 1
 
 

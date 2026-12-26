@@ -585,8 +585,22 @@ class TestSendOutcomes(StateDirCase):
         self.assertFalse(fund.hold(res.id, "no"))
         self.assertTrue(fund.mark_unconfirmed(res.id))
         self.assertTrue(fund.release(res.id, "operator checked: never in a block"))
-        self.assertFalse(fund.mark_sent(res.id, "bb" * 32))
+        self.assertFalse(fund.mark_unconfirmed(res.id))
         self.assertFalse(fund.release("nope", "x"))
+
+    def test_a_hash_wins_over_a_release(self):
+        fund = self.fund()
+        res = self.grant(fund, acct(1), ip4(1))
+        self.assertTrue(fund.release(res.id, "released too early"))
+        self.assertTrue(fund.mark_sent(res.id, "aa" * 32))
+        self.assertEqual(self.state()["payouts"][0]["status"], pd.SENT)
+        self.assertEqual(self.grant(fund, acct(1), ip4(2), now=T0 + 60).body["code"], pd.ALREADY_GRANTED)
+
+    def test_a_young_reservation_is_not_released_by_age_guard(self):
+        fund = self.fund()
+        res = self.grant(fund, acct(1), ip4(1), now=T0)
+        self.assertFalse(fund.release(res.id, "x", now=T0 + 60, min_reserved_age=1800))
+        self.assertTrue(fund.release(res.id, "x", now=T0 + 1800, min_reserved_age=1800))
 
 
 # ── State file ──────────────────────────────────────────────────────────────
@@ -740,6 +754,17 @@ class TestOperatorCommands(StateDirCase):
         self.assertEqual(self.run_main("release", held.id)[0], 1)
         self.assertEqual(self.run_main("release", sent.id)[0], 1)
         self.assertTrue(self.grant(fund, acct(1), ip4(3), now=T0 + 60).ok)
+
+    def test_release_leaves_a_payout_that_may_still_be_sending(self):
+        fund = self.fund()
+        young = fund.reserve(pd.ROUTE_DEVELOPERS, body(acct(1)), ip4(1))  # reserved just now
+        code, _, err = self.run_main("release", young.id)
+        self.assertEqual(code, 1)
+        self.assertIn("may still be sending", err)
+        self.assertEqual(self.state()["payouts"][0]["status"], pd.RESERVED)
+        old = fund.reserve(pd.ROUTE_DEVELOPERS, body(acct(2)), ip4(2),
+                           now=fund.clock() - pd.OPERATOR_MIN_RESERVED_AGE - 1)
+        self.assertEqual(self.run_main("release", old.id)[0], 0)
 
 
 if __name__ == "__main__":
