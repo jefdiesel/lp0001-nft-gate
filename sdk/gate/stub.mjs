@@ -47,7 +47,8 @@ export var ABOUT = {
     chain_mismatch: "The network has a proof for another app.",
     chain_not_yet_valid: "The pass starts 10 minutes from now.",
     chain_expired: "The pass has already ended.",
-    chain_down: "The network doesn't answer."
+    chain_down: "The network doesn't answer.",
+    chain_slow: "The network fails once, then shows nothing yet, then the pass."
 }
 
 export var SCENARIOS = Object.keys(ABOUT)
@@ -112,7 +113,7 @@ export function create(options) {
     // One holding, so one slot: every proof from it lands in the same place.
     var slotBytes = Verify.slot(Verify.sha256([Verify.utf8("practice holder")]))
     var pda = Verify.b58encode(Verify.slotPda(gateBytes, slotBytes))
-    var chain = { facts: {}, offset: 0, block: 31000, replaceAfterRead: false }
+    var chain = { facts: {}, offset: 0, block: 31000, replaceAfterRead: false, slowReads: 0 }
     var requests = []
     var kept = {}
     var seq = 0
@@ -176,6 +177,7 @@ export function create(options) {
         if (state) chain.facts[pda] = state
         else delete chain.facts[pda]
         chain.replaceAfterRead = scenario === "replaced"
+        chain.slowReads = scenario === "chain_slow" ? 2 : 0
         req.proof = {
             gate: net.gate,
             slot: Verify.hex(slotBytes),
@@ -308,6 +310,12 @@ export function create(options) {
 
     function chainRead(method, params) {
         if (scenario === "chain_down") return { error: "practice: the network isn't answering" }
+        if (method === "getAccountView" && chain.slowReads > 0) {
+            // A node that fails once, then is a block behind.
+            chain.slowReads--
+            if (chain.slowReads === 1) return { error: "practice: the network didn't answer this time" }
+            return { result: { nonce: 0, data: { actor_states: {} } } }
+        }
         if (method === "getAccountView") {
             var p = Array.isArray(params) && isObject(params[0]) ? params[0] : {}
             var states = {}

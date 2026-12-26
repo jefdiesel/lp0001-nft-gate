@@ -49,7 +49,10 @@ Component.onCompleted: gate.check()
 ```
 
 Your `metadata.json` lists `{ "intent": "basecamp.apps.launch" }` under `uses`, so the
-wallet can be brought forward and can bring the person back.
+wallet can be brought forward and can bring the person back. It also lists
+`logos_pioneers_core` and `names` under `optional_dependencies`, each with its `.lidl` file
+under `dependency_overrides`: without them Basecamp doesn't let your app call a wallet, and
+the gate says "No wallet found". Optional, so your app still opens with neither installed.
 
 | Call | What it does |
 |---|---|

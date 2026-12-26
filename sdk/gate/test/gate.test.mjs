@@ -196,6 +196,43 @@ test('every verify outcome on the freshly made proof fails with its code; wrong 
   }
 });
 
+test('a fresh proof is read again when the read fails or finds nothing yet, then given up after the retries', () => {
+  const slow = walletGate('chain_slow');
+  checkAndWait(slow);
+  proveAndWait(slow);
+  assert.equal(slow.g.state, 'valid');
+  assert.equal(slow.ev.passed.length, 1);
+  const views = (t) => t.stub.log.backend.filter((b) => b.method === 'rpc' && b.args[0] === 'getAccountView').length;
+  assert.equal(views(slow), 3, 'failed once, nothing once, then the pass');
+  walked.add('chain_slow');
+
+  for (const [scenario, code] of [['chain_down', 'RPC_UNAVAILABLE'], ['chain_no_fact', 'NO_FACT']]) {
+    const t = walletGate(scenario);
+    checkAndWait(t);
+    proveAndWait(t);
+    assert.equal(t.g.code, code);
+    assert.equal(views(t), 1 + Gate.CHAIN_RETRIES, scenario + ': read ' + (1 + Gate.CHAIN_RETRIES) + ' times');
+    assert.ok(t.ev.progress.filter((p) => p.stage === 'verifying').length >= 1);
+  }
+  // Wrong answers are not read again.
+  const wrong = walletGate('chain_mismatch');
+  checkAndWait(wrong);
+  proveAndWait(wrong);
+  assert.equal(views(wrong), 1);
+
+  // stop() ends the re-reads.
+  const stopped = walletGate('chain_no_fact');
+  checkAndWait(stopped);
+  stopped.g.prove({}, {});
+  stopped.c.run(() => stopped.g.stage === 'verifying');
+  stopped.c.run(() => views(stopped) >= 2);
+  stopped.g.stop();
+  const before = views(stopped);
+  stopped.c.advance(60000);
+  assert.equal(views(stopped), before);
+  assert.equal(stopped.ev.failed.length, 0);
+});
+
 test('cancel(): Stop while waiting withdraws the request; in flight it is withdrawn on arrival; not after approval', () => {
   // Waiting in the wallet.
   const t = walletGate('wait');

@@ -41,6 +41,9 @@ export var TTLS = { "1h": 3600000, "6h": 21600000, "24h": 86400000 }
 /// How often an open request is read (ms); faster in practice mode.
 export var POLL_MS = 3000
 export var PRACTICE_POLL_MS = 1000
+/// How many more times a fresh proof is read from the chain when the read fails or finds
+/// nothing yet (one poll apart).
+export var CHAIN_RETRIES = 5
 export var MAX_PURPOSE = 120
 export var CODES = Words.CODES
 export var HIDES = Words.HIDES
@@ -638,8 +641,19 @@ export function create(options) {
             purpose: req.purpose, nonce: req.nonce, txHash: proof.tx_hash, practice: stub !== null,
             notBefore: 0, expiresAt: 0
         }
-        chainCheck(p, function(v) {
+        var tries = 0
+        function attempt() {
+            chainCheck(p, checked)
+        }
+        function checked(v) {
             if (!current(n)) return
+            // A proof costs minutes and a fee: a read that fails, or a node a block behind the
+            // wallet's, is read again before giving up on it.
+            if ((v.name === "RPC_UNAVAILABLE" || v.name === "NO_FACT") && tries < CHAIN_RETRIES) {
+                tries++
+                run(function() { if (current(n)) attempt() }, pollMs)
+                return
+            }
             if (v.name !== "OK") { fail(v.name, v.error || ""); return }
             // The times come from the chain, not from what the wallet said.
             p.notBefore = v.fact.notBefore
@@ -660,7 +674,8 @@ export function create(options) {
             request = null
             accept(pass, v.now)
             if (typeof hs.done === "function") hs.done(pass)
-        })
+        }
+        attempt()
     }
 
     /// Check a saved pass again: done({valid, code, words, validUntil}). A pass that has
