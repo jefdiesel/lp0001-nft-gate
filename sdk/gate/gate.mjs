@@ -31,7 +31,7 @@ import * as Words from "./words.mjs"
 import { NETWORK, COLLECTIONS, WALLETS } from "./network.mjs"
 import * as Stub from "./stub.mjs"
 
-export var VERSION = "0.1.0"
+export var VERSION = "0.2.0"
 
 /// `state` while finding a wallet (check), then while asking (prove).
 export var CHECK_STATES = ["checking", "no_wallet", "needs_prover", "wrong_network", "unsupported", "ready"]

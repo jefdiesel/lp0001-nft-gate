@@ -44,8 +44,8 @@ test('the pinned ids are the testnet\'s: zone id (not the channel), gate, NFT pr
 });
 
 test('one version: VERSION file, gate.mjs', () => {
-  assert.equal(read('../VERSION').trim(), '0.1.0');
-  assert.equal(Gate.VERSION, '0.1.0');
+  assert.equal(read('../VERSION').trim(), '0.2.0');
+  assert.equal(Gate.VERSION, '0.2.0');
   assert.match(read('../MembersGate.qml'), /readonly property string version: Gate\.VERSION/);
 });
 

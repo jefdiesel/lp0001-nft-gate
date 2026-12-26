@@ -1,4 +1,4 @@
-# Members gate SDK (LP-0001), 0.1.0
+# Members gate SDK (LP-0001), 0.2.0
 
 Lets a Basecamp app ask the person's wallet for a private proof that they hold an NFT of a
 collection, then check that proof itself. The app learns only that they hold one, until when.
