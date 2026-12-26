@@ -61,6 +61,11 @@ export function words(code, names) { return Words.words(code, names) }
 
 var HEX64 = /^[0-9a-f]{64}$/
 var CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+// Bidirectional embeddings, overrides and isolates, which Logos Pioneers refuses in a purpose:
+// a sheet would show the words in another order than the ones the proof is bound to.
+var BIDI = /[\u202a-\u202e\u2066-\u2069]/
+// A wallet's refusal text that starts with its code ("BAD_REQUEST: …").
+var LEADING_CODE = /^\s*([A-Z][A-Z_]{2,40}):/
 var KEY = "members-gate/v1/pass/"
 // The codes a wallet's request can end with; any other ends as WALLET_FAILED.
 var WALLET_CODES = ["UNSUPPORTED_COLLECTION", "PROVER_MISSING", "NOT_A_MEMBER", "FEE_RESERVE", "ACCOUNT_BUSY",
@@ -148,7 +153,8 @@ export function readRecord(rec) {
     if (top === "failed" || ss === "failed") {
         var c = String(st.code || r.error_code || "")
         var said = typeof st.plain_message === "string" ? st.plain_message.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200) : ""
-        return { code: has(WALLET_CODES, c) ? c : "WALLET_FAILED", detail: c + (said ? ": " + said : "") }
+        // NOT_LANDED and INTERNAL (Words.WALLET_CODE_AS) end as WALLET_FAILED with words of their own.
+        return { code: has(WALLET_CODES, c) ? c : "WALLET_FAILED", detail: c + (said ? ": " + said : ""), walletCode: c }
     }
     if (ss === "ready" || top === "done") {
         var proof = canonicalProof(st.proof)
@@ -580,12 +586,12 @@ export function create(options) {
         return true
     }
 
-    function fail(code, detail, handlers) {
+    function fail(code, detail, handlers, walletCode) {
         var hs = handlers || (request ? request.handlers : {})
         request = null
         g.stage = ""
         g.elapsed = 0
-        var line = Words.words(code, names())
+        var line = Words.walletWords(code, walletCode, names())
         set("failed", code, line)
         var e = { code: code, words: line, detail: detail ? String(detail) : "" }
         if (typeof hs.failed === "function") hs.failed(e)
@@ -605,16 +611,25 @@ export function create(options) {
         if (changedStep && typeof hs.progress === "function") hs.progress({ state: state, stage: stage, elapsed: elapsed, words: line })
     }
 
+    /// A refused request_membership_proof: {code, wallet} (wallet: the wallet's own code). The
+    /// code the text starts with wins ("BAD_REQUEST: …" is never read as a code it mentions
+    /// later); a text without one is searched for a known code, as older wallets word them.
     function refusal(r) {
-        if (r && r.busy) return "WALLET_BUSY"
-        if (r && r.missing) return "NO_ANSWER"
-        if (r && r.none) return "NO_WALLET"
-        if (r && (r.uncertain || r.unclear)) return "WALLET_UNCLEAR"
+        if (r && r.busy) return { code: "WALLET_BUSY", wallet: "" }
+        if (r && r.missing) return { code: "NO_ANSWER", wallet: "" }
+        if (r && r.none) return { code: "NO_WALLET", wallet: "" }
+        if (r && (r.uncertain || r.unclear)) return { code: "WALLET_UNCLEAR", wallet: "" }
         var text = String(r && r.error ? r.error : "")
-        for (var i = 0; i < WALLET_CODES.length; i++) {
-            if (text.indexOf(WALLET_CODES[i]) >= 0) return WALLET_CODES[i]
+        var lead = LEADING_CODE.exec(text)
+        if (lead) {
+            var c = lead[1]
+            if (has(WALLET_CODES, c)) return { code: c, wallet: c }
+            return { code: "REFUSED", wallet: c }
         }
-        return "REFUSED"
+        for (var i = 0; i < WALLET_CODES.length; i++) {
+            if (text.indexOf(WALLET_CODES[i]) >= 0) return { code: WALLET_CODES[i], wallet: WALLET_CODES[i] }
+        }
+        return { code: "REFUSED", wallet: "" }
     }
 
     function withdrawQuietly(module, id) {
@@ -626,6 +641,7 @@ export function create(options) {
         if (purpose.trim() === "") return "purpose is empty"
         if (codePoints(purpose) > MAX_PURPOSE) return "purpose is longer than " + String(MAX_PURPOSE) + " characters"
         if (CONTROL.test(purpose)) return "purpose has control characters"
+        if (BIDI.test(purpose)) return "purpose has bidirectional control characters (U+202A to U+202E, U+2066 to U+2069)"
         if (!Object.prototype.hasOwnProperty.call(TTLS, ttlName)) return "ttl must be \"1h\", \"6h\" or \"24h\""
         try { Verify.b58decode32(collection) } catch (e) { return "collection must be a collection's definition id" }
         if (!later) return "no timer: give later(f, ms)"
@@ -687,7 +703,8 @@ export function create(options) {
             poll(n)
         }, function(r) {
             if (!current(n)) return
-            fail(refusal(r), r && r.error ? String(r.error) : "")
+            var why = refusal(r)
+            fail(why.code, r && r.error ? String(r.error) : "", null, why.wallet)
         }, { module: req.module })
     }
 
@@ -701,7 +718,7 @@ export function create(options) {
                 var s = readRecord(rec)
                 if (s.open) { progress(n, s.stage, s.elapsed, s.needsProver); poll(n); return }
                 if (s.proof) { verifyNew(n, s.proof); return }
-                fail(s.code, s.detail)
+                fail(s.code, s.detail, null, s.walletCode)
             }, function(r) {
                 if (!current(n)) return
                 req.errors++

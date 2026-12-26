@@ -101,12 +101,15 @@ Every code has words in `words.mjs`.
 - Finding the wallet: `READY`, `NO_WALLET`, `NEEDS_PROVER`, `PROVER_INSTALLING`,
   `WRONG_NETWORK`, `UNSUPPORTED` (update the wallet), `UNSUPPORTED_COLLECTION`.
 - Your app: `APP_SETUP` (your settings: `e.detail` says which), `NO_BACKEND`.
-- Talking to the wallet: `WALLET_BUSY`, `WALLET_UNCLEAR`, `NO_ANSWER`, `REFUSED`.
+- Talking to the wallet: `WALLET_BUSY`, `WALLET_UNCLEAR`, `NO_ANSWER`, `REFUSED`. The
+  wallet's refusals `BAD_REQUEST`, `TOO_MANY_REQUESTS` and `UNKNOWN_CALLER` come as `REFUSED`
+  with words of their own (`e.detail` has the wallet's text).
 - The wallet's answer: `REJECTED`, `REQUEST_EXPIRED` (nobody approved within 10 minutes),
   `CANCELLED`, `PROVER_MISSING`, `NOT_A_MEMBER`, `FEE_RESERVE`, `ACCOUNT_BUSY`,
   `PROVER_OUT_OF_MEMORY`, `RPC_UNREACHABLE`, `OUT_OF_WINDOW`, `NOT_STARTED`, `NOT_KEPT`,
   `GATE_NOT_PINNED`, `UNEXPECTED_OUTCOME`, `PROOF_ON_ITS_WAY`, and `WALLET_FAILED` for any
-  other (the wallet's own code is in `e.detail`).
+  other (the wallet's own code is in `e.detail`). `NOT_LANDED` and `INTERNAL` come as
+  `WALLET_FAILED` with words of their own.
 - Checking the pass: `OK`, `NO_FACT`, `MALFORMED`, `BINDING_MISMATCH` (made for another app
   or use: check `app` matches your metadata), `REPLACED`, `NOT_YET_VALID`, `EXPIRED`,
   `RPC_UNAVAILABLE`. `NOT_AUTHORIZED` is for on-chain use only (v2).

@@ -56,6 +56,8 @@ export var SCENARIOS = Object.keys(ABOUT)
 var ALLOWED_FIELDS = ["program", "collection", "purpose", "nonce", "ttl", "onchain"]
 var HEX64 = /^[0-9a-f]{64}$/
 var CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+// Bidirectional controls, which Logos Pioneers refuses in a purpose (core 0.7.0).
+var BIDI = /[\u202a-\u202e\u2066-\u2069]/
 var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 function isObject(x) { return x !== null && typeof x === "object" && !Array.isArray(x) }
@@ -240,9 +242,10 @@ export function create(options) {
     function requestProof(text) {
         var given = null
         try { given = JSON.parse(text) } catch (e) { given = null }
-        if (!isObject(given)) return err("a membership proof request is a JSON object")
+        // Each refusal starts with its code, as Logos Pioneers core 0.7.0 words them.
+        if (!isObject(given)) return err("BAD_REQUEST: a membership proof request is a JSON object")
         for (var k in given) {
-            if (ALLOWED_FIELDS.indexOf(k) < 0) return err("a membership proof request has no field " + k)
+            if (ALLOWED_FIELDS.indexOf(k) < 0) return err("BAD_REQUEST: a membership proof request has no field " + k)
         }
         if (given.onchain !== undefined && given.onchain !== null) return err("on-chain use isn't open to other apps yet: ask for an off-chain proof")
         var c = config()
@@ -251,12 +254,12 @@ export function create(options) {
             return err("UNSUPPORTED_COLLECTION: this wallet can't prove that collection")
         }
         var purpose = given.purpose
-        if (typeof purpose !== "string" || purpose.length === 0 || codePoints(purpose) > 120 || CONTROL.test(purpose)) {
-            return err("purpose is plain text of 1 to 120 characters")
+        if (typeof purpose !== "string" || purpose.length === 0 || codePoints(purpose) > 120 || CONTROL.test(purpose) || BIDI.test(purpose)) {
+            return err("BAD_REQUEST: purpose is plain text of 1 to 120 characters")
         }
-        if (typeof given.nonce !== "string" || !HEX64.test(given.nonce)) return err("the nonce is 32 random bytes as 64 hex characters")
+        if (typeof given.nonce !== "string" || !HEX64.test(given.nonce)) return err("BAD_REQUEST: the nonce is 32 random bytes as 64 hex characters")
         var ttl = given.ttl === undefined ? 3600000 : given.ttl
-        if (typeof ttl !== "number" || Math.floor(ttl) !== ttl || ttl <= 0 || ttl > 86400000) return err("a pass lasts at most 24 hours")
+        if (typeof ttl !== "number" || Math.floor(ttl) !== ttl || ttl <= 0 || ttl > 86400000) return err("BAD_REQUEST: a pass lasts at most 24 hours")
         var t = now()
         var req = {
             id: fresh("request").slice(0, 32),

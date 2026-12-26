@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import * as Gate from '../gate.mjs';
 import * as Stub from '../stub.mjs';
 import { NETWORK } from '../network.mjs';
+import * as Words from '../words.mjs';
 import { APP, PURPOSE, clock } from './helpers.mjs';
 
 let savedXhr;
@@ -71,6 +72,62 @@ test('request-time refusals: a code in the wallet\'s words is used, other refusa
   const e2 = prove(tooMany).error;
   assert.equal(e2.code, 'REFUSED');
   assert.match(e2.detail, /too many requests/);
+});
+
+test('request-time refusals with a code of their own (core 0.7.0) are REFUSED, in words for that code', () => {
+  const cases = [
+    ['BAD_REQUEST: purpose is plain text of at most 120 characters',
+      "Logos Pioneers couldn't read this app's request, so nothing was asked. Tell the app's maker."],
+    ['TOO_MANY_REQUESTS: This app already has too many requests waiting for approval.',
+      'This app already has requests waiting in Logos Pioneers. Answer them there, or wait 10 minutes, then try again.'],
+    ['UNKNOWN_CALLER: Caller could not be identified.',
+      "Logos Pioneers couldn't tell which app is asking, so nothing was asked. Tell the app's maker."],
+  ];
+  for (const [text, words] of cases) {
+    const t = custom((m, method) => method === 'request_membership_proof' ? refuse(text) : undefined);
+    const e = prove(t).error;
+    assert.equal(e.code, 'REFUSED', text);
+    assert.equal(e.words, words);
+    assert.equal(e.detail, text, 'the wallet\'s own text is kept for the developer');
+    assert.ok(Gate.CODES.includes(e.code));
+  }
+  // The code the text starts with wins over one it mentions later.
+  const mentions = custom((m, method) => method === 'request_membership_proof'
+    ? refuse('BAD_REQUEST: a membership proof request has no field NOT_A_MEMBER') : undefined);
+  const e2 = prove(mentions).error;
+  assert.equal(e2.code, 'REFUSED');
+  assert.match(e2.words, /couldn't read this app's request/);
+  // A code the gate doesn't know, at the start: REFUSED in its usual words.
+  const unknown = custom((m, method) => method === 'request_membership_proof' ? refuse('SOMETHING_NEW: no.') : undefined);
+  assert.equal(prove(unknown).error.words, 'Logos Pioneers turned the request down. Try again, or update Logos Pioneers.');
+  // An older wallet's text with a known code inside it still gives that code.
+  const older = custom((m, method) => method === 'request_membership_proof'
+    ? refuse('Refused (UNSUPPORTED_COLLECTION): this wallet proves only Logos Pioneers') : undefined);
+  assert.equal(prove(older).error.code, 'UNSUPPORTED_COLLECTION');
+});
+
+test('NOT_LANDED and INTERNAL end as WALLET_FAILED, each in words of its own, the code kept in detail', () => {
+  const cases = [
+    ['NOT_LANDED', "Your wallet sent the proof, but it never reached the network, so it can't be used. Try again."],
+    ['INTERNAL', 'Something went wrong inside Logos Pioneers, so nothing was proved. Wait a minute, then try again.'],
+  ];
+  for (const [code, words] of cases) {
+    const t = custom((m, method, args) => method === 'membership_proof_status'
+      ? env({ request: args[0], kind: 'membership_proof', state: 'failed', status: { state: 'failed', code, plain_message: 'It stopped.' } })
+      : undefined);
+    const e = prove(t).error;
+    assert.equal(e.code, 'WALLET_FAILED', code);
+    assert.equal(e.words, words);
+    assert.equal(e.detail, code + ': It stopped.');
+  }
+  // Those words only under the code they belong to.
+  assert.equal(Words.walletWords('REFUSED', 'NOT_LANDED'), Gate.words('REFUSED'));
+  assert.equal(Words.walletWords('WALLET_FAILED', ''), Gate.words('WALLET_FAILED'));
+  for (const [c, as] of Object.entries(Words.WALLET_CODE_AS)) {
+    assert.ok(Gate.CODES.includes(as), as);
+    assert.ok(!Gate.CODES.includes(c), c + ' is a wallet code, not one of the gate\'s');
+    assert.ok(Words.WALLET_WORDS[c].length < 140, c);
+  }
 });
 
 test('busy is asked again; an unclear answer to the request is never sent twice', () => {

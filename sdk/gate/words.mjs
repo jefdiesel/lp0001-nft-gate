@@ -68,6 +68,24 @@ export var WORDS = {
 /// Words for a code nobody knows yet.
 export var FALLBACK = "Something went wrong. Try again."
 
+/// A wallet's own codes that a gate gives under a broader one (e.code), with words of their
+/// own; e.detail keeps the wallet's code. Logos Pioneers core 0.7.0 refuses a request with
+/// BAD_REQUEST, TOO_MANY_REQUESTS or UNKNOWN_CALLER, and ends one with NOT_LANDED or INTERNAL.
+export var WALLET_CODE_AS = {
+    BAD_REQUEST: "REFUSED",
+    TOO_MANY_REQUESTS: "REFUSED",
+    UNKNOWN_CALLER: "REFUSED",
+    NOT_LANDED: "WALLET_FAILED",
+    INTERNAL: "WALLET_FAILED"
+}
+export var WALLET_WORDS = {
+    BAD_REQUEST: "{wallet} couldn't read this app's request, so nothing was asked. Tell the app's maker.",
+    TOO_MANY_REQUESTS: "This app already has requests waiting in {wallet}. Answer them there, or wait 10 minutes, then try again.",
+    UNKNOWN_CALLER: "{wallet} couldn't tell which app is asking, so nothing was asked. Tell the app's maker.",
+    NOT_LANDED: "Your wallet sent the proof, but it never reached the network, so it can't be used. Try again.",
+    INTERNAL: "Something went wrong inside {wallet}, so nothing was proved. Wait a minute, then try again."
+}
+
 /// The steps while a request is open.
 export var STEPS = {
     "awaiting-approval": "Waiting for you in {wallet}…",
@@ -106,6 +124,16 @@ export function words(code, names) {
     var c = String(code || "")
     var text = Object.prototype.hasOwnProperty.call(WORDS, c) ? WORDS[c] : FALLBACK
     return fill(text, names)
+}
+
+/// Words for a failure given as `code` because of the wallet's own `walletCode`: its own words
+/// when WALLET_WORDS has them for that code, else the code's.
+export function walletWords(code, walletCode, names) {
+    var w = String(walletCode || "")
+    if (Object.prototype.hasOwnProperty.call(WALLET_WORDS, w) && WALLET_CODE_AS[w] === String(code || "")) {
+        return fill(WALLET_WORDS[w], names)
+    }
+    return words(code, names)
 }
 
 /// The line for one step while a request is open (`elapsedSeconds` while proving).

@@ -435,6 +435,25 @@ test('prove() refuses while busy or holding a pass, and APP_SETUP names the deve
   assert.equal(long.g.state, 'valid');
 });
 
+test('a purpose with bidirectional controls is APP_SETUP before anything is asked; plain right-to-left text is fine', () => {
+  // The nine code points Logos Pioneers core 0.7.0 refuses (sdk.rs has_bidi_control).
+  const bidi = [0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069];
+  for (const cp of bidi) {
+    const s = walletGate('approve');
+    let e = null;
+    s.g.prove({ purpose: 'Open the ' + String.fromCharCode(cp) + 'lounge' }, { failed: (x) => { e = x; } });
+    assert.equal(e.code, 'APP_SETUP', cp.toString(16));
+    assert.match(e.detail, /bidirectional control characters/);
+    assert.equal(s.stub.log.calls.length, 0, 'nothing asked');
+  }
+  // Its neighbours are not refused: plain Arabic and Hebrew, a right-to-left mark, a zero-width joiner.
+  for (const purpose of ['افتح صالة الأعضاء', 'פתח את הטרקלין', 'Open \u200fthe lounge', 'Open the\u200d lounge', 'Open \u2065the lounge']) {
+    const ok = walletGate('approve');
+    proveAndWait(ok, { purpose });
+    assert.equal(ok.g.state, 'valid', JSON.stringify(purpose));
+  }
+});
+
 test('practice mode: Gate.create({practice}) runs the same path, marks the pass, and keeps it apart', () => {
   const c = clock();
   const kept = {};
