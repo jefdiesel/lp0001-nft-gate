@@ -106,6 +106,47 @@ test('the start is asked for the NFT the sheet offered, never both', () => {
   assert.equal(FinUi.startArgs({ ...p, nft: 'completion' }, { nft: 'finisher' }).nft, 'finisher');
 });
 
+test('0.8.2: a game whose Completion copies carry "no" (a random picture) never says the character is on it', () => {
+  const SANTA_CMP_DEF = '7zJXMMgQHH4fm6NYF44L7CU4EkPWYbv9E6LwBNdsR32V';
+  const cfg = Networks.resolveConfig(Networks.NETWORKS[Networks.DEFAULT_NETWORK], {});
+  assert.deepEqual(cfg.randomPictureCompletions, [SANTA_CMP_DEF]);
+  assert.deepEqual(Networks.resolveConfig(Networks.NETWORKS.rc3, {}).randomPictureCompletions, []);
+  assert.deepEqual(Networks.resolveConfig({ id: 'x', randomPictureCompletions: ['nope', ' ' + SANTA_CMP_DEF + ' ', 7] }, {}).randomPictureCompletions,
+    [SANTA_CMP_DEF], 'only ids are kept');
+  assert.deepEqual(Networks.resolveConfig(null, {}).randomPictureCompletions, []);
+  const base = { ok: true, title: 'Santa Run', account: 'BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH', balance: '25000000',
+    costs: { storage: '3100000', holding: '2000000', total: '5100000' }, replay_bytes: 4000, nft: 'completion', completion: true,
+    reason: 'completion', collection: { definition: SANTA_CMP_DEF, description: 'For finishing Santa Run on three lives, with no Continue.' } };
+  // Its copies carry "no": score and time, never the character.
+  const random = FinUi.sheetModel(base, undefined, cfg.randomPictureCompletions);
+  assert.equal(random.noteLine, FinUi.COMPLETION_NOTE_RANDOM_LINE);
+  assert.equal(random.noteLine, 'The referee replays your run with its own copy of the game. If it finished the game without Continue, the referee prints your Completion NFT at no cost, with your score and time on it.');
+  assert.ok(!/character/.test(random.noteLine));
+  // A game without "no": its character, score and time, as before.
+  const other = FinUi.sheetModel({ ...base, collection: { definition: 'GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo' } }, undefined, cfg.randomPictureCompletions);
+  assert.equal(other.noteLine, FinUi.COMPLETION_NOTE_LINE);
+  assert.match(other.noteLine, /with your character, score and time on it\.$/);
+  assert.equal(FinUi.sheetModel(base).noteLine, FinUi.COMPLETION_NOTE_LINE, 'no list: as before');
+  assert.equal(FinUi.sheetModel({ ...base, collection: null }, undefined, cfg.randomPictureCompletions).noteLine, FinUi.COMPLETION_NOTE_LINE);
+  // The Finisher NFT of the same game says neither.
+  assert.equal(FinUi.sheetModel({ ...base, nft: 'finisher', completion: false, reason: 'continue' }, undefined, cfg.randomPictureCompletions).noteLine,
+    FinUi.SHEET_NOTE_LINE);
+  assert.equal(FinUi.randomPictureQuote({ nft: 'completion', collection: { definition: SANTA_CMP_DEF } }, [SANTA_CMP_DEF]), true);
+  assert.equal(FinUi.randomPictureQuote({ nft: 'finisher', collection: { definition: SANTA_CMP_DEF } }, [SANTA_CMP_DEF]), false);
+  // The sheet reads the network's list (set at start from networks.mjs).
+  const h = loadMain({ stubMode: '', collectionsLoaded: true, proverReady: true, finRandomPictureCompletions: cfg.randomPictureCompletions });
+  h.main.respondIntent = () => {};
+  h.main.finisherIntentArrived('req-1', Stub.stubFinisherParams('completion-sheet'), 'LNS Browser');
+  h.take('finisher', 'quote').reply(base);
+  assert.equal(h.main.finSheet.noteLine, FinUi.COMPLETION_NOTE_RANDOM_LINE);
+  assert.ok(MAIN_QML.includes('FinUi.sheetModel(finIntent.quote, finLiveBalance, finRandomPictureCompletions)'));
+  assert.ok(MAIN_QML.includes('finRandomPictureCompletions = defNet.randomPictureCompletions'));
+  // The stub sheet's own collection carries no "no": its render keeps the character words.
+  const bridge = Stub.createStubBridge('completion-sheet');
+  const quote = JSON.parse(bridge.callModule('logos_pioneers_core', 'finisher', ['quote', JSON.stringify(Stub.stubFinisherParams('completion-sheet'))]));
+  assert.equal(FinUi.sheetModel(quote, undefined, cfg.randomPictureCompletions).noteLine, FinUi.COMPLETION_NOTE_LINE);
+});
+
 test('approving a Completion sheet starts the Completion claim; a Continue sheet the Finisher one', () => {
   for (const [mode, nft] of [['completion-sheet', 'completion'], ['completion-continue', 'finisher']]) {
     const h = loadMain({ stubMode: '', collectionsLoaded: true, proverReady: true });

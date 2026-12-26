@@ -103,18 +103,15 @@ test('the 0.7.2 words the stub screens show are the core own sentences', () => {
   const core = ['jobs.rs', 'finisher.rs']
     .map((f) => readFileSync(new URL('../basecamp/core/rust-lib/core/src/' + f, import.meta.url), 'utf8')).join('\n');
   for (const line of [FinUi.HOLDING_STOPPED_LINE, FinUi.ROOT_FORM_LINE, FinUi.ALREADY_WORKING_LINE, FinUi.TIMED_OUT_LINE,
-    FinUi.LEFT_PAID_LINE, FinUi.REFEREE_UNREACHABLE_LINE, FinUi.PROVER_MISSING_LINE, FinUi.PROVER_MISSING_PAID_LINE]) {
+    FinUi.LEFT_PAID_LINE, FinUi.REFEREE_UNREACHABLE_LINE]) {
     assert.ok(core.includes(JSON.stringify(line).replace(/\\u2192/g, '→')), line);
   }
   // Said once each (0.7.2c: "nothing is paid twice" came twice in one answer).
-  for (const line of [FinUi.LEFT_PAID_LINE, FinUi.REFEREE_UNREACHABLE_LINE, FinUi.ENDED_LINE, FinUi.SHEET_WAITED_LINE,
-    FinUi.SHEET_WAITED_PROVER_LINE, FinUi.PROVER_MISSING_LINE, FinUi.PROVER_MISSING_PAID_LINE]) {
+  for (const line of [FinUi.LEFT_PAID_LINE, FinUi.REFEREE_UNREACHABLE_LINE, FinUi.ENDED_LINE, FinUi.SHEET_WAITED_LINE]) {
     assert.ok((line.match(/twice|paid again/g) || []).length <= 1, line);
   }
   for (const line of [FinUi.HOLDING_STOPPED_LINE, FinUi.ROOT_FORM_LINE, FinUi.ALREADY_WORKING_LINE, FinUi.ALREADY_SHOWING_LINE,
-    FinUi.PROVER_SHEET_LINE, FinUi.PROVER_SHEET_UPDATE_LINE, FinUi.PROVER_SHEET_NO_DOWNLOAD_LINE, FinUi.CLAIMS_PROVER_LINE,
-    FinUi.CLAIMS_PROVER_UPDATE_LINE, FinUi.CLAIMS_PROVER_NO_DOWNLOAD_LINE, FinUi.SHEET_WAITED_PROVER_LINE,
-    FinUi.PROVER_MISSING_LINE, FinUi.PROVER_MISSING_PAID_LINE]) {
+    FinUi.CHECKING_LINE]) {
     assert.ok(!/helper|status|None|rpc/i.test(line), line);
   }
 });
@@ -386,55 +383,51 @@ test('0.7.2c stub screens: an ended sheet, a held copy named by the referee, an 
   assert.equal(rows[1].title, 'Sky Run');
 });
 
-test('0.7.2e: what needs the proving tools, and the stub screens without them', () => {
-  // A sheet that stores a run record or opens a holding sends something; one with nothing to pay doesn't.
-  const quote = { ok: true, title: 'Gauntlet Run', account: ACCOUNT, balance: '25000000', enough: true,
-    costs: { storage: '3100000', holding: '2000000', total: '5100000' }, reuse_replay: false, replay_bytes: 4000 };
-  assert.equal(FinUi.sheetNeedsProver(FinUi.sheetModel(quote)), true);
-  assert.equal(FinUi.sheetNeedsProver(FinUi.sheetModel({ ...quote, reuse_replay: true, costs: { storage: '0', holding: '2000000', total: '2000000' } })), true);
-  assert.equal(FinUi.sheetNeedsProver(FinUi.sheetModel({ ...quote, reuse_replay: true, costs: { storage: '0', holding: '0', total: '0' } })), false);
-  assert.equal(FinUi.sheetNeedsProver(null), false);
-  // A saved claim: its run record stored and its holding open leave only the referee.
-  assert.equal(FinUi.claimNeedsProver({ replay_cid: '', holding_open: false }), true);
-  assert.equal(FinUi.claimNeedsProver({ replay_cid: 'zrun', holding_open: false }), true);
-  assert.equal(FinUi.claimNeedsProver({ replay_cid: 'zrun', holding_open: true }), false);
-  assert.equal(FinUi.claimNeedsProver(null), true, 'not known: it may');
+test('0.8.2: a game NFT claim needs no proving tools, and no stub screen waits for them', () => {
+  // Nothing is left of the 0.7.2e sheet and claims-card prover words or checks.
+  for (const k of ['PROVER_SHEET_LINE', 'PROVER_SHEET_UPDATE_LINE', 'PROVER_SHEET_NO_DOWNLOAD_LINE', 'CLAIMS_PROVER_LINE',
+    'CLAIMS_PROVER_UPDATE_LINE', 'CLAIMS_PROVER_NO_DOWNLOAD_LINE', 'PROVER_RECHECK_MS', 'SHEET_WAITED_PROVER_LINE',
+    'PROVER_MISSING_LINE', 'PROVER_MISSING_PAID_LINE', 'proverSheetLine', 'claimsProverLine', 'sheetNeedsProver',
+    'claimNeedsProver', 'anyClaimNeedsProver', 'proverRetryLine']) {
+    assert.equal(FinUi[k], undefined, k);
+  }
+  const src = readFileSync(new URL('../basecamp/qml/finisher_ui.mjs', import.meta.url), 'utf8');
+  assert.ok(!/proving tools aren't|Install them here|Update them here/.test(src));
+  for (const mode of ['finisher-sheet-prover', 'finisher-retry-prover']) {
+    assert.equal(FinUi.isFinisherStubMode(mode), false, mode);
+  }
+  const stubSrc = readFileSync(new URL('../basecamp/qml/StubModule.mjs', import.meta.url), 'utf8');
+  assert.ok(!/finisher-(sheet|retry)-prover|FINISHER_NO_PROVER_MODES/.test(stubSrc));
   assert.equal(FinUi.findClaim([{ game_id: GAME }], GAME.toUpperCase()).game_id, GAME);
   assert.equal(FinUi.findClaim([], GAME), null);
-  // Only a claim with Try again counts for the card.
-  assert.equal(FinUi.anyClaimNeedsProver([{ game_id: GAME, state: 'sent', replay_cid: '', can_retry: true }]), false);
-  assert.equal(FinUi.anyClaimNeedsProver([{ game_id: GAME, state: '', replay_cid: '', can_retry: false }]), false);
-  assert.equal(FinUi.anyClaimNeedsProver([{ game_id: GAME, state: '', replay_cid: '', can_retry: true }]), true);
-  // "Nothing was paid" only when nothing was.
-  assert.equal(FinUi.proverRetryLine({ game_id: GAME, answer: null }), FinUi.PROVER_MISSING_LINE);
-  assert.equal(FinUi.proverRetryLine({ game_id: GAME, answer: { ok: true, state: 'working', message: 'x' } }), FinUi.PROVER_MISSING_PAID_LINE);
-  assert.ok(!FinUi.PROVER_MISSING_PAID_LINE.includes('Nothing was paid'));
-  assert.equal(FinUi.claimsProverLine(true, false), FinUi.CLAIMS_PROVER_LINE);
-  assert.equal(FinUi.claimsProverLine(true, true), FinUi.CLAIMS_PROVER_UPDATE_LINE);
-  assert.equal(FinUi.claimsProverLine(false, false), FinUi.CLAIMS_PROVER_NO_DOWNLOAD_LINE);
+  // The first check says it can take a while.
+  assert.equal(FinUi.CHECKING_LINE, 'Checking this run… The first time can take up to a minute.');
+});
 
-  const call = (b, method, args) => {
-    let out = null;
-    b.callModuleAsync('logos_pioneers_core', method, args, (r) => { out = JSON.parse(r); });
-    return out;
-  };
-  for (const mode of ['finisher-sheet-prover', 'finisher-retry-prover']) {
-    assert.ok(FinUi.isFinisherStubMode(mode), mode);
-    const b = Stub.createStubBridge(mode);
-    const st = call(b, 'status', []);
-    assert.equal(st.prover.ready, false, mode);
-    assert.equal(st.prover.install_configured, true, mode);
-  }
-  const sheetB = Stub.createStubBridge('finisher-sheet-prover');
-  const q = call(sheetB, 'finisher', ['quote', JSON.stringify(Stub.stubFinisherParams('finisher-sheet-prover'))]);
-  assert.equal(FinUi.sheetNeedsProver(FinUi.sheetModel(q)), true);
-  assert.equal(FinUi.sheetModel(q).needsMore, false, 'only the proving tools are missing');
-  const retryB = Stub.createStubBridge('finisher-retry-prover');
-  const claims = call(retryB, 'finisher', ['claims', '{}']).claims;
-  assert.equal(FinUi.anyClaimNeedsProver(claims), true);
-  assert.equal(FinUi.proverRetryLine(claims[0]), FinUi.PROVER_MISSING_PAID_LINE);
-  // Installing in the stub makes them ready.
-  call(retryB, 'start', ['install', '{}']);
-  assert.equal(call(retryB, 'status', []).prover.ready, true);
-  assert.equal(call(Stub.createStubBridge('finisher-sheet'), 'status', []).prover.ready, true, 'the other screens have them');
+test('0.8.2: a claim the core just answered takes its place in the claims list', () => {
+  const B = '00112233445566778899aabbccddeeff';
+  const sent = { game_id: GAME, title: 'Gauntlet Run', state: 'sent', number: 4, note: 'Printing.', can_retry: false };
+  const other = { game_id: B, title: 'Sky Run', state: 'verified', number: 5 };
+  const list = [sent, other];
+  // A full claim (finisher status) replaces its game's, in place; the others stay as they were.
+  const landed = { ...sent, state: 'landed', note: '', message: 'Your Finisher NFT #4 for Gauntlet Run is in Logos Pioneers → Collections.' };
+  const merged = FinUi.withClaim(list, { ...landed, game_id: GAME.toUpperCase() });
+  assert.deepEqual(merged.map((c) => c.state), ['landed', 'verified']);
+  assert.equal(merged[1], other);
+  assert.deepEqual(FinUi.shownClaims(merged).map((c) => c.game_id), [B], 'landed: no longer on its way in the card');
+  assert.deepEqual(list.map((c) => c.state), ['sent', 'verified'], 'the old list is left as it was');
+  // A game the list doesn't have yet comes first; a claim without a game changes nothing.
+  assert.deepEqual(FinUi.withClaim([other], sent).map((c) => c.game_id), [GAME, B]);
+  assert.equal(FinUi.withClaim(list, { state: 'landed' }), list);
+  assert.equal(FinUi.withClaim(list, null), list);
+  assert.deepEqual(FinUi.withClaim(null, sent), [sent]);
+  // Some fields only (a finished claim job): its saved claim changes, nothing is added.
+  const patched = FinUi.patchClaim(list, GAME, { state: 'landed', number: 4, message: landed.message, replay_cid: undefined });
+  assert.deepEqual([patched[0].state, patched[0].title, patched[0].note, patched[0].can_retry], ['landed', 'Gauntlet Run', '', false]);
+  assert.equal(FinUi.claimRow(patched[0]).onItsWay, false);
+  assert.equal(FinUi.patchClaim([other], GAME, { state: 'landed' }).length, 1, 'no row of its own: none is made up');
+  const tried = FinUi.patchClaim([{ game_id: GAME, title: 'Gauntlet Run', state: '', can_retry: true, message: 'Busy.' }], GAME,
+    { state: 'sent', number: 4, message: 'Verified. Your Finisher NFT #4 is on its way: see Logos Pioneers → Collections.', can_retry: false });
+  const row = FinUi.claimRow(tried[0]);
+  assert.deepEqual([row.onItsWay, row.canRetry, row.line], [true, false, 'Verified. Finisher NFT #4 is on its way.']);
 });

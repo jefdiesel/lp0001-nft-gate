@@ -37,8 +37,6 @@ export var FINISHER_STUB_MODES = [
     "finisher-ended",
     "finisher-already",
     "finisher-unreachable",
-    "finisher-sheet-prover",
-    "finisher-retry-prover",
     // Completion NFTs (0.8.1).
     "completion-copy",
     "completion-sheet",
@@ -69,6 +67,9 @@ export var REFEREE_UNREACHABLE_LINE = "The referee couldn't be reached to take y
 export var SHEET_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game, the referee prints your Finisher NFT at no cost."
 // Completion NFTs (0.8.1): a game may also have one, printed only for a run with no Continue.
 export var COMPLETION_NOTE_LINE = "The referee replays your run with its own copy of the game. If it finished the game without Continue, the referee prints your Completion NFT at no cost, with your character, score and time on it."
+// The same for a game whose Completion copies carry a "no" field (0.8.2): their picture is drawn
+// at random, whatever character was played.
+export var COMPLETION_NOTE_RANDOM_LINE = "The referee replays your run with its own copy of the game. If it finished the game without Continue, the referee prints your Completion NFT at no cost, with your score and time on it."
 // Why the sheet offers the NFT it does (the quote's `reason`).
 export var REASON_CONTINUE_LINE = "This run used Continue, so it earns the Finisher NFT. For the Completion NFT, finish without Continue: when your lives run out, start again from level 1."
 export var REASON_UPGRADE_LINE = "You hold this game's Finisher NFT. This run used no Continue, so it earns the Completion NFT too."
@@ -84,9 +85,22 @@ export function nftWord(completion) {
     return completion === true ? "Completion" : "Finisher"
 }
 
-// The sheet's line on what the referee checks.
-export function sheetNoteLine(completion) {
-    return completion === true ? COMPLETION_NOTE_LINE : SHEET_NOTE_LINE
+// The sheet's line on what the referee checks. `randomPicture`: the Completion copies carry a
+// "no" field, so the character played isn't on them (0.8.2).
+export function sheetNoteLine(completion, randomPicture) {
+    if (completion !== true) return SHEET_NOTE_LINE
+    return randomPicture === true ? COMPLETION_NOTE_RANDOM_LINE : COMPLETION_NOTE_LINE
+}
+
+// Whether the quote offers a Completion NFT of a collection whose copies carry a "no" field:
+// its NFT definition is in `definitions` (the network's randomPictureCompletions, 0.8.2). The
+// referee's games list doesn't say so, and a sheet comes before any copy of it is printed.
+export function randomPictureQuote(quote, definitions) {
+    var q = quote || {}
+    if (q.nft !== "completion") return false
+    var d = String(q.collection && typeof q.collection === "object" ? (q.collection.definition || "") : "").trim()
+    var list = Array.isArray(definitions) ? definitions : []
+    return d !== "" && list.indexOf(d) >= 0
 }
 
 // The sheet's line on why it offers this NFT ("" when its headline says all).
@@ -111,7 +125,8 @@ export function startArgs(params, quote) {
     out.nft = quote && quote.nft === "completion" ? "completion" : "finisher"
     return out
 }
-export var CHECKING_LINE = "Checking this run…"
+// The first quote may wait for the helper to be set up (retry_soon) and for the referee (0.8.2).
+export var CHECKING_LINE = "Checking this run… The first time can take up to a minute."
 export var STARTING_LINE = "Starting your claim…"
 export var SHEET_WAITED_LINE = "Logos Pioneers waited 9 minutes for you to press Claim, so nothing was claimed."
 // Under a sheet whose request was answered ok: false (a refusal, Cancel or the 9 minutes):
@@ -123,39 +138,9 @@ export var FAUCET_SENT_LINE = "Test LEZ is on its way. Claim turns on by itself 
 export var UNSURE_LINE = "Logos Pioneers couldn't check this claim just now. If you claimed it before, it goes on from Logos Pioneers → Collections: nothing is paid twice."
 export var SHEET_WHERE_LINE = "Your NFT goes to a new account in this Pioneers wallet and shows under Your copies."
 
-// The proving tools (0.7.2e): the Pioneers helper simulates each public send with RISC Zero's
-// prover before it goes out, so storing the run record and opening the holding need them, with
-// Names Wallet too (a Finisher claim always runs on the Pioneers helper and wallet).
-export var PROVER_SHEET_LINE = "This claim needs Logos Pioneers' proving tools, which aren't installed yet. Install them here: Claim turns on by itself once they're ready."
-export var PROVER_SHEET_UPDATE_LINE = "This claim needs Logos Pioneers' proving tools, which need an update. Update them here: Claim turns on by itself once they're ready."
-export var PROVER_SHEET_NO_DOWNLOAD_LINE = "This claim needs Logos Pioneers' proving tools, which aren't installed, and their download isn't set up on this network yet."
-export var CLAIMS_PROVER_LINE = "Try again needs Logos Pioneers' proving tools, which aren't installed yet. Install them here, then press Try again."
-export var CLAIMS_PROVER_UPDATE_LINE = "Try again needs Logos Pioneers' proving tools, which need an update. Update them here, then press Try again."
-export var CLAIMS_PROVER_NO_DOWNLOAD_LINE = "Try again needs Logos Pioneers' proving tools, which aren't installed, and their download isn't set up on this network yet."
-// How often an open sheet waiting for the proving tools reads their state again (0.8.1).
-export var PROVER_RECHECK_MS = 15000
-export var SHEET_WAITED_PROVER_LINE = "Logos Pioneers waited 9 minutes for its proving tools, so nothing was claimed."
-// The core's words (jobs.rs) for a claim that can't go on without them.
-export var PROVER_MISSING_LINE = "Logos Pioneers' proving tools aren't installed, so the claim can't be sent. Nothing was paid. Install them, then press Try again in Logos Pioneers → Collections."
-export var PROVER_MISSING_PAID_LINE = "Logos Pioneers' proving tools aren't installed, so the claim can't go on. Install them, then press Try again in Logos Pioneers → Collections: what was paid is kept, so nothing is paid twice."
-
-// The sheet's line while Claim waits for the proving tools.
-export function proverSheetLine(installConfigured, helperOutdated) {
-    if (installConfigured !== true) return PROVER_SHEET_NO_DOWNLOAD_LINE
-    return helperOutdated === true ? PROVER_SHEET_UPDATE_LINE : PROVER_SHEET_LINE
-}
-
-// "Your Finisher claims"' line while a Try again there waits for them.
-export function claimsProverLine(installConfigured, helperOutdated) {
-    if (installConfigured !== true) return CLAIMS_PROVER_NO_DOWNLOAD_LINE
-    return helperOutdated === true ? CLAIMS_PROVER_UPDATE_LINE : CLAIMS_PROVER_LINE
-}
-
-// Whether claiming from this sheet still sends something (a run record to store, a holding to
-// open): only then does it need the proving tools. Nothing to pay: the referee alone is asked.
-export function sheetNeedsProver(sheet) {
-    return !!sheet && (Number(sheet.total) || 0) > 0
-}
+// A game NFT claim needs no proving tools (0.8.2): the helper that comes with Logos Pioneers
+// sends its run record and holding with pinned fees, without simulating them first. An older
+// helper is refused at the quote and the start with the core's own words.
 
 // The saved claim of `gameId` in the core's claims list, or null.
 export function findClaim(claims, gameId) {
@@ -169,27 +154,46 @@ export function findClaim(claims, gameId) {
     return null
 }
 
-// Whether Try again on a saved claim still sends something: its run record isn't stored or its
-// holding isn't open. Not known (no saved claim): it may.
-export function claimNeedsProver(claim) {
-    if (!claim || typeof claim !== "object") return true
-    return String(claim.replay_cid || "") === "" || claim.holding_open !== true
-}
-
-// Whether any claim in the list offers a Try again that needs the proving tools.
-export function anyClaimNeedsProver(claims) {
+// `claims` with `claim` (a full claim from the core, as `finisher("status")` gives it) in place
+// of its game's saved claim, or added first when the list has none (0.8.2). The claims card
+// then says what the sheet says at once, without waiting for the next claims list.
+export function withClaim(claims, claim) {
     var list = Array.isArray(claims) ? claims : []
+    var c = claim && typeof claim === "object" ? claim : null
+    var g = c ? String(c.game_id || "").trim().toLowerCase() : ""
+    if (g === "") return list
+    var out = []
+    var found = false
     for (var i = 0; i < list.length; i++) {
-        if (claimRow(list[i]).canRetry && claimNeedsProver(list[i])) return true
+        if (list[i] && String(list[i].game_id || "").toLowerCase() === g) {
+            if (!found) out.push(c)
+            found = true
+        } else out.push(list[i])
     }
-    return false
+    return found ? out : [c].concat(out)
 }
 
-// The line on a claim whose Try again waits for the proving tools: the core's words for it,
-// with "Nothing was paid" only when nothing was.
-export function proverRetryLine(claim) {
-    var c = claim || {}
-    return savedAnswer([c], c.game_id) !== null ? PROVER_MISSING_PAID_LINE : PROVER_MISSING_LINE
+// `claims` with the saved claim of `gameId` changed by `change` (some fields only, such as a
+// finished claim job's state, number and message), or as it was when the list has none (0.8.2).
+export function patchClaim(claims, gameId, change) {
+    var list = Array.isArray(claims) ? claims : []
+    var old = findClaim(list, gameId)
+    if (!old || !change || typeof change !== "object") return list
+    var next = {}
+    var k = Object.keys(old)
+    for (var i = 0; i < k.length; i++) next[k[i]] = old[k[i]]
+    var c = Object.keys(change)
+    for (var j = 0; j < c.length; j++) {
+        if (change[c[j]] !== undefined) next[c[j]] = change[c[j]]
+    }
+    // A copy seen on chain carries no referee note and offers no Try again.
+    if (String(next.state || "") === STATE_LANDED) {
+        next.note = ""
+        next.can_retry = false
+        next.lost = false
+        next.unreachable = false
+    }
+    return withClaim(list, next)
 }
 
 // Right-to-left and other direction controls (U+061C, U+200E/F, U+202A-E, U+2066-9): a title
@@ -329,7 +333,7 @@ function lez(raw) {
 // enough, costs: {storage, holding, total}, reuse_replay, replay_bytes, ...}. `liveBalance`
 // (the main account's balance read since, as a string) shows what it holds now: after a
 // payment the quote's own balance is old. Whether it holds enough stays the quote's.
-export function sheetModel(quote, liveBalance) {
+export function sheetModel(quote, liveBalance, randomPictureDefinitions) {
     var q = quote || {}
     var costs = q.costs || {}
     var storage = Math.max(0, Number(costs.storage) || 0)
@@ -373,7 +377,7 @@ export function sheetModel(quote, liveBalance) {
         completion: completion,
         nft: nftWord(completion) + " NFT",
         reasonLine: reasonLine(q.reason),
-        noteLine: sheetNoteLine(completion),
+        noteLine: sheetNoteLine(completion, randomPictureQuote(q, randomPictureDefinitions)),
         account: stripPrefix(q.account),
         accountLine: accountLine,
         lines: lines,

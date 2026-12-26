@@ -389,25 +389,19 @@ Item {
     // The saved claims were read at least once (0.7.2): before that, a game with no saved claim
     // may still have been paid for, so a request is never answered "refused" for it.
     property bool finClaimsRead: false
-    readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote, finLiveBalance) : null
+    readonly property var finSheet: finIntent && finIntent.quote ? FinUi.sheetModel(finIntent.quote, finLiveBalance, finRandomPictureCompletions) : null
+    // The network's Completion collections whose copies carry a "no" field (0.8.2, networks.mjs).
+    property var finRandomPictureCompletions: []
     // The sheet waits for Claim short of LEZ: its balance is read again by itself (0.7.2).
     // A request with no price waits for its answer from the saved claims (0.7.2): the sheet says
     // Checking and has no Close, so leaving it can never answer before that.
     readonly property bool finAnswerWaiting: finIntent !== null && finIntent.answered !== true && !finIntent.quote && String(finIntent.problem || "") !== ""
     readonly property bool finShortWaiting: finIntent !== null && finSheet !== null && finSheet.needsMore === true && !finClaimBusy && finIntent.done !== true && String(finIntent.problem || "") === ""
-    // The sheet's claim still sends something and the proving tools aren't ready (0.7.2e): Claim
-    // waits for them, and the sheet offers to install them. The core's own check decides (status
-    // prover.ready), with Names Wallet too: a Finisher claim always runs on the Pioneers helper and
-    // wallet. Never before a status was read. Installing pays nothing, so it never counts as paid.
-    readonly property bool finProverWaiting: finSheet !== null && coreAnswered && !proverReady && finIntent.done !== true && String(finIntent.problem || "") === "" && FinUi.sheetNeedsProver(finSheet)
-    // The game whose Try again in "Your Finisher claims" waited for the proving tools ("" when
-    // none): its line says so while they aren't ready.
-    property string finRetryProverGame: ""
-    // A Try again there needs the proving tools and they aren't ready: the card offers them.
+    // A game NFT claim needs no proving tools (0.8.2): Claim on the sheet and Try again in the
+    // claims card never wait for them. An older helper is refused by the core with its own words.
     // The claims "Your game NFT claims" lists: all but the landed ones (0.8.1), which are in Your
     // copies. Only what shows is hidden: finClaims keeps them all.
     readonly property var finClaimsShown: FinUi.shownClaims(finClaims)
-    readonly property bool finClaimsNeedProver: coreAnswered && !proverReady && FinUi.anyClaimNeedsProver(finClaimsShown)
     // ── Portraits tab (0.8.0): portraits drawn by the core from a seed ──
     // The seed field (a random seed at start) and the count field, as typed.
     property string portraitSeed: ""
@@ -813,16 +807,6 @@ Item {
         onTriggered: root.checkFinisherShort()
     }
 
-    // While the sheet waits for the proving tools, their state is read again every 15 s (0.8.1):
-    // tools installed by Names Wallet or put in place by hand turn Claim on without a press.
-    Timer {
-        id: finProverRecheckTimer
-        interval: FinUi.PROVER_RECHECK_MS
-        repeat: true
-        running: root.stubMode === "" && root.finProverWaiting && !root.installingProver
-        onTriggered: root.refreshCoreStatus(null)
-    }
-
     // Basecamp gives up on an answer after 10 minutes: answer by 9.
     Timer {
         id: finAnswerByTimer
@@ -839,8 +823,7 @@ Item {
         if (!it || it.answered === true || Date.now() - it.received < FinUi.ANSWER_BY_MS) return
         // Only this request's own claim counts (a Try again of another game may run meanwhile).
         var ownClaim = finClaimBusy && finJobGame !== "" && finJobGame === String(it.params.game_id || "").toLowerCase()
-        // A sheet that waited for the proving tools (installing them or not) paid nothing for them.
-        var waited = finProverWaiting ? FinUi.SHEET_WAITED_PROVER_LINE : FinUi.SHEET_WAITED_LINE
+        var waited = FinUi.SHEET_WAITED_LINE
         if (ownClaim) answerFinisher(true, FinUi.TIMED_OUT_LINE, "", FinUi.STATE_WORKING)
         else answerFinisherLeft(waited)
         // Answered "cancelled": the sheet ends and says why (one answer per request).
@@ -1099,6 +1082,9 @@ Item {
             if (res.already === true) {
                 var line = String(res.message || "")
                 finPatch({ done: true, quote: null, line: line, lineTone: String(res.state || "") === "landed" ? "good" : "pending" })
+                // Its row in the claims card says the same at once (0.8.2).
+                if (FinUi.acceptedState(res.state)) finClaims = FinUi.patchClaim(finClaims, finSheetGame(), { state: res.state,
+                    number: res.number, message: line, replay_cid: res.replay_cid, answer: res.answer })
                 answerFinisherWith(FinUi.fromCore(res.answer, { ok: true, message: line, replayCid: res.replay_cid,
                     state: res.state, number: res.number }))
                 refreshFinisherClaims()
@@ -1108,14 +1094,11 @@ Item {
             var first = !finIntent.quote
             finPatch({ quote: res, problem: "" })
             if (first) showFinisherSheet()
-            // Claim waits for the proving tools: their state is read again once (they may have
-            // been installed meanwhile, by Names Wallet for one), so Claim turns on if they are.
-            if (finProverWaiting) refreshCoreStatus(null)
         }, FinUi.QUOTE_TIMEOUT_MS)
     }
 
     function approveFinisher() {
-        if (!finIntent || !finIntent.quote || finClaimBusy || finIntent.done === true || finProverWaiting) return
+        if (!finIntent || !finIntent.quote || finClaimBusy || finIntent.done === true) return
         // The NFT the sheet offered goes with it (0.8.1): the core starts only that one.
         startFinisherJob(FinUi.startArgs(finIntent.params, finIntent.quote), String(finIntent.params.game_id || "").toLowerCase(), true)
     }
@@ -1140,15 +1123,6 @@ Item {
     // Try again from "Your Finisher claims": the core reuses the stored run and the open holding.
     function retryFinisherClaim(gameId) {
         if (finClaimBusy || !gameId) return
-        // It still sends something and the proving tools aren't ready (0.7.2e): no job (it could
-        // only fail), its line says so, and their state is read again.
-        var asked = String(gameId).toLowerCase()
-        if (coreAnswered && !proverReady && FinUi.claimNeedsProver(FinUi.findClaim(finClaims, asked))) {
-            finRetryProverGame = asked
-            refreshCoreStatus(null)
-            return
-        }
-        finRetryProverGame = ""
         // A sheet for this game that has ended (answered, nothing more to claim on it) goes: its
         // "request has ended" would sit beside this claim's progress (0.7.2).
         if (finIntent && finIntent.done === true && finIntent.answered === true
@@ -1169,6 +1143,8 @@ Item {
             var res = parseJson(raw)
             if (res && res.ok === true && res.already) {
                 finClaimBusy = false
+                // The core's saved claim: its row says what the sheet says at once (0.8.2).
+                finClaims = FinUi.withClaim(finClaims, res.already)
                 var view = FinUi.claimRow(res.already)
                 var line = String(res.already.message || view.line)
                 showFinLine(gameId, line, view.onItsWay ? "pending" : "good")
@@ -1216,6 +1192,12 @@ Item {
                 finClaimBusy = false
                 finJobId = ""
                 showFinLine(finJobGame, String(job.words || result.message || ""), String(result.state || "") === "landed" ? "good" : "pending")
+                // Its row in the claims card says the same from this answer (0.8.2), not only once
+                // the claims list asked below gets through: the core answers one call at a time,
+                // and a list that waits too long behind the others is dropped.
+                if (FinUi.acceptedState(result.state)) finClaims = FinUi.patchClaim(finClaims, finJobGame, { state: result.state, number: result.number,
+                    message: finLine, replay_cid: result.replay_cid, answer: result.answer, code: "",
+                    can_retry: false, lost: false, unreachable: false })
                 if (finIntent && finSheetGame() === finJobGame) {
                     finPatch({ done: true })
                     answerFinisherWith(FinUi.fromCore(result.answer, { ok: true, message: finLine,
@@ -1230,10 +1212,6 @@ Item {
                 finClaimBusy = false
                 finJobId = ""
                 showFinLine(finJobGame, String(job.error || job.words || "Could not claim."), "bad")
-                // Stopped for want of the proving tools: their state is read again, so the sheet
-                // and the claims offer to install them (the Pioneers wallet's balance check below
-                // reads it already).
-                if (result.prover_missing === true && usingNamesWallet) refreshCoreStatus(null)
                 var forSheet = finIntent && finSheetGame() === finJobGame
                 if (forSheet) {
                     // A run the referee turned down can't be tried again: the sheet only closes.
@@ -1283,6 +1261,14 @@ Item {
         finWatchUntil = next
     }
 
+    // Whether a claim's row in the claims card shows the running claim's own line: while it runs,
+    // and after its start or job failed (0.8.2): a Try again refused at the start (an older
+    // helper, for one) saves nothing on the claim, so its words would show nowhere else.
+    function finRowShowsRunLine(row) {
+        var g = row ? String(row.gameId || "") : ""
+        return g !== "" && finJobGame === g && finLine !== "" && (finClaimBusy || finLineTone === "bad")
+    }
+
     function finWatching(game) {
         return finWatchUntil[String(game || "")] !== undefined
     }
@@ -1316,8 +1302,13 @@ Item {
             finWatchAsking = false
             finWatchGame = ""
             var res = parseJson(raw)
-            if (!res || res.ok !== true || !res.claim || !finWatching(game)) return
+            if (!res || res.ok !== true || !res.claim) return
             var c = res.claim
+            // The claims card says what the sheet says, from this same answer (0.8.2): never
+            // "on its way" under a sheet that says it landed, while the claims list asked below
+            // waits behind the other calls (or is dropped when it waits too long).
+            finClaims = FinUi.withClaim(finClaims, c)
+            if (!finWatching(game)) return
             if (String(c.state || "") === "landed") {
                 stopWatchingFinisher(game)
                 showSheetLine(game, String(c.message || ""), "good")
@@ -1355,6 +1346,8 @@ Item {
             var res = parseJson(raw)
             finCheckingGame = ""
             var c = res && res.ok === true && res.claim ? res.claim : null
+            // Its row says what the core just said (0.8.2).
+            if (c) finClaims = FinUi.withClaim(finClaims, c)
             if (c && String(c.state || "") === "landed") refreshCollections(null)
             // The referee lost it and it is being sent again: watched, so the resends go on and
             // Try again shows once the core gives up (0.7.2).
@@ -1596,6 +1589,7 @@ Item {
         artCid = defNet.artCid
         faucetUrl = defNet.faucetUrl
         faucetDefaultUrl = defNet.faucetUrl
+        finRandomPictureCompletions = defNet.randomPictureCompletions
         faucetSettingDraft = defNet.faucetUrl
         // The app's built-in program IDs until the core answers (deployedKnown).
         deployed = defNet.pioneersDeployed === true
@@ -1627,7 +1621,6 @@ Item {
                     if (m === "finisher-list" || m === "finisher-landed" || m === "finisher-retry" || m === "finisher-unreachable"
                         || m === "completion-copy") return
                     // Try again on a claim stopped at its run record, with the proving tools not installed.
-                    if (m === "finisher-retry-prover") { retryFinisherClaim(Stub.stubFinisherParams(m).game_id); return }
                     finisherIntentArrived("stub-request-1", Stub.stubFinisherParams(m), "LNS Browser")
                     if (m === "finisher-claiming" || m === "finisher-accepted" || m === "finisher-refused"
                         || m === "finisher-duplicate" || m === "finisher-stopped" || m === "finisher-ended") approveFinisher()
@@ -4473,53 +4466,6 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
-                        // The proving tools aren't ready (0.7.2e): Claim waits, and they install here.
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: finSheetCard.showsCost && root.finProverWaiting
-                            Layout.fillWidth: true
-                            text: FinUi.proverSheetLine(root.proverInstallConfigured, root.helperOutdated)
-                            color: look.brass
-                            font.family: look.sans
-                            font.pixelSize: look.px(14)
-                            wrapMode: Text.Wrap
-                        }
-
-                        Action {
-                            look: root.look
-                            visible: finSheetCard.showsCost && root.finProverWaiting && root.proverInstallConfigured && !root.helperOutdated
-                            label: "Install proving tools"
-                            busyLabel: "Installing…"
-                            working: root.installingProver
-                            changes: true
-                            busy: root.anyBusy
-                            enabledNow: !root.finClaimBusy
-                            onPressed: root.startInstallProver()
-                        }
-
-                        Action {
-                            look: root.look
-                            visible: finSheetCard.showsCost && root.finProverWaiting && root.proverInstallConfigured && root.helperOutdated
-                            label: "Update proving tools"
-                            busyLabel: "Updating…"
-                            working: root.installingProver
-                            changes: true
-                            busy: root.anyBusy
-                            enabledNow: !root.finClaimBusy
-                            onPressed: root.startInstallProver()
-                        }
-
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: finSheetCard.showsCost && root.finProverWaiting && root.installLine !== ""
-                            Layout.fillWidth: true
-                            text: root.installLine
-                            color: look.dim
-                            font.family: look.sans
-                            font.pixelSize: look.px(14)
-                            wrapMode: Text.Wrap
-                        }
-
                         // Wraps on narrow windows (390 px with Get test LEZ and Check again).
                         Flow {
                             visible: finSheetCard.showsCost
@@ -4532,7 +4478,7 @@ Item {
                                 label: finSheetCard.lineTone === "bad" ? "Try again" : "Claim"
                                 busyLabel: "Claiming…"
                                 working: root.finClaimBusy
-                                enabledNow: !root.finClaimBusy && !root.finQuoting && root.finSheet !== null && !root.finSheet.needsMore && !root.finProverWaiting
+                                enabledNow: !root.finClaimBusy && !root.finQuoting && root.finSheet !== null && !root.finSheet.needsMore
                                 onPressed: root.approveFinisher()
                             }
                             Action {
@@ -5441,8 +5387,7 @@ Item {
                                 required property var modelData
                                 readonly property var row: FinUi.claimRow(modelData)
                                 readonly property bool mine: root.finJobGame !== "" && root.finJobGame === row.gameId
-                                // Its Try again waited for the proving tools, which still aren't ready (0.7.2e).
-                                readonly property bool proverWait: !root.proverReady && root.finRetryProverGame !== "" && root.finRetryProverGame === String(row.gameId).toLowerCase()
+                                readonly property bool showsRunLine: root.finRowShowsRunLine(row)
                                 Layout.fillWidth: true
                                 spacing: 4
 
@@ -5460,9 +5405,9 @@ Item {
                                 Text {
                                     textFormat: Text.PlainText
                                     Layout.fillWidth: true
-                                    text: finClaimRow.proverWait ? FinUi.proverRetryLine(finClaimRow.modelData)
-                                        : (finClaimRow.mine && root.finClaimBusy && root.finLine !== "" ? root.finLine : finClaimRow.row.line)
-                                    color: finClaimRow.proverWait ? look.brass : (finClaimRow.row.tone === "good" ? look.good : (finClaimRow.row.tone === "pending" ? look.brass : look.dim))
+                                    text: finClaimRow.showsRunLine ? root.finLine : finClaimRow.row.line
+                                    color: finClaimRow.showsRunLine && root.finLineTone === "bad" ? look.brass
+                                        : (finClaimRow.row.tone === "good" ? look.good : (finClaimRow.row.tone === "pending" ? look.brass : look.dim))
                                     font.family: look.sans
                                     font.pixelSize: look.px(13)
                                     wrapMode: Text.Wrap
@@ -5496,55 +5441,6 @@ Item {
                                     onPressed: root.retryFinisherClaim(finClaimRow.row.gameId)
                                 }
                             }
-                        }
-
-                        // Try again on a claim that still sends something needs the proving tools
-                        // (0.7.2e): offered here, also with Names Wallet (the Your Pioneer tab
-                        // doesn't show them then). An open sheet offers them itself.
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: root.finClaimsNeedProver && !root.finProverWaiting
-                            Layout.fillWidth: true
-                            text: FinUi.claimsProverLine(root.proverInstallConfigured, root.helperOutdated)
-                            color: look.brass
-                            font.family: look.sans
-                            font.pixelSize: look.px(14)
-                            wrapMode: Text.Wrap
-                        }
-
-                        Action {
-                            look: root.look
-                            visible: root.finClaimsNeedProver && !root.finProverWaiting && root.proverInstallConfigured && !root.helperOutdated
-                            label: "Install proving tools"
-                            busyLabel: "Installing…"
-                            working: root.installingProver
-                            changes: true
-                            busy: root.anyBusy
-                            enabledNow: !root.finClaimBusy
-                            onPressed: root.startInstallProver()
-                        }
-
-                        Action {
-                            look: root.look
-                            visible: root.finClaimsNeedProver && !root.finProverWaiting && root.proverInstallConfigured && root.helperOutdated
-                            label: "Update proving tools"
-                            busyLabel: "Updating…"
-                            working: root.installingProver
-                            changes: true
-                            busy: root.anyBusy
-                            enabledNow: !root.finClaimBusy
-                            onPressed: root.startInstallProver()
-                        }
-
-                        Text {
-                            textFormat: Text.PlainText
-                            visible: root.finClaimsNeedProver && !root.finProverWaiting && root.installLine !== ""
-                            Layout.fillWidth: true
-                            text: root.installLine
-                            color: look.dim
-                            font.family: look.sans
-                            font.pixelSize: look.px(14)
-                            wrapMode: Text.Wrap
                         }
                     }
                 }

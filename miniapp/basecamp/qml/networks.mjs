@@ -31,6 +31,12 @@ export var PIONEERS_TESTNET04 = {
     mintProgramV4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9",
     mintSalt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591",
     mintStaging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r",
+    // Completion collections (NFT definitions) whose copies carry a "no" field (0.8.2): each
+    // copy's picture is drawn at random, whatever character was played, so the claim sheet
+    // never says the character is on it. Santa Run's is the first.
+    randomPictureCompletions: [
+        "7zJXMMgQHH4fm6NYF44L7CU4EkPWYbv9E6LwBNdsR32V"
+    ],
     roomProgram: "4TDED2KZZ3tCWF2786uX7hgtUNTfuHpvN3fuav6p1mG2",
     roomState: "9xCKbQxvfDuDo2GX1pB62m11g9ir3EYZGVBkwLYMvyKg",
     collection: "BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb",
@@ -76,6 +82,7 @@ export var NETWORKS = {
         mintProgramV4: PIONEERS_TESTNET04.mintProgramV4,
         mintSalt: PIONEERS_TESTNET04.mintSalt,
         mintStaging: PIONEERS_TESTNET04.mintStaging,
+        randomPictureCompletions: PIONEERS_TESTNET04.randomPictureCompletions,
         roomProgram: PIONEERS_TESTNET04.roomProgram,
         roomState: PIONEERS_TESTNET04.roomState,
         pioneersCollection: PIONEERS_TESTNET04.collection,
@@ -104,6 +111,7 @@ export var NETWORKS = {
         mintProgramV4: "",
         mintSalt: "",
         mintStaging: "",
+        randomPictureCompletions: [],
         roomProgram: "",
         roomState: "",
         pioneersCollection: "",
@@ -263,6 +271,13 @@ export function resolveConfig(network, overrides) {
             if (isBase58Id(prog)) chunkPrograms.push(prog)
         }
     }
+    var randomPictureCompletions = []
+    if (hasNet && Array.isArray(net.randomPictureCompletions)) {
+        for (var rp = 0; rp < net.randomPictureCompletions.length; rp++) {
+            var def = String(net.randomPictureCompletions[rp] || "").trim()
+            if (isBase58Id(def)) randomPictureCompletions.push(def)
+        }
+    }
     var nftProgram = hasNet ? String(net.nftProgram || "").trim() : ""
     var gate = hasNet ? String(net.gate || "").trim() : ""
     var gateImageId = hasNet ? String(net.gateImageId || "").trim() : ""
@@ -316,6 +331,7 @@ export function resolveConfig(network, overrides) {
         mintProgramV4: isBase58Id(mintProgramV4) ? mintProgramV4 : "",
         mintSalt: mintSalt,
         mintStaging: mintStaging,
+        randomPictureCompletions: randomPictureCompletions,
         roomProgram: roomProgram,
         roomState: roomState,
         pioneersCollection: pioneersCollection,
