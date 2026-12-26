@@ -2,12 +2,13 @@ name: CI
 
 on: push
 
+# Linux only. The macOS tests run on our own Macs before each release, never on GitHub's macOS runners.
 jobs:
   rust:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         dir: [js/gate-verify, js/wallet-shim, miniapp]
     runs-on: ${{ matrix.os }}
     steps:
