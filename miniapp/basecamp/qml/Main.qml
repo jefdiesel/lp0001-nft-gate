@@ -3996,6 +3996,9 @@ Item {
                 font.family: root.look.sans
                 font.pixelSize: root.look.px(12)
                 wrapMode: Text.Wrap
+                // Long traits (up to 48 characters each) end in "…" so one card can't stretch its row.
+                maximumLineCount: 2
+                elide: Text.ElideRight
             }
 
             Text {
@@ -6708,7 +6711,7 @@ Item {
                                     ColThumbCanvas {
                                         id: bigArtCanvas
                                         // Small pixel art at the largest whole multiple that fits (0.8.2).
-                                        readonly property int artSide: PicAnim.wholeMultipleSide(pixels, Math.min(ColUi.BIG_VIEW_MAX, bigArtCol.width) - 4)
+                                        readonly property int artSide: PicAnim.wholeMultipleSide(pixels, Math.min(ColUi.BIG_VIEW_MAX, bigArtCol.width - 4))
                                         side: artSide > 0 ? artSide + 4 : Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, bigArtCol.width))
                                         pixels: colCard.bigOpen ? (root.cidBigCache[colCard.modelData.uri] || null) : null
                                         fallbackLabel: root.cidBigError !== "" ? "Could not load" : "Loading…"
