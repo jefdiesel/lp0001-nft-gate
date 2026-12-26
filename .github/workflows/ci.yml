@@ -45,3 +45,14 @@ jobs:
           node-version: 22
       - run: node --test test/*.test.mjs
         working-directory: ${{ matrix.dir }}
+
+  sdk-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test sdk/gate/test/*.test.mjs
+      - run: node sdk/gate/tools/lint.mjs
+      - run: node sdk/gate/tools/sync.mjs --check
