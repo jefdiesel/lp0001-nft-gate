@@ -132,7 +132,9 @@ enum AppCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Prove private membership on-chain for the wallet's public account; outputs JSON.
+    /// Prove private membership, on chain for the room (`--room-program`, `--submission-id`) or
+    /// off chain for an app (`--offchain`, `--caller-identity`, `--purpose`/`--purpose-hex`,
+    /// `--app-nonce`); outputs JSON.
     Prove {
         #[arg(long, env = "LEE_WALLET_HOME_DIR")]
         wallet_dir: std::path::PathBuf,
@@ -144,14 +146,37 @@ enum AppCommand {
         nft_program: String,
         #[arg(long)]
         collection: String,
-        #[arg(long)]
-        room_program: String,
+        /// On chain: the consumer program (the Logos Pioneers room).
+        #[arg(long, conflicts_with = "offchain")]
+        room_program: Option<String>,
         #[arg(long)]
         zone_id: String,
-        #[arg(long)]
-        submission_id: String,
+        /// On chain: the consumer's pinned SUBMISSION_ID (64 hex).
+        #[arg(long, conflicts_with = "offchain")]
+        submission_id: Option<String>,
         #[arg(long, default_value_t = 3_600_000)]
         ttl_ms: u64,
+        /// An app's off-chain proof (0.4.0) instead of the room's on-chain one.
+        #[arg(long)]
+        offchain: bool,
+        /// Off chain: the asking app's module name, as the wallet saw the caller (bound as given).
+        #[arg(long, requires = "offchain", allow_hyphen_values = true)]
+        caller_identity: Option<String>,
+        /// Off chain: the app's purpose, exactly as it asked (give it as one argument,
+        /// `--purpose=<text>`). Empty when neither this nor --purpose-hex is given.
+        #[arg(
+            long,
+            requires = "offchain",
+            allow_hyphen_values = true,
+            conflicts_with = "purpose_hex"
+        )]
+        purpose: Option<String>,
+        /// Off chain: the purpose as hex of its UTF-8 bytes (what the wallet sends).
+        #[arg(long, requires = "offchain")]
+        purpose_hex: Option<String>,
+        /// Off chain: the app's 32 random bytes (64 hex).
+        #[arg(long, requires = "offchain")]
+        app_nonce: Option<String>,
     },
     /// Enter the Logos Pioneers room with a proven slot, optional note, and optional username; outputs JSON.
     Enter {
@@ -790,7 +815,49 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             zone_id,
             submission_id,
             ttl_ms,
+            offchain,
+            caller_identity,
+            purpose,
+            purpose_hex,
+            app_nonce,
         } => {
+            let gate: AccountId = gate.parse().map_err(|e| anyhow!("gate: {e}"))?;
+            let gate_image_id = unhex32(&gate_image_id)?;
+            let nft_program: AccountId = nft_program
+                .parse()
+                .map_err(|e| anyhow!("nft_program: {e}"))?;
+            let collection: AccountId =
+                collection.parse().map_err(|e| anyhow!("collection: {e}"))?;
+            let zone_id = unhex32(&zone_id)?;
+            if offchain {
+                let use_ = offchain_use(caller_identity, purpose, purpose_hex, app_nonce)?;
+                let (mut wallet, client, _) =
+                    ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+                let (_pub_id, priv_id) = ops::resolve_app_accounts(&wallet)?;
+                let res = ops::prove_offchain(
+                    &mut wallet,
+                    &client,
+                    ops::OffchainProveParams {
+                        gate,
+                        gate_image_id,
+                        nft_program,
+                        collection,
+                        zone_id,
+                        holder: priv_id,
+                        payer: priv_id,
+                        caller_identity: use_.0,
+                        purpose: use_.1,
+                        app_nonce: use_.2,
+                        ttl_ms,
+                    },
+                )
+                .await?;
+                println!("{}", serde_json::to_string(&res)?);
+                return Ok(());
+            }
+            let (Some(room_program), Some(submission_id)) = (room_program, submission_id) else {
+                bail!("give --room-program and --submission-id (on chain), or --offchain");
+            };
             let (mut wallet, client, _) =
                 ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
             let (pub_id, priv_id) = ops::resolve_app_accounts(&wallet)?;
@@ -798,16 +865,14 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                 &mut wallet,
                 &client,
                 ops::OnchainProveParams {
-                    gate: gate.parse().map_err(|e| anyhow!("gate: {e}"))?,
-                    gate_image_id: unhex32(&gate_image_id)?,
-                    nft_program: nft_program
-                        .parse()
-                        .map_err(|e| anyhow!("nft_program: {e}"))?,
-                    collection: collection.parse().map_err(|e| anyhow!("collection: {e}"))?,
+                    gate,
+                    gate_image_id,
+                    nft_program,
+                    collection,
                     room_program: room_program
                         .parse()
                         .map_err(|e| anyhow!("room_program: {e}"))?,
-                    zone_id: unhex32(&zone_id)?,
+                    zone_id,
                     submission_id: unhex32(&submission_id)?,
                     holder: priv_id,
                     payer: priv_id,
@@ -2258,6 +2323,33 @@ fn unhex32(s: &str) -> Result<[u8; 32]> {
     Ok(out)
 }
 
+/// An off-chain proof's caller identity, purpose and nonce, each exactly as given (0.4.0): no
+/// trimming, no case change, so the fact binds what the app will check.
+fn offchain_use(
+    caller_identity: Option<String>,
+    purpose: Option<String>,
+    purpose_hex: Option<String>,
+    app_nonce: Option<String>,
+) -> Result<(String, String, [u8; 32])> {
+    let caller = caller_identity.unwrap_or_default();
+    if caller.is_empty() {
+        bail!("give --caller-identity: the asking app's module name");
+    }
+    let purpose = match (purpose, purpose_hex) {
+        (Some(p), None) => p,
+        (None, Some(h)) => String::from_utf8(ops::unhex_exact(&h)?)
+            .map_err(|_| anyhow!("--purpose-hex is not UTF-8 text"))?,
+        (None, None) => String::new(),
+        (Some(_), Some(_)) => bail!("give --purpose or --purpose-hex, not both"),
+    };
+    let nonce_text = app_nonce.unwrap_or_default();
+    let nonce = ops::unhex_exact(&nonce_text)?;
+    let app_nonce: [u8; 32] = nonce
+        .try_into()
+        .map_err(|_| anyhow!("--app-nonce is 32 bytes as 64 hex characters"))?;
+    Ok((caller, purpose, app_nonce))
+}
+
 fn hex32(bytes: &[u8; 32]) -> String {
     let mut s = String::with_capacity(64);
     for b in bytes {
@@ -2336,6 +2428,150 @@ mod tests {
             };
             assert_eq!(name, "-Zero-");
         }
+    }
+
+    /// 0.4.0: `app prove --offchain` binds the app's module name, purpose and nonce exactly as
+    /// given (a purpose may start with '-', carry edge spaces or be empty), and the room's
+    /// on-chain flags still parse and can't be mixed with it.
+    #[test]
+    fn offchain_prove_takes_the_app_values_exactly() {
+        let program = "11111111111111111111111111111111";
+        let image = "00".repeat(32);
+        let zone = "52".repeat(32);
+        let nonce = "ab".repeat(32);
+        let base = [
+            "pioneers-cli",
+            "app",
+            "prove",
+            "--wallet-dir",
+            "/w",
+            "--gate",
+            program,
+            "--gate-image-id",
+            &image,
+            "--nft-program",
+            program,
+            "--collection",
+            program,
+            "--zone-id",
+            &zone,
+        ];
+        let parse =
+            |tail: Vec<String>| Cli::try_parse_from(base.iter().map(|s| s.to_string()).chain(tail));
+        let fields = |cli: Cli| {
+            let Command::App {
+                cmd:
+                    AppCommand::Prove {
+                        offchain,
+                        caller_identity,
+                        purpose,
+                        purpose_hex,
+                        app_nonce,
+                        room_program,
+                        submission_id,
+                        ..
+                    },
+                ..
+            } = cli.command
+            else {
+                panic!("not app prove");
+            };
+            assert!(room_program.is_none() && submission_id.is_none());
+            assert!(offchain);
+            offchain_use(caller_identity, purpose, purpose_hex, app_nonce).unwrap()
+        };
+        for text in [
+            "  -Open the lounge ",
+            "--help",
+            "",
+            "Open the members' lounge",
+        ] {
+            let cli = parse(vec![
+                "--offchain".into(),
+                "--caller-identity=my_club_ui".into(),
+                format!("--purpose={text}"),
+                format!("--app-nonce={nonce}"),
+            ])
+            .unwrap();
+            let (caller, purpose, n) = fields(cli);
+            assert_eq!((caller.as_str(), purpose.as_str()), ("my_club_ui", text));
+            assert_eq!(n, [0xab; 32]);
+            // The same purpose as the hex of its UTF-8 bytes (what the wallet sends).
+            let hexed: String = text.bytes().map(|b| format!("{b:02x}")).collect();
+            let cli = parse(vec![
+                "--offchain".into(),
+                "--caller-identity=my_club_ui".into(),
+                format!("--purpose-hex={hexed}"),
+                format!("--app-nonce={nonce}"),
+            ])
+            .unwrap();
+            assert_eq!(fields(cli).1, text);
+        }
+        // No purpose at all is the empty purpose.
+        let cli = parse(vec![
+            "--offchain".into(),
+            "--caller-identity=my_club_ui".into(),
+            format!("--app-nonce={nonce}"),
+        ])
+        .unwrap();
+        assert_eq!(fields(cli).1, "");
+        // Nonces are taken exactly: no spaces, 64 hex characters.
+        for bad in [format!(" {nonce}"), "ab".repeat(31), String::new()] {
+            let cli = parse(vec![
+                "--offchain".into(),
+                "--caller-identity=my_club_ui".into(),
+                format!("--app-nonce={bad}"),
+            ])
+            .unwrap();
+            let Command::App {
+                cmd:
+                    AppCommand::Prove {
+                        caller_identity,
+                        purpose,
+                        purpose_hex,
+                        app_nonce,
+                        ..
+                    },
+                ..
+            } = cli.command
+            else {
+                panic!("not app prove");
+            };
+            assert!(offchain_use(caller_identity, purpose, purpose_hex, app_nonce).is_err());
+        }
+        // Room flags can't go with --offchain; app values can't go without it.
+        let room = vec![
+            "--room-program".to_owned(),
+            program.to_owned(),
+            "--submission-id".to_owned(),
+            "a3".repeat(32),
+        ];
+        let mut mixed = room.clone();
+        mixed.extend(["--offchain".to_owned(), "--caller-identity=x".to_owned()]);
+        assert!(parse(mixed).is_err());
+        assert!(parse(vec!["--caller-identity=x".into()]).is_err());
+        assert!(parse(vec![
+            "--offchain".into(),
+            "--purpose=a".into(),
+            "--purpose-hex=61".into()
+        ])
+        .is_err());
+        // The room's on-chain prove parses as before.
+        let cli = parse(room).unwrap();
+        let Command::App {
+            cmd:
+                AppCommand::Prove {
+                    offchain,
+                    room_program,
+                    submission_id,
+                    ..
+                },
+            ..
+        } = cli.command
+        else {
+            panic!("not app prove");
+        };
+        assert!(!offchain && room_program.is_some() && submission_id.is_some());
     }
 
     #[test]
@@ -2555,6 +2791,6 @@ mod tests {
             .err()
             .expect("--version should exit with DisplayVersion");
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(err.to_string(), "pioneers-cli 0.3.3\n");
+        assert_eq!(err.to_string(), "pioneers-cli 0.4.0\n");
     }
 }

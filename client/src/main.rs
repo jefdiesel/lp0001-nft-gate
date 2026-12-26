@@ -771,13 +771,7 @@ async fn prove(
                 None => bail!("give --app-nonce"),
             };
             (
-                gate_core::context_offchain::<Sha2>(
-                    &cfg.zone_id,
-                    gate.value(),
-                    id.as_bytes(),
-                    purpose.as_bytes(),
-                    &nonce,
-                ),
+                pioneers_client::ops::offchain_context(&cfg.zone_id, &gate, id, &purpose, &nonce),
                 format!(
                     "off-chain caller {id:?} purpose {purpose:?} nonce {}",
                     gate_verify::hex(&nonce)
@@ -804,7 +798,7 @@ async fn prove(
         }
         _ => bail!("give either --caller-identity (off-chain) or --onchain-actor (on-chain)"),
     };
-    let binding = gate_core::binding::<Sha2>(nft_program.value(), collection.value(), &context);
+    let binding = pioneers_client::ops::proof_binding(&nft_program, &collection, &context);
     println!("request: {context_desc}");
     println!(
         "window [{not_before}, {expires_at}) ttl_class {ttl_class}; slot {} at {pda}",

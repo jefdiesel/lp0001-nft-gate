@@ -175,6 +175,118 @@ pub struct OnchainProveParams {
     pub ttl_ms: u64,
 }
 
+/// An app's off-chain proof (0.4.0): the fact is bound to the app's module name, its purpose and
+/// its nonce, each exactly as given (docs/WALLET-INTEGRATION.md).
+#[derive(Debug, Clone)]
+pub struct OffchainProveParams {
+    pub gate: AccountId,
+    pub gate_image_id: [u8; 32],
+    pub nft_program: AccountId,
+    pub collection: AccountId,
+    pub zone_id: [u8; 32],
+    pub holder: AccountId,
+    pub payer: AccountId,
+    /// The asking app's module name, as Basecamp reported it to the wallet.
+    pub caller_identity: String,
+    /// The app's purpose text, untrimmed.
+    pub purpose: String,
+    /// The app's 32 random bytes.
+    pub app_nonce: [u8; 32],
+    pub ttl_ms: u64,
+}
+
+/// What a proof's context is built from.
+#[derive(Debug, Clone)]
+enum ProofUse {
+    /// A consumer program's action on chain (the Logos Pioneers room).
+    Onchain {
+        room_program: AccountId,
+        submission_id: [u8; 32],
+        actor: AccountId,
+    },
+    /// An app's own check, off chain.
+    Offchain {
+        caller_identity: String,
+        purpose: String,
+        app_nonce: [u8; 32],
+    },
+}
+
+/// One Gate::Prove: the pinned gate, the holding it reads, who pays, and what it is for.
+#[derive(Debug, Clone)]
+struct GateProve {
+    gate: AccountId,
+    gate_image_id: [u8; 32],
+    nft_program: AccountId,
+    collection: AccountId,
+    zone_id: [u8; 32],
+    holder: AccountId,
+    payer: AccountId,
+    ttl_ms: u64,
+    used: ProofUse,
+}
+
+/// What a landed Gate::Prove gives, for either use.
+#[derive(Debug, Clone)]
+struct GateProved {
+    tx: String,
+    block: u64,
+    slot: String,
+    slot_pda: String,
+    binding: String,
+    /// The actor's nonce in the consumer (on-chain only; 0 off chain).
+    nonce: u64,
+    not_before: u64,
+    expires_at: u64,
+    pay_net_debit: String,
+    refund_pending: String,
+    dry_run_fee: String,
+    dry_run_reserve: String,
+}
+
+/// The off-chain context: `H(ctx ‖ 2 ‖ zone ‖ gate ‖ H(caller identity) ‖ H(purpose ‖ nonce))`,
+/// over the UTF-8 bytes of the caller identity and the purpose, exactly as given. gate-cli and
+/// the helper both build it here; the JS verifier and `gate_verify` rebuild it from the app's own
+/// values.
+#[must_use]
+pub fn offchain_context(
+    zone_id: &[u8; 32],
+    gate: &AccountId,
+    caller_identity: &str,
+    purpose: &str,
+    app_nonce: &[u8; 32],
+) -> [u8; 32] {
+    gate_core::context_offchain::<Sha2>(
+        zone_id,
+        gate.value(),
+        caller_identity.as_bytes(),
+        purpose.as_bytes(),
+        app_nonce,
+    )
+}
+
+/// The binding a fact carries: `H(bind ‖ nft program ‖ collection ‖ context)`.
+#[must_use]
+pub fn proof_binding(
+    nft_program: &AccountId,
+    collection: &AccountId,
+    context: &[u8; 32],
+) -> [u8; 32] {
+    gate_core::binding::<Sha2>(nft_program.value(), collection.value(), context)
+}
+
+/// Strict hex (any even length, no spaces, no `0x`) to bytes: the helper takes an app's purpose
+/// as the hex of its UTF-8 bytes, so no argument rule can change it.
+pub fn unhex_exact(text: &str) -> Result<Vec<u8>> {
+    if !text.is_ascii() || text.len() % 2 != 0 {
+        bail!("not hex: give an even number of hex characters");
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|_| anyhow!("not hex at {i}")))
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProveResult {
     pub tx: String,
@@ -183,6 +295,27 @@ pub struct ProveResult {
     pub slot_pda: String,
     pub actor: String,
     pub nonce: u64,
+    pub not_before: u64,
+    pub expires_at: u64,
+    pub pay_net_debit: String,
+    pub refund_pending: String,
+    pub dry_run_fee: String,
+    pub dry_run_reserve: String,
+    /// The fact's binding (hex), as written at the slot (0.4.0).
+    #[serde(default)]
+    pub binding: String,
+}
+
+/// An app's off-chain proof once it is in a block (0.4.0): no account, actor or balance of the
+/// holder, only where the fact is and what it says.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OffchainProveResult {
+    pub tx: String,
+    pub block: u64,
+    pub slot: String,
+    pub slot_pda: String,
+    pub binding: String,
+    pub caller_identity: String,
     pub not_before: u64,
     pub expires_at: u64,
     pub pay_net_debit: String,
@@ -199,6 +332,9 @@ pub struct SentProof {
     pub slot_pda: String,
     pub not_before: u64,
     pub expires_at: u64,
+    /// The binding the fact will carry (hex; 0.4.0).
+    #[serde(default)]
+    pub binding: String,
 }
 
 impl std::fmt::Display for SentProof {
@@ -1126,6 +1262,97 @@ pub async fn prove_onchain_room(
     client: &GuardedClient,
     params: OnchainProveParams,
 ) -> Result<ProveResult> {
+    let actor = params.actor;
+    let p = prove_gate(
+        wallet,
+        client,
+        GateProve {
+            gate: params.gate,
+            gate_image_id: params.gate_image_id,
+            nft_program: params.nft_program,
+            collection: params.collection,
+            zone_id: params.zone_id,
+            holder: params.holder,
+            payer: params.payer,
+            ttl_ms: params.ttl_ms,
+            used: ProofUse::Onchain {
+                room_program: params.room_program,
+                submission_id: params.submission_id,
+                actor,
+            },
+        },
+    )
+    .await?;
+    Ok(ProveResult {
+        tx: p.tx,
+        block: p.block,
+        slot: p.slot,
+        slot_pda: p.slot_pda,
+        actor: actor.to_string(),
+        nonce: p.nonce,
+        not_before: p.not_before,
+        expires_at: p.expires_at,
+        pay_net_debit: p.pay_net_debit,
+        refund_pending: p.refund_pending,
+        dry_run_fee: p.dry_run_fee,
+        dry_run_reserve: p.dry_run_reserve,
+        binding: p.binding,
+    })
+}
+
+/// An app's off-chain proof (0.4.0): the same private Gate::Prove as the room's, with the
+/// context built from the app's module name, purpose and nonce instead of a room action.
+pub async fn prove_offchain(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: OffchainProveParams,
+) -> Result<OffchainProveResult> {
+    if params.caller_identity.is_empty() {
+        bail!("give the asking app's module name (--caller-identity)");
+    }
+    let caller_identity = params.caller_identity.clone();
+    let p = prove_gate(
+        wallet,
+        client,
+        GateProve {
+            gate: params.gate,
+            gate_image_id: params.gate_image_id,
+            nft_program: params.nft_program,
+            collection: params.collection,
+            zone_id: params.zone_id,
+            holder: params.holder,
+            payer: params.payer,
+            ttl_ms: params.ttl_ms,
+            used: ProofUse::Offchain {
+                caller_identity: params.caller_identity,
+                purpose: params.purpose,
+                app_nonce: params.app_nonce,
+            },
+        },
+    )
+    .await?;
+    Ok(OffchainProveResult {
+        tx: p.tx,
+        block: p.block,
+        slot: p.slot,
+        slot_pda: p.slot_pda,
+        binding: p.binding,
+        caller_identity,
+        not_before: p.not_before,
+        expires_at: p.expires_at,
+        pay_net_debit: p.pay_net_debit,
+        refund_pending: p.refund_pending,
+        dry_run_fee: p.dry_run_fee,
+        dry_run_reserve: p.dry_run_reserve,
+    })
+}
+
+/// One private Gate::Prove from the holder's private NFT state, for either use.
+async fn prove_gate(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    params: GateProve,
+) -> Result<GateProved> {
     let holder_identity = wallet
         .resolve_private_account(params.holder)
         .ok_or_else(|| anyhow!("{} is not a private account of this wallet", params.holder))?;
@@ -1193,20 +1420,39 @@ pub async fn prove_onchain_room(
     let slot = gate_core::slot::<Sha2>(&secret);
     let pda = AccountId::new(gate_core::slot_pda::<Sha2>(params.gate.value(), &slot));
 
-    let nonce = consumer_nonce(wallet, params.actor, params.room_program).await?;
-    let context = gate_core::context_onchain::<Sha2>(
-        &params.zone_id,
-        params.gate.value(),
-        params.room_program.value(),
-        &params.submission_id,
-        params.actor.value(),
-        nonce,
-    );
-    let binding = gate_core::binding::<Sha2>(
-        params.nft_program.value(),
-        params.collection.value(),
-        &context,
-    );
+    let (context, nonce) = match &params.used {
+        ProofUse::Onchain {
+            room_program,
+            submission_id,
+            actor,
+        } => {
+            let nonce = consumer_nonce(wallet, *actor, *room_program).await?;
+            let context = gate_core::context_onchain::<Sha2>(
+                &params.zone_id,
+                params.gate.value(),
+                room_program.value(),
+                submission_id,
+                actor.value(),
+                nonce,
+            );
+            (context, nonce)
+        }
+        ProofUse::Offchain {
+            caller_identity,
+            purpose,
+            app_nonce,
+        } => (
+            offchain_context(
+                &params.zone_id,
+                &params.gate,
+                caller_identity,
+                purpose,
+                app_nonce,
+            ),
+            0,
+        ),
+    };
+    let binding = proof_binding(&params.nft_program, &params.collection, &context);
 
     let message = GateMessage::Prove {
         collection: params.collection,
@@ -1405,6 +1651,7 @@ pub async fn prove_onchain_room(
                 slot_pda: pda.to_string(),
                 not_before,
                 expires_at,
+                binding: gate_verify::hex(&binding),
             }))
         }
         Err(e) => return Err(e),
@@ -1429,12 +1676,12 @@ pub async fn prove_onchain_room(
         .saturating_add(swept_credit)
         .saturating_sub(pay_after);
 
-    Ok(ProveResult {
+    Ok(GateProved {
         tx: hash.to_string(),
         block,
         slot: gate_verify::hex(&slot),
         slot_pda: pda.to_string(),
-        actor: params.actor.to_string(),
+        binding: gate_verify::hex(&binding),
         nonce,
         not_before,
         expires_at,
@@ -3788,6 +4035,107 @@ mod tests {
         held.join().unwrap();
     }
 
+    fn id32(hex: &str) -> AccountId {
+        AccountId::new(gate_verify::unhex32(hex).unwrap())
+    }
+
+    fn b58id(text: &str) -> AccountId {
+        text.parse().unwrap()
+    }
+
+    /// The off-chain context and binding the helper writes match every off-chain derivation in
+    /// vectors/gate-vectors.json (the vectors the JS verifier and gate_verify are checked with).
+    #[test]
+    fn offchain_context_and_binding_match_the_gate_vectors() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/gate-vectors.json")).unwrap();
+        let mut seen = 0;
+        for d in v["derivations"].as_array().unwrap() {
+            if !d["name"].as_str().unwrap().starts_with("offchain") {
+                continue;
+            }
+            let text = |k: &str| d[k].as_str().unwrap().to_owned();
+            let caller = String::from_utf8(unhex_exact(&text("caller_identity")).unwrap()).unwrap();
+            let purpose = String::from_utf8(unhex_exact(&text("purpose")).unwrap()).unwrap();
+            let zone = gate_verify::unhex32(&text("zone_id")).unwrap();
+            let nonce = gate_verify::unhex32(&text("app_nonce")).unwrap();
+            let ctx = offchain_context(&zone, &id32(&text("gate")), &caller, &purpose, &nonce);
+            assert_eq!(gate_verify::hex(&ctx), text("context"), "{}", text("name"));
+            let bind = proof_binding(
+                &id32(&text("nft_program")),
+                &id32(&text("collection")),
+                &ctx,
+            );
+            assert_eq!(gate_verify::hex(&bind), text("binding"), "{}", text("name"));
+            seen += 1;
+        }
+        assert_eq!(seen, 2, "both off-chain vectors");
+    }
+
+    /// Fixed testnet inputs, the same as sdk/gate/test/wallet-binding.test.mjs: the binding the
+    /// helper writes for an app is the one the app's JS verifier rebuilds. A purpose with edge
+    /// spaces and a leading '-' is bound as given; another app's name gives another binding.
+    #[test]
+    fn offchain_binding_matches_the_js_verifier_for_fixed_testnet_inputs() {
+        let zone = gate_verify::unhex32(
+            "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+        )
+        .unwrap();
+        let gate = b58id("2fKQb6UL9dNxw7Cd9kamsfQiTF6hPgdwWCzV4SaE31je");
+        let nft = b58id("DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w");
+        let col = b58id("BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb");
+        let nonce = gate_verify::unhex32(
+            "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+        )
+        .unwrap();
+        for (app, purpose, context, binding) in [
+            (
+                "my_club_ui",
+                "Open the members' lounge",
+                "7e80cd83b35827627f96954b27ea733893ff1bbe02dc26853bb3ead81f028920",
+                "b6c855b0809a3589f25b09f825952bec1361f144c46bff5b1fd276e71931154d",
+            ),
+            (
+                "my_club_ui",
+                "  -Open the lounge, \u{fc}n\u{ef}code \u{2713} ",
+                "64c8aa775f7081cd045a22c30d843ccac2b7cb4c613700eb8b3d269f6059261e",
+                "7e2d78ab7e6d1a3d5159884c9a92b05b31abdec98e699a29141ec97b2368a967",
+            ),
+            (
+                "other_ui",
+                "Open the members' lounge",
+                "0d0128b06c5af9b4e85ccaa9c7a19b045a4c6a7987c2f57837126d11b1b7a822",
+                "0fe9a5f68ccd79f1a90f249a28b4306f791d78f920b0036cd4e73107617e865c",
+            ),
+        ] {
+            let ctx = offchain_context(&zone, &gate, app, purpose, &nonce);
+            assert_eq!(gate_verify::hex(&ctx), context, "{app} {purpose:?}");
+            assert_eq!(gate_verify::hex(&proof_binding(&nft, &col, &ctx)), binding);
+        }
+        // Trimming the purpose would bind something else.
+        let trimmed = offchain_context(
+            &zone,
+            &gate,
+            "my_club_ui",
+            "-Open the lounge, \u{fc}n\u{ef}code \u{2713}",
+            &nonce,
+        );
+        assert_ne!(
+            gate_verify::hex(&trimmed),
+            "64c8aa775f7081cd045a22c30d843ccac2b7cb4c613700eb8b3d269f6059261e"
+        );
+    }
+
+    #[test]
+    fn unhex_exact_takes_only_plain_even_hex() {
+        assert_eq!(unhex_exact("").unwrap(), Vec::<u8>::new());
+        assert_eq!(unhex_exact("00ff2d").unwrap(), vec![0, 255, 45]);
+        assert_eq!(unhex_exact("ABcd").unwrap(), vec![0xab, 0xcd]);
+        for bad in ["0", " 00", "00 ", "0x00", "zz", "\u{e9}\u{e9}"] {
+            assert!(unhex_exact(bad).is_err(), "{bad:?}");
+        }
+    }
+
     fn temp(label: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
             "pio-client-{label}-{}-{}",
@@ -4046,6 +4394,7 @@ mod tests {
             slot_pda: "Slot".to_owned(),
             not_before: 1_000,
             expires_at: 3_601_000,
+            binding: "b1".repeat(32),
         };
         let not_seen = wait::NotSeenYet {
             hash: HashType([0xab; 32]),
