@@ -547,21 +547,20 @@ export function claimRow(c) {
         line = "Verified, but the referee no longer has your claim. Logos Pioneers is sending it again: nothing is paid again."
         tone = "pending"
     } else if (state === "verified" || state === "sent") {
-        line = n > 0 ? "Verified. " + what + " NFT #" + n + " is on its way." : "Verified. Your " + what + " NFT is on its way."
+        // One line, the newest state (0.9), as on the sheet: the referee's own note on where the
+        // copy is (or why its print keeps failing) when it has one, else "Verified".
+        line = cleanText(x.note, 300)
+            || (n > 0 ? "Verified. " + what + " NFT #" + n + " is on its way." : "Verified. Your " + what + " NFT is on its way.")
         tone = "pending"
     } else {
         line = cleanText(x.message, 300) || "Not finished yet."
         tone = x.can_retry === true ? "pending" : "dim"
     }
-    // The referee's own sentence while the copy is on its way (it has no failed state: a print
-    // that keeps failing stays verified with its reason).
-    var note = state === "landed" ? "" : cleanText(x.note, 300)
     return {
         gameId: String(x.game_id || ""),
         title: title,
         completion: x.completion === true,
         line: line,
-        note: note,
         tone: tone,
         canRetry: x.can_retry === true && !acceptedState(state),
         onItsWay: state === "verified" || state === "sent",

@@ -5993,17 +5993,6 @@ Item {
                                     wrapMode: Text.Wrap
                                 }
 
-                                Text {
-                                    textFormat: Text.PlainText
-                                    visible: finClaimRow.row.note !== ""
-                                    Layout.fillWidth: true
-                                    text: finClaimRow.row.note
-                                    color: look.dim
-                                    font.family: look.sans
-                                    font.pixelSize: look.px(13)
-                                    wrapMode: Text.Wrap
-                                }
-
                                 Link {
                                     look: root.look
                                     visible: finClaimRow.row.onItsWay && (!root.finWatching(finClaimRow.row.gameId) || finClaimRow.row.unreachable)

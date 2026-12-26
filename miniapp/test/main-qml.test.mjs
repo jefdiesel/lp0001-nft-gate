@@ -1681,7 +1681,7 @@ test('0.8.2: Check now, a quote and a start that find the claim accepted change 
   n.m.takeFinisherClaims([finClaim()]);
   n.m.watchFinisherCopy();
   n.h.take('finisher', 'status').reply({ ok: true, claim: finClaim({ note: 'Printing: 2 ahead of yours.' }) });
-  assert.equal(FinUi.claimRow(n.m.finClaimsShown[0]).note, 'Printing: 2 ahead of yours.');
+  assert.equal(FinUi.claimRow(n.m.finClaimsShown[0]).line, 'Printing: 2 ahead of yours.');
   // A quote that finds it accepted already.
   const q = finMain();
   q.m.takeFinisherClaims([finClaim()]);
@@ -2186,7 +2186,7 @@ test('0.9: a first claim gets its row the moment it is verified, kept through ol
   // The list asked at once on the change: the core's own row (with the referee's note) replaces it.
   f.h.take('finisher', 'claims').reply({ ok: true, claims: [{ game_id: G, title: 'Gauntlet Run', state: 'verified', number: 2,
     message: 'Verified.', note: 'You finished Gauntlet Run: your Finisher NFT is being printed on chain.' }] });
-  assert.equal(FinUi.claimRow(f.m.finClaimsShown[0]).note, 'You finished Gauntlet Run: your Finisher NFT is being printed on chain.');
+  assert.equal(FinUi.claimRow(f.m.finClaimsShown[0]).line, 'You finished Gauntlet Run: your Finisher NFT is being printed on chain.');
   // Past CLAIM_HOLD_MS the core's list decides alone.
   f.h.clock.now += FinUi.CLAIM_HOLD_MS + 1;
   f.m.takeFinisherClaims([]);
