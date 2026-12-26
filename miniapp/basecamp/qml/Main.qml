@@ -4081,7 +4081,10 @@ Item {
         readonly property bool showsImage: pixels !== null && Number(pixels.width) > 0 && Number(pixels.height) > 0 && pixels.bytes && pixels.bytes.length === Number(pixels.width) * Number(pixels.height) * 4
         readonly property bool toEdges: crop || edge
         readonly property var anim: animate && showsImage && pixels.anim ? pixels.anim : null
-        readonly property bool sharp: crisp || anim !== null || (showsImage && PicAnim.isSmallPicture(pixels.width, pixels.height))
+        // A small still is drawn sharp only when it is drawn larger (a smaller box shrinks it smoothly).
+        readonly property real drawSide: side - (toEdges ? 0 : 4)
+        readonly property bool sharp: crisp || anim !== null || (showsImage && PicAnim.isSmallPicture(pixels.width, pixels.height)
+            && drawSide >= (crop ? Math.min(Number(pixels.width), Number(pixels.height)) : Math.max(Number(pixels.width), Number(pixels.height))))
         readonly property int screenLevel: anim !== null ? root.pictureScreenLevel(thumbBox, root.picViewTick) : 0
         // The animation whose atlas this box holds, and its sandbox URL.
         property var heldAnim: null
@@ -4743,8 +4746,13 @@ Item {
                         spacing: 12
                         readonly property var view: root.copyViewModel
                         readonly property var big: view ? (root.cidBigCache[view.picture] || null) : null
+                        // Small pixel art (an animated picture, or 128 px a side or less): the largest
+                        // whole multiple that fits, up to 480 px (0.8.2: a 40 px picture is 12×, 8× narrow).
+                        readonly property int artSide: PicAnim.wholeMultipleSide(big || (view ? (root.cidArtCache[view.picture] || null) : null),
+                            Math.min(ColUi.BIG_VIEW_MAX, width - 4))
                         // A note picture is pixel art: 384 px, or 192 when narrow, by whole steps.
-                        readonly property int pictureSide: view && view.notePicture
+                        readonly property int pictureSide: artSide > 0 ? artSide + 4
+                            : view && view.notePicture
                             ? ColUi.notePictureSide(width - 4) + 4
                             : Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, width))
 
@@ -6699,7 +6707,9 @@ Item {
 
                                     ColThumbCanvas {
                                         id: bigArtCanvas
-                                        side: Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, bigArtCol.width))
+                                        // Small pixel art at the largest whole multiple that fits (0.8.2).
+                                        readonly property int artSide: PicAnim.wholeMultipleSide(pixels, Math.min(ColUi.BIG_VIEW_MAX, bigArtCol.width) - 4)
+                                        side: artSide > 0 ? artSide + 4 : Math.max(96, Math.min(ColUi.BIG_VIEW_MAX, bigArtCol.width))
                                         pixels: colCard.bigOpen ? (root.cidBigCache[colCard.modelData.uri] || null) : null
                                         fallbackLabel: root.cidBigError !== "" ? "Could not load" : "Loading…"
                                         MouseArea {

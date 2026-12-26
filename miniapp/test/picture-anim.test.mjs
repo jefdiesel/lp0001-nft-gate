@@ -94,6 +94,15 @@ test('anim: a 40 × 40 picture scales by whole steps, a crop fills its tile', ()
   assert.equal(PicAnim.isSmallPicture(128, 64), true);
   assert.equal(PicAnim.isSmallPicture(129, 40), false);
   assert.equal(PicAnim.isSmallPicture(0, 40), false);
+  // The item view's box for small pixel art: the largest whole multiple that fits.
+  const a40 = { width: 40, height: 40, anim: { frameWidth: 40, frameHeight: 40 } };
+  assert.equal(PicAnim.wholeMultipleSide(a40, 480), 480, '12×');
+  assert.equal(PicAnim.wholeMultipleSide(a40, 326), 320, '8× when narrow');
+  assert.equal(PicAnim.wholeMultipleSide(a40, 39), 0);
+  assert.equal(PicAnim.wholeMultipleSide({ width: 64, height: 32 }, 480), 448, 'a small still: by its longest side');
+  assert.equal(PicAnim.wholeMultipleSide({ width: 384, height: 384 }, 480), 0, 'a big still keeps its own box');
+  assert.equal(PicAnim.wholeMultipleSide({ width: 400, height: 400, anim: { frameWidth: 160, frameHeight: 160 } }, 480), 480);
+  assert.equal(PicAnim.wholeMultipleSide(null, 480), 0);
 });
 
 test('anim: only a URL Basecamp\'s SandboxImages gave reaches the Image', () => {

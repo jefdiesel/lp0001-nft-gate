@@ -384,7 +384,8 @@ test('views: the screens in Main.qml', () => {
   assert.ok(thumb.includes('property bool crisp: false'));
   assert.ok(thumb.includes('smooth: !thumbBox.sharp'));
   // 0.8.2: animated and small pictures are pixel art too.
-  assert.ok(thumb.includes('readonly property bool sharp: crisp || anim !== null || (showsImage && PicAnim.isSmallPicture(pixels.width, pixels.height))'));
+  assert.ok(thumb.includes('readonly property bool sharp: crisp || anim !== null || (showsImage && PicAnim.isSmallPicture(pixels.width, pixels.height)'));
+  assert.ok(thumb.includes('&& drawSide >= (crop ? Math.min('), 'a small still is sharp only when drawn larger');
   assert.ok(thumb.includes('var step = scale >= 1 ? Math.floor(scale) : 1 / Math.ceil(1 / scale)'));
   const crispUses = MAIN_QML.match(/^\s+crisp: .*$/gm) || [];
   assert.equal(crispUses.length, 1);

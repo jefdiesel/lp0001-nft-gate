@@ -165,6 +165,22 @@ export function release(reg, key, freeUrl) {
     return true
 }
 
+// The side of a square box (less its margins) that shows a picture's pixel art at the largest
+// whole multiple that fits in `avail` px: an animated picture's frames, or a still of 128 px a
+// side or less (a 40 px picture: 480 = 12× at full width, 320 = 8× when narrow). 0 for any other
+// picture, or when not even 1× fits.
+export function wholeMultipleSide(pixels, avail) {
+    if (!pixels || typeof pixels !== "object") return 0
+    var a = pixels.anim
+    var w = a ? Number(a.frameWidth) : Number(pixels.width)
+    var h = a ? Number(a.frameHeight) : Number(pixels.height)
+    if (!a && !isSmallPicture(w, h)) return 0
+    var longest = Math.max(Number(w) || 0, Number(h) || 0)
+    if (!(longest > 0)) return 0
+    var k = Math.floor(Math.max(0, Number(avail) || 0) / longest)
+    return k >= 1 ? k * longest : 0
+}
+
 // Whether a still of `w × h` is small enough to be pixel art: drawn crisp (whole steps,
 // nearest-neighbour) instead of smoothed, like an animated picture's frames.
 export var SMALL_PICTURE_SIDE = 128
