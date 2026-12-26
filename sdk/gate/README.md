@@ -68,7 +68,8 @@ How long `check()` takes: every wallet is asked at once, and `ready` comes in a 
 module is installed, and answers a call to a missing one only when the call times out. So
 `no_wallet`, or a finding short of `ready` while one wallet isn't installed, comes after about
 30 s (`Gate.PROBE_MS`). A wallet that timed out isn't waited for again while another answers,
-so the next `check()` or `prove()` is quick.
+so the next `check()` or `prove()` is quick; one installed while your app is open is seen from
+the second check on, or when the app is opened again.
 
 Read `state`, `words` (one sentence for the person), `code`, `stage` and `elapsed` (while
 proving), `pass` and `walletName`. Signals: `passed(pass)`, `failed(code, words)`,

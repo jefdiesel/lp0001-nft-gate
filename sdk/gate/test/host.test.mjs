@@ -299,11 +299,12 @@ const readyConfig = (app, prover = 'ready') => env({ zone: { zone_id: NETWORK.zo
 
 /**
  * Basecamp with only some wallets installed. `answers[module]` is 'practice' (the practice
- * wallet answers), or a function (method, args) giving raw text (after 5 ms), 'practice', or
- * undefined for no answer; a module not listed, or no answer, gets Basecamp's timeout when the
- * call's own time runs out. `bridge: 'silent'` answers nothing at all, ever.
+ * wallet answers, after 20 ms), or a function (method, args) giving raw text (after `delays[module]`
+ * ms, default 5), 'practice', or undefined for no answer; a module not listed, or no answer, gets
+ * Basecamp's timeout when the call's own time runs out. `bridgeKind: 'silent'` answers nothing
+ * at all, ever.
  */
-function basecamp(answers, scenario = 'approve', bridgeKind = '') {
+function basecamp(answers, scenario = 'approve', bridgeKind = '', delays = {}) {
   const c = clock();
   const stub = Stub.create({ scenario, app: APP, later: c.later, now: c.now });
   const sent = [];
@@ -315,7 +316,7 @@ function basecamp(answers, scenario = 'approve', bridgeKind = '') {
       const a = answers[module];
       const raw = typeof a === 'function' ? a(method, args) : a;
       if (raw === 'practice') { stub.bridge.callModuleAsync(module, method, args, cb, ms); return; }
-      if (typeof raw === 'string') { c.later(() => cb(raw), 5); return; }
+      if (typeof raw === 'string') { c.later(() => cb(raw), delays[module] === undefined ? 5 : delays[module]); return; }
       c.later(() => cb(JSON.stringify({ error: 'timeout', module, method })), ms);
     },
   };
@@ -387,6 +388,24 @@ test('a finding short of ready waits one timeout for a wallet that may be better
   const asked = t.asked(PIONEERS, 'request_membership_proof');
   assert.equal(asked.length, 1);
   assert.ok(asked[0].at - t0 < 100, `asked after ${asked[0].at - t0} ms`);
+});
+
+test('a wallet installed while the app is open is seen from the second check on', () => {
+  // A wallet that timed out isn't waited for while another answers: the first check after it is
+  // installed shows the other's finding; its answer then counts again. (Reopening the app's tab
+  // starts afresh.)
+  const ans = { [PIONEERS]: 'practice' };
+  const t = basecamp(ans, 'prover_missing', '', { [NAMES_MODULE]: 100 });
+  assert.equal(t.check().code, 'NEEDS_PROVER');
+  ans[NAMES_MODULE] = (method) => (method === 'get_config' ? readyConfig('names_ui') : undefined);
+  const first = t.check();
+  assert.equal(first.code, 'NEEDS_PROVER', 'Logos Pioneers answered first; Names timed out last time');
+  assert.equal(first.took, 20);
+  t.c.advance(200);
+  const second = t.check();
+  assert.equal(second.state, 'ready');
+  assert.equal(second.words, 'Names found. Ready.');
+  assert.equal(second.took, 100, 'Names answered last time, so it is waited for');
 });
 
 test('Logos Pioneers missing and Names ready: Names is used READY_WAIT_MS after it answers, then at once', () => {
