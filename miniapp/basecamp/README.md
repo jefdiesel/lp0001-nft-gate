@@ -61,21 +61,24 @@ RPC for the slot state, the block time and the gate's image.
 
 When another app asks for a membership proof (`request_membership_proof`) and brings Logos
 Pioneers forward, the app reads `pending_requests` every 2 s and shows the sheet above every tab,
-before anything is proved: who asks (the module name Basecamp reports, "Not in the Registry"
-until listings exist), the collection, the app's purpose, what becomes public (a short-lived pass
-whose number is the same each time the same NFT proves), what stays hidden (which NFT, which
-account, balances), the cost (about 4.6M LEZ, plus the move to the private account when needed)
-and the time (about 8 minutes on a Mac). Approve or Not now answers it; the proof's progress,
-the done or failed line, and **Back to <app>** (`basecamp.apps.launch`) follow. A request that
-expires (10 minutes) or that the app withdraws leaves one short line. Only off-chain requests
-from other apps open the sheet. Every core call it makes is in `Ui.PROOF_SHEET_API`
-(`qml/pioneers_ui.mjs`); `live: false` marks calls the core doesn't have yet.
+before anything is proved: who asks (the module name Basecamp reports, and the name it reported
+when the app asked through its `_backend` module; "Not in the Registry" until listings exist),
+the collection, the app's purpose, what the app learns (that you hold the NFT, the pass length
+the helper makes: the asked length rounded up to 1, 6 or 24 hours, and a pass number that is the
+same each time the same NFT proves), what anyone watching the chain sees and what nobody learns
+(core 0.7.0's own lists), the cost (about 4.6M LEZ from the private account, which needs about
+9.5M for the proof, plus the move to it when needed) and the time (the core's: about 8 minutes on
+this computer). Approve or Not now answers it; the proof's progress (core 0.7.0 lets this app
+read any app's request), the done or failed line, and **Back to <app>** (`basecamp.apps.launch`)
+follow. A request that expires (10 minutes) or that the app withdraws leaves one short line.
+Only off-chain requests from other apps open the sheet. Every core call it makes is in
+`Ui.PROOF_SHEET_API` (`qml/pioneers_ui.mjs`).
 
 **Get a top-up** (on the wallet card, and on the sheet when the balance is below the proof
-reserve) asks the faucet's top-up route for this wallet's own public account, with plain words
-for each refusal (once a day, 3 times in 30 days, Pioneers only, daily limit, paused, busy).
-It shows only once the core has its top-up call (`topup` in `PROOF_SHEET_API` is a placeholder
-name, `live: false`); until then the sheet says to add test LEZ.
+reserve) calls the core's owner-only `topup("request")`, which asks the faucet's top-up route
+for this wallet's own public account. The line beside it gives the route's amount and limits
+from `topup("info")` (read once when the button shows, and again after a press), and each
+refusal code has plain words.
 
 ## Tests
 
