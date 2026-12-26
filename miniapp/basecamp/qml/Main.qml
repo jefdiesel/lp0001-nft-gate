@@ -19,6 +19,7 @@ import "pioneers_ui.mjs" as Ui
 import "collections_ui.mjs" as ColUi
 import "finisher_ui.mjs" as FinUi
 import "portraits_ui.mjs" as PortUi
+import "picture_anim.mjs" as PicAnim
 import "StubModule.mjs" as Stub
 import "kit"
 
@@ -200,6 +201,16 @@ Item {
     property var pendingCreate: null
     property var cidArtCache: ({})
     property var cidArtInFlight: ({})
+    // Animated pictures (0.8.2). Each atlas a picture box shows comes from Basecamp's
+    // SandboxImages, counted per box and freed when no box on or near the screen holds it.
+    property var picAtlasReg: PicAnim.createRegistry()
+    // How many animated pictures move right now (on screen, with the tab and the window shown).
+    property int picAnimPlaying: 0
+    // Bumped (at most every 150 ms) when the page scrolls or changes size: picture boxes check
+    // again whether they are on screen.
+    property int picViewTick: 0
+    // The window shows (Basecamp hides it while another app is open; or it is minimised).
+    readonly property bool picWindowShown: typeof Window === "undefined" || (Window.visibility !== 0 && Window.visibility !== 3)
 
     property bool colClaimBusy: false
     property string colClaimConfig: ""
@@ -596,6 +607,13 @@ Item {
         copyFeedbackFor = which || "account"
         copyFeedback = "Copied."
         copyResetTimer.restart()
+    }
+
+    Timer {
+        id: picViewTimer
+        interval: 150
+        repeat: false
+        onTriggered: root.picViewTick += 1
     }
 
     Timer {
@@ -2872,9 +2890,57 @@ Item {
         for (var i = 0; i < ks.length; i++) next[ks[i]] = cidArtCache[ks[i]]
         // isList: the picture came from a one-picture-per-copy list (cid_pixels says so), of
         // listCount pictures (0.8.1: the collection view shows each).
+        // anim (0.8.2): an animated picture's frames, checked (else null: the still shows).
         next[uri] = { width: w, height: h, bytes: bytes, isList: !!val.list,
-                      listCount: val.list ? Math.max(0, Math.floor(Number(val.list.count) || 0)) : 0 }
+                      listCount: val.list ? Math.max(0, Math.floor(Number(val.list.count) || 0)) : 0,
+                      anim: PicAnim.animFrom(val, uri + "@thumb") }
         cidArtCache = next
+    }
+
+    // ── Animated pictures (0.8.2) ──
+
+    // Basecamp's SandboxImages (the only way a picture reaches an Image in its sandbox). In a
+    // plain-qml preview (stubMode) a stand-in whose URL is the atlas itself.
+    function picSandboxApi() {
+        var host = stubMode !== "" ? { sourceFor: function(u) { return u }, release: function(u) {} } : null
+        return PicAnim.sandboxApi(host, typeof SandboxImages !== "undefined" ? SandboxImages : null)
+    }
+
+    // The atlas URL of an animated picture, held for one more box ("" when Basecamp can't give
+    // one: that box keeps showing the still).
+    function retainPicAtlas(anim) {
+        if (!anim) return ""
+        return PicAnim.retain(picAtlasReg, anim.key, function() {
+            return PicAnim.sandboxSource(picSandboxApi(), anim.dataUrl, stubMode !== "")
+        })
+    }
+
+    function releasePicAtlas(anim) {
+        if (!anim) return
+        PicAnim.release(picAtlasReg, anim.key, function(url) {
+            var api = picSandboxApi()
+            if (api === null) return
+            try {
+                api.release(url)
+            } catch (e) {
+            }
+        })
+    }
+
+    // Where a picture box is: 2 on screen, 1 near it (within a screen's height), 0 hidden (its
+    // tab or view isn't shown) or far. `tick` (picViewTick) makes a binding check again after a
+    // scroll; reading the scroll position itself would recheck every box on every pixel.
+    function pictureScreenLevel(item, tick) {
+        if (!item || !item.visible || item.width <= 0) return 0
+        if (typeof flick === "undefined" || !flick) return 2
+        var p = item.mapToItem(flick, 0, 0)
+        var h = flick.height
+        if (p.y + item.height > 0 && p.y < h && p.x + item.width > 0 && p.x < flick.width) return 2
+        return p.y + item.height > -h && p.y < 2 * h ? 1 : 0
+    }
+
+    function picViewMoved() {
+        if (!picViewTimer.running) picViewTimer.start()
     }
 
     // ── Item and collection views (0.8.1) ──
@@ -3081,7 +3147,8 @@ Item {
             var ks = Object.keys(cidBigCache || {})
             for (var i = Math.max(0, ks.length - 5); i < ks.length; i++) next[ks[i]] = cidBigCache[ks[i]]
             next[u] = { width: w, height: h, bytes: bytes,
-                        sourceWidth: Number(val.source_width || w), sourceHeight: Number(val.source_height || h) }
+                        sourceWidth: Number(val.source_width || w), sourceHeight: Number(val.source_height || h),
+                        anim: PicAnim.animFrom(val, u + "@big") }
             cidBigCache = next
         }, 30000)
     }
@@ -3864,6 +3931,8 @@ Item {
 
             ColThumbCanvas {
                 side: 120
+                crop: true
+                cornerColor: viewCard.color
                 pixels: viewCard.card ? (root.cidArtCache[viewCard.card.picture] || null) : null
                 fallbackLabel: viewCard.card ? viewCard.card.numberLine : ""
             }
@@ -3914,6 +3983,18 @@ Item {
                 color: root.look.ink
                 font.family: root.look.sans
                 font.pixelSize: root.look.px(13)
+                wrapMode: Text.Wrap
+            }
+
+            // Its traits (0.8.2): "Christmas Village · Hat Red · Outfit Pink", only those it gives.
+            Text {
+                textFormat: Text.PlainText
+                visible: viewCard.card !== null && String(viewCard.card.traitLine || "") !== ""
+                Layout.fillWidth: true
+                text: viewCard.card ? String(viewCard.card.traitLine || "") : ""
+                color: root.look.dim
+                font.family: root.look.sans
+                font.pixelSize: root.look.px(12)
                 wrapMode: Text.Wrap
             }
 
@@ -3979,13 +4060,54 @@ Item {
     // step (1×, 2×… or ½, ⅓…) into an image of the drawn size, which is then drawn unscaled, so
     // every pixel stays sharp. The drawing area is the box less its 2 px margin: a 384 px picture
     // in a 388 px box draws at exactly 384 px. Creators' art keeps the smooth path.
+    // 0.8.2: an animated picture (`pixels.anim`) and a small one (128 px a side or less) are pixel
+    // art too and drawn the same sharp way (`sharp`). `crop`: the picture fills the square tile to
+    // its edges, centred, the overflow cut off, nearest-neighbour at the exact scale (a 40 px
+    // picture in a 120 px tile is exactly 3×). `edge`: to the edges, whole, by whole steps (the
+    // collection view's 160 px header). An edge-to-edge tile keeps its rounded corners:
+    // `cornerColor` (the card behind it) covers the picture's corners. An animated picture moves
+    // (AnimFrames) only while its box is on screen and the window shows; until its frames are in,
+    // and in a Basecamp without SandboxImages, the still (its first frame) shows.
     component ColThumbCanvas: Rectangle {
         id: thumbBox
         property real side: 72
         property var pixels: null
         property bool crisp: false
+        property bool crop: false
+        property bool edge: false
+        property color cornerColor: root.look.card
+        property bool animate: true
         property string fallbackLabel: "Picture"
         readonly property bool showsImage: pixels !== null && Number(pixels.width) > 0 && Number(pixels.height) > 0 && pixels.bytes && pixels.bytes.length === Number(pixels.width) * Number(pixels.height) * 4
+        readonly property bool toEdges: crop || edge
+        readonly property var anim: animate && showsImage && pixels.anim ? pixels.anim : null
+        readonly property bool sharp: crisp || anim !== null || (showsImage && PicAnim.isSmallPicture(pixels.width, pixels.height))
+        readonly property int screenLevel: anim !== null ? root.pictureScreenLevel(thumbBox, root.picViewTick) : 0
+        // The animation whose atlas this box holds, and its sandbox URL.
+        property var heldAnim: null
+        property string atlasUrl: ""
+
+        // Holds the atlas while the box is on or near the screen; lets go of it otherwise.
+        function syncAtlas() {
+            var want = anim !== null && screenLevel > 0 ? anim : null
+            if (heldAnim !== null && (want === null || want.key !== heldAnim.key)) {
+                var was = heldAnim
+                atlasUrl = ""
+                heldAnim = null
+                root.releasePicAtlas(was)
+            }
+            if (want !== null && heldAnim === null) {
+                var url = root.retainPicAtlas(want)
+                if (url !== "") {
+                    heldAnim = want
+                    atlasUrl = url
+                }
+            }
+        }
+        onAnimChanged: syncAtlas()
+        onScreenLevelChanged: syncAtlas()
+        Component.onCompleted: syncAtlas()
+        Component.onDestruction: if (heldAnim !== null) root.releasePicAtlas(heldAnim)
 
         implicitWidth: side
         implicitHeight: side
@@ -3993,23 +4115,25 @@ Item {
         height: side
         radius: 6
         color: root.look.slate
-        border.width: 1
+        border.width: toEdges ? 0 : 1
         border.color: root.look.line
         clip: true
 
         Canvas {
             id: thumbCnv
             anchors.fill: parent
-            anchors.margins: 2
-            smooth: !thumbBox.crisp
-            antialiasing: !thumbBox.crisp
-            visible: thumbBox.showsImage
+            anchors.margins: thumbBox.toEdges ? 0 : 2
+            smooth: !thumbBox.sharp
+            antialiasing: !thumbBox.sharp
+            visible: thumbBox.showsImage && !thumbFrames.ready
             onVisibleChanged: if (visible) requestPaint()
             onWidthChanged: if (visible) requestPaint()
             onHeightChanged: if (visible) requestPaint()
             Connections {
                 target: thumbBox
                 function onPixelsChanged() { thumbCnv.requestPaint() }
+                function onSharpChanged() { thumbCnv.requestPaint() }
+                function onCropChanged() { thumbCnv.requestPaint() }
             }
             onPaint: {
                 var ctx = getContext("2d")
@@ -4018,31 +4142,40 @@ Item {
                 var w = Number(thumbBox.pixels.width)
                 var h = Number(thumbBox.pixels.height)
                 var bytes = thumbBox.pixels.bytes
-                var scale = Math.min(width / w, height / h)
-                if (thumbBox.crisp) {
+                var scale = thumbBox.crop ? Math.max(width / w, height / h) : Math.min(width / w, height / h)
+                if (thumbBox.sharp) {
                     // A whole step: k× up, or 1/k down (never below one pixel a side).
                     var step = scale >= 1 ? Math.floor(scale) : 1 / Math.ceil(1 / scale)
-                    var tw = Math.max(1, Math.floor(w * step))
-                    var th = Math.max(1, Math.floor(h * step))
+                    // A crop fills the tile at its exact scale (still nearest-neighbour).
+                    if (thumbBox.crop) step = scale
+                    var tw = Math.max(1, Math.floor(w * step + 1e-6))
+                    var th = Math.max(1, Math.floor(h * step + 1e-6))
+                    // Only the part inside the box is made (a crop's overflow is cut off).
+                    var ox = Math.floor((width - tw) / 2)
+                    var oy = Math.floor((height - th) / 2)
+                    var vx = Math.max(0, -ox)
+                    var vy = Math.max(0, -oy)
+                    var vw = Math.max(1, Math.min(tw - vx, Math.floor(width)))
+                    var vh = Math.max(1, Math.min(th - vy, Math.floor(height)))
                     try {
-                        var sharp = ctx.createImageData(tw, th)
-                        var sd = sharp.data
-                        for (var ty = 0; ty < th; ty++) {
-                            var sy = Math.min(h - 1, Math.floor(ty / step))
-                            for (var tx = 0; tx < tw; tx++) {
-                                var si = (sy * w + Math.min(w - 1, Math.floor(tx / step))) * 4
-                                var di = (ty * tw + tx) * 4
+                        var crispImg = ctx.createImageData(vw, vh)
+                        var sd = crispImg.data
+                        for (var ty = 0; ty < vh; ty++) {
+                            var sy = Math.min(h - 1, Math.floor((ty + vy) / step))
+                            for (var tx = 0; tx < vw; tx++) {
+                                var si = (sy * w + Math.min(w - 1, Math.floor((tx + vx) / step))) * 4
+                                var di = (ty * vw + tx) * 4
                                 sd[di] = bytes[si]
                                 sd[di + 1] = bytes[si + 1]
                                 sd[di + 2] = bytes[si + 2]
                                 sd[di + 3] = bytes[si + 3]
                             }
                         }
-                        ctx.drawImage(sharp, Math.floor((width - tw) / 2), Math.floor((height - th) / 2))
+                        ctx.drawImage(crispImg, Math.max(0, ox), Math.max(0, oy))
                         return
                     } catch (eCrisp) {
                         ctx.reset()
-                        // The run loop below at the same whole step (sharp too).
+                        // The run loop below at the same step (sharp too).
                         scale = step
                     }
                 }
@@ -4050,7 +4183,7 @@ Item {
                 var top = (height - h * scale) / 2
                 // Fast path: copy the pixels into an image once and let the painter scale it
                 // (smooth). The run-by-run fillRect loop below is the fallback.
-                if (!thumbBox.crisp) {
+                if (!thumbBox.sharp) {
                     try {
                         var img = ctx.createImageData(w, h)
                         var d = img.data
@@ -4085,6 +4218,40 @@ Item {
                     }
                 }
             }
+        }
+
+        // An animated picture's frames, one at a time on their own delays (0.8.2).
+        AnimFrames {
+            id: thumbFrames
+            anchors.fill: parent
+            anchors.margins: thumbBox.toEdges ? 0 : 2
+            anim: thumbBox.heldAnim
+            crop: thumbBox.crop
+            atlasSource: thumbBox.atlasUrl
+            running: thumbBox.screenLevel === 2 && root.picWindowShown
+            onPlayingChanged: root.picAnimPlaying = Math.max(0, root.picAnimPlaying + (playing ? 1 : -1))
+            Component.onDestruction: if (playing) root.picAnimPlaying = Math.max(0, root.picAnimPlaying - 1)
+        }
+
+        // Edge to edge: the card's colour over the picture's corners keeps them round, then the
+        // tile's line on top.
+        Rectangle {
+            visible: thumbBox.toEdges && thumbBox.showsImage
+            anchors.fill: parent
+            anchors.margins: -4
+            radius: thumbBox.radius + 4
+            color: "transparent"
+            border.width: 4
+            border.color: thumbBox.cornerColor
+        }
+
+        Rectangle {
+            visible: thumbBox.toEdges
+            anchors.fill: parent
+            radius: thumbBox.radius
+            color: "transparent"
+            border.width: 1
+            border.color: root.look.line
         }
 
         Text {
@@ -4163,6 +4330,11 @@ Item {
         contentWidth: width
         contentHeight: mainCol.implicitHeight + look.edge * 2
         clip: true
+        // Animated pictures check whether they are on screen (0.8.2).
+        onContentYChanged: root.picViewMoved()
+        onContentHeightChanged: root.picViewMoved()
+        onHeightChanged: root.picViewMoved()
+        onWidthChanged: root.picViewMoved()
 
         ColumnLayout {
             id: mainCol
@@ -4789,6 +4961,8 @@ Item {
                             ColThumbCanvas {
                                 Layout.alignment: Qt.AlignTop
                                 side: 160
+                                edge: true
+                                cornerColor: colViewCard.color
                                 pixels: colViewHeadCol.item ? (root.cidArtCache[colViewHeadCol.item.uri] || null) : null
                                 fallbackLabel: "Art"
                             }
@@ -5052,7 +5226,7 @@ Item {
                             }
 
                             Repeater {
-                                model: ColUi.COPY_SORTS
+                                model: ColUi.copySortsFor(root.colViewListHere ? root.colViewListHere.copies : [])
                                 delegate: Action {
                                     required property var modelData
                                     look: root.look
@@ -5299,6 +5473,8 @@ Item {
 
                                         ColThumbCanvas {
                                             side: 120
+                                            crop: true
+                                            cornerColor: heldCard.color
                                             pixels: root.cidArtCache[heldCard.picUri] || null
                                             fallbackLabel: Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
                                         }
@@ -6336,7 +6512,9 @@ Item {
                                     rowSpacing: 8
 
                                     ColThumbCanvas {
-                                        side: 96
+                                        side: 120
+                                        crop: true
+                                        cornerColor: colCard.color
                                         pixels: root.cidArtCache[modelData.uri] || null
                                         fallbackLabel: "Art"
                                         MouseArea {

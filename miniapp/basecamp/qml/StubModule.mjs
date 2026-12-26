@@ -12,6 +12,7 @@ import * as Codec from "./pioneers_codec.mjs"
 import * as Verify from "./verify.mjs"
 import { stubArtPixels, stubCompletionPixels, stubCopyArtPixels } from "./stub_art_pixels.mjs"
 import { STUB_PORTRAITS, STUB_PORTRAITS_SEED, STUB_SAVE_12 } from "./stub_portraits.mjs"
+import { STUB_ANIM_URIS, STUB_ANIM_PIXELS } from "./stub_anim_pixels.mjs"
 import { b64encode } from "./chunk.mjs"
 
 var STUB_PUB = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH"
@@ -91,7 +92,12 @@ var STUB_CMP_NOTE = { game: "santarun", character: "Elf", picture: STUB_CMP_PICT
 // read ("collection-view-nolist"), and of a plain collection ("collection-view-other"). The
 // holdings, pictures and runs are made up: only their shape is the referee's.
 var VIEW_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
-    "collection-view-percopy", "collection-view-nolist", "collection-view-other"]
+    "collection-view-percopy", "collection-view-nolist", "collection-view-other",
+    "copies-grid-anim", "copy-view-anim", "collection-view-anim"]
+// Animated pictures and traits (0.8.2): the same screens with Santa Run Christmas's 40 × 40
+// animated pictures (stub_anim_pixels.mjs, from the core) and their scene, hat, outfit and number.
+// The Completion collection's own picture animates too; copy #5 is an older copy with no traits.
+var ANIM_VIEW_MODES = ["copies-grid-anim", "copy-view-anim", "collection-view-anim"]
 var STUB_VIEW_HOLD_CMP = "Hz5YW52zP9kD8z5pjAKDvkKCcg7JrHz6u8KPHzNXnXHZ"
 var STUB_VIEW_HOLD_FIN = "9ywrwM3ceoWHDiRRS5tMpsjuUcfHZg5MLHpp4Bmg1f4Y"
 var STUB_VIEW_HOLD_1 = "HGzkV5FHeQKyMjsxUdosiGmPmVpV2DjfRA5Z67Vbfxhj"
@@ -119,6 +125,16 @@ function stubPrintedCopy(number, holding, character, picture, score, time, timeM
     return { number: String(number), holding: holding, character: character, picture: picture,
         score: String(score), time: time, time_ms: String(timeMs), lives_lost: String(lost) }
 }
+// The core's views give the traits a copy has (none on an older copy).
+function withTraits(o, scene, hat, outfit, no) {
+    var out = {}
+    var ks = Object.keys(o)
+    for (var i = 0; i < ks.length; i++) out[ks[i]] = o[ks[i]]
+    var t = { scene: scene, hat: hat, outfit: outfit, no: no }
+    var tk = Object.keys(t)
+    for (var j = 0; j < tk.length; j++) if (t[tk[j]] !== "") out[tk[j]] = t[tk[j]]
+    return out
+}
 var STUB_VIEW_PRINTED = [
     stubPrintedCopy(1, STUB_VIEW_HOLD_1, "Elf", STUB_VIEW_PIC_ELF, 9910, "8:29.40", 509400, 0),
     stubPrintedCopy(2, STUB_VIEW_HOLD_2, "Mrs. Claus", STUB_VIEW_PIC_CLAUS, 9880, "8:52.08", 532080, 0),
@@ -126,13 +142,22 @@ var STUB_VIEW_PRINTED = [
     stubPrintedCopy(4, STUB_VIEW_HOLD_CMP, "Elf", STUB_VIEW_PIC_ELF_2, 9840, "8:41.62", 521620, 1),
     stubPrintedCopy(5, STUB_VIEW_HOLD_5, "Mrs. Claus", STUB_VIEW_PIC_CLAUS_2, 9990, "8:33.10", 513100, 0)
 ]
+var STUB_ANIM_NOTE = withTraits({ game: "santarun", character: "Polo", picture: STUB_ANIM_URIS[1], score: "9840",
+    time: "8:41.62", time_ms: "521620", lives: "8", lives_lost: "1", replay: STUB_VIEW_REPLAY }, "Santa's Workshop", "Blue", "Blue", "2")
+var STUB_ANIM_PRINTED = [
+    withTraits(stubPrintedCopy(1, STUB_VIEW_HOLD_1, "Cool Santa", STUB_ANIM_URIS[0], 9910, "8:29.40", 509400, 0), "Christmas Village", "Red", "Pink", "1"),
+    withTraits(stubPrintedCopy(2, STUB_VIEW_HOLD_2, "Bone Santa", STUB_ANIM_URIS[2], 9880, "8:52.08", 532080, 0), "Moonless Night", "Red", "Purple", "3"),
+    withTraits(stubPrintedCopy(3, STUB_VIEW_HOLD_3, "Green Elf", STUB_ANIM_URIS[3], 9990, "9:04.55", 544550, 2), "Pine Forest", "Pink", "Midnight", "5"),
+    withTraits(stubPrintedCopy(4, STUB_VIEW_HOLD_CMP, "Polo", STUB_ANIM_URIS[1], 9840, "8:41.62", 521620, 1), "Santa's Workshop", "Blue", "Blue", "2"),
+    withTraits(stubPrintedCopy(5, STUB_VIEW_HOLD_5, "Mrs. Claus", STUB_VIEW_PIC_CLAUS_2, 9990, "8:33.10", 513100, 0), "", "", "", "")
+]
 // The core's words when the referee's list can't be reached (finisher.rs COPIES_UNREACHABLE_WORDS).
 var STUB_COPIES_UNREACHABLE = "The referee's list of printed copies couldn't be reached just now. Check your connection and press Refresh."
 
 // The held copy a view stub screen opens ("" for none).
 export function stubViewHolding(mode) {
     var m = String(mode || "")
-    if (m === "copy-view") return STUB_VIEW_HOLD_CMP
+    if (m === "copy-view" || m === "copy-view-anim") return STUB_VIEW_HOLD_CMP
     if (m === "copy-view-finisher") return STUB_VIEW_HOLD_FIN
     return ""
 }
@@ -140,7 +165,7 @@ export function stubViewHolding(mode) {
 // The collection a view stub screen opens ("" for none).
 export function stubViewConfig(mode) {
     var m = String(mode || "")
-    if (m === "collection-view-completion" || m === "collection-view-nolist") return STUB_CMP_CFG
+    if (m === "collection-view-completion" || m === "collection-view-nolist" || m === "collection-view-anim") return STUB_CMP_CFG
     if (m === "collection-view-percopy") return STUB_COL_CFG_NEW
     if (m === "collection-view-other") return STUB_COL_CFG_1
     return ""
@@ -1076,6 +1101,7 @@ export function createStubBridge(mode) {
     // The views (0.8.1): a Pioneer who entered the room and holds four copies.
     var isView = VIEW_MODES.indexOf(m) >= 0
     if (isView) isColEntered = true
+    var isAnim = ANIM_VIEW_MODES.indexOf(m) >= 0
     var perCopyMode = m === "add-form-multi" || m === "collections-claimed-percopy" || isPortraits || isView
     // Finisher modes: a person who never entered the room finished a game in LNS Browser.
     var isFinisher = FINISHER_MODES.indexOf(m) >= 0
@@ -1179,7 +1205,7 @@ export function createStubBridge(mode) {
     // Santa Run's two collections, as the referee lists them (the Completion screens and the views).
     var santaRowView = function(config, def, name, mint, description, completion, minted) {
         return { config: config, definition: def, master: def, creator: STUB_REFEREE, name: name,
-            uri: STUB_ART_CID, copies: 100000, supply: "100001", minted: minted, sold_out: false,
+            uri: isAnim && completion ? STUB_ANIM_URIS[0] : STUB_ART_CID, copies: 100000, supply: "100001", minted: minted, sold_out: false,
             listed_at: "", records_copies: true, mint_program: mint, minter: STUB_REFEREE,
             description: description,
             finisher: { game_id: STUB_SANTA_GAME_ID, name: "santarun", title: "Santa Run", completion: completion } }
@@ -1213,7 +1239,7 @@ export function createStubBridge(mode) {
         initialCopies = [{
             config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion", uri: STUB_ART_CID,
             holding: STUB_VIEW_HOLD_CMP, copy_number: 4, tx: "", block: 48213, records_copies: true,
-            completion: STUB_VIEW_NOTE, verified_on_chain: true, unchecked: false
+            completion: isAnim ? STUB_ANIM_NOTE : STUB_VIEW_NOTE, verified_on_chain: true, unchecked: false
         }, {
             config: STUB_SANTA_FIN_CFG, definition: STUB_SANTA_FIN_DEF, name: "Santa Run Finishers", uri: STUB_ART_CID,
             holding: STUB_VIEW_HOLD_FIN, copy_number: 3, tx: "", block: 0, records_copies: true,
@@ -2088,7 +2114,7 @@ export function createStubBridge(mode) {
                     return JSON.stringify({ ok: true, game_id: cgame, copies: [], none: true })
                 }
                 return JSON.stringify({ ok: true, game_id: cgame, collection: STUB_CMP_DEF, printed: "5",
-                    copies: STUB_VIEW_PRINTED, dropped: "0" })
+                    copies: ANIM_VIEW_MODES.indexOf(state.mode) >= 0 ? STUB_ANIM_PRINTED : STUB_VIEW_PRINTED, dropped: "0" })
             }
             return JSON.stringify({ ok: false, error: "Unknown finisher operation. Expected quote, status, claims, balance, or copies." })
         }
@@ -2136,6 +2162,10 @@ export function createStubBridge(mode) {
             var pxBase = hashAt > 0 ? pxRef.slice(0, hashAt) : pxRef
             var pxCopy = hashAt > 0 ? parseInt(pxRef.slice(hashAt + 1), 10) : 0
             var pxIsList = pxBase === STUB_LIST_CID
+            // Santa Run Christmas's animated pictures (0.8.2): the core's own answer, any size.
+            if (Object.prototype.hasOwnProperty.call(STUB_ANIM_PIXELS, pxBase)) {
+                return JSON.stringify({ ok: true, success: true, value: STUB_ANIM_PIXELS[pxBase], error: null })
+            }
             // A Completion copy's own picture (0.8.1): 384 × 384 with a transparent ground.
             if (pxBase === STUB_CMP_PICTURE || STUB_VIEW_PICTURE_LOOKS[pxBase]) {
                 var elf = stubCompletionPixels(String(a[1] || "160"), STUB_VIEW_PICTURE_LOOKS[pxBase] || "elf")

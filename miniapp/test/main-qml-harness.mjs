@@ -12,6 +12,7 @@ import * as Verify from '../basecamp/qml/verify.mjs';
 import * as Networks from '../basecamp/qml/networks.mjs';
 import * as FinUi from '../basecamp/qml/finisher_ui.mjs';
 import * as PortUi from '../basecamp/qml/portraits_ui.mjs';
+import * as PicAnim from '../basecamp/qml/picture_anim.mjs';
 
 export function loadMain(props = {}) {
   const lines = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8').split('\n');
@@ -22,7 +23,7 @@ export function loadMain(props = {}) {
     static now() { return clock.now; }
   }
   const ctx = {
-    ColUi, Ui, SDK, Verify, Networks, FinUi, PortUi, console, Date: FakeDate,
+    ColUi, Ui, SDK, Verify, Networks, FinUi, PortUi, PicAnim, console, Date: FakeDate,
     Qt: { callLater: (fn) => fn(), resolvedUrl: (u) => u },
     oneShotTimer: {
       createObject: (parent, o) => ({ thenFn: null, start() { timers.push({ ms: o.interval, fire: () => this.thenFn() }); } }),

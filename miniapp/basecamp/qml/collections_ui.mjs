@@ -480,6 +480,83 @@ function numberText(v) {
     return String(v === undefined || v === null ? "" : v)
 }
 
+// ── Optional traits (0.8.2) ──
+
+// A Completion copy's optional traits, in the order they show: in its note and in the referee's
+// list (the core's NOTE_TRAITS). A new trait is one more line here and one in the core. `card`:
+// the label it has on a collection view's card ("" for the value alone; absent: not on cards).
+// `number`: a whole number from 1 to that, shown as "No. 42"; else plain text up to 48 characters.
+export var MAX_TRAIT_CHARS = 48
+export var NOTE_TRAITS = [
+    { key: "scene", label: "Scene", card: "" },
+    { key: "hat", label: "Hat", card: "Hat" },
+    { key: "outfit", label: "Outfit", card: "Outfit" },
+    { key: "no", label: "Picture", number: 100000 }
+]
+
+// Direction-changing characters (text that reads backwards), never shown.
+var BIDI_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g
+
+// `s` cut to `max` characters, never inside a pair of UTF-16 halves.
+function cutChars(s, max) {
+    var out = ""
+    var n = 0
+    for (var i = 0; i < s.length && n < max; i++) {
+        var c = s.charCodeAt(i)
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+            out += s.charAt(i) + s.charAt(i + 1)
+            i++
+        } else {
+            out += s.charAt(i)
+        }
+        n++
+    }
+    return out
+}
+
+// The traits of `o` (a note or a referee's list entry) that read, in order: [{key, label, value,
+// card}] with `value` as shown. A trait that is missing or fails a check is left out on its own.
+export function noteTraits(o) {
+    var out = []
+    if (!o || typeof o !== "object") return out
+    for (var i = 0; i < NOTE_TRAITS.length; i++) {
+        var t = NOTE_TRAITS[i]
+        var v = o[t.key]
+        var text = ""
+        if (t.number) {
+            var digits = numberText(v)
+            if ((typeof v === "string" || typeof v === "number") && /^[1-9][0-9]{0,8}$/.test(digits) && Number(digits) <= t.number) {
+                text = "No. " + digits
+            }
+        } else if (typeof v === "string") {
+            text = cutChars(cleanText(v.replace(BIDI_RE, ""), 0), MAX_TRAIT_CHARS).trim()
+        }
+        if (text !== "") out.push({ key: t.key, label: t.label, value: text, card: t.card })
+    }
+    return out
+}
+
+// A card's trait line: "Christmas Village · Hat Red · Outfit Pink" ("" for none).
+export function traitCardLine(traits) {
+    var list = Array.isArray(traits) ? traits : []
+    var parts = []
+    for (var i = 0; i < list.length; i++) {
+        var t = list[i]
+        if (!t || typeof t.card !== "string") continue
+        parts.push(t.card === "" ? t.value : t.card + " " + t.value)
+    }
+    return parts.join(" · ")
+}
+
+// One trait's shown value in `traits` ("" when it isn't there).
+export function traitValue(traits, key) {
+    var list = Array.isArray(traits) ? traits : []
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].key === key) return list[i].value
+    }
+    return ""
+}
+
 // A Completion copy's note as the core read it (0.8.1: character, picture, score, time, lives
 // lost, every number a string), or null when the copy has none or it failed a check. The run
 // record (`replay`) and the time in ms are kept when they are well formed, "" otherwise.
@@ -495,7 +572,8 @@ function completionNote(copy) {
     var timeMs = numberText(n.time_ms)
     var replay = String(n.replay || "")
     return { character: character, score: score, time: time, lost: lost, picture: String(n.picture || ""),
-        timeMs: /^[0-9]{1,8}$/.test(timeMs) ? timeMs : "", replay: CID_RE.test(replay) ? replay : "" }
+        timeMs: /^[0-9]{1,8}$/.test(timeMs) ? timeMs : "", replay: CID_RE.test(replay) ? replay : "",
+        traits: noteTraits(n) }
 }
 
 // The picture a held copy shows (0.8.1): a Completion copy's own picture from its note (a 384 ×
@@ -596,12 +674,14 @@ export function copyView(copy) {
     var values = []
     if (note) {
         var lost = Number(note.lost)
-        values = [
-            { label: "Character", value: note.character },
+        values = [{ label: "Character", value: note.character }]
+        // Its traits (0.8.2) after the character: only those it gives.
+        for (var t = 0; t < note.traits.length; t++) values.push({ label: note.traits[t].label, value: note.traits[t].value })
+        values = values.concat([
             { label: "Score", value: formatNumber(note.score) },
             { label: "Time", value: note.time },
             { label: "Lives lost", value: formatNumber(lost) }
-        ]
+        ])
     }
     var block = Math.floor(Number(copy.block) || 0)
     return {
@@ -654,7 +734,8 @@ export var COPIES_NONE_HELD_LINE = "You hold no copy of this collection yet."
 // The referee's list as the core answered the `finisher` op `copies` for `gameId`, checked again
 // for the collection on screen (`definition`). Returns {state: "ok" | "none" | "failed", copies,
 // printed, dropped, reason}: each copy {number, holding, character, picture, score, time,
-// timeMs, lost} with plain numbers. A copy that fails a check here is left out and counted.
+// timeMs, lost, traits} with plain numbers. A copy that fails a check here is left out and
+// counted (a trait that fails one is left out alone, 0.8.2).
 export function printedCopiesFrom(res, gameId, definition) {
     var game = String(gameId || "").trim().toLowerCase()
     var out = { state: "failed", gameId: game, copies: [], printed: 0, dropped: 0, reason: "" }
@@ -695,7 +776,7 @@ export function printedCopiesFrom(res, gameId, definition) {
         seenNumber[number] = true
         seenHolding[holding] = true
         out.copies.push({ number: Number(number), holding: holding, character: character, picture: String(c.picture),
-            score: Number(score), time: String(c.time), timeMs: Number(timeMs), lost: Number(lost) })
+            score: Number(score), time: String(c.time), timeMs: Number(timeMs), lost: Number(lost), traits: noteTraits(c) })
     }
     dropped += Math.max(0, r.copies.length - MAX_PER_COPY_PICTURES)
     out.state = "ok"
@@ -704,14 +785,32 @@ export function printedCopiesFrom(res, gameId, definition) {
     return out
 }
 
-export var COPY_SORTS = ["score", "time", "number"]
-export var COPY_SORT_LABELS = { score: "Score", time: "Time", number: "Number" }
+export var COPY_SORTS = ["score", "time", "number", "scene"]
+export var COPY_SORT_LABELS = { score: "Score", time: "Time", number: "Number", scene: "Scene" }
 
-// A total order: by the sort asked for (score high first, time fastest first), then by copy
-// number, then by holding. No two copies tie, so the order never depends on the sort's engine.
+// The sorts a list offers: "Scene" (0.8.2) only when one of its copies gives a scene.
+export function copySortsFor(copies) {
+    var list = Array.isArray(copies) ? copies : []
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && traitValue(list[i].traits, "scene") !== "") return COPY_SORTS
+    }
+    return COPY_SORTS.slice(0, 3)
+}
+
+// A total order: by the sort asked for (score high first, time fastest first, scene A to Z with
+// copies that give none last), then by copy number, then by holding. No two copies tie, so the
+// order never depends on the sort's engine.
 function compareCopies(a, b, sort) {
     if (sort === "score" && a.score !== b.score) return a.score > b.score ? -1 : 1
     if (sort === "time" && a.timeMs !== b.timeMs) return a.timeMs < b.timeMs ? -1 : 1
+    if (sort === "scene") {
+        var sa = traitValue(a.traits, "scene").toLowerCase()
+        var sb = traitValue(b.traits, "scene").toLowerCase()
+        if (sa !== sb) {
+            if (sa === "" || sb === "") return sa === "" ? 1 : -1
+            return sa < sb ? -1 : 1
+        }
+    }
     if (a.number !== b.number) return a.number < b.number ? -1 : 1
     return a.holding < b.holding ? -1 : (a.holding > b.holding ? 1 : 0)
 }
@@ -762,7 +861,7 @@ export function printedCopyCards(copies, sort, heldCopies, shown) {
     for (var i = 0; i < sorted.length && i < max; i++) {
         var c = sorted[i]
         out.push({ key: "p" + c.number, number: c.number, numberLine: "#" + c.number, character: c.character,
-            runLine: runShortLine(c.score, c.time), printedTo: "Printed to " + shortAccount(c.holding), account: shortAccount(c.holding),
+            traitLine: traitCardLine(c.traits), runLine: runShortLine(c.score, c.time), printedTo: "Printed to " + shortAccount(c.holding), account: shortAccount(c.holding),
             picture: c.picture, yours: yours[c.holding] === true, holding: yours[c.holding] === true ? c.holding : "",
             status: "", printed: true })
     }
@@ -778,7 +877,8 @@ export function ownCopyCards(heldCopies, config) {
         var n = Math.floor(Number(c.copy_number) || 0)
         var note = completionNote(c)
         out.push({ key: "h" + stripPrefix(c.holding), number: n, numberLine: n > 0 ? "#" + n : "Your copy",
-            character: note ? note.character : "", runLine: note ? runShortLine(note.score, note.time) : "",
+            character: note ? note.character : "", traitLine: note ? traitCardLine(note.traits) : "",
+            runLine: note ? runShortLine(note.score, note.time) : "",
             printedTo: "", account: "", picture: heldCopyPicture(c), yours: true, holding: stripPrefix(c.holding),
             status: c.unchecked === true ? UNCHECKED_LINE : "", printed: true })
     }
@@ -801,7 +901,7 @@ export function perCopyCards(item, count, heldCopies, shown) {
     var out = []
     for (var n = 1; n <= max; n++) {
         var printed = n <= minted
-        out.push({ key: "c" + n, number: n, numberLine: "#" + n, character: "", runLine: "", printedTo: "", account: "",
+        out.push({ key: "c" + n, number: n, numberLine: "#" + n, character: "", traitLine: "", runLine: "", printedTo: "", account: "",
             picture: heldCopyUri(item.uri, n, true), yours: !!mine[n], holding: mine[n] || "",
             status: printed ? "Printed" : "Not printed yet", printed: printed })
     }
@@ -825,9 +925,11 @@ export function droppedLine(dropped) {
 
 // The views' stub screens (0.8.1): Your copies as a grid, the item view of a Completion and of
 // a Finisher copy, and the collection view of a Completion collection (the referee's list), a
-// per-copy collection, a Completion collection whose list can't be read, and a plain one.
+// per-copy collection, a Completion collection whose list can't be read, and a plain one; and
+// (0.8.2) the grid, the item view and the collection view with animated pictures and traits.
 export var VIEW_STUB_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
-    "collection-view-percopy", "collection-view-nolist", "collection-view-other"]
+    "collection-view-percopy", "collection-view-nolist", "collection-view-other",
+    "copies-grid-anim", "copy-view-anim", "collection-view-anim"]
 
 export function isViewStubMode(mode) {
     return VIEW_STUB_MODES.indexOf(String(mode || "")) >= 0

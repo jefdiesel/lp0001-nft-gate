@@ -798,8 +798,13 @@ function stripQmlCommentsPreserveStrings(src) {
     .replace(/(^|[^:])\/\/.*$/gm, '$1 ');
 }
 
+// The one Image whose source is a binding (0.8.2): AnimFrames.qml's atlas, set only from a URL
+// Basecamp's SandboxImages gave (image://sandbox-media/…; picture_anim.mjs sandboxSource).
+const SANDBOX_IMAGE_SOURCES = { 'AnimFrames.qml': 'animBox.atlasSource' };
+
 function checkQmlImageSandbox(fileLabel, src, fileUrl) {
   const stripped = stripQmlCommentsPreserveStrings(src);
+  const allowed = SANDBOX_IMAGE_SOURCES[fileLabel.replace(/^qml\//, '')] || null;
   if (/["']\s*data\s*:/i.test(stripped) || /\bartDataUrl\b/.test(stripped)) {
     throw new Error(`${fileLabel}: data: image URLs and artDataUrl are forbidden in Basecamp sandboxed ui_qml`);
   }
@@ -819,6 +824,7 @@ function checkQmlImageSandbox(fileLabel, src, fileUrl) {
       throw new Error(`${fileLabel}: Image block without a static packaged source`);
     }
     const expr = srcMatch[1].trim();
+    if (allowed !== null && expr === allowed) continue;
     const lit = /^["']([^"']+)["']$/.exec(expr);
     if (!lit) {
       throw new Error(`${fileLabel}: Image source must be a static qrc: or packaged relative path, got: ${expr}`);
@@ -861,6 +867,18 @@ test('B12: Basecamp QML sandbox guard refuses data:/http(s): and unpackaged Imag
   assert.throws(() => checkQmlImageSandbox('bad4.qml', 'Image { source: "missing.png" }', mainUrl));
   assert.throws(() => checkQmlImageSandbox('bad5.qml', 'property string x: "data:image/png;base64,AA=="', mainUrl));
   checkQmlImageSandbox('ok1.qml', 'Image { source: "qrc:/icons/icon.png" }', mainUrl);
+  // The sandbox atlas binding passes only in AnimFrames.qml, and only that one binding.
+  checkQmlImageSandbox('qml/AnimFrames.qml', 'Image { source: animBox.atlasSource }', mainUrl);
+  assert.throws(() => checkQmlImageSandbox('qml/Main.qml', 'Image { source: animBox.atlasSource }', mainUrl));
+  assert.throws(() => checkQmlImageSandbox('qml/AnimFrames.qml', 'Image { source: animBox.other }', mainUrl));
+  const anim = readFileSync(new URL('AnimFrames.qml', qmlDir), 'utf8');
+  assert.equal((anim.match(/\bImage\s*\{/g) || []).length, 1);
+  assert.ok(anim.includes('smooth: false') && anim.includes('mipmap: false'));
+  // atlasSource is only ever the box's atlasUrl, and that only what retainPicAtlas gave.
+  const main = readFileSync(mainUrl, 'utf8');
+  assert.deepEqual(main.match(/atlasSource: .*/g), ['atlasSource: thumbBox.atlasUrl']);
+  assert.deepEqual(main.match(/\batlasUrl = [^\n]*/g), ['atlasUrl = ""', 'atlasUrl = url']);
+  assert.ok(main.includes('var url = root.retainPicAtlas(want)'));
   checkQmlImageSandbox('ok2.qml', 'Image { source: "../src/icons/icon.png" }', mainUrl);
 });
 
