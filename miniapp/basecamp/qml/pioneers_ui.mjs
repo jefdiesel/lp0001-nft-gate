@@ -269,8 +269,10 @@ export function xPostLength(text) {
     return len
 }
 
+// Name hand-overs stopped after entry #14 (the Pioneers page says the same).
 export var PIONEER_NAME_BEFORE_LINE =
-    "Everyone who enters gets the permanent LNS name for their entry number, pioneer0001 to pioneer1111."
+    "Entrants #1 to #14 hold the permanent LNS name for their number (pioneer0001 to pioneer0014). " +
+    "Name hand-overs for later entrants are paused, so for now the name may not reach your wallet."
 
 export function pioneerName(number) {
     var n = Number(number)

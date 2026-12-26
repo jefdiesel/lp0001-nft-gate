@@ -969,7 +969,8 @@ test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3
   assert.equal(Ui.pioneerName('abc'), '');
 
   // 2. Step 3 before-entering & after-entering lines.
-  const baseBefore = 'Everyone who enters gets the permanent LNS name for their entry number, pioneer0001 to pioneer1111.';
+  const baseBefore = 'Entrants #1 to #14 hold the permanent LNS name for their number (pioneer0001 to pioneer0014). '
+    + 'Name hand-overs for later entrants are paused, so for now the name may not reach your wallet.';
   assert.equal(Ui.pioneerBeforeEnterText(false, true, 11), baseBefore);
   assert.equal(Ui.pioneerBeforeEnterText(true, false, 11), baseBefore);
   assert.equal(Ui.pioneerBeforeEnterText(true, true, 0), baseBefore + ' You would be #1: pioneer0001.');
