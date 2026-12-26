@@ -58,7 +58,7 @@ test('R4-12: off-chain nonce is marked used before RPC; reused nonce makes zero 
   const NB = 1763500200000n;
   const pinned = { gate: T(0x6a), nftProgram: T(0xaa), collection: T(0xc0), zoneId: T(0x2e) };
   const enc = new TextEncoder();
-  const callerIdentity = enc.encode('members_door_ui');
+  const callerIdentity = enc.encode('logos_pioneers');
   const purpose = enc.encode('Check in this app');
   const nonceHex = '07'.repeat(32);
   const slot = T(0x51);

@@ -119,7 +119,7 @@ if (finalStatus.status !== 'ready') {
       slot: unhex(finalStatus.proof.slot),
     },
     use: {
-      callerIdentity: enc.encode('members_door_ui'), // your Basecamp metadata.json `name`
+      callerIdentity: enc.encode('my_app_ui'), // your Basecamp metadata.json `name`
       purpose: enc.encode(purposeText),
       nonce: nonceBytes,
     },

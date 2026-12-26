@@ -158,7 +158,7 @@ test('js/gate-verify/README.md: every JS snippet runs against real exports and f
   const offchainCtx = gateVerify.contextOffchain(
     zoneBytes,
     gateBytes,
-    new TextEncoder().encode('members_door_ui'),
+    new TextEncoder().encode('my_app_ui'),
     new TextEncoder().encode('Check in this app'),
     fixedNonce,
   );
@@ -333,7 +333,7 @@ test('docs/INTEGRATION-GUIDE.md: every JS snippet runs end-to-end against real e
         const ctx = gateVerify.contextOffchain(
           zoneBytes,
           gateBytes,
-          new TextEncoder().encode('members_door_ui'),
+          new TextEncoder().encode('my_app_ui'),
           new TextEncoder().encode(lastPurpose),
           lastIssuedNonceBytes,
         );
@@ -519,7 +519,7 @@ test('docs/WALLET-INTEGRATION.md: JS snippet runs against real exports and fake 
         const ctx = gateVerify.contextOffchain(
           zoneBytes,
           gateBytes,
-          new TextEncoder().encode('members_door_ui'),
+          new TextEncoder().encode('my_app_ui'),
           new TextEncoder().encode(body.purpose),
           gateVerify.unhex(body.nonce),
         );
@@ -572,7 +572,7 @@ test('docs/WALLET-INTEGRATION.md: JS snippet runs against real exports and fake 
       appIsInFront: true,
       NFT_PROGRAM_B58: nftB58,
       COLLECTION_B58: collectionB58,
-      MY_MODULE_NAME: 'members_door_ui',
+      MY_MODULE_NAME: 'my_app_ui',
       rpcUrl: 'https://testnet.lez.logos.co',
       pinned: { gate: gateBytes, nftProgram: nftBytes, collection: collectionBytes, zoneId: zoneBytes },
       show: (val) => {

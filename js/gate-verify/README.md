@@ -66,7 +66,7 @@ const v = await verifyOffchain({
   pinned,
   proof: { gate: b58decode32(walletProof.gate), slot: unhex(walletProof.slot) },
   use: {
-    callerIdentity: enc.encode('members_door_ui'),
+    callerIdentity: enc.encode('my_app_ui'),
     purpose: enc.encode('Check in this app'),
     nonce,
   },

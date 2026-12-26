@@ -301,7 +301,7 @@ test('verifyOffchainXhr agrees with js/gate-verify verifyOffchain on every RPC v
 
   const slotBytes = fill32(0x51);
   const nonceBytes = fill32(0x07);
-  const caller = 'members_door_ui';
+  const caller = 'logos_pioneers';
   const purpose = 'Check in this app';
 
   const ctx = V.contextOffchain(pinnedBytes.zoneId, pinnedBytes.gate, V.utf8(caller), V.utf8(purpose), nonceBytes);
@@ -399,7 +399,7 @@ test('verifyOffchainXhr handles RPC failures, unpinned gate, and globalThis.XMLH
     rpcUrl: 'https://testnet.lez.logos.co',
     pinned: { gate, nftProgram: nft, collection: col, zoneId: zid },
     proof: { gate, slot: slotHex },
-    use: { callerIdentity: 'members_door_ui', purpose: 'Check in this app', nonce: nonceHex },
+    use: { callerIdentity: 'logos_pioneers', purpose: 'Check in this app', nonce: nonceHex },
   };
 
   // Unpinned (empty) gate refused with BINDING_MISMATCH and 0 RPC calls.
@@ -488,7 +488,7 @@ test('createNonceGenerator never repeats in a session and verifyOffchainOnceXhr 
   const zoneBytes = new Array(32).fill(0x2e);
   const slotBytes = new Array(32).fill(0x51);
   const nonceHex = gen.next();
-  const ctx = V.contextOffchain(zoneBytes, gateBytes, V.utf8('members_door_ui'), V.utf8('Check in this app'), V.unhex(nonceHex));
+  const ctx = V.contextOffchain(zoneBytes, gateBytes, V.utf8('logos_pioneers'), V.utf8('Check in this app'), V.unhex(nonceHex));
   const fact = V.encodeFact({ binding: V.binding(nftBytes, colBytes, ctx), notBefore: NB, expiresAt: NB + 3600000 });
   const gateB58 = V.b58encode(gateBytes);
 
@@ -508,7 +508,7 @@ test('createNonceGenerator never repeats in a session and verifyOffchainOnceXhr 
       zoneId: V.hex(zoneBytes),
     },
     proof: { gate: gateB58, slot: V.hex(slotBytes) },
-    use: { callerIdentity: 'members_door_ui', purpose: 'Check in this app', nonce: nonceHex },
+    use: { callerIdentity: 'logos_pioneers', purpose: 'Check in this app', nonce: nonceHex },
     nonceStore: gen,
     createXhr: fake.createXhr,
   };
@@ -664,7 +664,7 @@ test('End-to-end app_view() -> verifyOffchainOnceXhr -> applyVerificationResult 
   assert.equal('account' in session.lastProof, false);
 
   // 2. Run QML-safe verifier against fake XHR returning valid fact
-  const ctx = V.contextOffchain(V.unhex(zoneIdHex), gateBytes, V.utf8('members_door_ui'), V.utf8('Check in this app'), V.unhex(nonceHex));
+  const ctx = V.contextOffchain(V.unhex(zoneIdHex), gateBytes, V.utf8('logos_pioneers'), V.utf8('Check in this app'), V.unhex(nonceHex));
   const fact = V.encodeFact({ binding: V.binding(V.b58decode32(nftB58), V.b58decode32(colB58), ctx), notBefore: NB, expiresAt: EXP });
   const fake = makeFakeXhrFactory((req) => {
     if (req.method === 'getAccountView') return { result: { data: { actor_states: { [gateB58]: fact } } } };
@@ -677,7 +677,7 @@ test('End-to-end app_view() -> verifyOffchainOnceXhr -> applyVerificationResult 
     rpcUrl: Networks.NETWORKS.testnet04.rpc,
     pinned: { gate: gateB58, nftProgram: nftB58, collection: colB58, zoneId: zoneIdHex },
     proof: { gate: session.lastProof.gate, slot: session.lastProof.slot },
-    use: { callerIdentity: 'members_door_ui', purpose: 'Check in this app', nonce: nonceHex },
+    use: { callerIdentity: 'logos_pioneers', purpose: 'Check in this app', nonce: nonceHex },
     nonceStore: gen,
     createXhr: fake.createXhr,
   });

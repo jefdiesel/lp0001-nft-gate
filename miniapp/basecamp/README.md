@@ -1,25 +1,31 @@
 # Logos Pioneers (Basecamp mini-app)
 
-Logos Pioneers lets you prove you hold an NFT of a collection without showing which NFT or
-which account holds it. Names Wallet makes the proof and returns a pass id; this app never
-sees a key, an account, or a balance, and checks returned off-chain proofs itself against
-the network RPC. It is the LP-0001 reference app (testnet only).
+Logos Pioneers is the LP-0001 reference app (testnet only). Its built-in wallet, the
+`logos_pioneers_core` module, claims a free Logos Pioneers NFT into a private account, makes a
+private membership proof to enter the Logos Pioneers room on chain (no one sees which NFT or
+which account), and claims or adds collections. It uses its own wallet even when Names Wallet
+is installed, until a Names Wallet release can claim and enter (`NAMES_WALLET_CAN_CLAIM` in
+`qml/pioneers_ui.mjs`).
+
+The off-chain proof flow described further down (verification, nonce, the screen) is
+`qml/SdkProofView.qml`, a reference view kept in the package: it asks Names Wallet for a proof
+with no account access and checks the returned pass itself against the network RPC.
+`qml/Main.qml` doesn't load it.
 
 | | |
 |---|---|
-| Basecamp name | `members_door_ui`, shown as "Logos Pioneers" |
+| Basecamp name | `logos_pioneers` (`metadata.json` `name`), shown as "Logos Pioneers" |
 | Author | `lns:nameswallet` (the LNS name that vouches for the packages in the Program Registry) |
-| Type | `ui_qml` (`qml/Main.qml`, icon `src/icons/icon.svg`) |
-| Dependency | `names >= 0.25.0` (called via `NamesWallet.qml`, reads `zone.zone_id`) |
-| Capability | `membership-proof` only — no account access |
-| Status | Packaged (`flake.nix`, `metadata.json`, version `0.2.0`), build/install untested here |
+| Type | `ui_qml` (`qml/Main.qml`, icon `src/icons/icon.png`) |
+| Dependency | `logos_pioneers_core` (version in `metadata.json`); `names` optional |
+| Version | in `metadata.json`; signed releases are listed in the Program Registry |
 
 ## Building and installing in Basecamp
 
 `flake.nix` builds the `ui_qml` package with `logos-module-builder.lib.mkLogosQmlModule`
-using `metadata.json`, declaring the `names` (`>=0.25.0`) dependency and `names.url = "path:../names"`
-flake input (override with `--override-input names path:/abs/path/to/basecamp-module` when
-building outside a sibling checkout).
+using `metadata.json`, with the core as the `logos_pioneers_core.url = "path:./core"` flake
+input (`nix build .#lgx-portable` here and in `core/`). Calls to an optional Names Wallet use
+`lidl/names.lidl` (`dependency_overrides` in `metadata.json`).
 
 **The helper inside the package (0.7.0).** The `pioneers` helper is built from the same commit
 and shipped in `qml/bundled/pioneers`, its SHA-256 written into `qml/pioneers_ui.mjs`
@@ -51,7 +57,8 @@ QML V4 JavaScript engine (pure-JS SHA-256, base58, base64, and `gate_core` deriv
 1. Checks that `proof.gate` matches the network's pinned `gate` in `qml/networks.mjs` (if no
    gate is pinned yet, refuses with `BINDING_MISMATCH`).
 2. Computes the expected off-chain context and binding from the app's own `zoneId`, `gate`,
-   caller identity (`members_door_ui`), `purpose`, and session `nonce` — never from the proof
+   caller identity (the app's own Basecamp module name, `logos_pioneers`: the wallet binds the
+   proof to the calling module), `purpose`, and session `nonce` — never from the proof
    object.
 3. Queries the network's JSON-RPC over `XMLHttpRequest` (`getAccountView` for the slot PDA,
    then `getLastBlockId` and `getBlock` for the latest block header timestamp at bytes `72..80`).

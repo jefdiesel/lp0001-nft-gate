@@ -20,9 +20,12 @@ Item {
     property Look look: Look {}
 
     // ── Wallet: find the wallet and read its config only (no account access) ────────
+    // The wallet binds an off-chain proof to the calling app's Basecamp module name (the audience):
+    // inside this package that is metadata.json's `name`, logos_pioneers. This view is kept as the
+    // reference off-chain proof flow; Main.qml doesn't load it.
     NamesWallet {
         id: wallet
-        app: "members_door_ui"
+        app: "logos_pioneers"
         bridge: typeof logos !== "undefined" ? logos : null
         onUpdated: if (wallet.status === "choose") root.checkingWallet = false
         Component.onCompleted: root.initWallet(false)
@@ -393,7 +396,7 @@ Item {
         var purposeText = onchain ? "Sign the members' book" : "Check in this app"
         var reqSnapshot = {
             mode: activeMode,
-            callerIdentity: "members_door_ui",
+            callerIdentity: "logos_pioneers",
             purpose: purposeText,
             nonce: nonce,
             rpc: resolved.rpc,
