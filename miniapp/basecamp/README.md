@@ -74,6 +74,8 @@ from other apps open the sheet. Every core call it makes is in `Ui.PROOF_SHEET_A
 **Get a top-up** (on the wallet card, and on the sheet when the balance is below the proof
 reserve) asks the faucet's top-up route for this wallet's own public account, with plain words
 for each refusal (once a day, 3 times in 30 days, Pioneers only, daily limit, paused, busy).
+It shows only once the core has its top-up call (`topup` in `PROOF_SHEET_API` is a placeholder
+name, `live: false`); until then the sheet says to add test LEZ.
 
 ## Tests
 
