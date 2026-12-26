@@ -29,7 +29,7 @@ in [jefdiesel/logos-names](https://github.com/jefdiesel/logos-names) at commit `
 | 9 | Proof via SDK with approval prompt | [membership.mjs](../js/wallet-shim/src/membership.mjs) and [Main.qml](../miniapp/basecamp/qml/Main.qml) match `names` (`06e2f12`: `basecamp-module/rust-lib/src/provider_proof.rs`) `app_view()` wire protocol behind `membership_proof_sheet` / `approve_membership_proof`; the members gate SDK ([sdk/gate](../sdk/gate/README.md)) makes the request for a third-party app. Gaps: no wallet completes a third-party app's proof request yet (planned for Logos Pioneers 0.9); `names` refuses non-null `onchain` requests and has no built-in gate pin (it reads one from its local `nft-programs.json`, else `GATE_NOT_PINNED`). | PARTLY |
 | 10 | Proof request stands alone | `names` (`06e2f12`: `provider_nft.rs`, `provider_proof.rs`) makes `membership_proof` independent of `request_access` / `nft_list`; [membership.mjs](../js/wallet-shim/src/membership.mjs) refuses wallet-owned fields and strips extras ([membership.test.mjs](../js/wallet-shim/test/membership.test.mjs)); [ux.test.mjs](../miniapp/test/ux.test.mjs) asserts the reference proof view ([SdkProofView.qml](../miniapp/basecamp/qml/SdkProofView.qml)) never requests account access. | MET |
 | 11 | Token-gating mini-app, both consumptions, submission id | [miniapp/web/app.mjs](../miniapp/web/app.mjs) (off-chain + on-chain web verifier) and **Logos Pioneers** ([miniapp/basecamp/qml/Main.qml](../miniapp/basecamp/qml/Main.qml) + [logos_pioneers_core](../miniapp/basecamp/core/lidl/logos_pioneers_core.lidl) + preserved [SdkProofView.qml](../miniapp/basecamp/qml/SdkProofView.qml) with [verify.mjs](../miniapp/basecamp/qml/verify.mjs)); `RoomGated` carries `SUBMISSION_ID` ([room_core](../programs/room/core/src/lib.rs)). Both Names Wallet and built-in `logos_pioneers_core` are accessed through ONE Names Wallet SDK 1.1 path; `logos_pioneers_core` makes on-chain membership proofs end to end: the mint (`ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN`), the room (`4TDED2…p1mG2`) and the Logos Pioneers collection (`BbxXG4eshE44L9CyyRfvGp9Cf8RucgEMoaNBWgDJk4mb`) are deployed on the official testnet, with real room entries since 2026-12-17. Gap: the off-chain path needs a wallet that completes a third-party proof request (Names still refuses non-null `onchain` requests; planned for Logos Pioneers 0.9). | PARTLY |
-| 12 | Testnet 0.4 end-to-end | On `https://testnet.lez.logos.co` (reference NFT `DCRRy1…mw6w`, official `zone_id`): gate and consumer deployed 2026-12-16; Logos Pioneers claims an NFT into a private account, proves membership privately and enters the room on chain, with real entries since 2026-12-17. | MET |
+| 12 | Testnet 0.4 end-to-end | On `https://testnet.lez.logos.co` (reference NFT `DCRRy1…mw6w`, official `zone_id`): gate and consumer deployed 2026-12-16; Logos Pioneers claims an NFT into a private account, proves membership privately and enters the room on chain, with real entries since 2026-12-17. Missing: Names Wallet doesn't run the NFT or proof flows end to end on the testnet, and no wallet yet completes a third-party app's proof request. | PARTLY |
 
 ## Usability
 
@@ -92,8 +92,8 @@ in [jefdiesel/logos-names](https://github.com/jefdiesel/logos-names) at commit `
 
 ## Summary
 
-- **MET (22):** 2, 3, 4, 5, 6, 7, 10, 12, 13, 16, 17, 18, 19, 21, 22, 23, 24, 29, 33, 34, 38, 39.
-- **PARTLY (9):** 9, 11, 14, 15, 20, 27, 28, 30, 35.
+- **MET (21):** 2, 3, 4, 5, 6, 7, 10, 13, 16, 17, 18, 19, 21, 22, 23, 24, 29, 33, 34, 38, 39.
+- **PARTLY (10):** 9, 11, 12, 14, 15, 20, 27, 28, 30, 35.
 - **PENDING-CHAIN (7):** 1, 8, 25, 26, 31, 32, 36.
 - **NOT MET (8):** 37, 40, 41, 42, 43, 44, 45, 46.
-- **Total:** 22 + 9 + 7 + 8 = 46 rows.
+- **Total:** 21 + 10 + 7 + 8 = 46 rows.
