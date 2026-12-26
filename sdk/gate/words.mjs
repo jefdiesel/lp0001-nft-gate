@@ -95,7 +95,9 @@ export var STEPS = {
     "proving-minutes": "Proving on this computer · {minutes} min of about 8",
     "proving-long": "Proving on this computer · {minutes} min (it can take longer)",
     "sending": "Sending the proof…",
-    "waiting-for-block": "Waiting for a block",
+    // The proof went out; the wallet waits for it to reach a block (Logos Pioneers core 0.7.0
+    // says so as soon as it is sent).
+    "waiting-for-block": "Sent · waiting for a block",
     "verifying": "Checking the proof…",
     "working": "{wallet} is working on it…"
 }

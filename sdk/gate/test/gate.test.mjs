@@ -90,7 +90,7 @@ test('prove(), approved: asking -> proving -> valid, verified with the app\'s ow
   const words = t.ev.progress.map((p) => p.words);
   assert.ok(words.includes('Waiting for you in Logos Pioneers…'));
   assert.ok(words.some((w) => /^Proving on this computer · \d min of about 8$/.test(w)), words.join(' | '));
-  assert.ok(words.includes('Waiting for a block'));
+  assert.ok(words.includes('Sent · waiting for a block'));
   assert.ok(t.ev.progress.filter((p) => p.stage === 'proving').every((p) => p.state === 'proving'));
 
   // What the wallet was sent: exactly the five fields, the pinned ids, a fresh 64-hex nonce.
