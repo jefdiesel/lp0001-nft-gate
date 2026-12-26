@@ -223,12 +223,14 @@ export function pioneerItemView(o) {
     }
     if (!entered) {
         facts.push({ label: "Number", value: "Your place in the room" })
-        facts.push({ label: "LNS name", value: "Sent after you enter" })
+        facts.push({ label: "LNS name", value: NAME_HANDOVERS_PAUSED })
         if (bal) facts.push(bal)
         return { title: "Not numbered yet", privacy: ITEM_PRIVATE_LINE, facts: facts,
                  next: o.roomFull === true ? ROOM_FULL_LINE : nextStepLine(o.nextStep), entered: false }
     }
-    facts.push({ label: "LNS name", value: pioneerName(num) })
+    // Only entrants #1 to #14 were handed their name; later entrants see that hand-overs are paused.
+    var held = pioneerNameHeld(num)
+    facts.push({ label: "LNS name", value: held !== "" ? held : NAME_HANDOVERS_PAUSED })
     facts.push({ label: "Place", value: num <= firstLine ? "One of the first " + firstLine : "After the first " + firstLine })
     var blk = Math.floor(Number(o.blockId) || 0)
     var date = String(o.date || "").trim()
@@ -270,6 +272,8 @@ export function xPostLength(text) {
 }
 
 // Name hand-overs stopped after entry #14 (the Pioneers page says the same).
+export var PIONEER_NAMES_HANDED = 14
+export var NAME_HANDOVERS_PAUSED = "Hand-overs paused"
 export var PIONEER_NAME_BEFORE_LINE =
     "Entrants #1 to #14 hold the permanent LNS name for their number (pioneer0001 to pioneer0014). " +
     "Name hand-overs for later entrants are paused, so for now the name may not reach your wallet."
@@ -284,14 +288,20 @@ export function pioneerName(number) {
     return "pioneer" + s
 }
 
+// The name an entrant was actually handed: pioneerNNNN for #1 to #14, "" for everyone else.
+export function pioneerNameHeld(number) {
+    var n = Number(number)
+    return n <= PIONEER_NAMES_HANDED ? pioneerName(n) : ""
+}
+
+// The number the next entrant would get. No name: hand-overs are paused (PIONEER_NAME_BEFORE_LINE).
 export function pioneerNextLine(roomOpen, countKnown, roomTotal) {
     if (roomOpen !== true || countKnown !== true) return ""
     var total = Number(roomTotal)
     if (!isFinite(total) || Math.floor(total) !== total || total < 0) return ""
     var nextNum = total + 1
-    var pName = pioneerName(nextNum)
-    if (pName === "") return ""
-    return "You would be #" + nextNum + ": " + pName + "."
+    if (pioneerName(nextNum) === "") return ""
+    return "You would be #" + nextNum + "."
 }
 
 export function pioneerBeforeEnterText(roomOpen, countKnown, roomTotal) {
@@ -299,17 +309,16 @@ export function pioneerBeforeEnterText(roomOpen, countKnown, roomTotal) {
     return next !== "" ? (PIONEER_NAME_BEFORE_LINE + " " + next) : PIONEER_NAME_BEFORE_LINE
 }
 
+// No name promise here: hand-overs are paused, and #1 to #14 already hold theirs.
 export function pioneerAfterEnterLine(number) {
     var n = Math.floor(Number(number) || 0)
-    var pName = pioneerName(n)
-    if (pName !== "") {
-        return "You are Pioneer #" + n + ". Your LNS name " + pName + " comes to your wallet shortly."
-    }
     return n > 0 ? ("You entered the room. You are Pioneer #" + n + ".") : "You entered the room."
 }
 
+// An entry's name in the room list: the pioneer name only where it was handed over (#1 to #14),
+// otherwise the account's own LNS name, otherwise the short account.
 export function formatEntryActor(account, nameCache, entryNumber) {
-    var pName = pioneerName(entryNumber)
+    var pName = pioneerNameHeld(entryNumber)
     if (pName !== "") return pName
     var bare = stripAccountPrefix(account)
     if (bare !== "" && nameCache && typeof nameCache === "object") {
@@ -480,7 +489,7 @@ export function formatPostedEntry(entry, fallbackNumber, fallbackMessage, fallba
     var date = entry && entry.date ? String(entry.date) : String(fallbackDate || "")
     var blk = entry && entry.blockId ? Number(entry.blockId) : Number(fallbackBlockId || 0)
     var acct = entry && entry.account ? String(entry.account) : String(activeAccount || "")
-    var pName = pioneerName(num)
+    var pName = pioneerNameHeld(num)
     var displayActor = formatEntryActor(acct, nameCache, num)
     return {
         number: num,
@@ -774,7 +783,7 @@ export function pioneerSteps(state) {
     var step3Line = ""
     if (step3Done) {
         var eNum = Number(s.entryNumber || 0)
-        var pName = pioneerName(eNum)
+        var pName = pioneerNameHeld(eNum)
         if (pName !== "") {
             step3Line = pioneerAfterEnterLine(eNum)
         } else {

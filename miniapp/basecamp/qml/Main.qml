@@ -519,7 +519,7 @@ Item {
         holdsNft: holdsNft,
         entered: roomEntered,
         number: postedEntryView.number,
-        username: Ui.pioneerName(postedEntryView.number),
+        username: Ui.pioneerNameHeld(postedEntryView.number),
         lnsName: lnsNames[Ui.stripAccountPrefix(activePublicAccount)] || ""
     })
     readonly property var stepsModel: Ui.pioneerSteps({

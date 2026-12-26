@@ -99,10 +99,17 @@ use the proving tools (the Pioneer claim and room entry are private sends, which
 
 ## The room
 
-- The line before entering no longer promises every entrant an LNS name. It now says that
-  entrants #1 to #14 hold the permanent name for their number (pioneer0001 to pioneer0014) and
-  that name hand-overs for later entrants are paused, so for now the name may not reach the
-  wallet.
+Name hand-overs stopped after entry #14, so the app no longer promises a name:
+
+- The line before entering says that entrants #1 to #14 hold the permanent LNS name for their
+  number (pioneer0001 to pioneer0014) and that hand-overs for later entrants are paused. It then
+  shows only the next number: "You would be #32."
+- After entering, the app says "You entered the room. You are Pioneer #N." The line saying your
+  LNS name comes to your wallet is gone.
+- On the Your Pioneer card, the LNS name row reads "Hand-overs paused" before you enter and for
+  entrants after #14. Entrants #1 to #14 still see their name.
+- In the room list, pioneerNNNN shows only for entries #1 to #14. Later entries show the
+  account's own LNS name, or the short account.
 
 ## Core
 
