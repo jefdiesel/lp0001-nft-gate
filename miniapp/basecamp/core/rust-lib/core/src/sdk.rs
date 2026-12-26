@@ -381,12 +381,16 @@ impl SdkProvider {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        // Saved at once when it changes anything here: reads write only on a change (0.7.0).
+        let mut changed = false;
         if data.handle_secret.is_empty() {
             data.handle_secret = random_hex(32);
+            changed = true;
         }
         // Any request left "running" when the app restarted cannot still be running.
         for req in &mut data.requests {
             if req.state == "running" {
+                changed = true;
                 if req.tx.as_deref().is_some_and(|t| !t.is_empty()) {
                     req.state = "sent".to_owned();
                 } else {
@@ -402,11 +406,16 @@ impl SdkProvider {
                 }
             }
         }
-        Self {
+        let provider = Self {
             data_dir,
             state: Arc::new(Mutex::new(data)),
             entries_checked_ms: Arc::new(Mutex::new(0)),
+        };
+        if changed {
+            let data = provider.state.lock().unwrap_or_else(|e| e.into_inner());
+            provider.persist_locked(&data);
         }
+        provider
     }
 
     fn persist_locked(&self, data: &ProviderData) {
@@ -1063,7 +1072,9 @@ impl SdkProvider {
         self.settle_sent(cfg, &app, rid);
 
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::sweep_locked(&mut data, now);
+        if Self::sweep_locked(&mut data, now) {
+            self.persist_locked(&data);
+        }
         match data.requests.iter().find(|r| r.id == rid && r.app == app) {
             Some(req) => ok_env(Self::app_request_view(req, now)),
             None => err_env("No such request for this app."),
@@ -1775,8 +1786,9 @@ impl SdkProvider {
         self.settle_sent(cfg, &req_app, rid);
 
         let mut data = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        Self::mark_tools_locked(&mut data, tools);
-        Self::sweep_locked(&mut data, now);
+        if Self::mark_tools_locked(&mut data, tools) | Self::sweep_locked(&mut data, now) {
+            self.persist_locked(&data);
+        }
         match data
             .requests
             .iter()
@@ -3513,6 +3525,14 @@ mod offchain_unit_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("provider.json");
         let p = SdkProvider::load(dir.clone());
+        // A new store saves its handle secret at once (handles must survive a restart).
+        let secret_of = |f: &Path| -> String {
+            let v: Value = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+            v["handle_secret"].as_str().unwrap().to_owned()
+        };
+        let secret = secret_of(&file);
+        assert_eq!(secret.len(), 64);
+        std::fs::remove_file(&file).unwrap();
         let soon = now_ms() + 1_500;
         p.state.lock().unwrap().requests = reqs(json!([
             { "id": "a", "app": "my_club_ui", "kind": "membership_proof", "state": "pending",
@@ -3544,9 +3564,37 @@ mod offchain_unit_tests {
             saved["requests"][0]["proof_status"]["code"],
             "PROVER_MISSING"
         );
+        assert_eq!(secret_of(&file), secret);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(list(&ProofTools::Missing("none".into())), 0);
         assert!(!file.exists());
+
+        // An app's status poll saves what its sweep changed, and only that.
+        let soon = now_ms() + 1_500;
+        p.state.lock().unwrap().requests.push(
+            reqs(json!([
+                { "id": "b", "app": "my_club_ui", "kind": "membership_proof", "state": "pending",
+                  "created": 1, "expires": soon, "payload": { "mode": "offchain" },
+                  "proof_status": { "state": "awaiting-approval" } }
+            ]))
+            .remove(0),
+        );
+        let cfg = NetworkConfig::default();
+        let app = Caller::App("my_club_ui".into());
+        let status = |id: &str| p.membership_proof_status(&app, &cfg, &ProofTools::Ready, id);
+        assert_eq!(status("b")["value"]["state"], "pending");
+        assert!(!file.exists(), "a status read wrote provider.json");
+        std::thread::sleep(std::time::Duration::from_millis(1_600));
+        assert_eq!(status("b")["value"]["state"], "expired");
+        assert!(file.exists());
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(status("b")["value"]["state"], "expired");
+        assert!(!file.exists());
+
+        // Reloaded, the same secret: opaque handles stay the same.
+        p.persist_locked(&p.state.lock().unwrap());
+        let again = SdkProvider::load(dir.clone());
+        assert_eq!(again.state.lock().unwrap().handle_secret, secret);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
