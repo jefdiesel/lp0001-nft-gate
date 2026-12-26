@@ -1489,3 +1489,459 @@ export function txLanded(kind, before, now) {
         now.privateBalance !== before.privateBalance ||
         now.pendingPrivate !== before.pendingPrivate
 }
+
+// ── Proof requests from other apps (0.9, LP-0001 T4) ────────────────────────
+// Another Basecamp app asks this wallet for a private proof that the person holds a Logos
+// Pioneers NFT (request_membership_proof). The app polls pending_requests, shows the sheet before
+// anything is proved, approves or says no, follows the proof, and brings the person back.
+
+/// Every core call the sheet makes, in one place, so a change in the core is one edit here.
+/// `live: false` marks a name the core doesn't have yet (waiting for the core's 0.9 work):
+/// - progress: an owner-only read of another app's request once approved (pending_requests
+///   lists only waiting ones, and membership_proof_status answers only the app that asked);
+/// - topup: an owner-only faucet top-up for the wallet's own public account.
+export var PROOF_SHEET_API = {
+    pending: { method: "pending_requests", live: true },
+    approve: { method: "approve_request", live: true },
+    reject: { method: "reject_request", live: true },
+    progress: { method: "owner_request_status", live: false },
+    topup: { method: "faucet_topup", live: false }
+}
+
+/// The module call for `name` ("pending", "approve", "reject", "progress", "topup"), every
+/// argument as text: `{module, method, args}`, or null for a name the adapter doesn't know.
+export function proofSheetCall(name, requestId) {
+    var c = PROOF_SHEET_API[name]
+    if (!c) return null
+    var id = String(requestId === undefined || requestId === null ? "" : requestId)
+    var args = []
+    if (name === "approve") args = [id, ""]
+    else if (name === "reject" || name === "progress") args = [id]
+    return { module: CORE_MODULE, method: c.method, args: args }
+}
+
+/// How often the sheet reads the waiting requests, and a proof once approved (ms).
+export var PROOF_SHEET_POLL_MS = 2000
+export var PROOF_SHEET_PROGRESS_MS = 3000
+/// A request waits this long for an answer (core/sdk.rs REQUEST_TTL_MS).
+export var PROOF_REQUEST_TTL_MS = 10 * 60 * 1000
+/// What a proof needs on hand in the private account, and what moving LEZ there costs
+/// (core/config.rs DEFAULT_PROVE_FEE_RESERVE, DEFAULT_SHIELD_FEE_RESERVE).
+export var PROOF_RESERVE = "9500000"
+export var SHIELD_FEE = "5500000"
+
+function parseReply(raw) {
+    var v = raw
+    for (var depth = 0; depth < 2 && typeof v === "string"; depth++) {
+        try { v = JSON.parse(v) } catch (e) { break }
+    }
+    return v
+}
+
+function isPlainObject(v) {
+    return v !== null && typeof v === "object" && !Array.isArray(v)
+}
+
+/// Plain text of at most `max` characters, without control characters.
+function cleanLine(raw, max) {
+    var s = String(raw === undefined || raw === null ? "" : raw).replace(/[\u0000-\u001f\u007f]/g, " ").trim()
+    if (s.length > max) s = s.slice(0, max - 1) + "…"
+    return s
+}
+
+/// A Basecamp module name as the core reports the caller: letters, digits, `_`, `-`, `.`.
+function cleanAppName(raw) {
+    var s = String(raw || "").trim()
+    if (!/^[A-Za-z0-9_.-]{1,64}$/.test(s)) return ""
+    return s
+}
+
+/// The membership proof requests waiting for this person, from a `pending_requests` reply:
+/// `{ok, items, missing, error}`. Only off-chain proofs asked by another app open the sheet:
+/// this app's own room proof is approved by its own button, and an on-chain request from
+/// another app isn't something this wallet makes for other apps. Items run oldest first.
+export function readProofRequests(raw, nowMs, selfApp) {
+    var r = SDK.reply(raw)
+    if (!r.ok) return { ok: false, items: [], missing: r.missing === true, error: String(r.error || "") }
+    var list = Array.isArray(r.value) ? r.value : []
+    var self = String(selfApp || APP_NAME)
+    var now = Number(nowMs) || 0
+    var items = []
+    for (var i = 0; i < list.length; i++) {
+        var q = list[i]
+        if (!isPlainObject(q) || q.kind !== "membership_proof" || q.state !== "pending") continue
+        var app = cleanAppName(q.app)
+        if (app === "" || app === self) continue
+        var sheet = isPlainObject(q.sheet) ? q.sheet : {}
+        if (String(sheet.mode || "offchain") !== "offchain") continue
+        var expires = Number(q.expires) || 0
+        if (expires > 0 && now > 0 && expires <= now) continue
+        var ttl = Number(sheet.ttl_ms !== undefined ? sheet.ttl_ms : sheet.ttl) || 0
+        items.push({
+            id: String(q.id || ""),
+            app: app,
+            created: Number(q.created) || 0,
+            expires: expires,
+            program: String(sheet.program || ""),
+            collection: String(sheet.collection || ""),
+            purpose: cleanLine(sheet.purpose, 120),
+            ttlMs: ttl > 0 ? ttl : 0
+        })
+    }
+    items = items.filter(function(it) { return it.id !== "" })
+    items.sort(function(a, b) { return a.created !== b.created ? (a.created < b.created ? -1 : 1) : (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)) })
+    return { ok: true, items: items, missing: false, error: "" }
+}
+
+/// Whether request `id` is among `items` (from readProofRequests).
+export function hasProofRequest(items, id) {
+    var list = Array.isArray(items) ? items : []
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return true
+    return false
+}
+
+function subtractDecimalStrings(a, b) {
+    var da = normalizeDigits(a)
+    var db = normalizeDigits(b)
+    if (compareDecimalStrings(da, db) <= 0) return "0"
+    var out = ""
+    var borrow = 0
+    var j = db.length - 1
+    for (var i = da.length - 1; i >= 0; i--, j--) {
+        var d = (da.charCodeAt(i) - 48) - borrow - (j >= 0 ? db.charCodeAt(j) - 48 : 0)
+        borrow = d < 0 ? 1 : 0
+        out = String(d < 0 ? d + 10 : d) + out
+    }
+    return normalizeDigits(out)
+}
+
+/// What a proof would cost this wallet now: "enough" (the private account holds the reserve),
+/// "shield" (the public account first moves LEZ to the private one, which costs SHIELD_FEE
+/// more), or "short". As the core plans it (wallet.rs plan_shield_amount).
+export function proofFunding(publicBal, privateBal, pendingPrivateBal) {
+    var priv = addDecimalStrings(privateBal, pendingPrivateBal || "0")
+    if (compareDecimalStrings(priv, PROOF_RESERVE) >= 0) return "enough"
+    var gap = subtractDecimalStrings(PROOF_RESERVE, priv)
+    if (compareDecimalStrings(publicBal, addDecimalStrings(gap, SHIELD_FEE)) >= 0) return "shield"
+    return "short"
+}
+
+export function canAffordProof(publicBal, privateBal, pendingPrivateBal) {
+    return proofFunding(publicBal, privateBal, pendingPrivateBal) !== "short"
+}
+
+function passLengthWords(ms) {
+    var h = Math.round((Number(ms) || 0) / 3600000)
+    if (h <= 0) return ""
+    return h === 1 ? "1 hour" : h + " hours"
+}
+
+export var PROOF_SHEET_COLLECTION_NAME = "Logos Pioneers"
+export var PROOF_SHEET_NOT_LISTED = "Not in the Registry"
+export var PROOF_SHEET_PUBLIC_LIST = [
+    "A short-lived pass, written on the chain through the Logos gate.",
+    "The pass number is the same each time you prove with this NFT, so two apps that compare notes can tell the same holding proved to both."
+]
+export var PROOF_SHEET_HIDDEN_LIST = ["Which NFT you hold", "Which account holds it", "Your balances"]
+export var PROOF_SHEET_REPLACE_LINE =
+    "One pass per NFT: this proof replaces any pass you made before with this NFT, here or in another app, and a newer proof will replace this one."
+export var PROOF_SHEET_TIME_LINE =
+    "About 8 minutes on a Mac, using about 7.5 GB of memory. Keep Basecamp open until it's done."
+
+/// The sheet shown before anything is proved, for one request from readProofRequests. `o`:
+/// {collection (this wallet's Logos Pioneers collection id), program (its NFT program id),
+/// publicBalance, privateBalance, pendingPrivate, balancesKnown, proverReady, holdsNftKnown,
+/// holdsNft, nowMs}. Every line comes from here, never from the core's own sheet text.
+export function proofSheetModel(req, opts) {
+    if (!req) return null
+    var o = opts || {}
+    var app = String(req.app || "")
+    var ours = String(o.collection || "") !== "" && req.collection === String(o.collection)
+        && (String(o.program || "") === "" || req.program === "" || req.program === String(o.program))
+    var collectionLine = ours
+        ? PROOF_SHEET_COLLECTION_NAME + " · " + shortAccount(req.collection)
+        : "A collection this wallet can't prove · " + (req.collection !== "" ? shortAccount(req.collection) : "none given")
+    var learns = "That you hold a " + PROOF_SHEET_COLLECTION_NAME + " NFT, until the pass ends."
+    var length = passLengthWords(req.ttlMs)
+    if (length !== "") learns = "That you hold a " + PROOF_SHEET_COLLECTION_NAME + " NFT, for " + length + " (then the pass ends)."
+
+    var funding = proofFunding(o.publicBalance, o.privateBalance, o.pendingPrivate)
+    var known = o.balancesKnown !== false
+    var have = addDecimalStrings(addDecimalStrings(o.publicBalance, o.privateBalance), o.pendingPrivate || "0")
+    var cost = "About " + formatLez(COST_ESTIMATE.proveNet) + " in network fees, taken from this wallet's private account"
+    if (known && funding === "shield") cost += ", plus about " + formatLez(SHIELD_FEE) + " to move LEZ into it first"
+    cost += "."
+    var haveLine = known ? "You have " + formatCount(have) + " test LEZ." : "Reading your balance…"
+
+    var needsProver = o.proverReady === false
+    var noNft = o.holdsNftKnown === true && o.holdsNft !== true
+    var isShort = known && funding === "short"
+    var blocker = ""
+    if (!ours) blocker = "Logos Pioneers can only prove the " + PROOF_SHEET_COLLECTION_NAME + " collection, so it can't make this proof. Press Not now."
+    else if (noNft) blocker = "This wallet holds no " + PROOF_SHEET_COLLECTION_NAME + " NFT yet. Claim one in Your Pioneer first, then ask again in " + app + "."
+    else if (needsProver) blocker = "Logos Pioneers needs its proving tools first (one download). Press Install proving tools, then Approve."
+    else if (isShort) blocker = "Not enough test LEZ for the fees: a proof needs about " + formatLez(PROOF_RESERVE) + " in the private account, or LEZ in the public account to move there. Press Get a top-up, then Approve."
+
+    var leftMs = (Number(req.expires) || 0) - (Number(o.nowMs) || 0)
+    var mins = Math.max(1, Math.ceil(leftMs / 60000))
+    var endsLine = leftMs > 0 ? "Waiting for your answer · this request ends in " + (mins === 1 ? "1 minute" : mins + " minutes") + "." : ""
+
+    return {
+        app: app,
+        title: app + " asks you to prove you hold a " + PROOF_SHEET_COLLECTION_NAME + " NFT",
+        askedBy: app + " · " + PROOF_SHEET_NOT_LISTED,
+        askedByNote: "The app's name as Basecamp reports it.",
+        collection: collectionLine,
+        collectionOk: ours,
+        purpose: req.purpose !== "" ? req.purpose : "No reason given.",
+        learns: learns,
+        publicList: PROOF_SHEET_PUBLIC_LIST,
+        hiddenList: PROOF_SHEET_HIDDEN_LIST,
+        cost: cost,
+        have: haveLine,
+        time: PROOF_SHEET_TIME_LINE,
+        replace: PROOF_SHEET_REPLACE_LINE,
+        endsLine: endsLine,
+        needsProver: ours && !noNft && needsProver,
+        needsTopup: ours && !noNft && isShort,
+        blocker: blocker,
+        canApprove: blocker === ""
+    }
+}
+
+export function proofSheetMoreLine(n) {
+    var k = Math.floor(Number(n) || 0)
+    if (k <= 0) return ""
+    return k === 1 ? "1 more request is waiting after this one." : k + " more requests are waiting after this one."
+}
+
+export var PROOF_SHEET_STARTING_LINE = "Starting the proof…"
+export var PROOF_SHEET_TELLING_LINE = "Saying no…"
+
+/// What an approve_request reply means: `{ok, status, line, gone, started, missing}`.
+/// - ok: the proof started (`status` is its first state);
+/// - started: it was already running (a second press, or an answer that came late);
+/// - gone: the request ended before the press (expired, withdrawn or answered);
+/// - otherwise `line` says why nothing started, and the request still waits.
+export function readApproveReply(raw, app) {
+    var r = SDK.reply(raw)
+    var name = String(app || "the app")
+    if (r.ok) {
+        var v = isPlainObject(r.value) ? r.value : {}
+        return { ok: true, status: isPlainObject(v.status) ? v.status : { state: "checking" }, line: PROOF_SHEET_STARTING_LINE, gone: false, started: false, missing: false }
+    }
+    var err = String(r.error || "")
+    var m = /Request is already '([a-z-]+)'/.exec(err)
+    if (m && (m[1] === "running" || m[1] === "sent" || m[1] === "approved")) {
+        return { ok: true, status: { state: "checking" }, line: PROOF_SHEET_STARTING_LINE, gone: false, started: true, missing: false }
+    }
+    if (m || /No such request/i.test(err)) {
+        var expired = m !== null && m[1] === "expired"
+        var cancelled = m !== null && m[1] === "cancelled"
+        return { ok: false, status: null, gone: true, started: false, missing: false,
+            line: expired ? requestGoneLine(name, true) : (cancelled ? requestGoneLine(name, false) : name + "'s request has already ended. Nothing was proved.") }
+    }
+    if (r.unclear === true || r.busy === true) {
+        return { ok: false, status: null, gone: false, started: false, missing: false,
+            line: "The wallet didn't answer in time. Press Approve again: a proof that already started won't start twice." }
+    }
+    return { ok: false, status: null, gone: false, started: false, missing: r.missing === true, line: approveRefusalLine(err, name) }
+}
+
+/// What a reject_request reply means: `{ok, gone, line}`.
+export function readRejectReply(raw, app) {
+    var r = SDK.reply(raw)
+    var name = String(app || "the app")
+    if (r.ok) return { ok: true, gone: false, line: declinedLine(name) }
+    var g = readApproveReply(raw, name)
+    if (g.gone) return { ok: false, gone: true, line: g.line }
+    return { ok: false, gone: false, line: "That didn't go through. Press Not now again." }
+}
+
+/// Whether the sheet may make call `name` now: the core has it, or practice data answers it.
+export function proofSheetCallable(name, stub) {
+    var c = PROOF_SHEET_API[name]
+    return !!c && (c.live === true || stub === true)
+}
+
+/// Words for an approval the core refused (the request still waits).
+export function approveRefusalLine(errorText, app) {
+    var t = String(errorText || "")
+    var name = String(app || "the app")
+    if (/on-chain membership proof request|only executes Logos Pioneers room calls|Unsupported request kind/i.test(t)) {
+        return "This version of Logos Pioneers can't make proofs for other apps yet, so nothing was proved. Update Logos Pioneers, or press Not now to tell " + name + "."
+    }
+    if (/membership proof is already running/i.test(t)) {
+        return "Another proof is being made on this computer. Approve again when it has finished (about 8 minutes)."
+    }
+    if (/proving tools|prover|helper/i.test(t)) {
+        return "Logos Pioneers needs its proving tools first. Press Install proving tools, then Approve."
+    }
+    if (/UNSUPPORTED_COLLECTION/.test(t)) {
+        return "Logos Pioneers can't prove this collection, so nothing was proved. Press Not now."
+    }
+    if (/NOT_A_MEMBER/.test(t)) {
+        return "This wallet holds no " + PROOF_SHEET_COLLECTION_NAME + " NFT, so nothing was proved. Claim one in Your Pioneer first."
+    }
+    if (/still syncing/i.test(t)) return "Your wallet is still catching up with the network. Approve again in a minute."
+    return "The proof didn't start. Press Approve to try again."
+}
+
+/// Words when a waiting request goes away without an answer here: it ran out of time
+/// (`expired`), or the app withdrew it.
+export function requestGoneLine(app, expired) {
+    var name = String(app || "An app")
+    if (expired) return name + "'s request ended: nobody approved it within 10 minutes. Nothing was proved."
+    return name + " withdrew its request. Nothing was proved."
+}
+
+/// Whether a request that left the list ran out of time (else the app withdrew it).
+export function requestExpired(req, nowMs) {
+    var e = Number(req && req.expires) || 0
+    return e > 0 && (Number(nowMs) || 0) >= e - 1000
+}
+
+export function declinedLine(app) {
+    return "You said no. Nothing was proved, and " + String(app || "the app") + " has been told."
+}
+
+export function backLabel(app) {
+    return "Back to " + String(app || "the app")
+}
+
+export function openingAppLine(app) {
+    return "Opening " + String(app || "the app") + "… If it doesn't come forward, open it from Basecamp's menu."
+}
+
+/// A proof's state once approved, for the sheet: `{phase, line, tone, detail}` where phase is
+/// "progress", "done" or "failed". `status` is the canonical proof status
+/// ({state, elapsed_seconds, code, plain_message, sent}).
+export function proofSheetProgress(status, app) {
+    var s = isPlainObject(status) ? status : {}
+    var st = String(s.state || "")
+    var name = String(app || "the app")
+    if (st === "ready") return { phase: "done", line: "Done. " + name + " has its pass.", tone: "good", detail: "" }
+    if (st === "failed") return { phase: "failed", line: proofFailureLine(String(s.code || ""), name), tone: "bad", detail: cleanLine(s.plain_message, 240) }
+    if (st === "rejected") return { phase: "failed", line: declinedLine(name), tone: "", detail: "" }
+    if (st === "cancelled") return { phase: "failed", line: name + " stopped the request. Nothing was proved.", tone: "", detail: "" }
+    if (st === "expired") return { phase: "failed", line: requestGoneLine(name, true), tone: "", detail: "" }
+    if (st === "proving") {
+        var min = Math.floor((Number(s.elapsed_seconds) || 0) / 60)
+        if (min < 1) return { phase: "progress", line: "Proving on this computer · about 8 min", tone: "", detail: "" }
+        if (min <= 10) return { phase: "progress", line: "Proving on this computer · " + min + " min of about 8", tone: "", detail: "" }
+        return { phase: "progress", line: "Proving on this computer · " + min + " min (it can take longer)", tone: "", detail: "" }
+    }
+    if (st === "sending") return { phase: "progress", line: "Sending the proof…", tone: "", detail: "" }
+    if (st === "waiting-for-block") {
+        if (s.sent === "shield") return { phase: "progress", line: "Moving LEZ into your private account · waiting for a block", tone: "", detail: "" }
+        return { phase: "progress", line: "Waiting for a block", tone: "", detail: "" }
+    }
+    return { phase: "progress", line: "Checking your wallet…", tone: "", detail: "" }
+}
+
+/// Words for a proof that stopped, by the core's code; each ends with what to do next.
+export function proofFailureLine(code, app) {
+    var name = String(app || "the app")
+    var c = String(code || "")
+    if (c === "PROVER_MISSING") return "Logos Pioneers needs its proving tools, so nothing was proved. Install them, then try again in " + name + "."
+    if (c === "NOT_A_MEMBER") return "This wallet holds no " + PROOF_SHEET_COLLECTION_NAME + " NFT, so nothing was proved. Claim one in Your Pioneer first."
+    if (c === "UNSUPPORTED_COLLECTION") return "Logos Pioneers can't prove this collection, so nothing was proved."
+    if (c === "FEE_RESERVE") return "Not enough test LEZ for the fees, so nothing was proved. Press Get a top-up, then try again in " + name + "."
+    if (c === "PROVER_OUT_OF_MEMORY") return "This computer ran out of memory while proving. Close other apps (proving needs about 7.5 GB), then try again in " + name + "."
+    if (c === "RPC_UNREACHABLE") return "Logos Pioneers couldn't reach the network. Check your internet connection, then try again in " + name + "."
+    if (c === "ACCOUNT_BUSY") return "Your wallet was busy with another task. Try again in " + name + " when it has finished."
+    if (c === "PROOF_ON_ITS_WAY") return "An earlier proof is still on its way. Wait a minute, then try again in " + name + "."
+    if (c === "OUT_OF_WINDOW") return "The proof reached the network too late to use. Try again in " + name + "."
+    return "The proof couldn't be made, so nothing was proved. Try again in " + name + "."
+}
+
+/// What a progress read means: `{ok, status, missing}`. `missing`: the core has no owner read
+/// of another app's request yet, so the sheet stops following and says where to look.
+export function readProgressReply(raw) {
+    var r = SDK.reply(raw)
+    if (!r.ok) return { ok: false, status: null, missing: r.missing === true || /no such method|unknown method|not a method/i.test(String(r.error || "")) }
+    var v = isPlainObject(r.value) ? r.value : {}
+    var st = isPlainObject(v.status) ? v.status : null
+    if (!st) {
+        var s = String(v.state || "")
+        if (s === "rejected" || s === "cancelled" || s === "expired") st = { state: s }
+        else if (s === "done") st = { state: "ready" }
+        else if (s === "failed") st = { state: "failed", code: String(v.error_code || ""), plain_message: String(v.error || "") }
+    }
+    return { ok: st !== null, status: st, missing: false }
+}
+
+export function progressUnknownLine(app) {
+    var name = String(app || "the app")
+    return "Approved. Logos Pioneers is making the proof on this computer (about 8 minutes). " + name + " shows how it goes."
+}
+
+// ── Get a top-up (faucet route /faucet/pioneers/topup) ──
+export var TOPUP_LABEL = "Get a top-up"
+export var TOPUP_BUSY_LABEL = "Asking…"
+export var TOPUP_ASKING_LINE = "Asking the faucet for a top-up…"
+export var TOPUP_AMOUNT = "20000000"
+export var TOPUP_NOT_YET_LINE = "This version of Logos Pioneers can't ask for top-ups yet. Update it, then try again."
+
+/// Words for each faucet refusal code; `retryAfter` is the faucet's own time text, if any.
+export function topupRefusalLine(code, retryAfter) {
+    var c = String(code || "")
+    var after = cleanLine(retryAfter, 40)
+    var when = after !== "" ? " Try again after " + after + "." : " Try again tomorrow."
+    if (c === "TOO_SOON") return "You had a top-up less than a day ago. There's one a day." + when
+    if (c === "WINDOW_LIMIT") return "You've had 3 top-ups in the last 30 days, the most there is." + (after !== "" ? " Try again after " + after + "." : " Try again later.")
+    if (c === "NOT_A_PIONEER") return "Top-ups are only for accounts that got their first test LEZ from the Logos Pioneers faucet (step 1)."
+    if (c === "DAILY_LIMIT") return "Today's top-ups are all given out. Try again tomorrow."
+    if (c === "PAUSED") return "Top-ups are paused for now. Try again later."
+    if (c === "BUSY") return "The faucet is busy sending. Try again in a minute."
+    return "The faucet couldn't send a top-up right now. Try again later."
+}
+
+export function topupSentLine(amount) {
+    var a = normalizeDigits(amount)
+    return "A top-up of " + formatLez(a !== "0" ? a : TOPUP_AMOUNT) + " is on its way. It arrives in about a minute."
+}
+
+/// What a top-up reply means: `{ok, line, amount, code, missing}`. Takes the faucet's own
+/// answer as the core passes it on ({ok, amount, tx} or {error, code, retry_after}), or the
+/// {success, value, error} envelope (an error text may start with the code: "TOO_SOON: …").
+export function readTopupReply(raw) {
+    var v = parseReply(raw)
+    if (isPlainObject(v) && v.success !== undefined) {
+        if (v.success === true) v = isPlainObject(v.value) ? v.value : { ok: true }
+        else {
+            var e = isPlainObject(v.error) ? v.error : { error: String(v.error || "") }
+            v = { ok: false, error: e.error, code: e.code, retry_after: e.retry_after, busy: v.busy }
+        }
+    }
+    if (!isPlainObject(v)) {
+        var said = String(raw === undefined || raw === null ? "" : raw)
+        var missing = /no such method|unknown method|method not found|not a method/i.test(said)
+        return { ok: false, line: missing ? TOPUP_NOT_YET_LINE : topupRefusalLine("", ""), amount: "0", code: "", missing: missing }
+    }
+    if (v.ok === true || (v.ok === undefined && v.tx && !v.error)) {
+        return { ok: true, line: topupSentLine(v.amount), amount: normalizeDigits(v.amount), code: "", missing: false }
+    }
+    var code = String(v.code || "")
+    if (code === "") {
+        var m = /^([A-Z][A-Z_]{2,30}):/.exec(String(v.error || ""))
+        if (m) code = m[1]
+    }
+    if (code === "" && v.busy === true) code = "BUSY"
+    return { ok: false, line: topupRefusalLine(code, v.retry_after), amount: "0", code: code, missing: false }
+}
+
+/// Whether the wallet card offers Get a top-up: the built-in wallet, for an account the
+/// Logos Pioneers faucet paid before (others get NOT_A_PIONEER).
+export function topupOffered(o) {
+    var x = o || {}
+    if (x.namesWallet === true) return false
+    return x.faucetClaimed === true || x.holdsNft === true
+}
+
+/// The line above Get a top-up on the wallet card.
+export function topupHintLine(publicBal, privateBal, pendingPrivateBal) {
+    var rules = "A top-up adds " + formatLez(TOPUP_AMOUNT) + ": once a day, up to 3 times in 30 days."
+    if (canAffordProof(publicBal, privateBal, pendingPrivateBal)) return "Enough test LEZ for a membership proof. " + rules
+    return "Not enough test LEZ for a membership proof (it needs about " + formatLez(PROOF_RESERVE) + " in the private account). " + rules
+}

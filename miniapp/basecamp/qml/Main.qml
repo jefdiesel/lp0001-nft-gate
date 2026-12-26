@@ -129,6 +129,47 @@ Item {
     property string copyFeedback: ""
     property string copyFeedbackFor: ""
 
+    // ── Proof requests from other apps (0.9, LP-0001 T4) ─────────────────────
+    // The request on the sheet (an item of Ui.readProofRequests), and how many wait behind it.
+    property var sheetReq: null
+    property int sheetMore: 0
+    // "" (no sheet), ask, approving, declining, progress, done, failed, declined, or gone.
+    property string sheetPhase: ""
+    property string sheetLine: ""
+    property string sheetLineTone: ""
+    property string sheetDetail: ""
+    property string sheetFailCode: ""
+    property string sheetGoneLine: ""
+    property string sheetBackLine: ""
+    // Back or Close was pressed on an answered sheet: the next request may take its place.
+    property bool sheetLeft: false
+    // Requests answered here (approved or declined): never shown again.
+    property var sheetAnswered: ({})
+    // When a read was sent and not answered yet (ms; 0: none): one at a time.
+    property double sheetPollSentMs: 0
+    property double sheetProgressSentMs: 0
+    // The core can't say how another app's proof goes (no owner read of it yet).
+    property bool sheetProgressUnknown: false
+    property double sheetNowMs: 0
+    readonly property var proofSheet: Ui.proofSheetModel(sheetReq, {
+        collection: collectionId,
+        program: nftProgram,
+        publicBalance: publicBalance,
+        privateBalance: privateBalance,
+        pendingPrivate: pendingPrivateBalance,
+        balancesKnown: !usingNamesWallet && coreSync.known,
+        proverReady: proverReady,
+        holdsNftKnown: !usingNamesWallet && coreSync.known,
+        holdsNft: holdsNft,
+        nowMs: sheetNowMs
+    })
+    // Get a top-up (the faucet's /faucet/pioneers/topup, asked through the core).
+    property bool topupBusy: false
+    property string topupLine: ""
+    property string topupTone: ""
+    readonly property bool topupOfferedNow: Ui.proofSheetCallable("topup", stubMode !== "")
+        && Ui.topupOffered({ namesWallet: usingNamesWallet, faucetClaimed: faucetClaimedNow, holdsNft: holdsNft })
+
     // ── In-app approval sheets (for built-in wallet SDK requests) ────────────
     property var pendingAccessRequest: null
     property var pendingClaimRequest: null
@@ -646,6 +687,25 @@ Item {
         repeat: true
         running: root.activeProofReq !== null && root.enterBusy && root.pendingProofRequest === null
         onTriggered: root.pollMembershipProof()
+    }
+
+    // Other apps' proof requests: read every 2 s while the app is open (0.9).
+    Timer {
+        id: proofSheetPollTimer
+        interval: Ui.PROOF_SHEET_POLL_MS
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: root.pollProofRequests()
+    }
+
+    // An approved request from another app: follow its proof until it ends.
+    Timer {
+        interval: Ui.PROOF_SHEET_PROGRESS_MS
+        repeat: true
+        running: root.sheetPhase === "progress" && !root.sheetProgressUnknown
+        triggeredOnStart: true
+        onTriggered: root.pollSheetProgress()
     }
 
     Timer {
@@ -1631,6 +1691,9 @@ Item {
             } else if (stubMode === "claim_done") {
                 activeClaimReq = { state: "done", phase: "done" }
                 claimLine = Ui.CLAIM_DONE_LINE
+            } else if (Stub.isSheetStubMode(stubMode)) {
+                // Another app's proof request (0.9): the sheet's buttons pressed as a person would.
+                runSheetStubScript()
             } else if (FinUi.isFinisherStubMode(stubMode)) {
                 // A person who never entered the room finished a game in LNS Browser.
                 activeTab = ColUi.TAB_COLLECTIONS
@@ -2225,6 +2288,242 @@ Item {
         var id = pendingAccessRequest.id
         pendingAccessRequest = null
         callModule(Ui.CORE_MODULE, "reject_request", [id], function() {})
+    }
+
+    // ── Proof requests from other apps (0.9, LP-0001 T4) ─────────────────────
+    // Another app asked logos_pioneers_core for a membership proof and brought this app forward.
+    // The sheet says who asks and what each side learns before anything is proved; Approve or
+    // Not now answers it, and Back returns the person to that app. Calls: Ui.proofSheetCall.
+
+    function pollProofRequests() {
+        // One read at a time; one that never answered is given up after 30 s.
+        if (sheetPollSentMs > 0 && Date.now() - sheetPollSentMs < 30000) return
+        var c = Ui.proofSheetCall("pending")
+        sheetPollSentMs = Date.now()
+        callModule(c.module, c.method, c.args, function(raw) {
+            sheetPollSentMs = 0
+            var res = Ui.readProofRequests(raw, Date.now(), Ui.APP_NAME)
+            if (res.ok) applyProofRequests(res.items)
+        }, 15000)
+    }
+
+    function applyProofRequests(items) {
+        var now = Date.now()
+        sheetNowMs = now
+        var open = []
+        for (var i = 0; i < items.length; i++) {
+            if (sheetAnswered[items[i].id] !== true) open.push(items[i])
+        }
+        // The request on the sheet ended before it was answered here: expired, or withdrawn.
+        if (sheetReq !== null && sheetPhase === "ask" && !Ui.hasProofRequest(open, sheetReq.id)) {
+            var gone = sheetReq
+            clearProofSheet()
+            sheetPhase = "gone"
+            sheetGoneLine = Ui.requestGoneLine(gone.app, Ui.requestExpired(gone, now))
+        }
+        var answered = sheetPhase === "done" || sheetPhase === "failed" || sheetPhase === "declined"
+        var free = sheetReq === null || (answered && sheetLeft)
+        if (free && open.length > 0) openProofSheet(open[0])
+        var more = 0
+        for (var j = 0; j < open.length; j++) {
+            if (sheetReq === null || open[j].id !== sheetReq.id) more++
+        }
+        sheetMore = more
+    }
+
+    function openProofSheet(req) {
+        clearProofSheet()
+        sheetReq = req
+        sheetPhase = "ask"
+        topupLine = ""
+        topupTone = ""
+        // The balance and the proving tools as they are now, for the cost and the buttons.
+        if (!usingNamesWallet) refreshCoreStatus(null)
+        if (typeof flick !== "undefined" && flick) flick.contentY = 0
+    }
+
+    function clearProofSheet() {
+        sheetReq = null
+        sheetPhase = ""
+        sheetLine = ""
+        sheetLineTone = ""
+        sheetDetail = ""
+        sheetFailCode = ""
+        sheetGoneLine = ""
+        sheetBackLine = ""
+        sheetLeft = false
+        sheetProgressUnknown = false
+        sheetProgressSentMs = 0
+    }
+
+    function markSheetAnswered(id) {
+        var m = {}
+        for (var k in sheetAnswered) m[k] = sheetAnswered[k]
+        m[id] = true
+        sheetAnswered = m
+    }
+
+    function approveAppRequest() {
+        if (sheetReq === null || sheetPhase !== "ask" || !proofSheet || !proofSheet.canApprove) return
+        var req = sheetReq
+        sheetPhase = "approving"
+        sheetLine = Ui.PROOF_SHEET_STARTING_LINE
+        sheetLineTone = ""
+        var c = Ui.proofSheetCall("approve", req.id)
+        callModule(c.module, c.method, c.args, function(raw) {
+            if (sheetReq === null || sheetReq.id !== req.id || sheetPhase !== "approving") return
+            var res = Ui.readApproveReply(raw, req.app)
+            if (res.ok) {
+                markSheetAnswered(req.id)
+                applySheetStatus(res.status)
+                if (!Ui.proofSheetCallable("progress", stubMode !== "")) {
+                    sheetProgressUnknown = true
+                    sheetLine = Ui.progressUnknownLine(req.app)
+                }
+            } else if (res.gone) {
+                markSheetAnswered(req.id)
+                clearProofSheet()
+                sheetPhase = "gone"
+                sheetGoneLine = res.line
+            } else {
+                // Nothing started and the request still waits: say why, and read the tools and
+                // the balance again (they may be why).
+                sheetPhase = "ask"
+                sheetLine = res.line
+                sheetLineTone = "bad"
+                if (!usingNamesWallet) refreshCoreStatus(null)
+            }
+        }, 30000)
+    }
+
+    function applySheetStatus(status) {
+        var p = Ui.proofSheetProgress(status, sheetReq !== null ? sheetReq.app : "")
+        sheetPhase = p.phase
+        sheetLine = p.line
+        sheetLineTone = p.tone
+        sheetDetail = p.detail
+        sheetFailCode = p.phase === "failed" && status && status.code ? String(status.code) : ""
+        // The fees were spent, or the reason may be the balance: read the wallet again.
+        if (p.phase !== "progress" && !usingNamesWallet) refreshCoreStatus(null)
+    }
+
+    function pollSheetProgress() {
+        if (sheetReq === null || sheetPhase !== "progress" || sheetProgressUnknown) return
+        if (sheetProgressSentMs > 0 && Date.now() - sheetProgressSentMs < 30000) return
+        var req = sheetReq
+        if (!Ui.proofSheetCallable("progress", stubMode !== "")) {
+            sheetProgressUnknown = true
+            sheetLine = Ui.progressUnknownLine(req.app)
+            return
+        }
+        var c = Ui.proofSheetCall("progress", req.id)
+        sheetProgressSentMs = Date.now()
+        callModule(c.module, c.method, c.args, function(raw) {
+            sheetProgressSentMs = 0
+            if (sheetReq === null || sheetReq.id !== req.id || sheetPhase !== "progress") return
+            var res = Ui.readProgressReply(raw)
+            if (res.missing) {
+                sheetProgressUnknown = true
+                sheetLine = Ui.progressUnknownLine(req.app)
+            } else if (res.ok) {
+                applySheetStatus(res.status)
+            }
+        }, 15000)
+    }
+
+    function declineAppRequest() {
+        if (sheetReq === null || sheetPhase !== "ask") return
+        var req = sheetReq
+        sheetPhase = "declining"
+        sheetLine = Ui.PROOF_SHEET_TELLING_LINE
+        sheetLineTone = ""
+        var c = Ui.proofSheetCall("reject", req.id)
+        callModule(c.module, c.method, c.args, function(raw) {
+            if (sheetReq === null || sheetReq.id !== req.id || sheetPhase !== "declining") return
+            var res = Ui.readRejectReply(raw, req.app)
+            if (res.ok) {
+                markSheetAnswered(req.id)
+                sheetPhase = "declined"
+                sheetLine = res.line
+                sheetLineTone = ""
+            } else if (res.gone) {
+                markSheetAnswered(req.id)
+                clearProofSheet()
+                sheetPhase = "gone"
+                sheetGoneLine = res.line
+            } else {
+                sheetPhase = "ask"
+                sheetLine = res.line
+                sheetLineTone = "bad"
+            }
+        }, 15000)
+    }
+
+    // Brings the asking app forward (Basecamp's basecamp.apps.launch, listed under `uses`).
+    function backToRequester() {
+        if (sheetReq === null) return
+        var app = sheetReq.app
+        sheetLeft = true
+        var b = resolveBridge()
+        if (b && b.request) {
+            sheetBackLine = Ui.openingAppLine(app)
+            b.request("basecamp.apps.launch", { app: app }, function() {})
+        } else {
+            sheetBackLine = "Open " + app + " from Basecamp's menu."
+        }
+    }
+
+    function closeProofSheet() {
+        if (sheetPhase === "gone") {
+            sheetPhase = ""
+            sheetGoneLine = ""
+            return
+        }
+        if (sheetPhase !== "done" && sheetPhase !== "failed" && sheetPhase !== "declined") return
+        clearProofSheet()
+        // Another request may be waiting behind this one.
+        pollProofRequests()
+    }
+
+    // Practice data only (stubMode "sheet-*", "topup-*"): presses the sheet's buttons in order.
+    function runSheetStubScript() {
+        var s = Stub.sheetStubScript(stubMode)
+        runLater(function() {
+            if (s.wallet && typeof walletCard !== "undefined") {
+                flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, walletCard.y + mainCol.y - 24))
+            }
+            if (s.topup) requestTopup()
+            if (s.approve) approveAppRequest()
+            if (s.decline) declineAppRequest()
+            if (s.back) runLater(function() { backToRequester() }, 2500)
+        }, 1200)
+    }
+
+    // ── Get a top-up (an owner-only core call to the faucet's top-up route) ──
+
+    function requestTopup() {
+        if (topupBusy) return
+        topupBusy = true
+        topupTone = ""
+        topupLine = Ui.TOPUP_ASKING_LINE
+        if (!Ui.proofSheetCallable("topup", stubMode !== "")) {
+            topupBusy = false
+            topupTone = "bad"
+            topupLine = Ui.TOPUP_NOT_YET_LINE
+            return
+        }
+        var before = currentWalletSnapshot()
+        var c = Ui.proofSheetCall("topup")
+        callModule(c.module, c.method, c.args, function(raw) {
+            topupBusy = false
+            var res = Ui.readTopupReply(raw)
+            topupLine = res.line
+            topupTone = res.ok ? "good" : "bad"
+            if (res.ok) {
+                watchTx("faucet", before)
+                refreshBalancesAfterFaucet()
+            }
+        }, 30000)
     }
 
     // ── Faucet claim (active wallet's public account -> /faucet/pioneers) ────
@@ -4356,6 +4655,31 @@ Item {
                 sentence: "Claim a free Logos Pioneers NFT, then enter the room. Posting order is bragging order."
                 network: root.networkLabel
                 networkDetail: Ui.walletBadgeLine(root.activeWalletModule)
+            }
+
+            // Another app's membership proof request (0.9): above every tab, first thing seen.
+            ProofRequestSheet {
+                look: root.look
+                model: root.proofSheet
+                phase: root.sheetPhase
+                line: root.sheetLine
+                lineTone: root.sheetLineTone
+                detail: root.sheetDetail
+                moreLine: Ui.proofSheetMoreLine(root.sheetMore)
+                goneLine: root.sheetGoneLine
+                backLine: root.sheetBackLine
+                topupShown: root.topupOfferedNow && (root.sheetPhase !== "failed" || root.sheetFailCode === "FEE_RESERVE")
+                topupBusy: root.topupBusy
+                topupLine: root.sheetPhase !== "" && root.sheetPhase !== "gone" ? root.topupLine : ""
+                topupTone: root.topupTone
+                installBusy: root.installingProver
+                installLine: root.installLine
+                onApprove: root.approveAppRequest()
+                onDecline: root.declineAppRequest()
+                onBack: root.backToRequester()
+                onTopup: root.requestTopup()
+                onInstall: root.startInstallProver()
+                onClose: root.closeProofSheet()
             }
 
             // Wraps onto a second line in a narrow window (three tabs, never squeezed or centred).
@@ -8858,6 +9182,40 @@ Item {
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Get a top-up (0.9): more test LEZ for proofs, for an account the faucet paid before.
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.topupOfferedNow
+                        Layout.fillWidth: true
+                        text: Ui.topupHintLine(root.publicBalance, root.privateBalance, root.pendingPrivateBalance)
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(13)
+                        wrapMode: Text.Wrap
+                    }
+
+                    Action {
+                        objectName: "topupButton"
+                        look: root.look
+                        visible: root.topupOfferedNow
+                        label: Ui.TOPUP_LABEL
+                        busyLabel: Ui.TOPUP_BUSY_LABEL
+                        working: root.topupBusy
+                        enabledNow: !root.topupBusy
+                        onPressed: root.requestTopup()
+                    }
+
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: root.topupOfferedNow && root.topupLine !== "" && (root.sheetPhase === "" || root.sheetPhase === "gone")
+                        Layout.fillWidth: true
+                        text: root.topupLine
+                        color: root.topupTone === "good" ? look.good : (root.topupTone === "bad" ? look.brass : look.ink)
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
 
