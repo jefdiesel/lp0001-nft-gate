@@ -291,6 +291,24 @@ test('traits: the item view, the cards and the sort', () => {
   const own = ColUi.ownCopyCards(state.copies, cmp.config);
   assert.equal(own[0].traitLine, "Santa's Workshop · Hat Blue · Outfit Blue");
   assert.equal(ColUi.perCopyCards({ uri: 'cid://zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5', config: 'x', minted: 1 }, 2, [], 2)[0].traitLine, '');
+  // The Your copies grid: the same line under the title, above the score, "…" after two lines.
+  assert.equal(ColUi.completionTraitLine(cmp), "Santa's Workshop · Hat Blue · Outfit Blue");
+  assert.equal(ColUi.completionTraitLine({ name: 'x' }), '');
+  assert.equal(ColUi.completionTraitLine(null), '');
+  const older = JSON.parse(JSON.stringify(cmp));
+  for (const k of ['scene', 'hat', 'outfit', 'no']) delete older.completion[k];
+  assert.ok(ColUi.completionShortLine(older) !== '', 'an older copy keeps its score line');
+  assert.equal(ColUi.completionTraitLine(older), '', 'and shows no trait line');
+  const held = MAIN_QML.slice(MAIN_QML.indexOf('id: heldCard'), MAIN_QML.indexOf('id: heldCardArea'));
+  assert.ok(held.includes('readonly property string traitLine: ColUi.completionTraitLine(modelData)'));
+  const iTitle = held.indexOf('text: ColUi.copyTitle(modelData)');
+  const iTrait = held.indexOf('text: heldCard.traitLine');
+  const iRun = held.indexOf('text: heldCard.gameLine');
+  assert.ok(iTitle > 0 && iTitle < iTrait && iTrait < iRun, 'title, then traits, then score');
+  const traitText = held.slice(held.lastIndexOf('Text {', iTrait), held.indexOf('}', iTrait));
+  for (const want of ['textFormat: Text.PlainText', 'visible: heldCard.traitLine !== ""', 'maximumLineCount: 2', 'elide: Text.ElideRight']) {
+    assert.ok(traitText.includes(want), want);
+  }
   // Sort by scene, A to Z, copies with none last; offered only when a copy gives a scene.
   assert.deepEqual(ColUi.sortedCopies(list.copies, 'scene').map((c) => c.number), [1, 2, 3, 4, 5]);
   assert.deepEqual(ColUi.copySortsFor(list.copies), ['score', 'time', 'number', 'scene']);

@@ -236,8 +236,9 @@ test('a Completion copy shows its own picture and its run: character, score, tim
   assert.ok(MAIN_QML.includes('readonly property string picUri: ColUi.heldCopyPicture(modelData)'));
   // 0.8.1: the grid card has the short run line; the item view the labelled values.
   assert.ok(MAIN_QML.includes('readonly property string gameLine: ColUi.completionShortLine(modelData)'));
-  // The run line sits in the copy's text column, right under its name (0.8.1 review).
-  assert.ok(/font\.weight: Font\.DemiBold\n\s*wrapMode: Text\.Wrap\n\s*\}\n\n\s*\/\/ A Completion copy's run[^\n]*\n[^\n]*\n\s*Text \{\n\s*textFormat: Text\.PlainText\n\s*visible: heldCard\.gameLine !== ""/.test(MAIN_QML));
+  // The run line sits in the copy's text column under its name (0.8.1 review); since 0.8.2 the
+  // copy's trait line (only when it gives traits) comes between them.
+  assert.ok(/font\.weight: Font\.DemiBold\n\s*wrapMode: Text\.Wrap\n\s*\}\n\n\s*\/\/ Its traits \(0\.8\.2\)[^\n]*\n\s*Text \{\n\s*textFormat: Text\.PlainText\n\s*visible: heldCard\.traitLine !== ""[^}]*\}\n\n\s*\/\/ A Completion copy's run[^\n]*\n[^\n]*\n\s*Text \{\n\s*textFormat: Text\.PlainText\n\s*visible: heldCard\.gameLine !== ""/.test(MAIN_QML));
   assert.ok(MAIN_QML.includes('ensureCidThumb(ColUi.heldCopyPicture(heldCopies[j]))'));
 });
 

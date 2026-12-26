@@ -5470,6 +5470,7 @@ Item {
                                     // copy the picture on its note (0.8.1).
                                     readonly property string picUri: ColUi.heldCopyPicture(modelData)
                                     readonly property string gameLine: ColUi.completionShortLine(modelData)
+                                    readonly property string traitLine: ColUi.completionTraitLine(modelData)
                                     width: 136
                                     implicitHeight: heldCardCol.implicitHeight + 16
                                     radius: 6
@@ -5500,6 +5501,20 @@ Item {
                                             font.pixelSize: look.px(14)
                                             font.weight: Font.DemiBold
                                             wrapMode: Text.Wrap
+                                        }
+
+                                        // Its traits (0.8.2), only those it gives; two lines at most.
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            visible: heldCard.traitLine !== ""
+                                            Layout.fillWidth: true
+                                            text: heldCard.traitLine
+                                            color: look.dim
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(12)
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 2
+                                            elide: Text.ElideRight
                                         }
 
                                         // A Completion copy's run (0.8.1): score and time, under the copy's

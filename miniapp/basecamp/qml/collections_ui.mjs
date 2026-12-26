@@ -610,6 +610,13 @@ export function completionShortLine(copy) {
     return note ? runShortLine(note.score, note.time) : ""
 }
 
+// The traits on a card in Your copies (0.8.2): "Christmas Village · Hat Red" ("" when the copy
+// gives none, or has no readable note).
+export function completionTraitLine(copy) {
+    var note = completionNote(copy)
+    return note ? traitCardLine(note.traits) : ""
+}
+
 function runShortLine(score, time) {
     return "Score " + formatNumber(score) + " · " + time
 }
