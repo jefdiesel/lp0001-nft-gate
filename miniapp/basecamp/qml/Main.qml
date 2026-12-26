@@ -415,6 +415,9 @@ Item {
     property bool finFaucetBusy: false
     property string finFaucetLine: ""
     property var finClaims: []
+    // Claims seen accepted moments ago, {game id: until ms} (0.9): a claims list asked before the
+    // change keeps their rows (FinUi.mergeClaims).
+    property var finClaimHeld: ({})
     // After the referee accepted: ask until the copy is in a block (or POLL_FOR_MS passed), for
     // every claim on its way at once (0.7.2): {game_id: until ms}, asked in turn.
     property var finWatchUntil: ({})
@@ -1161,8 +1164,11 @@ Item {
                 var line = String(res.message || "")
                 finPatch({ done: true, quote: null, line: line, lineTone: String(res.state || "") === "landed" ? "good" : "pending" })
                 // Its row in the claims card says the same at once (0.8.2).
-                if (FinUi.acceptedState(res.state)) finClaims = FinUi.patchClaim(finClaims, finSheetGame(), { state: res.state,
-                    number: res.number, message: line, replay_cid: res.replay_cid, answer: res.answer })
+                if (FinUi.acceptedState(res.state)) {
+                    finClaims = FinUi.upsertClaim(finClaims, finSheetGame(), { state: res.state,
+                        number: res.number, message: line, replay_cid: res.replay_cid, answer: res.answer }, finClaimBase(finSheetGame()))
+                    holdClaim(finSheetGame(), true)
+                }
                 answerFinisherWith(FinUi.fromCore(res.answer, { ok: true, message: line, replayCid: res.replay_cid,
                     state: res.state, number: res.number }))
                 refreshFinisherClaims()
@@ -1223,6 +1229,7 @@ Item {
                 finClaimBusy = false
                 // The core's saved claim: its row says what the sheet says at once (0.8.2).
                 finClaims = FinUi.withClaim(finClaims, res.already)
+                holdClaim(gameId, FinUi.acceptedState(res.already.state))
                 var view = FinUi.claimRow(res.already)
                 var line = String(res.already.message || view.line)
                 showFinLine(gameId, line, view.onItsWay ? "pending" : "good")
@@ -1272,10 +1279,14 @@ Item {
                 showFinLine(finJobGame, String(job.words || result.message || ""), String(result.state || "") === "landed" ? "good" : "pending")
                 // Its row in the claims card says the same from this answer (0.8.2), not only once
                 // the claims list asked below gets through: the core answers one call at a time,
-                // and a list that waits too long behind the others is dropped.
-                if (FinUi.acceptedState(result.state)) finClaims = FinUi.patchClaim(finClaims, finJobGame, { state: result.state, number: result.number,
-                    message: finLine, replay_cid: result.replay_cid, answer: result.answer, code: "",
-                    can_retry: false, lost: false, unreachable: false })
+                // and a list that waits too long behind the others is dropped. A first claim of the
+                // game has no row yet: it gets one now (0.9), kept through the lists that follow.
+                if (FinUi.acceptedState(result.state)) {
+                    finClaims = FinUi.upsertClaim(finClaims, finJobGame, { state: result.state, number: result.number,
+                        message: finLine, replay_cid: result.replay_cid, answer: result.answer, code: "",
+                        can_retry: false, lost: false, unreachable: false }, finClaimBase(finJobGame))
+                    holdClaim(finJobGame, true)
+                }
                 if (finIntent && finSheetGame() === finJobGame) {
                     finPatch({ done: true })
                     answerFinisherWith(FinUi.fromCore(result.answer, { ok: true, message: finLine,
@@ -1382,10 +1393,14 @@ Item {
             var res = parseJson(raw)
             if (!res || res.ok !== true || !res.claim) return
             var c = res.claim
+            // A new state (verified, sent, landed, or given up): the list is asked at once (0.9).
+            var changed = FinUi.claimStateChanged(finClaims, c)
             // The claims card says what the sheet says, from this same answer (0.8.2): never
             // "on its way" under a sheet that says it landed, while the claims list asked below
             // waits behind the other calls (or is dropped when it waits too long).
             finClaims = FinUi.withClaim(finClaims, c)
+            holdClaim(game, FinUi.acceptedState(c.state))
+            if (changed && !finWatching(game)) refreshFinisherClaims()
             if (!finWatching(game)) return
             if (String(c.state || "") === "landed") {
                 stopWatchingFinisher(game)
@@ -1405,7 +1420,7 @@ Item {
                     finWatchRenewed = renewed
                     watchFinisherGame(game)
                 }
-                if (String(c.note || "") !== "" || c.lost === true || c.unreachable === true) refreshFinisherClaims()
+                if (changed || String(c.note || "") !== "" || c.lost === true || c.unreachable === true) refreshFinisherClaims()
             } else {
                 // The referee gave up on printing it, or no longer has it: the claims card says
                 // why and offers Try again.
@@ -1425,7 +1440,10 @@ Item {
             finCheckingGame = ""
             var c = res && res.ok === true && res.claim ? res.claim : null
             // Its row says what the core just said (0.8.2).
-            if (c) finClaims = FinUi.withClaim(finClaims, c)
+            if (c) {
+                finClaims = FinUi.withClaim(finClaims, c)
+                holdClaim(game, FinUi.acceptedState(c.state))
+            }
             if (c && String(c.state || "") === "landed") refreshCollections(null)
             // The referee lost it and it is being sent again: watched, so the resends go on and
             // Try again shows once the core gives up (0.7.2).
@@ -1442,7 +1460,36 @@ Item {
         }, 15000)
     }
 
-    function takeFinisherClaims(claims) {
+    // What a claim's row starts from when the list has none yet: the sheet's game title and NFT.
+    function finClaimBase(game) {
+        var g = String(game || "").toLowerCase()
+        var q = finIntent && finSheetGame() === g ? finIntent.quote : null
+        var title = q && typeof q.title === "string" && q.title !== "" ? q.title
+            : (finIntent && finSheetGame() === g ? String(finIntent.title || "") : "")
+        return { title: title, completion: q !== null && q !== undefined && q.nft === "completion" }
+    }
+
+    // Keeps (`on`) or lets go of a claim's row against older claims lists (0.9).
+    function holdClaim(game, on) {
+        var g = String(game || "").toLowerCase()
+        if (g === "") return
+        var next = {}
+        var k = Object.keys(finClaimHeld)
+        for (var i = 0; i < k.length; i++) if (k[i] !== g) next[k[i]] = finClaimHeld[k[i]]
+        if (on === true) next[g] = Date.now() + FinUi.CLAIM_HOLD_MS
+        finClaimHeld = next
+    }
+
+    function heldClaimGames() {
+        var now = Date.now()
+        var out = {}
+        var k = Object.keys(finClaimHeld)
+        for (var i = 0; i < k.length; i++) if (finClaimHeld[k[i]] > now) out[k[i]] = true
+        return out
+    }
+
+    function takeFinisherClaims(incoming) {
+        var claims = FinUi.mergeClaims(finClaims, incoming, heldClaimGames())
         finClaims = claims
         finClaimsRead = true
         // Copies still on its way (Pioneers was closed meanwhile): each is asked until it

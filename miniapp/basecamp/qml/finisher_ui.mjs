@@ -196,6 +196,63 @@ export function patchClaim(claims, gameId, change) {
     return withClaim(list, next)
 }
 
+// How long a claim seen accepted moments ago (a finished claim job, the referee's status) keeps
+// its row against a claims list that doesn't show it yet (0.9): the core answers one call at a
+// time, so a list asked before the change can arrive after it.
+export var CLAIM_HOLD_MS = 60 * 1000
+
+function claimRank(state) {
+    var s = String(state || "")
+    if (s === STATE_LANDED) return 3
+    if (s === "sent") return 2
+    if (s === "verified") return 1
+    return 0
+}
+
+// `claims` with the saved claim of `gameId` changed by `change`, or, when the list has none yet
+// (a first claim of the game, its list read before it started), a new one from `base`
+// ({title, completion}) and `change` (0.9): its row shows the moment the referee accepts, not
+// once a later claims list gets through.
+export function upsertClaim(claims, gameId, change, base) {
+    var list = Array.isArray(claims) ? claims : []
+    if (findClaim(list, gameId)) return patchClaim(list, gameId, change)
+    var g = String(gameId || "").trim().toLowerCase()
+    if (g === "" || !change || typeof change !== "object") return list
+    var b = base && typeof base === "object" ? base : {}
+    var next = { game_id: g, title: typeof b.title === "string" ? b.title : "", completion: b.completion === true, note: "" }
+    var c = Object.keys(change)
+    for (var j = 0; j < c.length; j++) {
+        if (change[c[j]] !== undefined) next[c[j]] = change[c[j]]
+    }
+    next.game_id = g
+    return withClaim(list, next)
+}
+
+// The core's claims list `incoming`, keeping each claim of `local` whose game is in `held`
+// ({game id: true}, the claims seen accepted moments ago) where the list doesn't show it yet or
+// shows it at an earlier state (0.9): its row never goes away and comes back.
+export function mergeClaims(local, incoming, held) {
+    var out = Array.isArray(incoming) ? incoming : []
+    var h = held && typeof held === "object" ? held : {}
+    var mine = Array.isArray(local) ? local : []
+    for (var i = 0; i < mine.length; i++) {
+        var c = mine[i] || {}
+        var g = String(c.game_id || "").toLowerCase()
+        if (g === "" || h[g] !== true || !acceptedState(c.state)) continue
+        var theirs = findClaim(out, g)
+        if (!theirs || claimRank(theirs.state) < claimRank(c.state)) out = withClaim(out, c)
+    }
+    return out
+}
+
+// Whether the core's `claim` (from finisher("status")) is new to `claims` or in another state.
+export function claimStateChanged(claims, claim) {
+    var c = claim && typeof claim === "object" ? claim : null
+    if (!c) return false
+    var old = findClaim(claims, c.game_id)
+    return !old || String(old.state || "") !== String(c.state || "")
+}
+
 // Right-to-left and other direction controls (U+061C, U+200E/F, U+202A-E, U+2066-9): a title
 // or app name with them could show reversed or run into the words around it (0.7.2).
 export function stripBidi(text) {
