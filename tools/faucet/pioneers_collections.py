@@ -51,7 +51,7 @@ DEFAULT_CREATE_OVERHEAD = 6_000_000
 DEFAULT_CREATE_PER_BYTE = 21
 DEFAULT_CREATE_MAX_STORED_BYTES = 1024 * 1024
 # One picture per copy (mint v2, app 0.7.0): each picture adds its manifest and piece sends on top
-# of its stored bytes. The faucet pays for up to DEFAULT_CREATE_MAX_PAID_PICTURES pictures (the owner,
+# of its stored bytes. The faucet pays for up to DEFAULT_CREATE_MAX_PAID_PICTURES pictures (decided
 # 2026-12-21: "faucet covers up to 100 items. more than that the user has to pay"); the creator's
 # own account pays for the rest. stored_bytes then covers the paid pictures plus the picture list.
 DEFAULT_CREATE_PER_PICTURE = 1_000_000

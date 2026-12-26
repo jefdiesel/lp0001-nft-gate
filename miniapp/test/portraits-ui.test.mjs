@@ -186,7 +186,7 @@ test('hand-off: refused plainly before anything is saved, in this order', () => 
   assert.equal(PortUi.handoffBlocked({ ...ok, listKnown: false, perCopy: false }), '', 'not known yet: the list is read first');
   const folder = '/data/portraits/abc';
   assert.equal(PortUi.handoffNoteApplies([{ path: folder + '/portrait-001.png' }, { path: folder + '/portrait-002.png' }], folder), true);
-  assert.equal(PortUi.handoffNoteApplies([{ path: folder + '/portrait-001.png' }, { path: '/Users/x/face.png' }], folder), false);
+  assert.equal(PortUi.handoffNoteApplies([{ path: folder + '/portrait-001.png' }, { path: '/home/x/face.png' }], folder), false);
   assert.equal(PortUi.handoffNoteApplies([{ path: folder + 'x/portrait-001.png' }], folder), false);
   assert.equal(PortUi.handoffNoteApplies([], folder), false);
   assert.equal(PortUi.handoffNoteApplies([{ path: folder + '/portrait-001.png' }], ''), false);
@@ -375,7 +375,7 @@ test('Main.qml: the hand-off reads the list, saves, then fills the existing add 
   assert.equal(h.waiting('start'), 0);
   assert.equal(h.waiting('faucet'), 0);
   // Other pictures chosen later: the note goes.
-  m.addPictures = [{ path: '/Users/x/face-1.png', name: 'face-1.png', stored: 100 }];
+  m.addPictures = [{ path: '/home/x/face-1.png', name: 'face-1.png', stored: 100 }];
   assert.equal(m.portraitNoteShown, false);
 });
 

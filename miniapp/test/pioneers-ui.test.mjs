@@ -297,7 +297,7 @@ test('ONE SDK path works against BOTH built-in logos_pioneers_core AND fake Name
   });
   const probedB = await new Promise((r) => sdkB.listWallets(r));
   const pickB = Ui.pickStartupWallet(probedB);
-  // 0.4.4 (the owner, 2026-12-17): built-in by default even with Names Wallet installed (Names Wallet 0.24.2
+  // 0.4.4 (decided 2026-12-17): built-in by default even with Names Wallet installed (Names Wallet 0.24.2
   // can't claim or enter). The SDK path to a Names Wallet is still tested below, chosen by hand.
   assert.equal(Ui.NAMES_WALLET_CAN_CLAIM, false);
   assert.equal(pickB.module, Ui.CORE_MODULE);
@@ -921,7 +921,7 @@ test('B12: StubModule answers art_pixels from committed fixtures and Main.qml pa
   const mainQml = readFileSync(new URL('../basecamp/qml/Main.qml', import.meta.url), 'utf8');
   assert.ok(mainQml.includes('id: artCanvas'), 'Main.qml must paint art onto Canvas');
   assert.ok(mainQml.includes('"art_pixels"'), 'Main.qml must call art_pixels');
-  assert.ok(!mainQml.includes('Art verified from LEZ'), 'the owner 2026-12-17: no Art verified line under the picture');
+  assert.ok(!mainQml.includes('Art verified from LEZ'), 'decided 2026-12-17: no Art verified line under the picture');
   assert.ok(!mainQml.includes('artDataUrl'), 'Main.qml must not reference artDataUrl');
 });
 
@@ -993,7 +993,7 @@ test('B14b: no usernames in UI; pioneer0001..pioneer1111 by entry number, Step 3
   );
   assert.equal(Ui.pioneerAfterEnterLine(112), 'You are Pioneer #112. Your LNS name pioneer0112 comes to your wallet shortly.');
 
-  // 3. Room log & actor display: #1..1111 -> pioneerNNNN (the owner 2026-12-17: every entrant gets a four-digit name).
+  // 3. Room log & actor display: #1..1111 -> pioneerNNNN (four-digit names, decided 2026-12-17).
   const acct = '4dpBX5AUouGXvRheG2bDmuMNDMiVsLwXh1tenYbVS4BH';
   const cache = { [acct]: 'alice' };
   assert.equal(Ui.formatEntryActor(acct, cache, 42), 'pioneer0042');
@@ -1073,7 +1073,7 @@ test('share on X: post text by state, fits one X post, names no account, number 
 
   const entered = Ui.shareText({ holdsNft: true, entered: true, number: 42, username: Ui.pioneerName(42), lnsName: 'alice' });
   assert.equal(entered, "I'm a Logos Pioneer: I entered the Logos Pioneers room on the Logos testnet. Posting order is bragging order.\n\nhttps://nameswallet.app/pioneers/");
-  // the owner 2026-12-17: no number and no name, or the X account is tied to the wallet's room account.
+  // Decided 2026-12-17: no number and no name, or the X account is tied to the wallet's room account.
   const past111Lns = Ui.shareText({ holdsNft: true, entered: true, number: 112, username: Ui.pioneerName(112), lnsName: 'alice' });
   const bad = Ui.shareText({ holdsNft: true, entered: true, number: 1, username: Ui.pioneerName(1), lnsName: 'Not A Name!' });
   for (const t of [entered, past111Lns, bad]) {
@@ -1418,7 +1418,7 @@ test("0.5.6: Your Pioneer item card: number once, name once, labelled facts, one
     { label: "Note", value: "\u201CThe future will be enciphered\u201D" },
     { label: "Test LEZ", value: "7,000,000 LEZ" },
   ]);
-  // the owner: "it says pioneer 4x and 0001 5x". The number shows once (the title), the name once.
+  // Review: "it says pioneer 4x and 0001 5x". The number shows once (the title), the name once.
   const all = [one.title, one.privacy, one.next].concat(one.facts.map(f => f.label + " " + f.value)).join(" | ");
   assert.equal((all.match(/0001/g) || []).length, 2, all);   // #0001 and pioneer0001
   assert.equal((all.match(/pioneer/gi) || []).length, 1, all);
@@ -1438,7 +1438,7 @@ test("0.5.6: Your Pioneer item card: number once, name once, labelled facts, one
   assert.ok(qml.includes('root.copyPost("card-share")'));
 });
 
-// ── 0.5.7: the built-in wallet answers at once while it syncs (the owner, 2026-12-18) ──
+// ── 0.5.7: the built-in wallet answers at once while it syncs (2026-12-18) ──
 
 test('0.5.7: sync view, address line, sync line, room line and "has it landed"', () => {
   const older = Ui.coreSyncView({ ok: true });

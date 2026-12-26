@@ -1680,7 +1680,7 @@ Item {
                         addName = "Orbit Postcards"
                         addCopies = "12"
                         addPictureMode = "file"
-                        addPicturePath = "/Users/example/Pictures/orbit.png"
+                        addPicturePath = "/home/example/Pictures/orbit.png"
                         loadLocalPicturePreview(addPicturePath)
                     } else if (stubMode === "add-form-multi") {
                         addFormOpen = true
@@ -1688,7 +1688,7 @@ Item {
                         addCopies = "104"
                         addPictureMode = "files"
                         var facePaths = []
-                        for (var fi = 104; fi >= 1; fi--) facePaths.push("file:///Users/example/Pictures/faces/face-" + fi + ".png")
+                        for (var fi = 104; fi >= 1; fi--) facePaths.push("file:///home/example/Pictures/faces/face-" + fi + ".png")
                         checkCollectionPictures(ColUi.sortPicturePaths(facePaths))
                     } else if (stubMode === "collections-claimed-percopy") {
                         colClaimLine = ColUi.claimStatusLine("done", "Pioneer Faces", 3, "")
@@ -1703,7 +1703,7 @@ Item {
                         addName = "Orbit Postcards"
                         addCopies = "12"
                         addPictureMode = "file"
-                        addPicturePath = "/Users/example/Pictures/orbit.png"
+                        addPicturePath = "/home/example/Pictures/orbit.png"
                         addBusy = true
                         addLine = ColUi.addStatusLine("upload", "Orbit Postcards", "")
                     } else if (stubMode === "add-done") {

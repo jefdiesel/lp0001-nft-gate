@@ -262,7 +262,7 @@ test('Recorded live v1 raw art fixture loads, verifies, and matches sha256', asy
 // ── 3. Zstandard decoder tests (real piece, 19 libzstd fixtures, limits, corrupt)
 
 test('zstdDecompress: live 3e65d85f piece + 19 libzstd vectors (levels 1/3/19, empty..1 MiB text..PNG)', () => {
-  // (1) the owner's real stored bytes from 3e65d85f piece fixture
+  // (1) Real stored bytes from 3e65d85f piece fixture
   const pieceTxBytes = Verify.b64decode(fxZstdPiece.result[0]);
   const pieceParsed = Chunk.parsePublicTx(pieceTxBytes);
   const pieceInst = Chunk.parseInstruction(pieceParsed.message);

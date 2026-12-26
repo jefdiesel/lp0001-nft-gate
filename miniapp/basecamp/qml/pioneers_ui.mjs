@@ -73,7 +73,7 @@ export var COST_SUMMARY_LINE =
  * - If Names Wallet (`names`) answered `get_config` with SDK 1.x (`SDK.speaks`), use it.
  * - Otherwise fall back to the built-in wallet (`logos_pioneers_core`).
  */
-// 0.4.4 (the owner, 2026-12-17, "Built-in by default"): Names Wallet 0.24.2 takes only generic private calls
+// 0.4.4 (decided 2026-12-17, "Built-in by default"): Names Wallet 0.24.2 takes only generic private calls
 // ("a call has no field action" on the claim) and has no on-chain membership proofs, so it can neither
 // claim nor enter. The app uses its own wallet even when Names Wallet is installed, and doesn't offer
 // the switch, until a Names Wallet release can do both; then set this to true.
@@ -180,7 +180,7 @@ export function formatEntryNumber(num) {
     return "#" + s
 }
 
-// ── Your Pioneer, the item card (the owner, 2026-12-17: "it has no balance or flow … it says pioneer 4x and 0001 5x") ──
+// ── Your Pioneer, the item card (review 2026-12-17: "it has no balance or flow … it says pioneer 4x and 0001 5x") ──
 // Laid out like the Names Wallet item page: a title, the privacy line, labelled facts, then what to do next.
 // The number shows once (the title) and the name once (a labelled fact). Nothing under the picture: the art
 // itself already says "Pioneer". The NFT copy on chain carries no number (every copy is the same picture);
@@ -240,7 +240,7 @@ export function pioneerItemView(o) {
     return { title: formatEntryNumber(num), privacy: ITEM_PRIVATE_LINE, facts: facts, next: "", entered: true }
 }
 
-// ── Share on X (the owner, 2026-12-17): a copy box with a link to the Pioneers page ──
+// ── Share on X (decided 2026-12-17): a copy box with a link to the Pioneers page ──
 // The claim puts the NFT in a private account, so a claimed-only post names no account and no number
 // (the number exists only once you enter the room). A name is used only if it is a valid LNS label.
 export var SHARE_URL = "https://nameswallet.app/pioneers/"
@@ -249,7 +249,7 @@ export var X_URL_LENGTH = 23   // X counts every link as 23 characters
 export function shareText(opts) {
     var o = opts || {}
     var num = Math.floor(Number(o.number) || 0)
-    // No entry number and no name in the post (the owner 2026-12-17): both point to the app wallet's room account, so
+    // No entry number and no name in the post (decided 2026-12-17): both point to the app wallet's room account, so
     // posting them would tie the X account to that wallet.
     if (o.entered === true && num > 0) {
         return "I'm a Logos Pioneer: I entered the Logos Pioneers room on the Logos testnet. Posting order is bragging order.\n\n" + SHARE_URL
@@ -276,7 +276,8 @@ export var PIONEER_NAME_BEFORE_LINE =
 
 export function pioneerName(number) {
     var n = Number(number)
-    // the owner 2026-12-17: every entrant, #1 to #1111, gets pioneerNNNN (four digits, as the room numbers #0001).
+    // Entry numbers #1 to #1111 map to pioneerNNNN (four digits, as the room numbers #0001). Only #1 to #14
+    // were handed their name; later hand-overs are paused (PIONEER_NAME_BEFORE_LINE).
     if (!isFinite(n) || Math.floor(n) !== n || n < 1 || n > Codec.DEFAULT_ROOM_CAP) return ""
     var s = String(n)
     while (s.length < 4) s = "0" + s

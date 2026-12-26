@@ -12,7 +12,7 @@
 #                                                  (exit 3 and the packaged SHA-256 if not)
 #   sh tools/bundle-helper.sh reset                 remove the copy, put the placeholder back
 #
-# Build order (Mac on the Mini, Linux in .github/workflows/lgx.yml): build pioneers-cli from this
+# Build order (Mac on a maintainer's Mac, Linux in .github/workflows/lgx.yml): build pioneers-cli from this
 # tree, `put` it, build the app package, `check` it. If packaging changed the binary (`check`
 # exits 3), `put` the packaged file and build again, as Names does.
 set -eu

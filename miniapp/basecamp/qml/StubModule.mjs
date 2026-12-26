@@ -260,7 +260,7 @@ var STUB_LNS_HELD = {
 }
 
 // Committed ChunkTech v2 zstd art fixtures (miniapp/test/fixtures/v2-zstd-manifest.json
-// and v2-zstd-piece-0.json) for the owner's Logos Pioneers CID so every stub state renders the picture.
+// and v2-zstd-piece-0.json) for the Logos Pioneers CID so every stub state renders the picture.
 var STUB_ART_TXS = {}
 STUB_ART_TXS["3e65d85f63b7e25852ebd2be318d4329b2ba9e6bc73b5fa1a66510bcc6b035da"] = [
     [
@@ -1043,7 +1043,7 @@ function stubReverseReply(account) {
  */
 // ── Portraits (0.8.0): answered from stub_portraits.mjs, which the core itself wrote ──
 
-var STUB_PORTRAITS_FOLDER = "/Users/example/Library/Application Support/Basecamp/module_data/logos_pioneers_core/default/portraits/5e0d6a91c3b27f48"
+var STUB_PORTRAITS_FOLDER = "/home/example/.local/share/Basecamp/module_data/logos_pioneers_core/default/portraits/5e0d6a91c3b27f48"
 
 function stubSeedProblem(seed) {
     var t = String(seed || "").replace(/^\s+|\s+$/g, "")
@@ -1373,7 +1373,7 @@ export function createStubBridge(mode) {
     var initialPendingCreate = (m === "add-pending" || m === "add-resume" || m === "add-resume-prover" || isAddAdopted) ? {
         name: "Orbit Postcards",
         copies: 12,
-        picture_path: "/Users/example/Pictures/orbit.png",
+        picture_path: "/home/example/Pictures/orbit.png",
         pasted_cid: "",
         step: "upload",
         faucet_tx: STUB_TX,
@@ -1536,7 +1536,7 @@ export function createStubBridge(mode) {
             return JSON.stringify({
                 ok: true,
                 version: "0.6.2",
-                wallet_dir: "/Users/example/.config/logos-pioneers/wallet",
+                wallet_dir: "/home/example/.config/logos-pioneers/wallet",
                 wallet_ready: true,
                 wallet_error: null,
                 network: {
@@ -2286,7 +2286,7 @@ export function createStubBridge(mode) {
                     error: "The Logos Pioneers helper is out of date. Press Update proving tools."
                 })
             }
-            var p = String(a[0] || "/Users/example/Pictures/orbit.png")
+            var p = String(a[0] || "/home/example/Pictures/orbit.png")
             var px = stubArtPixels("128").value
             var pSlash = p.lastIndexOf("/")
             return JSON.stringify({

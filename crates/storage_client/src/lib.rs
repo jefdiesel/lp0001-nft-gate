@@ -419,7 +419,7 @@ mod tests {
     use super::*;
 
     const IMAGE: &[u8] = b"a small test image, not a real NFT";
-    /// A CID a real Logos Storage node returned (reviewer, M2, 2026-11-20 15:46Z).
+    /// A CID a real Logos Storage node returned (2026-11-20 15:46Z).
     const REAL_CID: &str = "zDvZRwzm78buYYJGskHsMFmAQ9PbhZRRg8DgLUMhiGoUAqKewsiC";
 
     fn upload() -> (FakeStorage, StorageClient, String) {

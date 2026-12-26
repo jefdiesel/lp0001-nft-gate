@@ -266,8 +266,8 @@ unchanged. Source: `programs/mint/src/mint_v3.rs`, guest bin `lp0001-mint-v3`, t
 - With `minter = Some(m)` a claim is refused unless `payer == m` and the transaction declares
   `m`'s native balance as a signer and `m` signs (`app collection-claim` does this). Copies are
   numbered in claim order by the same `copy_pda(config, holding)` records as v2.
-- Deployed by `~/lp0001-official/official-deploy-mint-v3.sh <tree>` on the mbp (ids in
-  `mint-v3-ids.env` there), the v2 script with its own state, work and bin paths.
+- Deployed by the deployer's own copy of the v2 deploy script, with its own state, work and bin
+  folders; the ids above are the ones it recorded.
 
 ### First v3 collection: Gauntlet Run Finishers (2026-12-24)
 
@@ -276,7 +276,7 @@ unchanged. Source: `programs/mint/src/mint_v3.rs`, guest bin `lp0001-mint-v3`, t
 | Config | `5rgtCwddmHHBQUGVx4urwegDGtBundP7Qca8y99LHHSX` |
 | Definition (collection id) | `8txFF6wdRoe529AWqUGbH6Z2cF3xeTJ2pNZ8SuUALeGz` |
 | Master | `5TYMrexM9QrjyMQ66bQZ8qBLB8J3z49BmyTK1g3jrtRY` |
-| Minter = treasury | referee `2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD` (wallet on the M2, `~/lez-chain/referee-wallet`) |
+| Minter = treasury | referee `2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD` (its wallet is kept in the referee's wallet folder, on the referee's machine) |
 | Price / supply | 0 / 100,000 copies (printable supply 100,001) |
 | Picture | `cid://zz3MgqSM55CSwxPKiY3hPB534ZP2cnf5SNqKVtssaFuzPyNJiVv9p` (ChunkTech v2, 960x720 PNG, last frame of the void-ascent video) |
 | Init tx | `f157dcce3d2c28eb4e83fabbb4e889d84ee104dec3b61cf0daffafe81aab5088` (block 28527) |
@@ -288,8 +288,8 @@ Known limits:
   wallet's default gas limit (10,000,000) the reserve is about 80M, so the refused test claim ran
   with the test wallet's `gas_limit` lowered to 300,000 for that one run (a full claim uses about
   73k gas). Normal claims are not affected: they are measured.
-- On the M2, referee commands need `RISC0_SERVER_PATH=~/lez-chain/referee-bin/r0vm` (r0vm 3.1.0);
-  the M2's own `~/lez-chain/bin/r0vm` is 3.0.5.
+- On the referee's machine, referee commands need `RISC0_SERVER_PATH` set to an r0vm 3.1.0; the
+  older r0vm 3.0.5 also on that machine won't do.
 
 ## Mint v4 (the minter writes a note on each copy), deployed 2026-12-25
 
@@ -313,8 +313,7 @@ copy's record. A separate immutable program; mint v1, v2 and v3 are unchanged. S
   most 1,024 bytes) at the same `copy_pda(config, holding)` as v2/v3.
 - Logos Pioneers never claims on v4 itself (its helper sends v3's claim): a v4 collection's Claim
   is refused before anything is sent.
-- Deployed by `~/lp0001-official/official-deploy-mint-v4.sh` on the mbp (ids in
-  `mint-v4-ids.env` there).
+- Deployed by the deployer's own v4 deploy script; the ids above are the ones it recorded.
 
 ### First v4 collection: Santa Run Completion (2026-12-25)
 

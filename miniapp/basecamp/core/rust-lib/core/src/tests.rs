@@ -1841,7 +1841,7 @@ fn installer_script_installs_from_local_files_and_rejects_bad_checksums() {
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 
-    // 5. The script never replaces a link at the r0vm path (the Mini's guard), even when the link
+    // 5. The script never replaces a link at the r0vm path (a guard wrapper), even when the link
     //    gives the wrong version, and two installers writing one folder at once both finish with
     //    one good r0vm and no temporary files.
     let link_dir = temp_dir("install-direct-link");
@@ -3104,7 +3104,7 @@ fn shared_prover_lookup_order_names_reuse_and_wrong_version() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
-/// "Install proving tools" fills the shared folder from what's there: links win (the Mini's guard
+/// "Install proving tools" fills the shared folder from what's there: links win (a guard
 /// wrapper), never towards `r0vm.real`; a link already at the shared path is never replaced.
 #[cfg(unix)]
 #[test]

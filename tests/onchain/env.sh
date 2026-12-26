@@ -34,7 +34,7 @@ if command -v r0vm >/dev/null 2>&1; then echo "STOP: r0vm is on PATH (brief §6)
 if [ "${LP0001_REAL_PROVING:-0}" = 1 ]; then
   # A chain that verifies real receipts (the public rc3 chain): no development receipts, no r0vm
   # server, only the in-process CPU prover on 4 threads, and only gate-cli built with `prove`
-  # (a CLI without it would fall back to an external r0vm on all cores: the Mini's panic path).
+  # (a CLI without it would fall back to an external r0vm on all cores, which can panic a 16 GB machine).
   unset RISC0_DEV_MODE RISC0_SERVER_PATH
   export RISC0_PROVER=local RAYON_NUM_THREADS=4
   case $CLI in *gate-cli-prove) ;; *) echo "STOP: real proving needs gate-cli-prove, not $CLI"; exit 1 ;; esac

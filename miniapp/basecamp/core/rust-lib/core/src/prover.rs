@@ -7,7 +7,7 @@
 //!   Names Wallet's `~/.config/logos-names/bin/r0vm`, then the copy older Pioneers versions put
 //!   beside the helper. Each must answer `--version` with exactly 3.1.0, or it counts as missing.
 //! - "Install proving tools" fills the shared folder: it keeps a good one, links to an existing
-//!   good link (on the Mini that is the r0vm guard wrapper; never `r0vm.real`), copies an existing
+//!   good link (such as a guard wrapper; never `r0vm.real`), copies an existing
 //!   good file, or downloads RISC Zero's own archive (SHA-256 pinned). It never replaces a link.
 //! - **The helper ships inside the package (0.7.0).** The app passes the path and SHA-256 of
 //!   `qml/bundled/pioneers`; the core checks the bytes and puts them at `<data_dir>/bin/pioneers`
@@ -169,7 +169,7 @@ fi
 if [ "$R0VM_OK" -eq 1 ]; then
   echo "Keeping existing $R0VM_DEST ($R0VM_VER)"
 elif [ -L "$R0VM_DEST" ]; then
-  # A link (on the Mini: the r0vm guard) is never replaced or followed and overwritten.
+  # A link (such as a guard wrapper) is never replaced or followed and overwritten.
   echo "$R0VM_DEST is a link that doesn't give r0vm 3.1.0, so it was left as it is" >&2
   exit 8
 elif [ -n "$PROVER_URL" ]; then
@@ -385,7 +385,7 @@ pub fn find_r0vm(data_dir: &Path, cfg: &NetworkConfig, helper: Option<&Path>) ->
 pub enum SharedProver {
     /// The shared folder already had the right version.
     Kept,
-    /// The shared entry is now a link to this existing good link's target (the Mini's guard).
+    /// The shared entry is now a link to this existing good link's target (a guard wrapper, say).
     Linked(PathBuf),
     /// The shared entry is now a copy of this existing good file (for example Names Wallet's).
     Copied(PathBuf),
@@ -412,7 +412,7 @@ fn is_r0vm_real(p: &Path) -> bool {
 
 /// Fills the shared folder from what this computer already has, without downloading: keeps a
 /// good shared `r0vm`; else links to the target of an existing good link (checked first, so on
-/// the Mini the shared entry points at the r0vm guard wrapper; never at `r0vm.real`); else copies
+/// a machine with a guard wrapper the shared entry points at it; never at `r0vm.real`); else copies
 /// an existing good file. Returns [`SharedProver::NeedsDownload`] when there is nothing to use.
 /// Never replaces or writes through a link already at the shared path.
 pub fn adopt_shared_r0vm(
@@ -438,7 +438,7 @@ pub fn adopt_shared_r0vm(
         .collect();
     let dir = shared_prover_dir(home);
 
-    // Links first: on the Mini every r0vm is a link to the guard wrapper.
+    // Links first: where every r0vm is a link to a guard wrapper, the shared entry links there too.
     for cand in &others {
         let Ok(meta) = std::fs::symlink_metadata(cand) else {
             continue;

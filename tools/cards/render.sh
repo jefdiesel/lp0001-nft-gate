@@ -3,8 +3,8 @@
 # Offscreen Qt QML card renderer wrapper.
 # Usage: tools/cards/render.sh <card-payload.json>
 #
-# Uses the same `qml` binary + offscreen env as `$BUILD_ROOT/pioneers-render/render.sh`
-# on the Mac mini, and auto-discovers Qt in PATH or `/nix/store` when env vars aren't pre-set.
+# Uses the `qml` binary + offscreen env of an existing render script (CARDS_RENDER_SCRIPT) when
+# given, and auto-discovers Qt in PATH or `/nix/store` when env vars aren't pre-set.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -16,29 +16,29 @@ if [ -z "$JSON_PATH" ] || [ ! -f "$JSON_PATH" ]; then
   exit 2
 fi
 
-# Optionally source Mini render env override if provided (e.g. CARDS_QT_ENV=/path/to/qt-env.sh).
+# Optionally source a render env override if provided (e.g. CARDS_QT_ENV=/path/to/qt-env.sh).
 if [ -n "${CARDS_QT_ENV:-}" ] && [ -f "$CARDS_QT_ENV" ]; then
   # shellcheck disable=SC1090
   source "$CARDS_QT_ENV"
 fi
 
-# Locate `qml` binary: explicit QML_BIN -> PATH (`qml` / `qml6`) -> $BUILD_ROOT render env -> /nix/store.
+# Locate `qml` binary: explicit QML_BIN -> PATH (`qml` / `qml6`) -> CARDS_RENDER_SCRIPT -> /nix/store.
 QML_BIN=${QML_BIN:-}
 if [ -z "$QML_BIN" ]; then
   if command -v qml >/dev/null 2>&1; then
     QML_BIN=$(command -v qml)
   elif command -v qml6 >/dev/null 2>&1; then
     QML_BIN=$(command -v qml6)
-  elif [ -f "$BUILD_ROOT/pioneers-render/render.sh" ]; then
-    # Extract QML binary path from the Mini's render script if present.
-    MINI_QML=$(grep -oE '/[^"'\'' ]+/bin/qml6?' $BUILD_ROOT/pioneers-render/render.sh | head -1 || true)
-    if [ -n "$MINI_QML" ] && [ -x "$MINI_QML" ]; then
-      QML_BIN="$MINI_QML"
+  elif [ -n "${CARDS_RENDER_SCRIPT:-}" ] && [ -f "$CARDS_RENDER_SCRIPT" ]; then
+    # Extract the QML binary path from the given render script.
+    SCRIPT_QML=$(grep -oE '/[^"'\'' ]+/bin/qml6?' "$CARDS_RENDER_SCRIPT" | head -1 || true)
+    if [ -n "$SCRIPT_QML" ] && [ -x "$SCRIPT_QML" ]; then
+      QML_BIN="$SCRIPT_QML"
     fi
   fi
 fi
 
-# Fallback: Nix store Qt 6 (macOS / Linux dev & Mini Nix environments).
+# Fallback: Nix store Qt 6 (macOS / Linux dev and Nix environments).
 if [ -z "$QML_BIN" ] && [ -d /nix/store ]; then
   for cand in /nix/store/*-qtdeclarative-*/bin/qml; do
     if [ -x "$cand" ]; then

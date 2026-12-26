@@ -2182,7 +2182,7 @@ pub struct CreatePricing {
     pub max_paid_pictures: u64,
 }
 
-/// The faucet pays for up to this many pictures of a per-copy collection (the owner, 2026-12-21:
+/// The faucet pays for up to this many pictures of a per-copy collection (decided 2026-12-21:
 /// "faucet covers up to 100 items. more than that the user has to pay").
 pub const DEFAULT_CREATE_MAX_PAID_PICTURES: u64 = 100;
 
