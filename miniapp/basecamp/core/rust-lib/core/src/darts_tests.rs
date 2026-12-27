@@ -740,8 +740,8 @@ fn held_copies_get_their_print_block_once_from_the_chain_else_from_the_list() {
             .block,
         0
     );
-    // The list comes first: a copy not searched on chain yet takes the list's block, and then
-    // needs no search.
+    // The list's block shows at once, and the chain is still searched once: its block wins
+    // (a referee can keep a block the testnet later replaced).
     let mut first = held_test_copy();
     first.config = fake(47);
     first.holding = fake(48);
@@ -755,7 +755,7 @@ fn held_copies_get_their_print_block_once_from_the_chain_else_from_the_list() {
         .find(|c| c.holding == first.holding)
         .unwrap();
     assert_eq!(got.block, 7);
-    assert!(!got.wants_print_block());
+    assert!(got.wants_print_block());
     // A claim's holding transaction is kept on its held copy, with no chain reads.
     let mut anchorless = held_test_copy();
     anchorless.config = fake(49);
@@ -1255,4 +1255,49 @@ fn only_a_landed_nft_of_another_collection_counts_as_moved_for_either_kind() {
     };
     assert_eq!(checked.mint_program(MINT_V3, MINT_V4), MINT_V4);
     let _ = (chain_with_finisher(), view_of);
+}
+
+#[test]
+fn the_chain_block_replaces_a_block_the_list_gave() {
+    // A referee can keep a block the testnet later replaced (darts #1 and #2 were listed one
+    // block late): the list's block shows until the chain is read once, then the chain's wins.
+    let dir = temp_dir("darts-chain-wins");
+    let record = test_record_id();
+    let listed = |holding: &str, block: u64| finisher::PrintedCopy {
+        number: 1,
+        holding: holding.to_owned(),
+        rows: live_rows(),
+        block,
+        ..Default::default()
+    };
+    collections::CollectionsLocalState::update(&dir, |st| {
+        st.record_copy(HeldCopyRecord {
+            holding_tx: "ab".repeat(32),
+            ..held_test_copy()
+        })
+    })
+    .unwrap();
+    collections::fill_blocks_from_list(&dir, TEST_V4_DEF, &[listed(TEST_HOLD, 31576)]);
+    let st = collections::CollectionsLocalState::load(&dir);
+    let got = st.copies.iter().find(|c| c.holding == TEST_HOLD).unwrap();
+    assert_eq!(got.block, 31576);
+    assert!(got.wants_print_block());
+    let mut reads = FakeBlocks {
+        tip: 31579,
+        record,
+        reads: Default::default(),
+        fail_at: 0,
+    };
+    assert!(collections::fill_print_blocks_with(&dir, &mut reads));
+    let st = collections::CollectionsLocalState::load(&dir);
+    let got = st.copies.iter().find(|c| c.holding == TEST_HOLD).unwrap();
+    assert_eq!((got.block, got.block_read), (31575, true));
+    assert!(!got.wants_print_block());
+    // Read once: a later list can't move it back.
+    collections::fill_blocks_from_list(&dir, TEST_V4_DEF, &[listed(TEST_HOLD, 31576)]);
+    let st = collections::CollectionsLocalState::load(&dir);
+    assert_eq!(
+        st.copies.iter().find(|c| c.holding == TEST_HOLD).unwrap().block,
+        31575
+    );
 }

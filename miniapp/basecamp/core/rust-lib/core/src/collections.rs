@@ -1441,10 +1441,12 @@ impl HeldCopyRecord {
             .unwrap_or_default()
     }
 
-    /// Whether the block it was printed in is still to be looked for: a copy the referee
-    /// printed (no claim transaction of this wallet's), its block unknown and not searched yet.
+    /// Whether the block it was printed in is still to be looked for on chain: a copy the
+    /// referee printed (no claim transaction of this wallet's), not searched yet. A block the
+    /// referee's list gave is only a stand-in until then: the chain's answer wins (0.9.0; a
+    /// referee can keep a block the testnet later replaced).
     pub fn wants_print_block(&self) -> bool {
-        self.block == 0 && self.tx.is_empty() && !self.block_read && !self.holding.is_empty()
+        self.tx.is_empty() && !self.block_read && !self.holding.is_empty()
     }
 }
 
@@ -1908,8 +1910,10 @@ pub fn fill_print_blocks_with<R: BlockReads>(data_dir: &Path, reads: &mut R) -> 
             if let Some(r) = st
                 .copies
                 .iter_mut()
-                .find(|r| r.config == rec.config && r.holding == rec.holding && r.block == 0)
+                .find(|r| r.config == rec.config && r.holding == rec.holding && !r.block_read)
             {
+                // The chain's block replaces one the referee's list gave; a print not found
+                // keeps the list's.
                 if let Some(n) = found {
                     r.block = n;
                 }
@@ -1977,7 +1981,8 @@ pub fn keep_claim_holding_txs(data_dir: &Path) {
 
 /// Gives a held copy of `collection` (an NFT definition) that the referee printed (no claim
 /// transaction of this wallet's) the block the referee's list says (0.9.0), when it has none
-/// yet. The list comes first; the chain is read for the copies it doesn't give a block for.
+/// yet. That block shows until the chain is read once: the chain's block then wins, and the
+/// list's stays only when the chain can't name one.
 pub fn fill_blocks_from_list(
     data_dir: &Path,
     collection: &str,
