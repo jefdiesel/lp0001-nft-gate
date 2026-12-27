@@ -232,8 +232,9 @@ case "$sub" in
       b=$(cat "$wdir/offchain-binding" 2>/dev/null || echo 00)
       # Helper 0.4.0: the proof's slot, window and binding, then the send mark, on stderr just
       # before it is sent; "prove-waits" keeps it at work after that (its block, the wallet).
+      # "prove-no-mark": a helper from before the SENDING_PROOF line.
       echo "SENDS_MARKED 1" >&2
-      echo "SENDING_PROOF {{\"slot\":\"{TEST_SLOT}\",\"slot_pda\":\"{TEST_GATE}\",\"not_before\":1200000,\"expires_at\":4800000,\"binding\":\"$b\"}}" >&2
+      [ -f "$wdir/prove-no-mark" ] || echo "SENDING_PROOF {{\"slot\":\"{TEST_SLOT}\",\"slot_pda\":\"{TEST_GATE}\",\"not_before\":1200000,\"expires_at\":4800000,\"binding\":\"$b\"}}" >&2
       echo "SENDING_TX {TEST_TX}" >&2
       while [ -f "$wdir/prove-waits" ]; do sleep 0.05; done
       echo "{{\"tx\":\"{TEST_TX}\",\"block\":30,\"slot\":\"{TEST_SLOT}\",\"slot_pda\":\"{TEST_GATE}\",\"binding\":\"$b\",\"caller_identity\":\"x\",\"not_before\":1200000,\"expires_at\":4800000,\"pay_net_debit\":\"4600000\",\"refund_pending\":\"0\",\"dry_run_fee\":\"4600000\",\"dry_run_reserve\":\"9000000\"}}"
@@ -7900,7 +7901,17 @@ fn offchain_proof_waits_for_a_block_once_sent_and_is_done_before_its_helper_ends
     );
     assert!(wdir.join("prove-waits").exists());
 
-    // The helper ends with its own answer: done is kept.
+    // The helper ends with its own answer: done is kept, the same pass and the same send time.
+    let sent_ms = || {
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("provider.json")).unwrap()).unwrap();
+        saved["requests"]
+            .as_array()
+            .and_then(|l| l.iter().find(|r| r["id"] == id.as_str()))
+            .and_then(|r| r["sent_ms"].as_u64())
+    };
+    let first_sent = sent_ms();
+    assert!(first_sent.is_some(), "{first_sent:?}");
     std::fs::remove_file(wdir.join("prove-waits")).unwrap();
     for _ in 0..200 {
         if !wdir.join(".helper-running").exists() {
@@ -7911,7 +7922,65 @@ fn offchain_proof_waits_for_a_block_once_sent_and_is_done_before_its_helper_ends
     std::thread::sleep(Duration::from_millis(300));
     let after = env_of(&core.membership_proof_status(&app, &id));
     assert_eq!(after["value"]["state"], "done", "{after}");
-    assert_eq!(after["value"]["status"]["state"], "ready", "{after}");
+    assert_eq!(
+        after["value"]["status"], ready["value"]["status"],
+        "{after}"
+    );
+    assert_eq!(sent_ms(), first_sent);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A helper from before the SENDING_PROOF line: no early stage (it stays proving while the helper
+/// runs), then sent and done from the helper's own answer, as before core 0.7.0's change.
+#[test]
+fn offchain_proof_from_a_helper_without_the_sending_line_ends_as_before() {
+    let dir = temp_dir("offchain-nomark");
+    let helper = write_fake_helper(&dir, true, "ok");
+    let fact = Arc::new(Mutex::new(None));
+    let chain = spawn_fact_chain(fact.clone());
+    let cfg = test_cfg(&chain.url, "");
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper));
+    let _ = status_synced(&mut core);
+    let wdir = dir.join("wallet");
+    std::fs::write(wdir.join("holds"), "").unwrap();
+    let app = Caller::App("my_club_ui".to_owned());
+    let owner = Caller::App(OWNER_APP.to_owned());
+    let want = crate::sdk::offchain_binding(&cfg, TEST_COL, "my_club_ui", "Open", APP_NONCE)
+        .map(hex::encode)
+        .unwrap();
+    std::fs::write(wdir.join("offchain-binding"), &want).unwrap();
+    std::fs::write(wdir.join("prove-no-mark"), "").unwrap();
+    std::fs::write(wdir.join("prove-waits"), "").unwrap();
+    // The pass is readable from the start: only the helper's answer may make it done here.
+    let nb = crate::jobs::now_ms() - crate::jobs::now_ms() % 600_000;
+    *fact.lock().unwrap() = Some(fact_bytes(&want, nb, nb + 3_600_000));
+    let id = env_of(&core.request_membership_proof(&app, &offchain_ask("Open")))["value"]
+        ["request"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        env_of(&core.approve_request(&owner, &id, ""))["success"],
+        true
+    );
+    let proving = wait_offchain(&mut core, &app, &id, |v| {
+        v["value"]["status"]["state"] == "proving"
+    });
+    assert_eq!(proving["value"]["state"], "running", "{proving}");
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(25));
+        let v = env_of(&core.membership_proof_status(&app, &id));
+        assert_eq!(v["value"]["state"], "running", "{v}");
+        assert_eq!(v["value"]["status"]["state"], "proving", "{v}");
+    }
+    std::fs::remove_file(wdir.join("prove-waits")).unwrap();
+    let ready = wait_offchain(&mut core, &app, &id, |v| v["value"]["state"] == "done");
+    assert_eq!(ready["value"]["status"]["state"], "ready", "{ready}");
+    assert_eq!(ready["value"]["status"]["proof"]["tx_hash"], TEST_TX);
+    assert_eq!(
+        ready["value"]["status"]["proof"]["expires_at"],
+        nb + 3_600_000
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
