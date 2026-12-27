@@ -1592,10 +1592,17 @@ pub const REASON_MOVED: &str = "moved";
 /// The claim's NFT holding was opened for the game's earlier collection (0.9.0): a new one is
 /// opened for the collection listed now, and the stored run record is kept.
 pub const REASON_NEW_HOLDING: &str = "new_holding";
+/// The same, for a run other than the one whose record is stored (0.9.0): its record is stored
+/// and paid for as usual, so the sheet doesn't say it is kept.
+pub const REASON_NEW_HOLDING_NEW_RUN: &str = "new_holding_new_run";
 
 /// What a claim whose holding was opened for the game's earlier collection says when it goes on
 /// with a new holding (0.9.0).
 pub const NEW_HOLDING_WORDS: &str = "This game's NFT moved to a new collection, so Logos Pioneers opens a new NFT holding for it. Your stored run record is kept, so it isn't paid for again.";
+/// [`NEW_HOLDING_WORDS`] without the stored-record sentence: for a new run, and as the claim's
+/// step line (true either way).
+pub const NEW_HOLDING_NEW_RUN_WORDS: &str =
+    "This game's NFT moved to a new collection, so Logos Pioneers opens a new NFT holding for it.";
 
 /// Which NFT a run handed over now is claimed for.
 #[derive(Debug, Clone, PartialEq, Eq)]

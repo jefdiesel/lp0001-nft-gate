@@ -167,6 +167,11 @@ test('rows: a game that needs a newer app, and a game\'s earlier collection', ()
   assert.equal(FinUi.reasonLine('moved'), FinUi.REASON_MOVED_LINE);
   assert.equal(FinUi.reasonLine('new_holding'), FinUi.REASON_NEW_HOLDING_LINE);
   assert.ok(FINISHER_RS.includes(`pub const NEW_HOLDING_WORDS: &str = "${FinUi.REASON_NEW_HOLDING_LINE}";`));
+  // A new run's record is stored and paid for: its line doesn't say the record is kept.
+  assert.equal(FinUi.reasonLine('new_holding_new_run'), FinUi.REASON_NEW_HOLDING_NEW_RUN_LINE);
+  assert.ok(!/stored run record/.test(FinUi.REASON_NEW_HOLDING_NEW_RUN_LINE));
+  assert.ok(FINISHER_RS.replace(/=\s+"/g, '= "').includes(`pub const NEW_HOLDING_NEW_RUN_WORDS: &str = "${FinUi.REASON_NEW_HOLDING_NEW_RUN_LINE}";`));
+  assert.ok(FINISHER_RS.includes('pub const REASON_NEW_HOLDING_NEW_RUN: &str = "new_holding_new_run";'));
   // The core reads the flags; the app keeps them on each listed collection.
   const { list, state } = screen('copies-grid-rows');
   const merged = ColUi.mergeCollectionsList(list.collections, state.copies, '').items;

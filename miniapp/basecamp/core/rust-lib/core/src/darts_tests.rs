@@ -1372,3 +1372,43 @@ fn the_held_copies_view_says_which_copies_still_wait_for_their_print_block() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_run_after_the_move_opens_a_new_holding_and_pays_for_its_record() {
+    let fx = fixture("darts-switch-a-new-run");
+    let mut core = fx.core_v4();
+    let stored = replay_text(GAME, ROOT, "WON");
+    let old_hold = fake(0x6e);
+    save(&fx.dir, GAME, |c| {
+        c.title = "Gauntlet Run".to_owned();
+        c.root = format!("cid://{ROOT}");
+        c.config = FIN_CONFIG.to_owned();
+        c.definition = FIN_DEF.to_owned();
+        c.replay_cid = REPLAY_CID.to_owned();
+        c.replay_sha256 = sha(&stored);
+        c.upload_started = true;
+        c.holding = old_hold.clone();
+        c.holding_open = true;
+        c.holding_tx = "aa".repeat(32);
+        c.submitted = true;
+        c.state = "refused".to_owned();
+        // The stored run was refused as already used, so it can't go on: the next claim is a
+        // new run's (an unspent stored run would go on instead, and keep its record).
+        c.last_code = "REPLAY_USED".to_owned();
+    });
+    with_v4_target(&fx);
+    // Another winning run of the same game: its record is new, so the sheet prices it and
+    // doesn't say a stored record is kept.
+    let mut other: Value = serde_json::from_str(&stored).unwrap();
+    other["steps"] = json!(121);
+    let other = other.to_string();
+    assert_ne!(sha(&other), sha(&stored));
+    let q = call(&mut core, "quote", &params(&other));
+    assert_eq!(q["ok"], true, "{q}");
+    assert_eq!(q["reason"], finisher::REASON_NEW_HOLDING_NEW_RUN, "{q}");
+    assert_ne!(q["costs"]["storage"], "0", "{q}");
+    assert_ne!(q["costs"]["holding"], "0", "{q}");
+    assert!(!finisher::NEW_HOLDING_NEW_RUN_WORDS.contains("stored run record"));
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}

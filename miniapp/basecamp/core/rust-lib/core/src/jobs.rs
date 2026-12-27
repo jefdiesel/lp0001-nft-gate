@@ -4435,7 +4435,7 @@ fn run_finisher_claim_job(
             RefereeReply::NoAnswer(_) => return fail("", finisher::NO_ANSWER_WORDS.to_owned()),
             RefereeReply::NotFound | RefereeReply::Refused { .. } => {}
         }
-        set_step(store, id, "holding", finisher::NEW_HOLDING_WORDS);
+        set_step(store, id, "holding", finisher::NEW_HOLDING_NEW_RUN_WORDS);
         save_claim(&dir, game_id, |c| {
             c.holding = String::new();
             c.holding_open = false;
@@ -4444,7 +4444,7 @@ fn run_finisher_claim_job(
             c.submitted = false;
             c.last_code = String::new();
             c.note = String::new();
-            c.message = finisher::NEW_HOLDING_WORDS.to_owned();
+            c.message = finisher::NEW_HOLDING_NEW_RUN_WORDS.to_owned();
         });
         claim = load_claim(&dir, game_id).unwrap_or(claim);
     }
@@ -5033,8 +5033,11 @@ pub fn finisher_quote(
     let new_holding = work
         .as_ref()
         .is_some_and(|c| c.holding_moved(&col.definition));
-    let reason = if new_holding {
+    // The stored record is kept only when this is the run it was stored for.
+    let reason = if new_holding && reuse_replay {
         finisher::REASON_NEW_HOLDING
+    } else if new_holding {
+        finisher::REASON_NEW_HOLDING_NEW_RUN
     } else {
         reason
     };

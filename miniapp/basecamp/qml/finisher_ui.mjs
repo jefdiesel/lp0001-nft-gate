@@ -107,6 +107,7 @@ export function randomPictureQuote(quote, definitions) {
 // a claim whose NFT holding was opened for the earlier collection (as the core's words).
 export var REASON_MOVED_LINE = "This game's NFT moved to a new collection. Your copy of the earlier one stays yours, and this run can claim one from the new collection."
 export var REASON_NEW_HOLDING_LINE = "This game's NFT moved to a new collection, so Logos Pioneers opens a new NFT holding for it. Your stored run record is kept, so it isn't paid for again."
+export var REASON_NEW_HOLDING_NEW_RUN_LINE = "This game's NFT moved to a new collection, so Logos Pioneers opens a new NFT holding for it."
 
 // The sheet's line on why it offers this NFT ("" when its headline says all).
 export function reasonLine(reason) {
@@ -118,6 +119,7 @@ export function reasonLine(reason) {
     if (r === "earlier_clean") return REASON_EARLIER_CLEAN_LINE
     if (r === "moved") return REASON_MOVED_LINE
     if (r === "new_holding") return REASON_NEW_HOLDING_LINE
+    if (r === "new_holding_new_run") return REASON_NEW_HOLDING_NEW_RUN_LINE
     return ""
 }
 
