@@ -9414,11 +9414,21 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
                     spacing: 12
 
-                    RowLayout {
+                    // Title, count and Refresh on one line; in a narrow window (390 px) the count goes
+                    // under the title and Refresh stays top right, where the three ran off the card's
+                    // right edge (0.9). The switch is measured from the three items, not a fixed width.
+                    GridLayout {
+                        id: roomHead
+                        readonly property bool narrow: roomCol.width < roomTitle.implicitWidth + roomCount.implicitWidth + roomRefreshBtn.implicitWidth + 3 * columnSpacing
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: 4
+                        columnSpacing: 10
+                        rowSpacing: 8
 
                         Text {
+                            id: roomTitle
+                            Layout.row: 0
+                            Layout.column: 0
                             textFormat: Text.PlainText
                             text: "> THE ROOM"
                             color: "#4af626"
@@ -9429,6 +9439,10 @@ Item {
                         }
 
                         Rectangle {
+                            id: roomCount
+                            Layout.row: roomHead.narrow ? 1 : 0
+                            Layout.column: roomHead.narrow ? 0 : 1
+                            Layout.columnSpan: roomHead.narrow ? 4 : 1
                             radius: 3
                             color: root.roomFull ? "#291d08" : "#0e2413"
                             border.width: 1
@@ -9448,10 +9462,16 @@ Item {
                             }
                         }
 
-                        Item { Layout.fillWidth: true }
+                        Item {
+                            Layout.row: 0
+                            Layout.column: 2
+                            Layout.fillWidth: true
+                        }
 
                         Rectangle {
                             id: roomRefreshBtn
+                            Layout.row: 0
+                            Layout.column: 3
                             radius: 4
                             color: refreshMouse.containsMouse ? "#16381d" : "#0c1c10"
                             border.width: 1

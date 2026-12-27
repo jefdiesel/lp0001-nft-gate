@@ -2272,3 +2272,42 @@ test('0.9: the game claim sheet says "about X (at most Y)" from the core 0.7.0 q
   assert.equal(FinUi.likelyCost({ costs: { likely_total: '-3' } }, 'total'), -1);
   assert.equal(FinUi.costWords(-1, '7'), 'about 7 LEZ');
 });
+
+test('0.9: the Room header stays inside the card at 390 px: the count goes under the title, Refresh keeps its size', () => {
+  const at = MAIN_QML.indexOf('id: roomHead');
+  const head = MAIN_QML.slice(at, MAIN_QML.indexOf('id: refreshMouse', at));
+  assert.ok(at > MAIN_QML.indexOf('id: roomCol') && !head.includes('RowLayout'), 'the header is one grid, not the old row');
+  assert.match(head, /columns: 4\n/);
+  assert.match(head, /id: roomTitle\s+Layout\.row: 0\s+Layout\.column: 0\s/);
+  assert.match(head, /id: roomCount\s+Layout\.row: roomHead\.narrow \? 1 : 0\s+Layout\.column: roomHead\.narrow \? 0 : 1\s+Layout\.columnSpan: roomHead\.narrow \? 4 : 1\s/);
+  assert.match(head, /Item \{\s+Layout\.row: 0\s+Layout\.column: 2\s+Layout\.fillWidth: true\s+\}/);
+  // Refresh stays top right at its own size: it is a touch target.
+  const btn = head.slice(head.indexOf('id: roomRefreshBtn'), head.indexOf('id: refreshLabel'));
+  assert.match(btn, /Layout\.row: 0\s+Layout\.column: 3\s/);
+  assert.match(btn, /implicitWidth: refreshLabel\.implicitWidth \+ 18\s+implicitHeight: refreshLabel\.implicitHeight \+ 10\s/);
+  assert.doesNotMatch(btn, /Layout\.(fillWidth|preferredWidth|maximumWidth)/);
+  // narrow is measured from the three items, not a fixed width: FULL and SYNCING fit at 390.
+  const expr = /readonly property bool narrow: (.*)/.exec(head)[1];
+  const isNarrow = new Function('roomCol', 'roomTitle', 'roomCount', 'roomRefreshBtn', 'columnSpacing', `return ${expr}`);
+  const gap = Number(/columnSpacing: (\d+)/.exec(head)[1]);
+  // Implicit widths from offscreen Qt 6.9.2 renders of the Room card (stub state topup-arrived): the room
+  // column is 284 px wide in a 390 px window, 552 at 700 and 644 at 1000 or more.
+  const title = 120.2;
+  const counts = { '31 / 10,000': 93.4, 'FULL · 10,000 / 10,000': 172.8 };
+  const buttons = { '[ REFRESH ]': 97.4, '[ SYNCING… ]': 104.6 };
+  for (const [countText, count] of Object.entries(counts)) {
+    for (const [btnText, button] of Object.entries(buttons)) {
+      const narrow = (w) => isNarrow({ width: w }, { implicitWidth: title }, { implicitWidth: count }, { implicitWidth: button }, gap);
+      const what = `${countText} with ${btnText}`;
+      assert.equal(narrow(284), true, `${what}: two lines at 390`);
+      assert.equal(narrow(552), false, `${what}: one line at 700`);
+      assert.equal(narrow(644), false, `${what}: one line at 1000`);
+      for (let w = 284; w <= 644; w++) {
+        // One line: title, count, spacer, Refresh and their three gaps. Two: title, the empty
+        // column's gap, spacer, Refresh; the count alone under them.
+        const fits = narrow(w) ? title + 3 * gap + button <= w && count <= w : title + count + button + 3 * gap <= w;
+        assert.ok(fits, `${what} fits at ${w}`);
+      }
+    }
+  }
+});
