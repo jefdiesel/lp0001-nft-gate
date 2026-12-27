@@ -257,6 +257,11 @@ Item {
     property bool heldCopiesKnown: false
     property var collectionsRaw: []
     property var heldCopies: []
+    // A held copy's "Printed in block N" is on its way (0.9.0: the core looks for it in the
+    // background once a game claim lands): its copies are listed again, quietly, from the list
+    // that last showed one waiting (ms; 0: not now), for at most ColUi.BLOCK_POLL_FOR_MS.
+    property double blockPollSinceMs: 0
+    property bool heldCopiesReading: false
     property var pendingCreate: null
     property var cidArtCache: ({})
     property var cidArtInFlight: ({})
@@ -760,6 +765,15 @@ Item {
         repeat: true
         running: root.stubMode === "" && root.addBusy && root.addJobId !== ""
         onTriggered: root.pollCollectionCreateJob()
+    }
+
+    // While a held copy waits for its print block: one quiet held-copies read a tick (0.9.0).
+    Timer {
+        id: blockPollTimer
+        interval: ColUi.BLOCK_POLL_MS
+        repeat: true
+        running: root.stubMode === "" && root.blockPollSinceMs > 0
+        onTriggered: root.pollHeldBlocks()
     }
 
     Timer {
@@ -3395,6 +3409,8 @@ Item {
         viewBigUri = ColUi.heldCopyPicture(copy)
         viewBigError = ""
         ensureCidBig(viewBigUri)
+        // Its "Printed in block N" still on its way: asked once now (0.9.0).
+        if (ColUi.copyWaitsForBlock(copy)) refreshHeldCopies()
         scrollToViewTop()
     }
 
@@ -3604,10 +3620,11 @@ Item {
                 collectionsLoaded = true
                 var stRes = parseJson(rawSt)
                 if (stRes && stRes.ok === true) {
-                    heldCopies = Array.isArray(stRes.copies) ? stRes.copies : []
-                    heldCopiesKnown = true
-                    pendingCreate = stRes.pending_create || null
-                    colSentClaims = ColUi.sentClaimsFrom(stRes)
+                    takeHeldCopies(stRes)
+                    // A copy waits for its print block (0.9.0: after a game claim lands, when
+                    // Collections opens, on Refresh): its copies are listed again, quietly, for
+                    // up to ColUi.BLOCK_POLL_FOR_MS from this list. The quiet reads never renew it.
+                    if (ColUi.anyCopyWaitsForBlock(heldCopies)) blockPollSinceMs = Date.now()
                 } else if (collectionsError === "") {
                     collectionsError = "Could not check your copies right now. Press Refresh to try again."
                 }
@@ -3630,9 +3647,7 @@ Item {
                         })(creatorBare)
                     }
                 }
-                for (var j = 0; j < heldCopies.length; j++) {
-                    ensureCidThumb(ColUi.heldCopyPicture(heldCopies[j]))
-                }
+                ensureHeldThumbs()
                 if (onDone) onDone()
                 if (waiting.length > 0) {
                     collectionsWaiting = collectionsWaiting.slice(waiting.length)
@@ -3642,6 +3657,49 @@ Item {
                 }
             }, 20000)
         }, 25000)
+    }
+
+    // What one collections_state read says: the held copies, a resumable create, and the claims
+    // sent but not seen yet.
+    function takeHeldCopies(stRes) {
+        heldCopies = Array.isArray(stRes.copies) ? stRes.copies : []
+        heldCopiesKnown = true
+        pendingCreate = stRes.pending_create || null
+        colSentClaims = ColUi.sentClaimsFrom(stRes)
+    }
+
+    function ensureHeldThumbs() {
+        for (var j = 0; j < heldCopies.length; j++) {
+            ensureCidThumb(ColUi.heldCopyPicture(heldCopies[j]))
+        }
+    }
+
+    // The held copies alone (one collections_state read, no list read), quietly: a failed read
+    // says nothing, and a list on its way reads them anyway.
+    function refreshHeldCopies() {
+        if (collectionsLoading || heldCopiesReading) return
+        heldCopiesReading = true
+        var asked = callModule(Ui.CORE_MODULE, "collections_state", [], function(raw) {
+            heldCopiesReading = false
+            var res = parseJson(raw)
+            if (res && res.ok === true) {
+                takeHeldCopies(res)
+                ensureHeldThumbs()
+            }
+        }, 20000)
+        if (!asked) heldCopiesReading = false
+    }
+
+    // One tick of blockPollTimer: a quiet held-copies read while a copy still waits for its
+    // block; stopped, with no read, once none does or BLOCK_POLL_FOR_MS has passed. Decided only
+    // when no read is on its way.
+    function pollHeldBlocks() {
+        if (collectionsLoading || heldCopiesReading) return
+        if (!ColUi.blockPollDue(heldCopies, blockPollSinceMs, Date.now())) {
+            blockPollSinceMs = 0
+            return
+        }
+        refreshHeldCopies()
     }
 
     function addFormOptions() {

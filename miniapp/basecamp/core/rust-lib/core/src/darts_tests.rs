@@ -1305,3 +1305,70 @@ fn the_chain_block_replaces_a_block_the_list_gave() {
         31575
     );
 }
+
+#[test]
+fn the_held_copies_view_says_which_copies_still_wait_for_their_print_block() {
+    // The app lists its copies again, quietly, while one waits (0.9.0): a referee-printed copy
+    // whose holding transaction is known (its own, or its game claim's) and whose print block
+    // the chain hasn't been asked for yet.
+    let dir = temp_dir("darts-block-pending");
+    let copy = |n: u8| HeldCopyRecord {
+        config: fake(n),
+        holding: fake(n + 1),
+        ..held_test_copy()
+    };
+    collections::CollectionsLocalState::update(&dir, |st| {
+        st.record_copy(HeldCopyRecord {
+            holding_tx: "ab".repeat(32),
+            ..held_test_copy()
+        });
+        // Its holding transaction is on the game claim (a claim saved before 0.9.0).
+        st.record_copy(copy(50));
+        // Read on chain once already (found or not).
+        st.record_copy(HeldCopyRecord {
+            holding_tx: "cd".repeat(32),
+            block_read: true,
+            ..copy(52)
+        });
+        // This wallet's own claim: its own transaction names the block.
+        st.record_copy(HeldCopyRecord {
+            tx: "ef".repeat(32),
+            block: 31600,
+            ..copy(54)
+        });
+        // No holding transaction known: nothing to look from, so nothing to wait for.
+        st.record_copy(copy(56));
+    })
+    .unwrap();
+    save(&dir, GAME, |c| {
+        c.holding = fake(51);
+        c.holding_tx = "12".repeat(32);
+    });
+    // No network: every copy shows unchecked, and no background look starts.
+    let mut cfg = v4_net();
+    cfg.rpc = String::new();
+    let st = collections::load_verified_local_state(&dir, &cfg);
+    let pending: Vec<(String, Value)> = st["copies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["holding"].as_str().unwrap().to_owned(),
+                c["block_pending"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pending,
+        vec![
+            (TEST_HOLD.to_owned(), json!(true)),
+            (fake(51), json!(true)),
+            (fake(53), json!(false)),
+            (fake(55), json!(false)),
+            (fake(57), json!(false)),
+        ],
+        "{st}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

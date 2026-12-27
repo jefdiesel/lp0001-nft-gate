@@ -2029,10 +2029,18 @@ pub fn load_verified_local_state_within(
     spawn_print_block_fill(data_dir, cfg);
     let reader = BudgetReader::new(cfg, budget);
     let read = |acct: &str, prog: &str| reader.read(acct, prog);
+    let claims = crate::finisher::FinisherLocalState::load(data_dir).claims;
     let checked = in_parallel(&state.copies, |rec| {
+        // That look still has this copy's block to find (0.9.0): the app lists its copies again,
+        // quietly, until the block shows. A copy with no holding transaction known can't be
+        // looked for, so it isn't waited on.
+        let pending = rec.wants_print_block() && !holding_tx_of(rec, &claims).is_empty();
         let mut rec = [rec.clone()];
         let filled = fill_missing_copy_numbers_with(cfg, &mut rec, read);
-        let copies = verify_held_copies_with(cfg.nft_program.trim(), &rec, read);
+        let mut copies = verify_held_copies_with(cfg.nft_program.trim(), &rec, read);
+        for shown in copies.iter_mut() {
+            shown["block_pending"] = json!(pending);
+        }
         (filled.then_some(rec), copies)
     });
     let mut found = Vec::new();

@@ -832,7 +832,9 @@ impl PioneersCore {
 
     /// Returns this wallet's held copies (each re-checked on chain via `getAccountView`), any
     /// resumable `pending_create` state, and `sent_claims`: the collections whose claim was sent
-    /// and isn't seen on chain yet, which Claim follows instead of claiming again (0.8.0).
+    /// and isn't seen on chain yet, which Claim follows instead of claiming again (0.8.0). A copy
+    /// says `block_pending` while the block the referee printed it in is still being looked for
+    /// in the background (0.9.0).
     pub fn collections_state(&mut self) -> String {
         // A claim that landed after the app stopped following it shows here too (0.7.1).
         let rpc_url = self.cfg.rpc.trim().to_owned();

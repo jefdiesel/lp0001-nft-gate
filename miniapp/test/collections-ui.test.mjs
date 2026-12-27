@@ -535,3 +535,26 @@ test('0.8.0 review: a claim already sent is followed without the proving tools; 
     assert.ok(!/helper|status|None|rpc|r0vm|RISC|undefined|job/i.test(line), line);
   }
 });
+
+test('0.9: a referee-printed copy waits for its print block until the core has looked, and is asked for at most 3 minutes', () => {
+  const waiting = { holding: 'H', tx: '', block: 0, block_pending: true };
+  assert.equal(ColUi.copyWaitsForBlock(waiting), true);
+  assert.equal(ColUi.copyWaitsForBlock({ ...waiting, block: 31637 }), false, 'the block is in');
+  assert.equal(ColUi.copyWaitsForBlock({ ...waiting, block: '31637' }), false);
+  assert.equal(ColUi.copyWaitsForBlock({ ...waiting, block_pending: false }), false, 'looked for, not found');
+  assert.equal(ColUi.copyWaitsForBlock({ holding: 'H', tx: 'ab', block: 0 }), false, 'an older core, or a copy of its own');
+  assert.equal(ColUi.copyWaitsForBlock(null), false);
+  assert.equal(ColUi.anyCopyWaitsForBlock([{ ...waiting, block: 5 }, waiting]), true);
+  assert.equal(ColUi.anyCopyWaitsForBlock([{ ...waiting, block: 5 }]), false);
+  assert.equal(ColUi.anyCopyWaitsForBlock(undefined), false);
+
+  const t0 = 1_800_000_000_000;
+  assert.equal(ColUi.BLOCK_POLL_MS, 15000);
+  assert.equal(ColUi.BLOCK_POLL_FOR_MS, 180000);
+  // Starts once asked while a copy waits; stops when none waits, or 3 minutes after it was asked.
+  assert.equal(ColUi.blockPollDue([waiting], 0, t0), false, 'not asked');
+  assert.equal(ColUi.blockPollDue([waiting], t0, t0 + 15000), true);
+  assert.equal(ColUi.blockPollDue([{ ...waiting, block: 31637 }], t0, t0 + 15000), false, 'filled');
+  assert.equal(ColUi.blockPollDue([waiting], t0, t0 + 179999), true);
+  assert.equal(ColUi.blockPollDue([waiting], t0, t0 + 180000), false, 'time is up');
+});

@@ -779,6 +779,32 @@ export function copyView(copy) {
     }
 }
 
+// A held copy whose "Printed in block N" is still on its way (0.9.0): the referee printed it, it
+// has no block yet, and the core is still looking for one on chain in the background
+// (block_pending, from the core's held-copies view).
+export function copyWaitsForBlock(copy) {
+    return !!copy && typeof copy === "object" && copy.block_pending === true && Math.floor(Number(copy.block) || 0) <= 0
+}
+
+export function anyCopyWaitsForBlock(copies) {
+    var list = Array.isArray(copies) ? copies : []
+    for (var i = 0; i < list.length; i++) if (copyWaitsForBlock(list[i])) return true
+    return false
+}
+
+// While a copy waits for its block, the held copies are listed again, quietly, this often, for
+// at most this long after the full list (a landing's, Collections opening, Refresh) that last
+// showed one waiting.
+export var BLOCK_POLL_MS = 15000
+export var BLOCK_POLL_FOR_MS = 3 * 60 * 1000
+
+// Whether a held-copies read is due on this tick: asked since `sinceMs` (0: not asked), within
+// BLOCK_POLL_FOR_MS of it, and a copy still waits for its block.
+export function blockPollDue(copies, sinceMs, nowMs) {
+    var since = Number(sinceMs) || 0
+    return since > 0 && Number(nowMs) - since < BLOCK_POLL_FOR_MS && anyCopyWaitsForBlock(copies)
+}
+
 // What a collection view's "Printed copies" shows: the referee's list ("completion"), every
 // copy's own picture ("percopy"), or your copies and the count ("other").
 export function collectionViewKind(item, isList) {

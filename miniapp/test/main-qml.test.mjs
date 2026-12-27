@@ -2311,3 +2311,89 @@ test('0.9: the Room header stays inside the card at 390 px: the count goes under
     }
   }
 });
+
+// ── A game copy's "Printed in block N" (0.9.0: the core finds it in the background) ──
+
+const BLOCK_WAITS = { config: 'Cfg9', definition: 'Def9', holding: 'Hold9', copy_number: 1, tx: '', block: 0, block_pending: true };
+const BLOCK_IN = { ...BLOCK_WAITS, block: 31637, block_pending: false };
+
+test('0.9: after a game claim lands, the held copies are listed again, quietly, until its block shows', () => {
+  const h = loadMain({ stubMode: '' });
+  const m = h.main;
+  m.checkFinisherNow('darts');
+  h.take('finisher', 'status').reply({ ok: true, claim: { game_id: 'darts', state: 'landed', message: 'Landed.' } });
+  assert.equal(h.waiting('collections_list'), 1, 'the landing lists the copies');
+  // That list is on its way: a tick decides nothing and reads nothing.
+  m.pollHeldBlocks();
+  assert.equal(h.waiting('collections_state'), 0);
+  answerRefresh(h, { ok: true, collections: [] }, { ok: true, copies: [BLOCK_WAITS] });
+  assert.equal(m.blockPollSinceMs, h.clock.now, 'the list shows it waiting: started');
+  assert.equal(ColUi.copyView(m.heldCopies[0]).blockLine, '');
+  // A tick: one held-copies read, no list read.
+  h.clock.now += 15000;
+  m.pollHeldBlocks();
+  assert.equal(h.waiting('collections_state'), 1);
+  assert.equal(h.waiting('collections_list'), 0);
+  m.pollHeldBlocks();
+  assert.equal(h.waiting('collections_state'), 1, 'one read at a time');
+  h.take('collections_state').reply({ ok: true, copies: [BLOCK_IN] });
+  assert.equal(ColUi.copyView(m.heldCopies[0]).blockLine, 'Printed in block 31,637');
+  assert.equal(m.collectionsError, '');
+  // No copy waits: the next tick stops, with no read.
+  h.clock.now += 15000;
+  m.pollHeldBlocks();
+  assert.equal(m.blockPollSinceMs, 0);
+  assert.equal(h.waiting('collections_state'), 0);
+});
+
+test('0.9: the held copies are asked for at most 3 minutes after the list, and a failed read says nothing', () => {
+  const h = loadMain({ stubMode: '' });
+  const m = h.main;
+  m.refreshCollections(null);
+  answerRefresh(h, { ok: true, collections: [] }, { ok: true, copies: [BLOCK_WAITS] });
+  const t0 = h.clock.now;
+  assert.equal(m.blockPollSinceMs, t0);
+  let reads = 0;
+  for (let t = ColUi.BLOCK_POLL_MS; t < 10 * 60 * 1000; t += ColUi.BLOCK_POLL_MS) {
+    h.clock.now = t0 + t;
+    m.pollHeldBlocks();
+    if (h.waiting('collections_state') === 0) break;
+    reads += 1;
+    // The quiet reads still show it waiting (or time out): they never move the 3 minutes.
+    h.take('collections_state').reply(reads % 3 === 0 ? '{"error":"timeout"}' : { ok: true, copies: [BLOCK_WAITS] });
+    assert.equal(m.blockPollSinceMs, t0);
+  }
+  assert.equal(reads, 11, 'every 15 s until 3 minutes after the list');
+  assert.equal(m.blockPollSinceMs, 0);
+  assert.equal(h.clock.now - t0, ColUi.BLOCK_POLL_FOR_MS);
+  assert.equal(m.collectionsError, '');
+  assert.equal(m.heldCopiesReading, false);
+  // Refresh later, still waiting: 3 minutes more.
+  m.refreshCollections(null);
+  answerRefresh(h, { ok: true, collections: [] }, { ok: true, copies: [BLOCK_WAITS] });
+  assert.equal(m.blockPollSinceMs, h.clock.now);
+});
+
+test('0.9: Collections opening starts it only while a copy waits, and an item view of a waiting copy asks once', () => {
+  const kept = { ...BLOCK_IN, holding: 'Hold8' };
+  const h = loadMain({ stubMode: '' });
+  const m = h.main;
+  m.switchTab('collections');
+  answerRefresh(h, { ok: true, collections: [] }, { ok: true, copies: [kept] });
+  assert.equal(m.blockPollSinceMs, 0, 'no copy waits');
+  m.switchTab('pioneer');
+  m.switchTab('collections');
+  answerRefresh(h, { ok: true, collections: [] }, { ok: true, copies: [BLOCK_WAITS, kept] });
+  assert.equal(m.blockPollSinceMs, h.clock.now);
+  m.openCopyView('Hold8', 'copies');
+  assert.equal(h.waiting('collections_state'), 0, 'its block is in');
+  m.closeCopyView();
+  m.openCopyView('Hold9', 'copies');
+  assert.equal(h.waiting('collections_state'), 1);
+  assert.equal(h.waiting('collections_list'), 0);
+  h.take('collections_state').reply({ ok: true, copies: [BLOCK_IN, kept] });
+  assert.equal(m.copyViewModel.blockLine, 'Printed in block 31,637');
+  // The timer runs only while it is asked for, in the real app (not a stub screen).
+  const timer = MAIN_QML.slice(MAIN_QML.indexOf('id: blockPollTimer'), MAIN_QML.indexOf('id: progressTickTimer'));
+  assert.match(timer, /interval: ColUi\.BLOCK_POLL_MS\s+repeat: true\s+running: root\.stubMode === "" && root\.blockPollSinceMs > 0\s+onTriggered: root\.pollHeldBlocks\(\)/);
+});
