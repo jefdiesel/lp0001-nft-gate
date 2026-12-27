@@ -204,7 +204,11 @@ test('claim rows and list rows name the Completion NFT', () => {
   assert.deepEqual(fin.finisher, { gameId: 'dfb2ccd1339fafc10196520a6a6b31a4', name: 'santarun', title: 'Santa Run' });
   assert.equal(ColUi.showsClaim(cmp, true), false, 'only the referee prints Completion copies');
   assert.equal(FinUi.finishToEarnLine(cmp.finisher.title, cmp.finisher.completion), 'Finish Santa Run without Continue in LNS Browser to earn one');
-  assert.ok(MAIN_QML.includes('FinUi.finishToEarnLine(modelData.finisher.title, modelData.finisher.completion)'));
+  // 0.9.0: through earnLine, which gives the same line for a game that needs no update.
+  assert.ok(MAIN_QML.includes('text: FinUi.earnLine(modelData.finisher)'));
+  assert.equal(FinUi.earnLine(cmp.finisher), 'Finish Santa Run without Continue in LNS Browser to earn one');
+  assert.equal(FinUi.earnLine(fin.finisher), 'Finish Santa Run in LNS Browser to earn one');
+  assert.equal(FinUi.earnLine(null), FinUi.MINTER_ONLY_LINE);
 });
 
 test('a Completion copy shows its own picture and its run: character, score, time, lives lost', () => {

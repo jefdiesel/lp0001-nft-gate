@@ -514,6 +514,69 @@ function cutChars(s, max) {
     return out
 }
 
+// ── A game NFT's labelled rows (note v2, 0.9.0) ──
+
+// Most rows a copy shows, and the most characters of a row's label and value (as the core's).
+export var NOTE_MAX_ROWS = 6
+export var NOTE_MAX_ROW_LABEL_CHARS = 24
+export var NOTE_MAX_ROW_VALUE_CHARS = 48
+
+// Characters in `s`, a pair of UTF-16 halves counting as one.
+function charCount(s) {
+    var n = 0
+    for (var i = 0; i < s.length; i++) {
+        var c = s.charCodeAt(i)
+        if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) i++
+        n++
+    }
+    return n
+}
+
+// One row's text as the core checks it: control and direction characters gone, trimmed, then 1
+// to `max` characters; longer text is not cut (the row is left out), so "" for a row that fails.
+function rowText(v, max) {
+    if (typeof v !== "string") return ""
+    var out = ""
+    for (var i = 0; i < v.length; i++) {
+        var c = v.charCodeAt(i)
+        if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) continue
+        out += v.charAt(i)
+    }
+    out = out.replace(BIDI_RE, "").trim()
+    var n = charCount(out)
+    return n >= 1 && n <= max ? out : ""
+}
+
+// The rows `list` gives ([[label, value], …]) that read, the first NOTE_MAX_ROWS of them:
+// [{label, value}]. A row that fails a check is left out on its own.
+export function noteRows(list) {
+    var out = []
+    if (!Array.isArray(list)) return out
+    for (var i = 0; i < list.length && out.length < NOTE_MAX_ROWS; i++) {
+        var r = list[i]
+        if (!Array.isArray(r) || r.length !== 2) continue
+        var label = rowText(r[0], NOTE_MAX_ROW_LABEL_CHARS)
+        var value = rowText(r[1], NOTE_MAX_ROW_VALUE_CHARS)
+        if (label !== "" && value !== "") out.push({ label: label, value: value })
+    }
+    return out
+}
+
+// A card's line for rows: "Game 501 · Score 501 to 156 · Darts 9" ("" for none).
+export function rowsLine(rows) {
+    var list = Array.isArray(rows) ? rows : []
+    var parts = []
+    for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].label && list[i].value) parts.push(list[i].label + " " + list[i].value)
+    }
+    return parts.join(" · ")
+}
+
+// A held copy's rows (the core's `rows`), checked again.
+export function copyRows(copy) {
+    return noteRows(copy && typeof copy === "object" ? copy.rows : null)
+}
+
 // The traits of `o` (a note or a referee's list entry) that read, in order: [{key, label, value,
 // card}] with `value` as shown. A trait that is missing or fails a check is left out on its own.
 export function noteTraits(o) {
@@ -596,7 +659,7 @@ export function heldCopyHasNotePicture(copy) {
 // 0 lives lost". "" when it has no readable note.
 export function completionLine(copy) {
     var note = completionNote(copy)
-    if (!note) return ""
+    if (!note) return rowsLine(copyRows(copy))
     var lost = Number(note.lost)
     return note.character + " · Score " + formatNumber(note.score) + " · Time " + note.time
         + " · " + formatNumber(lost) + (lost === 1 ? " life lost" : " lives lost")
@@ -604,10 +667,12 @@ export function completionLine(copy) {
 
 // ── Item and collection views (0.8.1) ──
 
-// The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note).
+// The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note); a game NFT's
+// rows (0.9.0): "Game 501 · Score 501 to 156 · Darts 9".
 export function completionShortLine(copy) {
     var note = completionNote(copy)
-    return note ? runShortLine(note.score, note.time) : ""
+    if (note) return runShortLine(note.score, note.time)
+    return rowsLine(copyRows(copy))
 }
 
 // The traits on a card in Your copies (0.8.2): "Christmas Village · Hat Red" ("" when the copy
@@ -689,6 +754,9 @@ export function copyView(copy) {
             { label: "Time", value: note.time },
             { label: "Lives lost", value: formatNumber(lost) }
         ])
+    } else {
+        // A game NFT's labelled rows (0.9.0), in the note's order.
+        values = copyRows(copy)
     }
     var block = Math.floor(Number(copy.block) || 0)
     return {
@@ -696,6 +764,7 @@ export function copyView(copy) {
         picture: heldCopyPicture(copy),
         notePicture: heldCopyHasNotePicture(copy),
         values: values,
+        hasRows: !note && values.length > 0,
         holding: isValidBase58Id(copy.holding) ? stripPrefix(copy.holding) : "",
         definition: isValidBase58Id(copy.definition) ? stripPrefix(copy.definition) : "",
         replay: note ? note.replay : "",
@@ -708,7 +777,7 @@ export function copyView(copy) {
 // copy's own picture ("percopy"), or your copies and the count ("other").
 export function collectionViewKind(item, isList) {
     if (!item || typeof item !== "object") return ""
-    if (item.finisher && item.finisher.completion === true) return "completion"
+    if (item.finisher && (item.finisher.completion === true || item.finisher.noted === true)) return "completion"
     if (item.recordsCopies === true && isList === true) return "percopy"
     return "other"
 }
@@ -769,6 +838,21 @@ export function printedCopiesFrom(res, gameId, definition) {
         var ok = c && typeof c === "object"
         var number = ok ? numberText(c.number) : ""
         var holding = ok ? String(c.holding || "") : ""
+        var block = ok ? listedBlock(c.block) : 0
+        // A game NFT's copy (list version 2, 0.9.0): its number, holding and labelled rows.
+        if (ok && c.rows !== undefined) {
+            var rows = noteRows(c.rows)
+            if (!/^[1-9][0-9]{0,9}$/.test(number) || !isValidBase58Id(holding) || holding !== stripPrefix(holding)
+                || rows.length === 0 || seenNumber[number] || seenHolding[holding]) {
+                dropped += 1
+                continue
+            }
+            seenNumber[number] = true
+            seenHolding[holding] = true
+            out.copies.push({ number: Number(number), holding: holding, rows: rows, block: block,
+                character: "", picture: "", score: 0, time: "", timeMs: 0, lost: 0, traits: [] })
+            continue
+        }
         var character = ok ? cleanText(c.character, MAX_CHARACTER_CHARS) : ""
         var score = ok ? numberText(c.score) : ""
         var timeMs = ok ? numberText(c.time_ms) : ""
@@ -783,7 +867,8 @@ export function printedCopiesFrom(res, gameId, definition) {
         seenNumber[number] = true
         seenHolding[holding] = true
         out.copies.push({ number: Number(number), holding: holding, character: character, picture: String(c.picture),
-            score: Number(score), time: String(c.time), timeMs: Number(timeMs), lost: Number(lost), traits: noteTraits(c) })
+            score: Number(score), time: String(c.time), timeMs: Number(timeMs), lost: Number(lost), traits: noteTraits(c),
+            rows: [], block: block })
     }
     dropped += Math.max(0, r.copies.length - MAX_PER_COPY_PICTURES)
     out.state = "ok"
@@ -792,12 +877,26 @@ export function printedCopiesFrom(res, gameId, definition) {
     return out
 }
 
+// A list entry's `block` (0.9.0): the block the referee saw it printed in, a whole number from
+// 1 up to the core's cap, as a string; 0 when it gives none or one that fails.
+export var MAX_LISTED_BLOCK = 1000000000000
+function listedBlock(v) {
+    var d = numberText(v)
+    if ((typeof v !== "string" && typeof v !== "number") || !/^[1-9][0-9]{0,12}$/.test(d)) return 0
+    var n = Number(d)
+    return n <= MAX_LISTED_BLOCK ? n : 0
+}
+
 export var COPY_SORTS = ["score", "time", "number", "scene"]
 export var COPY_SORT_LABELS = { score: "Score", time: "Time", number: "Number", scene: "Scene" }
 
 // The sorts a list offers: "Scene" (0.8.2) only when one of its copies gives a scene.
 export function copySortsFor(copies) {
     var list = Array.isArray(copies) ? copies : []
+    // A list of game NFT copies with rows (0.9.0) has no score or time to sort by.
+    for (var j = 0; j < list.length; j++) {
+        if (list[j] && Array.isArray(list[j].rows) && list[j].rows.length > 0) return ["number"]
+    }
     for (var i = 0; i < list.length; i++) {
         if (list[i] && traitValue(list[i].traits, "scene") !== "") return COPY_SORTS
     }
@@ -860,16 +959,21 @@ function holdingSet(copies) {
 // character, "Score 9,840 · 8:41.62", "Printed to AbCdEf…wxyz" (never "owner": a copy can change
 // hands and the list doesn't know; `account` is the short id alone, for a card's own line), and
 // whether one of your held copies has that holding.
-export function printedCopyCards(copies, sort, heldCopies, shown) {
+// A copy with rows (0.9.0) shows `picture`, its collection's picture (copies of a game NFT
+// collection share it).
+export function printedCopyCards(copies, sort, heldCopies, shown, picture) {
     var sorted = sortedCopies(copies, sort)
     var yours = holdingSet(heldCopies)
     var max = Math.max(0, Math.floor(Number(shown) || 0))
     var out = []
     for (var i = 0; i < sorted.length && i < max; i++) {
         var c = sorted[i]
+        // A copy with rows (0.9.0): its rows are its run line, and it has no picture of its own.
+        var hasRows = Array.isArray(c.rows) && c.rows.length > 0
         out.push({ key: "p" + c.number, number: c.number, numberLine: "#" + c.number, character: c.character,
-            traitLine: traitCardLine(c.traits), runLine: runShortLine(c.score, c.time), printedTo: "Printed to " + shortAccount(c.holding), account: shortAccount(c.holding),
-            picture: c.picture, yours: yours[c.holding] === true, holding: yours[c.holding] === true ? c.holding : "",
+            traitLine: traitCardLine(c.traits), runLine: hasRows ? rowsLine(c.rows) : runShortLine(c.score, c.time),
+            printedTo: "Printed to " + shortAccount(c.holding), account: shortAccount(c.holding),
+            picture: hasRows ? String(picture || "") : c.picture, yours: yours[c.holding] === true, holding: yours[c.holding] === true ? c.holding : "",
             status: "", printed: true })
     }
     return out
@@ -885,7 +989,7 @@ export function ownCopyCards(heldCopies, config) {
         var note = completionNote(c)
         out.push({ key: "h" + stripPrefix(c.holding), number: n, numberLine: n > 0 ? "#" + n : "Your copy",
             character: note ? note.character : "", traitLine: note ? traitCardLine(note.traits) : "",
-            runLine: note ? runShortLine(note.score, note.time) : "",
+            runLine: note ? runShortLine(note.score, note.time) : rowsLine(copyRows(c)),
             printedTo: "", account: "", picture: heldCopyPicture(c), yours: true, holding: stripPrefix(c.holding),
             status: c.unchecked === true ? UNCHECKED_LINE : "", printed: true })
     }
@@ -936,7 +1040,8 @@ export function droppedLine(dropped) {
 // (0.8.2) the grid, the item view and the collection view with animated pictures and traits.
 export var VIEW_STUB_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
     "collection-view-percopy", "collection-view-nolist", "collection-view-other",
-    "copies-grid-anim", "copy-view-anim", "collection-view-anim"]
+    "copies-grid-anim", "copy-view-anim", "collection-view-anim",
+    "copies-grid-rows", "copy-view-rows", "collection-view-rows"]
 
 export function isViewStubMode(mode) {
     return VIEW_STUB_MODES.indexOf(String(mode || "")) >= 0
@@ -1028,6 +1133,12 @@ function finisherOf(raw) {
     }
     // A game's Completion collection (0.8.1): earned by a run with no Continue.
     if (raw.completion === true) info.completion = true
+    // 0.9.0: a Finisher collection whose copies have labelled rows (mint v4), a game that needs a
+    // newer Logos Pioneers to claim, and a game's earlier Finisher collection (shown because
+    // this wallet holds a copy).
+    if (raw.noted === true) info.noted = true
+    if (raw.update_needed === true) info.updateNeeded = true
+    if (raw.earlier === true) info.earlier = true
     return info
 }
 
