@@ -5327,7 +5327,8 @@ Item {
                     visible: root.copyViewShown
                     look: root.look
                     title: "Details"
-                    summary: root.copyViewModel && root.copyViewModel.blockLine !== "" ? root.copyViewModel.blockLine : "Holding and collection"
+                    // A copy with rows (0.9.0) says its block under the rows already.
+                    summary: root.copyViewModel && root.copyViewModel.blockLine !== "" && !root.copyViewModel.hasRows ? root.copyViewModel.blockLine : "Holding and collection"
 
                     RowLayout {
                         visible: root.copyViewModel !== null && root.copyViewModel.holding !== ""

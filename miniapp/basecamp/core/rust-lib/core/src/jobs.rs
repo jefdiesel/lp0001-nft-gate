@@ -3693,6 +3693,9 @@ fn record_held_as_landed(
     completion: bool,
 ) {
     let number = held.copy_number;
+    // An accepted claim of another copy may give way below: its holding transaction stays with
+    // its held copy (0.9.0).
+    collections::keep_claim_holding_txs(data_dir);
     let words = finisher::refusal_words(
         "ALREADY_CLAIMED",
         "",
@@ -4055,6 +4058,9 @@ fn start_finisher_claim(
             if !moved && !(want_completion && may_upgrade(&cfg, c, &req)) {
                 return already_start(c);
             }
+            // Its holding transaction stays with its held copy (0.9.0: where its print block
+            // is looked for from), as the claim's place is taken.
+            collections::keep_claim_holding_txs(&store.data_dir);
             saved = Some(finisher::fresh_after_landed(c));
         }
         match finisher::plan_claim(saved.as_ref(), &req) {

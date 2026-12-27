@@ -740,21 +740,51 @@ fn held_copies_get_their_print_block_once_from_the_chain_else_from_the_list() {
             .block,
         0
     );
-    // A copy whose holding transaction the chain doesn't give waits for the chain, not the list.
-    let mut waits = held_test_copy();
-    waits.config = fake(47);
-    waits.holding = fake(48);
-    waits.holding_tx = "cd".repeat(32);
-    collections::CollectionsLocalState::update(&dir, |st| st.record_copy(waits.clone())).unwrap();
-    collections::fill_blocks_from_list(&dir, TEST_V4_DEF, &[listed(&waits.holding, 7)]);
+    // The list comes first: a copy not searched on chain yet takes the list's block, and then
+    // needs no search.
+    let mut first = held_test_copy();
+    first.config = fake(47);
+    first.holding = fake(48);
+    first.holding_tx = "cd".repeat(32);
+    collections::CollectionsLocalState::update(&dir, |st| st.record_copy(first.clone())).unwrap();
+    collections::fill_blocks_from_list(&dir, TEST_V4_DEF, &[listed(&first.holding, 7)]);
+    let st = collections::CollectionsLocalState::load(&dir);
+    let got = st
+        .copies
+        .iter()
+        .find(|c| c.holding == first.holding)
+        .unwrap();
+    assert_eq!(got.block, 7);
+    assert!(!got.wants_print_block());
+    // A claim's holding transaction is kept on its held copy, with no chain reads.
+    let mut anchorless = held_test_copy();
+    anchorless.config = fake(49);
+    anchorless.holding = fake(50);
+    collections::CollectionsLocalState::update(&dir, |st| st.record_copy(anchorless.clone()))
+        .unwrap();
+    crate::finisher::FinisherLocalState::update_claim(
+        &dir,
+        "00112233445566778899aabbccddeeff",
+        |slot| {
+            *slot = Some(finisher::FinisherClaim {
+                game_id: "00112233445566778899aabbccddeeff".to_owned(),
+                holding: fake(50),
+                holding_tx: "ee".repeat(32),
+                state: "landed".to_owned(),
+                ..Default::default()
+            });
+        },
+    )
+    .unwrap();
+    collections::keep_claim_holding_txs(&dir);
     let st = collections::CollectionsLocalState::load(&dir);
     assert_eq!(
         st.copies
             .iter()
-            .find(|c| c.holding == waits.holding)
+            .find(|c| c.holding == fake(50))
             .unwrap()
-            .block,
-        0
+            .holding_tx,
+        "ee".repeat(32)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -786,7 +816,22 @@ fn live_testnet_print_block_and_v4_darts_verify() {
         collections::find_print_block_with(&test_record_id(), 31574, tip, |n| reads.block(n))
             .unwrap();
     assert_eq!(found, PrintBlock::Found(31575));
-    // Darts' mint v3 copies #1 to #3, from the block before each print.
+    // From a real holding transaction (darts copy #2's, opened in block 31552): getTransaction
+    // gives its block, and the print is in that same block.
+    let rec = HeldCopyRecord {
+        config: DARTS_V3_CFG.to_owned(),
+        definition: DARTS_V3_DEF.to_owned(),
+        holding: "Fvh5eCsYpvNwV6uw1bPJZiTMAcx9fZo6XrdzKiGmtk5m".to_owned(),
+        mint_program: MINT_V3.to_owned(),
+        ..Default::default()
+    };
+    let tx = "6015fb12f68dfdf8ba5e93403e776addca59a2b1edfadb23543312ae1af870cd";
+    assert_eq!(reads.tx_block(tx).unwrap(), Some(31552));
+    assert_eq!(
+        collections::print_block_for(&rec, tx, &mut reads).unwrap(),
+        PrintBlock::Found(31552)
+    );
+    // Darts' mint v3 copies #1 to #3, from a block before each print.
     for (holding, block) in [
         ("8MGda9PLCN3m2Y6eyUFtYa7B4tbZoijg5niEKbD6r7yP", 31541),
         ("Fvh5eCsYpvNwV6uw1bPJZiTMAcx9fZo6XrdzKiGmtk5m", 31552),
@@ -1054,6 +1099,7 @@ fn a_landed_v3_finisher_nft_lets_one_new_run_claim_the_listed_v4_one() {
         c.upload_started = true;
         c.replay_cid = REPLAY_CID.to_owned();
         c.replay_sha256 = sha(&old_run);
+        c.holding_tx = "bb".repeat(32);
     });
     collections::CollectionsLocalState::update(&fx.dir, |st| {
         st.record_copy(HeldCopyRecord {
@@ -1108,10 +1154,13 @@ fn a_landed_v3_finisher_nft_lets_one_new_run_claim_the_listed_v4_one() {
     assert_eq!(st["claim"]["state"], "landed", "{st}");
     // Both copies are held: the old one stays in Your copies.
     let held = collections::CollectionsLocalState::load(&fx.dir);
-    assert!(held
-        .copies
-        .iter()
-        .any(|h| h.config == FIN_CONFIG && h.copy_number == 4));
+    let old = held.copies.iter().find(|h| h.config == FIN_CONFIG).unwrap();
+    assert_eq!(old.copy_number, 4);
+    assert_eq!(
+        old.holding_tx,
+        "bb".repeat(32),
+        "where the old copy's print block is looked for from"
+    );
     assert!(held
         .copies
         .iter()

@@ -1885,6 +1885,7 @@ pub fn holding_tx_of(rec: &HeldCopyRecord, claims: &[crate::finisher::FinisherCl
 /// and has a holding transaction, saving each answer into the state as it is on disk then. True
 /// if any changed.
 pub fn fill_print_blocks_with<R: BlockReads>(data_dir: &Path, reads: &mut R) -> bool {
+    keep_claim_holding_txs(data_dir);
     let claims = crate::finisher::FinisherLocalState::load(data_dir).claims;
     let wanted: Vec<(HeldCopyRecord, String)> = CollectionsLocalState::load(data_dir)
         .copies
@@ -1951,22 +1952,42 @@ pub fn spawn_print_block_fill(data_dir: &Path, cfg: &NetworkConfig) {
     });
 }
 
-/// Gives a held copy of `collection` (an NFT definition) printed to a listed holding the block
-/// the referee's list says (0.9.0), when it has no block and the chain can't give one: no
-/// holding transaction to start from, or its blocks were searched without finding it. The chain
-/// is read first because the list is the referee's word, not the chain's.
+/// Saves a claim's holding transaction on the held copy of its holding (0.9.0), so the block
+/// it was printed in can still be looked for after a new claim of the game takes the claim's
+/// place ([`crate::finisher::fresh_after_landed`] keeps no holding). No chain reads.
+pub fn keep_claim_holding_txs(data_dir: &Path) {
+    let claims = crate::finisher::FinisherLocalState::load(data_dir).claims;
+    let missing =
+        |r: &HeldCopyRecord| r.holding_tx.is_empty() && !holding_tx_of(r, &claims).is_empty();
+    if !CollectionsLocalState::load(data_dir)
+        .copies
+        .iter()
+        .any(missing)
+    {
+        return;
+    }
+    let _ = CollectionsLocalState::update(data_dir, |st| {
+        for r in st.copies.iter_mut() {
+            if missing(r) {
+                r.holding_tx = holding_tx_of(r, &claims);
+            }
+        }
+    });
+}
+
+/// Gives a held copy of `collection` (an NFT definition) that the referee printed (no claim
+/// transaction of this wallet's) the block the referee's list says (0.9.0), when it has none
+/// yet. The list comes first; the chain is read for the copies it doesn't give a block for.
 pub fn fill_blocks_from_list(
     data_dir: &Path,
     collection: &str,
     listed: &[crate::finisher::PrintedCopy],
 ) {
     let state = CollectionsLocalState::load(data_dir);
-    let claims = crate::finisher::FinisherLocalState::load(data_dir).claims;
     let wants = |r: &HeldCopyRecord| {
         r.definition == collection
             && r.block == 0
             && r.tx.is_empty()
-            && (r.block_read || holding_tx_of(r, &claims).is_empty())
             && listed.iter().any(|c| c.holding == r.holding && c.block > 0)
     };
     if !state.copies.iter().any(wants) {
