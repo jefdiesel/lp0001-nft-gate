@@ -150,6 +150,44 @@ impl From<GuardError> for ExecutionFailureKind {
     }
 }
 
+/// The most blocks one `getBlockRange` asks for (0.9.0). The sequencer answers at most 10 MiB
+/// ("Response is too big") and a block of proofs holds about 300 KB a proof, so the wallet's own
+/// 100-block steps fail where the chain is busy, and a wallet that fell behind there can't catch
+/// up: every proof, claim and room entry then ends `RPC_UNREACHABLE`.
+pub const BLOCK_RANGE_PART: u64 = 20;
+
+/// `start..=end`, asked for in parts of at most [`BLOCK_RANGE_PART`] blocks, in order. A part
+/// that fails is asked for again in halves, down to one block; one block that still fails is the
+/// error. After a part comes back, the next may be twice as long again, up to the limit. A range
+/// that ends before it starts goes to the sequencer as it is, as before.
+pub async fn in_parts<T, E, F, Fut>(start: BlockId, end: BlockId, mut fetch: F) -> Result<Vec<T>, E>
+where
+    F: FnMut(BlockId, BlockId) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<T>, E>>,
+{
+    if end < start {
+        return fetch(start, end).await;
+    }
+    let mut out = Vec::new();
+    let mut from = start;
+    let mut part = BLOCK_RANGE_PART;
+    loop {
+        let to = end.min(from.saturating_add(part - 1));
+        match fetch(from, to).await {
+            Ok(mut got) => {
+                out.append(&mut got);
+                if to >= end {
+                    return Ok(out);
+                }
+                from = to + 1;
+                part = (part * 2).min(BLOCK_RANGE_PART);
+            }
+            Err(e) if to == from => return Err(e),
+            Err(_) => part = ((to - from + 1) / 2).max(1),
+        }
+    }
+}
+
 type R<T> = Result<T, GuardError>;
 
 impl WalletSequencerClient for GuardedClient {
@@ -201,14 +239,17 @@ impl WalletSequencerClient for GuardedClient {
             .map_err(GuardError::Client)
     }
 
+    /// In parts (0.9.0): see [`in_parts`].
     async fn get_block_range(
         &self,
         start_block_id: BlockId,
         end_block_id: BlockId,
     ) -> R<Vec<Block>> {
-        WalletSequencerClient::get_block_range(&self.inner, start_block_id, end_block_id)
-            .await
-            .map_err(GuardError::Client)
+        in_parts(start_block_id, end_block_id, |from, to| {
+            WalletSequencerClient::get_block_range(&self.inner, from, to)
+        })
+        .await
+        .map_err(GuardError::Client)
     }
 
     async fn get_last_block_id(&self) -> R<BlockId> {
@@ -351,6 +392,78 @@ mod tests {
         // Internal error (a stopped actor, a full mailbox, a timeout): it may have gone out.
         assert!(!is_refusal(-32603, true));
         assert!(!is_refusal(-32000, true));
+    }
+
+    /// A fake sequencer for [`in_parts`]: blocks are their numbers, a range of more than `max`
+    /// blocks (or one listed in `bad`) fails, and every ask is noted.
+    fn fake(
+        max: u64,
+        bad: &'static [u64],
+        asks: Arc<Mutex<Vec<(u64, u64)>>>,
+    ) -> impl FnMut(u64, u64) -> std::future::Ready<Result<Vec<u64>, String>> {
+        move |from, to| {
+            asks.lock().unwrap().push((from, to));
+            std::future::ready(if to < from {
+                Err("Invalid block range".to_owned())
+            } else if to - from + 1 > max {
+                Err("Response is too big".to_owned())
+            } else if (from..=to).any(|b| bad.contains(&b)) {
+                Err("down".to_owned())
+            } else {
+                Ok((from..=to).collect())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_block_range_comes_in_parts_of_at_most_20_blocks() {
+        let asks = Arc::new(Mutex::new(Vec::new()));
+        let got = in_parts(1, 100, fake(100, &[], asks.clone()))
+            .await
+            .unwrap();
+        assert_eq!(got, (1..=100).collect::<Vec<_>>());
+        let asks = asks.lock().unwrap().clone();
+        assert_eq!(asks.len(), 5, "{asks:?}");
+        assert!(
+            asks.iter().all(|(a, b)| b - a + 1 <= BLOCK_RANGE_PART),
+            "{asks:?}"
+        );
+        // A short range is one ask.
+        let one = Arc::new(Mutex::new(Vec::new()));
+        assert_eq!(
+            in_parts(7, 9, fake(100, &[], one.clone())).await.unwrap(),
+            vec![7, 8, 9]
+        );
+        assert_eq!(*one.lock().unwrap(), vec![(7, 9)]);
+    }
+
+    #[tokio::test]
+    async fn a_part_too_big_for_the_sequencer_is_asked_for_in_halves() {
+        // A busy stretch: the sequencer answers at most 3 blocks at a time.
+        let asks = Arc::new(Mutex::new(Vec::new()));
+        let got = in_parts(31480, 31745, fake(3, &[], asks.clone()))
+            .await
+            .unwrap();
+        assert_eq!(got, (31480..=31745).collect::<Vec<_>>());
+        // It never gives up while one block at a time works, and blocks stay in order.
+        let one = Arc::new(Mutex::new(Vec::new()));
+        assert_eq!(
+            in_parts(5, 9, fake(1, &[], one.clone())).await.unwrap(),
+            vec![5, 6, 7, 8, 9]
+        );
+    }
+
+    #[tokio::test]
+    async fn one_block_that_fails_is_the_error_and_a_backwards_range_goes_as_it_is() {
+        let asks = Arc::new(Mutex::new(Vec::new()));
+        let err = in_parts(1, 40, fake(100, &[33], asks.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "down");
+        assert_eq!(asks.lock().unwrap().last(), Some(&(33, 33)));
+        let back = Arc::new(Mutex::new(Vec::new()));
+        let _ = in_parts(9, 5, fake(100, &[], back.clone())).await;
+        assert_eq!(*back.lock().unwrap(), vec![(9, 5)]);
     }
 
     #[test]
