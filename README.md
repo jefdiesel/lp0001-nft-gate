@@ -34,8 +34,13 @@ testing).
   `js/gate-verify`, `gate_wasm` and the QML-safe `miniapp/basecamp/qml/verify.mjs`) agree on
   every vector.
 
-Still missing: a wallet that completes a third-party app's proof request (planned for Logos
-Pioneers 0.9), and a single clean-clone demo script with real proving.
+- Proofs for other apps: since Logos Pioneers 0.9.0 (release `pioneers-0.9.0`), another
+  Basecamp app can ask Logos Pioneers for a membership proof. The holder approves it on a sheet;
+  the app gets a short-lived pass and checks it on chain with the members gate SDK. A real one:
+  transaction `89c02d13f8efe90163e55606ceac472b632f4385271beb1d74ffc551ead84895`, block 31,775,
+  asked by the template's test app.
+
+Still missing: a single clean-clone demo script with real proving.
 
 ## Documentation
 
