@@ -59,7 +59,10 @@ jobs:
         run: |
           cargo build --release --locked --manifest-path client/Cargo.toml --bin pioneers-cli
           strip client/target/release/pioneers-cli
-          client/target/release/pioneers-cli --version | tee /dev/stderr | grep -q '^pioneers-cli 0\.3\.'
+          # The helper must say the version client/Cargo.toml gives it.
+          WANT="$(sed -n 's/^version = "\(.*\)"$/\1/p' client/Cargo.toml | head -n 1)"
+          test -n "$WANT"
+          client/target/release/pioneers-cli --version | tee /dev/stderr | grep -qx "pioneers-cli $WANT"
           sh tools/bundle-helper.sh put client/target/release/pioneers-cli
           # Nix builds a git checkout from tracked files only: add the copy and its checksum.
           git add -f miniapp/basecamp/qml/bundled/pioneers miniapp/basecamp/qml/pioneers_ui.mjs
