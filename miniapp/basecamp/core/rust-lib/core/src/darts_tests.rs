@@ -1297,7 +1297,11 @@ fn the_chain_block_replaces_a_block_the_list_gave() {
     collections::fill_blocks_from_list(&dir, TEST_V4_DEF, &[listed(TEST_HOLD, 31576)]);
     let st = collections::CollectionsLocalState::load(&dir);
     assert_eq!(
-        st.copies.iter().find(|c| c.holding == TEST_HOLD).unwrap().block,
+        st.copies
+            .iter()
+            .find(|c| c.holding == TEST_HOLD)
+            .unwrap()
+            .block,
         31575
     );
 }
