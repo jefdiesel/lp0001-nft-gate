@@ -82,7 +82,13 @@ test('rows: the same limits as the core, each bad row left out on its own', () =
   assert.deepEqual(rows(mixed), [{ label: 'Game', value: '501' }, { label: 'Score', value: '501 to 156' }]);
   const late = Array.from({ length: 6 }, () => ['', '']).concat([['Game', '301']]);
   assert.deepEqual(rows(late), [{ label: 'Game', value: '301' }]);
+  // A Repeater's modelData hands nested lists over as Qt-converted lists: read the same.
+  const qtList = (a) => { const o = { length: a.length }; a.forEach((v, i) => { o[i] = v; }); return o; };
+  assert.deepEqual(rows(qtList([qtList(['Game', '501']), qtList(['Darts', '9'])])),
+    [{ label: 'Game', value: '501' }, { label: 'Darts', value: '9' }]);
+  assert.equal(ColUi.completionShortLine({ rows: qtList([qtList(['Game', '501'])]) }), 'Game 501');
   assert.deepEqual(rows('Game 501'), []);
+  assert.deepEqual(rows({ length: 1, 0: 'Game 501' }), []);
   assert.deepEqual(rows(null), []);
   assert.equal(ColUi.rowsLine([]), '');
   // The core's limits are the app's.
@@ -101,6 +107,8 @@ test('rows: the referee\'s list version 2 as cards, with the collection\'s pictu
   assert.equal(got.copies.length, 3);
   assert.deepEqual(got.copies.map((c) => c.block), [31575, 31590, 0]);
   assert.deepEqual(ColUi.copySortsFor(got.copies), ['number']);
+  assert.equal(ColUi.shownSort('score', got.copies), 'number');
+  assert.equal(ColUi.shownSort('time', []), 'time');
   const item = list.collections.find((c) => c.config === DARTS_V4_CFG);
   const cards = ColUi.printedCopyCards(got.copies, 'number', [], 12, item.uri);
   assert.deepEqual(cards.map((c) => c.numberLine), ['#1', '#2', '#3']);
@@ -171,6 +179,7 @@ test('rows: a game that needs a newer app, and a game\'s earlier collection', ()
   const raw = { ...list.collections[0], finisher: { ...list.collections[0].finisher, update_needed: true } };
   assert.equal(ColUi.mergeCollectionsList([raw], [], '').items[0].finisher.updateNeeded, true);
   assert.ok(MAIN_QML.includes('text: FinUi.earnLine(modelData.finisher)'));
+  assert.ok(MAIN_QML.includes('&& (modelData.heldCopy === null || (!!modelData.finisher && modelData.finisher.earlier === true))'));
   assert.ok(MAIN_QML.includes('text: FinUi.earnLine(colViewHeadCol.item ? colViewHeadCol.item.finisher : null)'));
   // The version the core compares min_pioneers with is the app's own.
   assert.ok(FINISHER_RS.includes(`pub const PIONEERS_APP_VERSION: &str = "${META.version}";`));

@@ -547,14 +547,20 @@ function rowText(v, max) {
     return n >= 1 && n <= max ? out : ""
 }
 
+// A list as QML hands it over: a JS array, or (a Repeater's modelData) a list Qt converted,
+// which has a length and indexes but isn't an Array to Array.isArray.
+function isListLike(v) {
+    return Array.isArray(v) || (v !== null && typeof v === "object" && typeof v.length === "number" && v.length >= 0)
+}
+
 // The rows `list` gives ([[label, value], …]) that read, the first NOTE_MAX_ROWS of them:
 // [{label, value}]. A row that fails a check is left out on its own.
 export function noteRows(list) {
     var out = []
-    if (!Array.isArray(list)) return out
+    if (!isListLike(list)) return out
     for (var i = 0; i < list.length && out.length < NOTE_MAX_ROWS; i++) {
         var r = list[i]
-        if (!Array.isArray(r) || r.length !== 2) continue
+        if (!isListLike(r) || r.length !== 2) continue
         var label = rowText(r[0], NOTE_MAX_ROW_LABEL_CHARS)
         var value = rowText(r[1], NOTE_MAX_ROW_VALUE_CHARS)
         if (label !== "" && value !== "") out.push({ label: label, value: value })
@@ -901,6 +907,13 @@ export function copySortsFor(copies) {
         if (list[i] && traitValue(list[i].traits, "scene") !== "") return COPY_SORTS
     }
     return COPY_SORTS.slice(0, 3)
+}
+
+// The sort a list is shown in: the one asked for when the list offers it, else its first (a list
+// of copies with rows, 0.9.0, sorts by number only).
+export function shownSort(sort, copies) {
+    var offered = copySortsFor(copies)
+    return offered.indexOf(String(sort)) >= 0 ? String(sort) : offered[0]
 }
 
 // A total order: by the sort asked for (score high first, time fastest first, scene A to Z with

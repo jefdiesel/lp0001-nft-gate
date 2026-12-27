@@ -413,7 +413,7 @@ Item {
     readonly property bool colViewListOk: colViewListHere !== null && colViewListHere.state === "ok"
     readonly property int colViewTotal: colViewKind === "completion" ? (colViewListOk ? colViewListHere.copies.length : colViewHeld.length)
         : (colViewKind === "percopy" ? Math.min(ColUi.MAX_PER_COPY_PICTURES, Number(colViewArt.listCount || colViewItem.copies || 0)) : colViewHeld.length)
-    readonly property var colViewCards: colViewKind === "completion" && colViewListOk ? ColUi.printedCopyCards(colViewListHere.copies, colViewSort, heldCopies, colViewPage, colViewItem.uri)
+    readonly property var colViewCards: colViewKind === "completion" && colViewListOk ? ColUi.printedCopyCards(colViewListHere.copies, ColUi.shownSort(colViewSort, colViewListHere.copies), heldCopies, colViewPage, colViewItem.uri)
         : (colViewKind === "percopy" ? ColUi.perCopyCards(colViewItem, colViewTotal, heldCopies, colViewPage)
         : (colViewItem !== null ? ColUi.ownCopyCards(heldCopies, colViewItem.config) : []))
     // New cards (the list came, the picture said it is one per copy, a refresh): their pictures.
@@ -5704,7 +5704,7 @@ Item {
                                     required property var modelData
                                     look: root.look
                                     label: ColUi.COPY_SORT_LABELS[modelData]
-                                    strong: root.colViewSort === modelData
+                                    strong: ColUi.shownSort(root.colViewSort, root.colViewListHere ? root.colViewListHere.copies : []) === modelData
                                     onPressed: root.setColViewSort(modelData)
                                 }
                             }
@@ -7075,9 +7075,12 @@ Item {
                                         }
 
                                         // Mint v3: no Claim button; a Finisher collection says how to earn one.
+                                        // A game's earlier collection (0.9.0, shown only while a copy is
+                                        // held) says so beside the copy you hold.
                                         Text {
                                             textFormat: Text.PlainText
-                                            visible: String(modelData.minter || "") !== "" && modelData.heldCopy === null
+                                            visible: String(modelData.minter || "") !== ""
+                                                && (modelData.heldCopy === null || (!!modelData.finisher && modelData.finisher.earlier === true))
                                             Layout.fillWidth: true
                                             Layout.topMargin: 4
                                             text: FinUi.earnLine(modelData.finisher)
