@@ -65,7 +65,7 @@ export var PROVING_NOTE =
     "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."
 
 export var COST_SUMMARY_LINE =
-    "A full run (move to private ~5.5M, claim ~6.3M, prove ~4.6M, post ~1.45M) spends about 18M test LEZ. The Logos Pioneers faucet sends 25M once per account."
+    "A full run (move to private ~5.5M, claim ~6.3M, room proof ~4.6M, post ~1.45M) spends about 18M test LEZ. The Logos Pioneers faucet sends 25M once per account."
 
 // ── Wallet choice at start-up (through Names Wallet SDK 1.1) ──────────────────
 

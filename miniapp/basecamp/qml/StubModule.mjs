@@ -1038,7 +1038,8 @@ function stubReverseReply(account) {
 
 // ── Proof requests from other apps (0.9, LP-0001 T4) ──
 // "sheet-*": another app ("my_club_ui") asked for a membership proof; the sheet in each state.
-// "topup-*": Get a top-up on the wallet card, with each faucet answer.
+// "topup-*": Get a top-up on the wallet card, with each faucet answer ("topup-arrived": sent, and
+// the public balance goes up at the next status read).
 // "sheet-ask-backend": asked through the app's backend module, for a 2-hour pass (a 6-hour one).
 // "sheet-ask-oldcore": a request as a core before 0.7.0 words it (the app's own lists show).
 // "sheet-unfollowed": the core no longer has the request once approved (the app shows it).
@@ -1047,7 +1048,7 @@ export var SHEET_MODES = ["sheet-ask", "sheet-ask-short", "sheet-ask-prover", "s
     "sheet-two", "sheet-refused", "sheet-proving", "sheet-shield", "sheet-block", "sheet-done", "sheet-back",
     "sheet-failed", "sheet-declined", "sheet-expired", "sheet-cancelled", "sheet-unfollowed",
     "sheet-topup-sent", "sheet-topup-refused"]
-export var TOPUP_MODES = ["topup-sent", "topup-too-soon", "topup-window", "topup-not-pioneer", "topup-daily",
+export var TOPUP_MODES = ["topup-sent", "topup-arrived", "topup-too-soon", "topup-window", "topup-not-pioneer", "topup-daily",
     "topup-paused", "topup-busy", "topup-held", "topup-other"]
 // Short of LEZ for a proof: 2,050,000 public and 4,900,000 private, as after a full run.
 var SHEET_SHORT_MODES = ["sheet-ask-short", "sheet-topup-sent", "sheet-topup-refused"]
@@ -1155,7 +1156,7 @@ function stubTopupReply(mode) {
         if (after) out.retry_after = after
         return JSON.stringify(out)
     }
-    if (m === "topup-sent" || m === "sheet-topup-sent") return JSON.stringify({ ok: true, code: "SENT", words: "Sent 20M test LEZ. It arrives in a few minutes.", account: STUB_PUB, amount: "20000000", tx: STUB_TX, next_topup_ms: Date.now() + 86400000 })
+    if (m === "topup-sent" || m === "topup-arrived" || m === "sheet-topup-sent") return JSON.stringify({ ok: true, code: "SENT", words: "Sent 20M test LEZ. It arrives in a few minutes.", account: STUB_PUB, amount: "20000000", tx: STUB_TX, next_topup_ms: Date.now() + 86400000 })
     if (m === "topup-too-soon" || m === "sheet-topup-refused") return no("TOO_SOON", "This wallet had a top-up recently. Try again later.", "2026-12-27 14:05 UTC")
     if (m === "topup-window") return no("WINDOW_LIMIT", "This wallet has had all its top-ups for now. Try again later.", "2027-01-12 09:00 UTC")
     if (m === "topup-not-pioneer") return no("NOT_A_PIONEER", "Top-ups are for wallets that had the Logos Pioneers grant. Get the grant first.")
@@ -1882,7 +1883,10 @@ export function createStubBridge(mode) {
             return envOk({ request: String(a[0] || ""), kind: "membership_proof", state: pst.state === "ready" ? "done" : (pst.state === "failed" ? "failed" : "running"), collection: STUB_COL, status: pst })
         }
         if (method === "topup") {
-            return String(a[0] || "") === "request" ? stubTopupReply(state.mode) : stubTopupInfo(state.mode)
+            if (String(a[0] || "") !== "request") return stubTopupInfo(state.mode)
+            // The faucet's 20M reaches the public account before the next status read.
+            if (state.mode === "topup-arrived") state.pubBal = String(Number(state.pubBal) + 20000000)
+            return stubTopupReply(state.mode)
         }
         if (method === "approve_request") {
             var aid = String(a[0] || "")
