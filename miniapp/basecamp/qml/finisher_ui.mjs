@@ -103,6 +103,11 @@ export function randomPictureQuote(quote, definitions) {
     return d !== "" && list.indexOf(d) >= 0
 }
 
+// 0.9.0: the game's Finisher NFT moved to a new collection (you hold one of the earlier one), and
+// a claim whose NFT holding was opened for the earlier collection (as the core's words).
+export var REASON_MOVED_LINE = "This game's NFT moved to a new collection. Your copy of the earlier one stays yours, and this run can claim one from the new collection."
+export var REASON_NEW_HOLDING_LINE = "This game's NFT moved to a new collection, so Logos Pioneers opens a new NFT holding for it. Your stored run record is kept, so it isn't paid for again."
+
 // The sheet's line on why it offers this NFT ("" when its headline says all).
 export function reasonLine(reason) {
     var r = String(reason || "")
@@ -111,8 +116,11 @@ export function reasonLine(reason) {
     if (r === "earlier_finisher") return REASON_EARLIER_FINISHER_LINE
     if (r === "stored_earlier") return REASON_STORED_EARLIER_LINE
     if (r === "earlier_clean") return REASON_EARLIER_CLEAN_LINE
+    if (r === "moved") return REASON_MOVED_LINE
+    if (r === "new_holding") return REASON_NEW_HOLDING_LINE
     return ""
 }
+
 
 // What the start is asked for when the sheet's Claim is pressed: LNS Browser's params and the
 // NFT the sheet offered (0.8.1: the core starts only that one).
@@ -291,6 +299,21 @@ export function finishToEarnLine(title, completion) {
 
 // A collection with a minter whose game isn't known (listed by its creator, not by the referee).
 export var MINTER_ONLY_LINE = "Copies are printed by its minter, so it can't be claimed here."
+
+// 0.9.0: a game that needs a newer Logos Pioneers to claim (as the core's words), and a game's
+// earlier Finisher collection, shown because this wallet holds a copy of it.
+export var UPDATE_TO_CLAIM_LINE = "Update Logos Pioneers to claim this game's NFT."
+export var EARLIER_COLLECTION_LINE = "This game's earlier collection. New copies are claimed from its new one."
+
+// How a game's collection says it is earned (`finisher` as mergeCollectionsList gives it), or
+// MINTER_ONLY_LINE for a minter's collection with no game.
+export function earnLine(finisher) {
+    var f = finisher && typeof finisher === "object" ? finisher : null
+    if (!f) return MINTER_ONLY_LINE
+    if (f.earlier === true) return EARLIER_COLLECTION_LINE
+    if (f.updateNeeded === true) return UPDATE_TO_CLAIM_LINE
+    return finishToEarnLine(f.title, f.completion)
+}
 
 // Who asked, as Basecamp names the app (shown on the sheet; never acted on).
 export function askedByLine(requester) {

@@ -413,7 +413,7 @@ Item {
     readonly property bool colViewListOk: colViewListHere !== null && colViewListHere.state === "ok"
     readonly property int colViewTotal: colViewKind === "completion" ? (colViewListOk ? colViewListHere.copies.length : colViewHeld.length)
         : (colViewKind === "percopy" ? Math.min(ColUi.MAX_PER_COPY_PICTURES, Number(colViewArt.listCount || colViewItem.copies || 0)) : colViewHeld.length)
-    readonly property var colViewCards: colViewKind === "completion" && colViewListOk ? ColUi.printedCopyCards(colViewListHere.copies, colViewSort, heldCopies, colViewPage)
+    readonly property var colViewCards: colViewKind === "completion" && colViewListOk ? ColUi.printedCopyCards(colViewListHere.copies, ColUi.shownSort(colViewSort, colViewListHere.copies), heldCopies, colViewPage, colViewItem.uri)
         : (colViewKind === "percopy" ? ColUi.perCopyCards(colViewItem, colViewTotal, heldCopies, colViewPage)
         : (colViewItem !== null ? ColUi.ownCopyCards(heldCopies, colViewItem.config) : []))
     // New cards (the list came, the picture said it is one per copy, a refresh): their pictures.
@@ -3422,7 +3422,7 @@ Item {
         colBigKey = ""
         colBigUri = ""
         ensureCidThumb(item.uri)
-        if (item.finisher && item.finisher.completion === true) loadColViewCopies()
+        if (item.finisher && (item.finisher.completion === true || item.finisher.noted === true)) loadColViewCopies()
         loadViewThumbs()
         scrollToViewTop()
     }
@@ -3450,7 +3450,8 @@ Item {
     // for that one only.
     function loadColViewCopies() {
         var item = colViewItem
-        if (item === null || !item.finisher || item.finisher.completion !== true) return
+        // A Finisher collection whose copies have rows (0.9.0) has the referee's list too.
+        if (item === null || !item.finisher || (item.finisher.completion !== true && item.finisher.noted !== true)) return
         var cfg = item.config
         if (colViewListLoadingFor === cfg) return
         colViewListLoadingFor = cfg
@@ -5262,6 +5263,18 @@ Item {
                             }
                         }
 
+                        // A game NFT's rows (0.9.0) are followed by the block it was printed in.
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: copyViewCol.view !== null && copyViewCol.view.hasRows && copyViewCol.view.blockLine !== ""
+                            Layout.fillWidth: true
+                            text: copyViewCol.view ? copyViewCol.view.blockLine : ""
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
                         // What it is for: a game's Finisher or Completion NFT.
                         Text {
                             textFormat: Text.PlainText
@@ -5314,7 +5327,8 @@ Item {
                     visible: root.copyViewShown
                     look: root.look
                     title: "Details"
-                    summary: root.copyViewModel && root.copyViewModel.blockLine !== "" ? root.copyViewModel.blockLine : "Holding and collection"
+                    // A copy with rows (0.9.0) says its block under the rows already.
+                    summary: root.copyViewModel && root.copyViewModel.blockLine !== "" && !root.copyViewModel.hasRows ? root.copyViewModel.blockLine : "Holding and collection"
 
                     RowLayout {
                         visible: root.copyViewModel !== null && root.copyViewModel.holding !== ""
@@ -5472,9 +5486,7 @@ Item {
                                     visible: colViewHeadCol.item !== null && colViewHeadCol.item.minter !== ""
                                     Layout.fillWidth: true
                                     Layout.topMargin: 4
-                                    text: colViewHeadCol.item && colViewHeadCol.item.finisher
-                                        ? FinUi.finishToEarnLine(colViewHeadCol.item.finisher.title, colViewHeadCol.item.finisher.completion)
-                                        : FinUi.MINTER_ONLY_LINE
+                                    text: FinUi.earnLine(colViewHeadCol.item ? colViewHeadCol.item.finisher : null)
                                     color: look.ink
                                     font.family: look.sans
                                     font.pixelSize: look.px(14)
@@ -5693,7 +5705,7 @@ Item {
                                     required property var modelData
                                     look: root.look
                                     label: ColUi.COPY_SORT_LABELS[modelData]
-                                    strong: root.colViewSort === modelData
+                                    strong: ColUi.shownSort(root.colViewSort, root.colViewListHere ? root.colViewListHere.copies : []) === modelData
                                     onPressed: root.setColViewSort(modelData)
                                 }
                             }
@@ -7064,12 +7076,15 @@ Item {
                                         }
 
                                         // Mint v3: no Claim button; a Finisher collection says how to earn one.
+                                        // A game's earlier collection (0.9.0, shown only while a copy is
+                                        // held) says so beside the copy you hold.
                                         Text {
                                             textFormat: Text.PlainText
-                                            visible: String(modelData.minter || "") !== "" && modelData.heldCopy === null
+                                            visible: String(modelData.minter || "") !== ""
+                                                && (modelData.heldCopy === null || (!!modelData.finisher && modelData.finisher.earlier === true))
                                             Layout.fillWidth: true
                                             Layout.topMargin: 4
-                                            text: modelData.finisher ? FinUi.finishToEarnLine(modelData.finisher.title, modelData.finisher.completion) : FinUi.MINTER_ONLY_LINE
+                                            text: FinUi.earnLine(modelData.finisher)
                                             color: look.ink
                                             font.family: look.sans
                                             font.pixelSize: look.px(14)

@@ -93,7 +93,32 @@ var STUB_CMP_NOTE = { game: "santarun", character: "Elf", picture: STUB_CMP_PICT
 // holdings, pictures and runs are made up: only their shape is the referee's.
 var VIEW_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
     "collection-view-percopy", "collection-view-nolist", "collection-view-other",
-    "copies-grid-anim", "copy-view-anim", "collection-view-anim"]
+    "copies-grid-anim", "copy-view-anim", "collection-view-anim",
+    "copies-grid-rows", "copy-view-rows", "collection-view-rows"]
+// A game NFT with labelled rows (0.9.0): Parallel Shelf Darts' Finisher collection under mint v4
+// (its copies keep the referee's note v2), its earlier mint v3 collection (shown as earlier: a
+// copy of it is held), Your copies, the item view of a copy with rows and the referee's list.
+// The rows are the referee's note for a 501 game (the first copy's are a real copy's on the
+// testnet); the other holdings are made up.
+var ROWS_VIEW_MODES = ["copies-grid-rows", "copy-view-rows", "collection-view-rows"]
+var STUB_DARTS_GAME_ID = "5f0c2a9e7d3b4e61a8c4f2d19b6e0a37"
+var STUB_DARTS_CFG = "6Xfx2wrjHuifg4vRS2komV6xos58voJrJZ6bqPDdeY3n"
+var STUB_DARTS_DEF = "E1zTKGY4YAiyuKW5Ss33aXFRsGWm9sQdW6ZS5svfG3Wd"
+var STUB_DARTS_OLD_CFG = "7MTJ6y94KtdcJF9JNz8m3KVs9e5Xt9Uvq8VNHHJmgheD"
+var STUB_DARTS_OLD_DEF = "3SwtdkTy1PksGWhNGv9bS5nXiGZiHYopGgFJ9fL2EuK5"
+var STUB_DARTS_HOLD_1 = "iru9UFgRbr1GQkcouM2n2yowpj4rjssWu3FSjPoQSB9"
+var STUB_DARTS_HOLD_2 = "4dWq8vK2nTzR6yHcP3mXbJ9sLfA7eGuN5oVtYkC1hZiQ"
+var STUB_DARTS_HOLD_3 = "8pLkS3fR7wQxN2vHcT6mYbG9dJ4aE5uZ1oKtVnC8hXiB"
+var STUB_DARTS_OLD_HOLD = "Fvh5eCsYpvNwV6uw1bPJZiTMAcx9fZo6XrdzKiGmtk5m"
+var STUB_DARTS_DESCRIPTION = "Win a game of darts against Bagira in Parallel Shelf."
+function stubDartsRows(from, bagira, darts) {
+    return [["Game", String(from)], ["Score", from + " to " + bagira], ["Darts", String(darts)]]
+}
+var STUB_DARTS_PRINTED = [
+    { number: "1", holding: STUB_DARTS_HOLD_1, rows: stubDartsRows(501, 156, 9), block: "31575" },
+    { number: "2", holding: STUB_DARTS_HOLD_2, rows: stubDartsRows(301, 188, 7), block: "31590" },
+    { number: "3", holding: STUB_DARTS_HOLD_3, rows: stubDartsRows(501, 41, 12) }
+]
 // Animated pictures and traits (0.8.2): the same screens with Santa Run Christmas's 40 × 40
 // animated pictures (stub_anim_pixels.mjs, from the core) and their scene, hat, outfit and number.
 // The Completion collection's own picture animates too; copy #5 is an older copy with no traits.
@@ -159,6 +184,7 @@ export function stubViewHolding(mode) {
     var m = String(mode || "")
     if (m === "copy-view" || m === "copy-view-anim") return STUB_VIEW_HOLD_CMP
     if (m === "copy-view-finisher") return STUB_VIEW_HOLD_FIN
+    if (m === "copy-view-rows") return STUB_DARTS_HOLD_1
     return ""
 }
 
@@ -168,6 +194,7 @@ export function stubViewConfig(mode) {
     if (m === "collection-view-completion" || m === "collection-view-nolist" || m === "collection-view-anim") return STUB_CMP_CFG
     if (m === "collection-view-percopy") return STUB_COL_CFG_NEW
     if (m === "collection-view-other") return STUB_COL_CFG_1
+    if (m === "collection-view-rows") return STUB_DARTS_CFG
     return ""
 }
 
@@ -1372,8 +1399,42 @@ export function createStubBridge(mode) {
             }
         ]
     }
+    var isRows = ROWS_VIEW_MODES.indexOf(m) >= 0
+    if (isRows) {
+        var dartsRow = function(config, def, mint, minted, flags) {
+            var fin = { game_id: STUB_DARTS_GAME_ID, name: "shelfdarts", title: "Parallel Shelf Darts" }
+            var fk = Object.keys(flags)
+            for (var f = 0; f < fk.length; f++) fin[fk[f]] = flags[fk[f]]
+            return { config: config, definition: def, master: def, creator: STUB_REFEREE, name: "Parallel Shelf Darts",
+                uri: STUB_ART_CID, copies: 100000, supply: "100001", minted: minted, sold_out: false, listed_at: "",
+                records_copies: true, mint_program: mint, minter: STUB_REFEREE, description: STUB_DARTS_DESCRIPTION,
+                finisher: fin }
+        }
+        initialCollections = [
+            dartsRow(STUB_DARTS_CFG, STUB_DARTS_DEF, STUB_MINT_V4, 3, { noted: true }),
+            dartsRow(STUB_DARTS_OLD_CFG, STUB_DARTS_OLD_DEF, "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx", 3, { earlier: true })
+        ].concat(initialCollections.slice(1, 3))
+    }
     var initialCopies = []
-    if (isView) {
+    if (isRows) {
+        initialCopies = [{
+            config: STUB_DARTS_CFG, definition: STUB_DARTS_DEF, name: "Parallel Shelf Darts", uri: STUB_ART_CID,
+            holding: STUB_DARTS_HOLD_1, copy_number: 1, tx: "", block: 31575, records_copies: true,
+            completion: null, rows: stubDartsRows(501, 156, 9), verified_on_chain: true, unchecked: false
+        }, {
+            config: STUB_DARTS_OLD_CFG, definition: STUB_DARTS_OLD_DEF, name: "Parallel Shelf Darts", uri: STUB_ART_CID,
+            holding: STUB_DARTS_OLD_HOLD, copy_number: 2, tx: "", block: 31552, records_copies: true,
+            completion: null, verified_on_chain: true, unchecked: false
+        }, {
+            config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion", uri: STUB_ART_CID,
+            holding: STUB_VIEW_HOLD_CMP, copy_number: 4, tx: "", block: 48213, records_copies: true,
+            completion: STUB_VIEW_NOTE, verified_on_chain: true, unchecked: false
+        }, {
+            config: STUB_COL_CFG_1, definition: STUB_COL_DEF_1, name: "Pioneer Sketches", uri: STUB_ART_CID,
+            holding: STUB_HOLDING_1, copy_number: 1, tx: STUB_TX, block: 20440, records_copies: false,
+            completion: null, verified_on_chain: true, unchecked: false
+        }]
+    } else if (isView) {
         initialCopies = [{
             config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion", uri: STUB_ART_CID,
             holding: STUB_VIEW_HOLD_CMP, copy_number: 4, tx: "", block: 48213, records_copies: true,
@@ -2318,6 +2379,11 @@ export function createStubBridge(mode) {
                     return JSON.stringify({ ok: false, message: "This collection names no valid game, so its printed copies can't be listed." })
                 }
                 if (state.mode === "collection-view-nolist") return JSON.stringify({ ok: false, message: STUB_COPIES_UNREACHABLE })
+                // A game NFT's list (version 2, 0.9.0): number, holding, rows and a block when known.
+                if (cgame === STUB_DARTS_GAME_ID && ROWS_VIEW_MODES.indexOf(state.mode) >= 0) {
+                    return JSON.stringify({ ok: true, game_id: cgame, collection: STUB_DARTS_DEF, printed: "3",
+                        copies: STUB_DARTS_PRINTED, dropped: "0" })
+                }
                 if (cgame !== STUB_SANTA_GAME_ID || VIEW_MODES.indexOf(state.mode) < 0) {
                     return JSON.stringify({ ok: true, game_id: cgame, copies: [], none: true })
                 }

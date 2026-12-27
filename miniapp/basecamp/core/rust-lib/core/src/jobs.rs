@@ -3693,6 +3693,9 @@ fn record_held_as_landed(
     completion: bool,
 ) {
     let number = held.copy_number;
+    // An accepted claim of another copy may give way below: its holding transaction stays with
+    // its held copy (0.9.0).
+    collections::keep_claim_holding_txs(data_dir);
     let words = finisher::refusal_words(
         "ALREADY_CLAIMED",
         "",
@@ -3733,6 +3736,7 @@ fn record_held_as_landed(
         }
         c.config = held.config.clone();
         c.definition = held.definition.clone();
+        c.mint_program = held.mint_program.clone();
         if !title.is_empty() {
             c.title = title.to_owned();
         }
@@ -3761,16 +3765,15 @@ where
     if !copy.owned || copy.definition_id != c.definition {
         return None;
     }
-    // The claim's own mint program: v4 for a Completion copy, whose record also keeps the
-    // referee's note (0.8.1).
-    let mint = if c.completion {
-        cfg.mint_program_v4.trim().to_owned()
-    } else {
-        cfg.mint_program_v3.trim().to_owned()
-    };
+    // The claim's own mint program, as its collection was checked (0.9.0: a Finisher collection
+    // may be mint v4 too); a mint v4 record also keeps the referee's note (0.8.1).
+    let mint = c
+        .mint_program(&cfg.mint_program_v3, &cfg.mint_program_v4)
+        .to_owned();
     let record = collections::read_copy_record_with(&mint, &c.config, &c.holding, &mut view);
     let number = record.as_ref().map(|(n, _)| *n).unwrap_or(0);
-    let (note_hex, note_read) = match (&record, c.completion) {
+    let noted = !mint.is_empty() && mint == cfg.mint_program_v4.trim();
+    let (note_hex, note_read) = match (&record, noted) {
         (Some((_, note)), true) => (hex::encode(note), true),
         _ => (String::new(), false),
     };
@@ -3791,8 +3794,12 @@ where
         records_copies: true,
         note_hex,
         note_read,
+        // Where the block it was printed in is looked for from (0.9.0).
+        holding_tx: c.holding_tx.clone(),
+        block_read: false,
     };
     let _ = CollectionsLocalState::update(data_dir, |st| st.record_copy(rec));
+    collections::spawn_print_block_fill(data_dir, cfg);
     let title = c.shown_title();
     save_claim(data_dir, game_id, |c| {
         c.state = "landed".to_owned();
@@ -4043,12 +4050,17 @@ fn start_finisher_claim(
         // NFT, keeping the runs that earned one (one run earns one NFT).
         // A landed Completion NFT of a collection the game no longer lists (0.8.2): a new
         // claim, for the game's NFTs as they are listed now; the old copy stays held.
+        // A landed Finisher NFT of a collection the game no longer lists (0.9.0) too.
         if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
-            let listed = finisher::remembered_completion(&store.data_dir, &req.game_id);
-            let moved = finisher::completion_moved(c, listed.as_deref());
+            let listed =
+                finisher::remembered_collection(&store.data_dir, &req.game_id, c.completion);
+            let moved = finisher::nft_moved(c, listed.as_deref());
             if !moved && !(want_completion && may_upgrade(&cfg, c, &req)) {
                 return already_start(c);
             }
+            // Its holding transaction stays with its held copy (0.9.0: where its print block
+            // is looked for from), as the claim's place is taken.
+            collections::keep_claim_holding_txs(&store.data_dir);
             saved = Some(finisher::fresh_after_landed(c));
         }
         match finisher::plan_claim(saved.as_ref(), &req) {
@@ -4362,6 +4374,10 @@ fn run_finisher_claim_job(
     let Some(game) = games.into_iter().find(|g| g.game_id == game_id) else {
         return fail("", finisher::GAME_NOT_LISTED_WORDS.to_owned());
     };
+    // A game that needs a newer Logos Pioneers (0.9.0): nothing is sent, Try again included.
+    if game.needs_newer_app() {
+        return fail("", finisher::UPDATE_TO_CLAIM_WORDS.to_owned());
+    }
     // The run record's own root, exactly as the referee lists it, before anything is paid
     // (0.7.2). A run record already stored was checked before it was paid for.
     let replay_root = claim_replay_root(&dir, &claim);
@@ -4396,9 +4412,46 @@ fn run_finisher_claim_job(
         return fail("", words.to_owned());
     };
     let game_title = game.shown_title();
+    // The claim's holding was opened for the game's earlier collection (0.9.0: darts' Finisher
+    // NFT moved to mint v4). That holding is asked about under the earlier ids first: a copy
+    // printed into it, or a claim the referee has for it, still counts. Else a new holding is
+    // opened for the collection listed now; the stored run record and its upload are kept.
+    let mut claim = claim;
+    if claim.holding_moved(&col.definition) {
+        if copy_in_holding(&dir, cfg, game_id) {
+            return finish_finisher_job(store, id, game_id);
+        }
+        match finisher::get_status(&cfg.faucet_url, game_id, &claim.holding) {
+            RefereeReply::Accepted {
+                state,
+                number,
+                message,
+                ..
+            } => {
+                accept_claim(&dir, cfg, game_id, &state, number, &message);
+                return finish_finisher_job(store, id, game_id);
+            }
+            // Not knowing whether the referee has it, nothing new is paid for.
+            RefereeReply::NoAnswer(_) => return fail("", finisher::NO_ANSWER_WORDS.to_owned()),
+            RefereeReply::NotFound | RefereeReply::Refused { .. } => {}
+        }
+        set_step(store, id, "holding", finisher::NEW_HOLDING_WORDS);
+        save_claim(&dir, game_id, |c| {
+            c.holding = String::new();
+            c.holding_open = false;
+            c.holding_tx = String::new();
+            c.holding_maybe_sent = false;
+            c.submitted = false;
+            c.last_code = String::new();
+            c.note = String::new();
+            c.message = finisher::NEW_HOLDING_WORDS.to_owned();
+        });
+        claim = load_claim(&dir, game_id).unwrap_or(claim);
+    }
     save_claim(&dir, game_id, |c| {
         c.config = col.config.clone();
         c.definition = col.definition.clone();
+        c.mint_program = col.mint_program.clone();
         c.collection_name = col.name.clone();
         c.uri = col.uri.clone();
         // The referee's name for the game, not the asking app's (0.7.2).
@@ -4757,12 +4810,15 @@ pub fn finisher_quote(
     // Completion NFT (0.8.1): the games list says whether it has one.
     // A landed Completion NFT waits for the list (0.8.2): the game's Completion NFT may have
     // moved to another collection since.
-    let landed_completion = |c: &FinisherClaim| {
-        c.state == finisher::STATE_LANDED && c.completion && !cfg.mint_program_v4.trim().is_empty()
+    // A landed Finisher NFT waits for the list too (0.9.0): darts' Finisher NFT moved to a new
+    // collection.
+    let landed_waits = |c: &FinisherClaim| {
+        c.state == finisher::STATE_LANDED
+            && (!c.completion || !cfg.mint_program_v4.trim().is_empty())
     };
     if let Some(c) = saved
         .as_ref()
-        .filter(|c| c.accepted() && !may_upgrade(cfg, c, &req) && !landed_completion(c))
+        .filter(|c| c.accepted() && !may_upgrade(cfg, c, &req) && !landed_waits(c))
     {
         return already_quote(c, &c.shown_title());
     }
@@ -4811,14 +4867,22 @@ pub fn finisher_quote(
         r["title"] = json!(title);
         r
     };
-    // A landed Completion NFT of another collection than the one listed now (0.8.2): any run
-    // may claim again, as if nothing was held; one of the listed collection is final.
-    let moved = saved.as_ref().is_some_and(|c| {
-        finisher::completion_moved(c, game.completion.as_ref().map(|g| g.collection.as_str()))
-    });
+    // A game that needs a newer Logos Pioneers (0.9.0) is not offered for claims.
+    if game.needs_newer_app() {
+        if let Some(c) = saved.as_ref().filter(|c| c.accepted()) {
+            return already_quote(c, &title);
+        }
+        return refuse(finisher::UPDATE_TO_CLAIM_WORDS);
+    }
+    // A landed NFT of another collection than the one listed now for it (0.8.2 Completion, 0.9.0
+    // Finisher too): any new run may claim again, once; one of the listed collection is final.
+    let moved = saved
+        .as_ref()
+        .is_some_and(|c| finisher::nft_moved(c, game.listed_collection(c.completion)));
+    let finisher_moved = moved && saved.as_ref().is_some_and(|c| !c.completion);
     if let Some(c) = saved
         .as_ref()
-        .filter(|c| c.accepted() && landed_completion(c) && !moved)
+        .filter(|c| c.accepted() && !moved && !may_upgrade(cfg, c, &req))
     {
         return already_quote(c, &title);
     }
@@ -4831,7 +4895,7 @@ pub fn finisher_quote(
     let completion_listed = game.completion.is_some();
     // A landed Finisher NFT: a run without Continue starts a new claim, for the Completion NFT.
     let upgrade = saved.as_ref().is_some_and(|c| c.accepted());
-    if upgrade && !completion_listed {
+    if upgrade && !completion_listed && !moved {
         if let Some(c) = saved.as_ref() {
             return already_quote(c, &title);
         }
@@ -4881,6 +4945,10 @@ pub fn finisher_quote(
                 KindChoice::Claim {
                     completion: true, ..
                 } if upgrade && !moved => (true, finisher::REASON_UPGRADE),
+                // The game's Finisher NFT moved to a new collection (0.9.0): the sheet says so.
+                KindChoice::Claim {
+                    completion: false, ..
+                } if finisher_moved => (false, finisher::REASON_MOVED),
                 KindChoice::Claim {
                     completion, reason, ..
                 } => (completion, reason),
@@ -4960,7 +5028,18 @@ pub fn finisher_quote(
         }
     };
     let balance = collections::read_native_balance(&cfg.rpc, &accounts.public).ok();
-    let holding_open = work.as_ref().is_some_and(|c| c.holding_open);
+    // A holding opened for the game's earlier collection (0.9.0): a new one is opened and paid
+    // for, the stored run record kept.
+    let new_holding = work
+        .as_ref()
+        .is_some_and(|c| c.holding_moved(&col.definition));
+    let reason = if new_holding {
+        finisher::REASON_NEW_HOLDING
+    } else {
+        reason
+    };
+    let reuse_holding = reuse_holding && !new_holding;
+    let holding_open = work.as_ref().is_some_and(|c| c.holding_open) && !new_holding;
     let replay_bytes = if finish_earlier {
         std::fs::metadata(finisher::replay_path(data_dir, &req.game_id))
             .map(|m| m.len())

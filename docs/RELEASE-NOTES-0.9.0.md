@@ -94,6 +94,46 @@ it checks on chain itself. The members gate SDK in `sdk/gate` does the asking an
   answer, so it no longer waits about 15 s for the next claims list. A claims list asked before
   the change no longer moves a row back to an earlier state.
 
+## Game NFTs with labelled rows
+
+The first is Parallel Shelf darts: each copy keeps the game's own rows, such as "Game 501 · Score
+501 to 156 · Darts 9".
+
+- **A Finisher collection may be mint v3 or mint v4.** The core checks it under whichever program
+  holds its config. A mint v4 Finisher copy keeps the referee's note, and the claim saves the
+  program its collection was checked under, so the holding, the copy record and the note are
+  read under the right one.
+- **The games row's `finisher` object** (`{"collection", "config"}`, the referee's
+  `mint_program` beside it is not trusted) names what 0.9 claims into. The plain `collection` and
+  `config` stay on the collection 0.8.x claims. When the `finisher` collection doesn't verify,
+  the plain one counts, so a bad object never breaks a claim. A chain that can't be read is
+  not taken as a bad object.
+- **Note v2 rows.** `{"v":2, "rows":[[label, value], …]}`: at most 6 rows, a label of 1 to 24
+  characters and a value of 1 to 48, after control and direction characters are taken out. Longer
+  text is never cut: that row is left out, and each bad row is left out on its own. Version 1
+  notes read exactly as before. The rows show on the copy card's short line and in Your copies,
+  and the item view lists them, then "Printed in block N".
+- **The referee's copies list version 2** (`nft: "finisher"`, entries `{number, holding, rows,
+  block?}`) is checked like version 1. Its cards show the rows and the collection's picture, and
+  sort by number only. A `block` in a version 1 or 2 entry is read when it is a block number.
+- **The block a referee-printed copy was printed in** comes from the referee's list's `block`
+  when it gives one. Otherwise it is found on the chain once, in the background: from the block
+  of the transaction that opened its holding, the first block that names its copy record (at
+  most 240 blocks). The result is saved with the copy, and the holding transaction is kept on
+  the copy when a new claim of the game takes the old claim's place.
+- **`min_pioneers`** (a string such as "0.9.1") on a games row newer than this app: the game is
+  not offered for claims. The sheet and its Collections card say "Update Logos Pioneers to claim
+  this game's NFT.", and Try again sends nothing. A value that isn't three whole numbers is
+  ignored.
+- **When a game's NFT moves to a new collection.** A claim not yet accepted whose holding was
+  opened for the earlier collection opens a new holding for the listed one. Its stored run record
+  and upload are kept, so nothing is paid for twice, and the sheet says so. A landed Finisher NFT
+  of a collection the game no longer lists lets one new winning run claim from the listed one.
+  The old copy stays in Your copies, and the run that earned it is refused as already used.
+  Otherwise the 0.8.x wording stays.
+- **A game's earlier collection** shows in Collections only while this wallet holds a copy of
+  it, marked "This game's earlier collection. New copies are claimed from its new one."
+
 ## The app
 
 - **One LEZ total everywhere**: the wallet card, the Your Pioneer steps and the sheet count what
