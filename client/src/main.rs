@@ -389,8 +389,14 @@ fn now_ms() -> u64 {
         .expect("timestamp fits u64")
 }
 
+fn main() {
+    // Before the runtime starts its threads (0.3.4).
+    pioneers_client::certs::install();
+    async_main()
+}
+
 #[tokio::main]
-async fn main() {
+async fn async_main() {
     if let Err(e) = real_main().await {
         if let Some(not_seen) = wait::find_not_seen_yet(&e) {
             println!("{not_seen}");

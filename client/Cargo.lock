@@ -2414,6 +2414,7 @@ name = "gate-cli"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "borsh",
  "clap",
  "common",
@@ -2427,6 +2428,7 @@ dependencies = [
  "lee",
  "lee_core",
  "lez_chunk_core",
+ "libc",
  "mint_core",
  "nft_core",
  "png",
@@ -2437,6 +2439,7 @@ dependencies = [
  "risc0-groth16",
  "risc0-zkvm",
  "room_core",
+ "rustls-native-certs",
  "sequencer_service_protocol",
  "sequencer_service_rpc",
  "serde",
@@ -2445,6 +2448,7 @@ dependencies = [
  "tokio",
  "url",
  "wallet",
+ "webpki-root-certs 1.0.12",
 ]
 
 [[package]]
