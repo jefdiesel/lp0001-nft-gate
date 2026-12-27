@@ -192,6 +192,12 @@ The first is Parallel Shelf darts: each copy keeps the game's own rows, such as 
 - Just before it sends an off-chain proof it prints `SENDING_PROOF {slot, slot_pda, not_before,
   expires_at, binding}` on stderr, then the usual `SENDING_TX <hash>`, so the core knows the
   proof is out before the helper ends.
+- **A wallet behind on a busy stretch catches up again.** The sequencer answers at most 10 MiB,
+  and a block of proofs holds about 300 KB a proof, so the wallet's 100-block catch-up steps
+  failed ("Response is too big") once it fell about 100 blocks behind such a stretch. Every proof,
+  claim and room entry then ended `RPC_UNREACHABLE` before anything was proved. The helper now
+  asks for at most 20 blocks at a time and asks again in halves, down to one block, when a part
+  still fails.
 
 ## Members gate SDK 0.2.0
 
@@ -222,3 +228,5 @@ The first is Parallel Shelf darts: each copy keeps the game's own rows, such as 
 - The top-up limits on the card are read when the button shows. If the faucet changes them while
   Logos Pioneers is open, the line is out of date until the next press.
 - A proof takes about 8 minutes and about 7.5 GB of memory, and Basecamp must stay open for it.
+- The page needs 320 px beside Basecamp's sidebar: in a Basecamp window narrower than about
+  430 px its right side is cut off.
