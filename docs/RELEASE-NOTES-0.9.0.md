@@ -116,10 +116,11 @@ The first is Parallel Shelf darts: each copy keeps the game's own rows, such as 
 - **The referee's copies list version 2** (`nft: "finisher"`, entries `{number, holding, rows,
   block?}`) is checked like version 1. Its cards show the rows and the collection's picture, and
   sort by number only. A `block` in a version 1 or 2 entry is read when it is a block number.
-- **The block a referee-printed copy was printed in** is found on the chain once, in the
-  background: from the block of the transaction that opened its holding, the first block that
-  names its copy record (at most 240 blocks). The result is saved with the copy. A copy with no
-  holding transaction to start from takes the referee's list's `block`.
+- **The block a referee-printed copy was printed in** comes from the referee's list's `block`
+  when it gives one. Otherwise it is found on the chain once, in the background: from the block
+  of the transaction that opened its holding, the first block that names its copy record (at
+  most 240 blocks). The result is saved with the copy, and the holding transaction is kept on
+  the copy when a new claim of the game takes the old claim's place.
 - **`min_pioneers`** (a string such as "0.9.1") on a games row newer than this app: the game is
   not offered for claims. The sheet and its Collections card say "Update Logos Pioneers to claim
   this game's NFT.", and Try again sends nothing. A value that isn't three whole numbers is
