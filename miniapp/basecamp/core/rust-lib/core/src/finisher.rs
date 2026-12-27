@@ -15,6 +15,12 @@
 //! the referee prints only for a run with no Continue, with a note about the run. Which NFT a
 //! claim is for is the collection its holding is opened for; the claim saves it (`completion`).
 //! One run earns one NFT.
+//!
+//! Game NFTs with labelled rows (0.9.0, first user: Parallel Shelf's darts): a game's row may
+//! name, beside its plain `collection`/`config` (kept for 0.8.x), a `finisher` collection that
+//! 0.9 claims into instead, under mint v3 or v4. A mint v4 copy's note (v2) carries `rows`, a
+//! label and a value each, that the app shows as they are. `min_pioneers` names the first
+//! Logos Pioneers that may claim a game's NFT.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -100,6 +106,38 @@ pub const STILL_WORKING_WORDS: &str =
 /// The run record names its game copy as `cid://…` (or with spaces): the referee compares the
 /// listed root strings exactly, so it would refuse it after the run record was paid for.
 pub const REPLAY_ROOT_FORM_WORDS: &str = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen.";
+
+/// The Logos Pioneers release this core ships in: the app's `metadata.json` version (a test keeps
+/// them the same). A game whose `min_pioneers` is newer isn't offered for claims (0.9.0).
+pub const PIONEERS_APP_VERSION: &str = "0.9.0";
+/// A game that needs a newer Logos Pioneers (`min_pioneers`): on the sheet and in Collections.
+pub const UPDATE_TO_CLAIM_WORDS: &str = "Update Logos Pioneers to claim this game's NFT.";
+
+/// A version as the referee writes `min_pioneers`: three whole numbers of 1 to 3 digits each
+/// ("0.9.0"). Anything else is None, and such a `min_pioneers` is ignored.
+pub fn parse_app_version(raw: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = raw.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let mut n = [0u32; 3];
+    for (i, p) in parts.iter().enumerate() {
+        if p.is_empty() || p.len() > 3 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        n[i] = p.parse().ok()?;
+    }
+    Some((n[0], n[1], n[2]))
+}
+
+/// Whether `min` (a `min_pioneers`) names a newer release than `app`. An unreadable `min` asks
+/// for nothing.
+pub fn needs_newer_app(min: &str, app: &str) -> bool {
+    match (parse_app_version(min.trim()), parse_app_version(app)) {
+        (Some(min), Some(app)) => min > app,
+        _ => false,
+    }
+}
 
 /// The NFT's name in every sentence: "Finisher" (mint v3) or "Completion" (mint v4, 0.8.1).
 pub fn nft_word(completion: bool) -> &'static str {
@@ -386,6 +424,24 @@ pub struct FinisherGame {
     /// network's mint v4 program: printed only for a run with no Continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<CompletionGame>,
+    /// The Finisher collection 0.9 claims into (`finisher` on its row, 0.9.0), when the referee
+    /// lists one beside the plain `collection`/`config`, which stay for 0.8.x. Checked on chain
+    /// under mint v3 or v4; when it doesn't pass, the plain one counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finisher: Option<FinisherTarget>,
+    /// The first Logos Pioneers that may claim this game's NFT ("" = any; 0.9.0).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub min_pioneers: String,
+}
+
+/// The `finisher` object on a game's row (0.9.0): the collection 0.9 claims into. The
+/// referee's `mint_program` beside it is not read: the chain says which program holds it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinisherTarget {
+    /// Its NFT definition.
+    pub collection: String,
+    /// Its config (mint v3 or v4).
+    pub config: String,
 }
 
 /// A game's Completion collection as the referee lists it (`completion` on its row, 0.8.1).
@@ -437,6 +493,43 @@ impl FinisherGame {
             "this game".to_owned()
         }
     }
+
+    /// The Finisher collection as listed, before the chain check: the `finisher` one when the row
+    /// gives one (0.9.0), else the plain one. What a landed Finisher claim is compared with.
+    pub fn listed_finisher(&self) -> &str {
+        self.finisher
+            .as_ref()
+            .map_or(self.collection.as_str(), |f| f.collection.as_str())
+    }
+
+    /// The collection the game lists now for its Completion (`completion`) or Finisher NFT.
+    pub fn listed_collection(&self, completion: bool) -> Option<&str> {
+        if completion {
+            self.completion.as_ref().map(|c| c.collection.as_str())
+        } else {
+            Some(self.listed_finisher())
+        }
+    }
+
+    /// Whether this game's NFT needs a newer Logos Pioneers (`min_pioneers`, 0.9.0).
+    pub fn needs_newer_app(&self) -> bool {
+        needs_newer_app(&self.min_pioneers, PIONEERS_APP_VERSION)
+    }
+}
+
+/// A row's `finisher` object (0.9.0): its two ids parse, differ, and share none with the plain
+/// pair (a different collection has a different config). Anything else is None: the plain
+/// collection counts.
+pub fn parse_finisher_target(row: &Value, plain: (&str, &str)) -> Option<FinisherTarget> {
+    let f = row.get("finisher").filter(|f| f.is_object())?;
+    let collection = parse_account_b58(param_str(f, "collection")).ok()?;
+    let config = parse_account_b58(param_str(f, "config")).ok()?;
+    let (plain_collection, plain_config) = plain;
+    let ids = [collection.as_str(), config.as_str()];
+    if collection == config || ids.contains(&plain_collection) || ids.contains(&plain_config) {
+        return None;
+    }
+    Some(FinisherTarget { collection, config })
 }
 
 fn u64_field(v: &Value) -> u64 {
@@ -508,6 +601,21 @@ pub fn parse_games(body: &Value, mint_v4: &str) -> Vec<FinisherGame> {
             continue;
         }
         let completion = parse_completion(g, mint_v4, (&collection, &config));
+        // A `finisher` collection that is also the Completion one is no Finisher collection.
+        let finisher = parse_finisher_target(g, (&collection, &config)).filter(|f| {
+            completion.as_ref().is_none_or(|c| {
+                let ids = [c.collection.as_str(), c.config.as_str()];
+                !ids.contains(&f.collection.as_str()) && !ids.contains(&f.config.as_str())
+            })
+        });
+        // Read only as "0.9.0"-like text; anything else asks for no newer app.
+        let min_pioneers = g
+            .get("min_pioneers")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| parse_app_version(v).is_some())
+            .unwrap_or_default()
+            .to_owned();
         out.push(FinisherGame {
             game_id,
             name: clean_text(param_str(g, "name"), MAX_TEXT_CHARS),
@@ -517,6 +625,8 @@ pub fn parse_games(body: &Value, mint_v4: &str) -> Vec<FinisherGame> {
             config,
             minted: u64_field(&g["minted"]),
             completion,
+            finisher,
+            min_pioneers,
         });
     }
     out
@@ -560,9 +670,12 @@ pub const COPIES_BAD_GAME_WORDS: &str =
     "This collection names no valid game, so its printed copies can't be listed.";
 pub const COPIES_UNREACHABLE_WORDS: &str = "The referee's list of printed copies couldn't be reached just now. Check your connection and press Refresh.";
 pub const COPIES_UNREADABLE_WORDS: &str = "The referee's list of printed copies couldn't be read. Press Refresh to try again in a minute.";
+/// Highest block a list may say a copy was printed in (a sane cap: the testnet is near 32,000).
+pub const MAX_LISTED_BLOCK: u64 = 1_000_000_000_000;
 
-/// One printed Completion copy as the referee lists it, checked with the note's own rules.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One printed copy as the referee lists it, checked with the note's own rules: a Completion copy
+/// (list version 1) or a game NFT with labelled rows (list version 2, 0.9.0).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PrintedCopy {
     pub number: u64,
     /// The account it was printed to (it may have changed hands since).
@@ -574,6 +687,10 @@ pub struct PrintedCopy {
     pub lives_lost: u64,
     /// The optional traits it lists (collections.rs `NOTE_TRAITS`), as plain text.
     pub traits: Vec<(&'static str, String)>,
+    /// Version 2: its labelled rows (collections.rs `note_rows`), at least one.
+    pub rows: Vec<(String, String)>,
+    /// The block the referee saw it printed in (0: not given, or not a block; 0.9.0).
+    pub block: u64,
 }
 
 /// A game's printed Completion copies, from the referee's list (untrusted).
@@ -588,8 +705,25 @@ pub struct PrintedCopies {
 }
 
 impl PrintedCopy {
-    /// What the app shows: every number as a string, the time as m:ss.cc.
+    /// What the app shows: every number as a string, the time as m:ss.cc. A copy with rows
+    /// (0.9.0) shows its number, holding and rows; `block` is there when the list gave one.
     pub fn view(&self) -> Value {
+        let mut view = if self.rows.is_empty() {
+            self.v1_view()
+        } else {
+            json!({
+                "number": self.number.to_string(),
+                "holding": self.holding,
+                "rows": crate::collections::rows_view(&self.rows)
+            })
+        };
+        if self.block > 0 {
+            view["block"] = json!(self.block.to_string());
+        }
+        view
+    }
+
+    fn v1_view(&self) -> Value {
         let mut view = json!({
             "number": self.number.to_string(),
             "holding": self.holding,
@@ -615,7 +749,16 @@ fn bare_b58_id(v: &Value) -> Option<String> {
     parse_account_b58(s).ok()
 }
 
-fn printed_copy(c: &Value, printed: u64) -> Option<PrintedCopy> {
+/// A list entry's `block` (0.9.0): a whole number from 1 to [`MAX_LISTED_BLOCK`]; anything else
+/// is 0 (the entry still counts).
+fn listed_block(c: &Value) -> u64 {
+    c.get("block")
+        .and_then(Value::as_u64)
+        .filter(|b| (1..=MAX_LISTED_BLOCK).contains(b))
+        .unwrap_or(0)
+}
+
+fn printed_copy(c: &Value, printed: u64, version: u64) -> Option<PrintedCopy> {
     use crate::collections::{
         note_cid, note_number, note_text, NOTE_MAX_CHARACTER_CHARS, NOTE_MAX_LIVES, NOTE_MAX_SCORE,
         NOTE_MAX_TIME_MS,
@@ -624,34 +767,55 @@ fn printed_copy(c: &Value, printed: u64) -> Option<PrintedCopy> {
         .get("number")?
         .as_u64()
         .filter(|n| (1..=printed).contains(n))?;
+    let holding = bare_b58_id(c.get("holding")?)?;
+    let block = listed_block(c);
+    if version == 2 {
+        // A game NFT with labelled rows: an entry with no row that reads is left out.
+        let rows = crate::collections::note_rows(c.get("rows")?);
+        if rows.is_empty() {
+            return None;
+        }
+        return Some(PrintedCopy {
+            number,
+            holding,
+            rows,
+            block,
+            ..Default::default()
+        });
+    }
     Some(PrintedCopy {
         number,
-        holding: bare_b58_id(c.get("holding")?)?,
+        holding,
         character: note_text(c.get("character")?, NOTE_MAX_CHARACTER_CHARS)?,
         picture: note_cid(c.get("picture")?)?,
         score: note_number(c.get("score")?, NOTE_MAX_SCORE)?,
         time_ms: note_number(c.get("time_ms")?, NOTE_MAX_TIME_MS)?,
         lives_lost: note_number(c.get("lives_lost")?, NOTE_MAX_LIVES)?,
         traits: crate::collections::note_traits(c.as_object()?),
+        rows: Vec::new(),
+        block,
     })
 }
 
 /// Reads a `GET /finisher/copies?game=…` answer for `game_id` (32 lowercase hex). The list as a
-/// whole must be version 1, for that game, of a Completion collection, with at most
-/// [`MAX_PRINTED`] printed and [`MAX_LISTED_COPIES`] listed; otherwise it is not read at all.
-/// Each copy is checked as a note is (character, picture, score, time, lives lost) and its
+/// whole must be version 1 of a Completion collection, or version 2 of a Finisher collection
+/// whose copies have labelled rows (0.9.0), for that game, with at most [`MAX_PRINTED`] printed
+/// and [`MAX_LISTED_COPIES`] listed; otherwise it is not read at all. Each copy is checked as a
+/// note is (version 1: character, picture, score, time, lives lost; version 2: its rows) and its
 /// number must be 1 to `printed`; a copy that fails, or repeats a number or holding, is left out
-/// and counted in `dropped`.
+/// and counted in `dropped`. A copy's `block` is read when it is a block number (both versions).
 pub fn parse_copies(body: &Value, game_id: &str) -> Result<PrintedCopies, String> {
     let o = body.as_object().ok_or("not an object")?;
-    if o.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err("unknown version".to_owned());
-    }
+    let version = o.get("version").and_then(Value::as_u64);
+    let nft = o.get("nft").and_then(Value::as_str);
+    let version = match (version, nft) {
+        (Some(1), Some("completion")) => 1,
+        (Some(2), Some("finisher")) => 2,
+        (Some(1 | 2), _) => return Err("not a list this app reads".to_owned()),
+        _ => return Err("unknown version".to_owned()),
+    };
     if o.get("game").and_then(Value::as_str) != Some(game_id) {
         return Err("another game".to_owned());
-    }
-    if o.get("nft").and_then(Value::as_str) != Some("completion") {
-        return Err("not a Completion list".to_owned());
     }
     let collection = o
         .get("collection")
@@ -672,7 +836,7 @@ pub fn parse_copies(body: &Value, game_id: &str) -> Result<PrintedCopies, String
     let mut copies: Vec<PrintedCopy> = Vec::new();
     let mut dropped = 0;
     for c in list {
-        match printed_copy(c, printed) {
+        match printed_copy(c, printed, version) {
             Some(p)
                 if !copies
                     .iter()
@@ -696,6 +860,12 @@ pub fn parse_copies(body: &Value, game_id: &str) -> Result<PrintedCopies, String
 /// (numbers as strings), `{ok: true, copies: [], none: true}` when the referee lists none for
 /// the game (404), or `{ok: false, message}` in plain words.
 pub fn copies_answer(base_url: &str, args: &Value) -> Value {
+    copies_answer_for(None, base_url, args)
+}
+
+/// [`copies_answer`]; with `data_dir`, a held copy of the listed collection printed to a listed
+/// holding takes the list's `block` when it has none and the chain can't give it (0.9.0).
+pub fn copies_answer_for(data_dir: Option<&Path>, base_url: &str, args: &Value) -> Value {
     let game_id = param_str(args, "game_id").trim().to_ascii_lowercase();
     if !is_hex32(&game_id) {
         return json!({ "ok": false, "message": COPIES_BAD_GAME_WORDS });
@@ -714,6 +884,9 @@ pub fn copies_answer(base_url: &str, args: &Value) -> Value {
     let parsed = text
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|body| parse_copies(&body, &game_id).ok());
+    if let (Some(dir), Some(list)) = (data_dir, parsed.as_ref()) {
+        crate::collections::fill_blocks_from_list(dir, &list.collection, &list.copies);
+    }
     match parsed {
         Some(list) => json!({
             "ok": true,
@@ -959,6 +1132,11 @@ pub struct FinisherClaim {
     /// a Completion claim takes the place of a landed Finisher one (0.8.1): never claimed again.
     #[serde(default)]
     pub earned_runs: Vec<String>,
+    /// The mint program its collection's config is under, as checked on chain (0.9.0: a
+    /// Finisher collection may be mint v3 or v4). "": as before 0.9.0, mint v4 for a Completion
+    /// claim and mint v3 for a Finisher one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mint_program: String,
 }
 
 /// Most runs kept in [`FinisherClaim::earned_runs`].
@@ -986,6 +1164,30 @@ impl FinisherClaim {
     /// have gone out. From then on the claim's NFT can't change (0.8.1).
     pub fn holding_bound(&self) -> bool {
         !self.holding.is_empty() && (self.holding_open || self.holding_maybe_sent || self.submitted)
+    }
+
+    /// The mint program of its collection: as checked (0.9.0), else v4 for a Completion claim
+    /// and v3 for a Finisher one (claims saved before 0.9.0).
+    pub fn mint_program<'a>(&'a self, mint_v3: &'a str, mint_v4: &'a str) -> &'a str {
+        if !self.mint_program.trim().is_empty() {
+            self.mint_program.trim()
+        } else if self.completion {
+            mint_v4.trim()
+        } else {
+            mint_v3.trim()
+        }
+    }
+
+    /// A claim not accepted yet whose holding is bound to another collection than `listed`, the
+    /// one the game lists now for its NFT (0.9.0: darts' Finisher NFT moved to mint v4). Its run
+    /// record is kept; a new holding is opened for the listed collection.
+    pub fn holding_moved(&self, listed: &str) -> bool {
+        let had = self.definition.trim();
+        !self.accepted()
+            && self.holding_bound()
+            && !had.is_empty()
+            && !listed.trim().is_empty()
+            && listed.trim() != had
     }
 
     pub fn shown_title(&self) -> String {
@@ -1075,12 +1277,17 @@ pub fn remember_game_names(data_dir: &Path, games: &[FinisherGame]) {
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     for g in games {
-        // The Completion collection too (0.8.2): a claim start decides from it whether a landed
-        // Completion NFT is still this game's ([`completion_moved`]).
+        // The Completion collection too (0.8.2), and the Finisher one (0.9.0): a claim start
+        // decides from them whether a landed NFT is still this game's ([`nft_moved`]).
         let completion = g.completion.as_ref().map_or("", |c| c.collection.as_str());
         names.insert(
             g.game_id.clone(),
-            json!({ "name": g.name, "title": g.title, "completion": completion }),
+            json!({
+                "name": g.name,
+                "title": g.title,
+                "completion": completion,
+                "finisher": g.listed_finisher()
+            }),
         );
     }
     // Kept small: games the newest list leaves out go first.
@@ -1104,24 +1311,36 @@ pub fn remember_game_names(data_dir: &Path, games: &[FinisherGame]) {
 /// before its quote (0.7.2).
 /// The Completion collection (NFT definition) the referee's list last gave `game_id`, if any.
 pub fn remembered_completion(data_dir: &Path, game_id: &str) -> Option<String> {
+    remembered_collection(data_dir, game_id, true)
+}
+
+/// The collection (NFT definition) the referee's list last gave `game_id` for its Completion
+/// (`completion`) or Finisher NFT (0.9.0; a list remembered before 0.9.0 gives no Finisher one).
+pub fn remembered_collection(data_dir: &Path, game_id: &str, completion: bool) -> Option<String> {
     let all = std::fs::read_to_string(data_dir.join(FINISHER_DIR).join(GAME_NAMES_FILE)).ok()?;
     let all: Value = serde_json::from_str(&all).ok()?;
-    let def = all.get(game_id)?.get("completion")?.as_str()?.trim();
+    let key = if completion { "completion" } else { "finisher" };
+    let def = all.get(game_id)?.get(key)?.as_str()?.trim();
     (!def.is_empty() && def.len() <= MAX_ROOT_CHARS).then(|| def.to_owned())
 }
 
-/// A landed Completion NFT of a collection that is no longer the game's Completion collection
-/// (0.8.2: Santa Run's Completion NFT moved to a new collection). `listed` is the collection the
-/// referee lists now. Its copy stays in Your copies, but it doesn't stand for the game's
-/// Completion NFT any more: a new run may claim the one listed now.
-pub fn completion_moved(c: &FinisherClaim, listed: Option<&str>) -> bool {
+/// A landed NFT of a collection that is no longer the game's collection for that NFT. `listed`
+/// is the collection the referee lists now (its Completion one for a Completion claim, else its
+/// Finisher one). Its copy stays in Your copies, but it doesn't stand for the game's NFT any
+/// more: a new run may claim the one listed now, once. 0.8.2: Santa Run's Completion NFT moved
+/// to a new collection; 0.9.0: darts' Finisher NFT moved to one under mint v4.
+pub fn nft_moved(c: &FinisherClaim, listed: Option<&str>) -> bool {
     let had = c.definition.trim();
     c.state == STATE_LANDED
-        && c.completion
         && !had.is_empty()
         && listed
             .map(str::trim)
             .is_some_and(|now| !now.is_empty() && now != had)
+}
+
+/// [`nft_moved`] for a landed Completion claim only (0.8.2).
+pub fn completion_moved(c: &FinisherClaim, listed: Option<&str>) -> bool {
+    c.completion && nft_moved(c, listed)
 }
 
 pub fn remembered_titles(data_dir: &Path) -> serde_json::Map<String, Value> {
@@ -1367,6 +1586,16 @@ pub const REASON_STORED_EARLIER: &str = "stored_earlier";
 /// This run used Continue, but an earlier run without it is stored already and goes on for the
 /// Completion NFT.
 pub const REASON_EARLIER_CLEAN: &str = "earlier_clean";
+/// The game's Finisher NFT moved to a new collection (0.9.0): you hold one of the earlier
+/// collection, and this run may claim the one listed now.
+pub const REASON_MOVED: &str = "moved";
+/// The claim's NFT holding was opened for the game's earlier collection (0.9.0): a new one is
+/// opened for the collection listed now, and the stored run record is kept.
+pub const REASON_NEW_HOLDING: &str = "new_holding";
+
+/// What a claim whose holding was opened for the game's earlier collection says when it goes on
+/// with a new holding (0.9.0).
+pub const NEW_HOLDING_WORDS: &str = "This game's NFT moved to a new collection, so Logos Pioneers opens a new NFT holding for it. Your stored run record is kept, so it isn't paid for again.";
 
 /// Which NFT a run handed over now is claimed for.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -25,6 +25,8 @@ pub mod sync;
 pub mod wallet;
 
 #[cfg(test)]
+mod darts_tests;
+#[cfg(test)]
 mod finisher_tests;
 #[cfg(test)]
 mod tests;
@@ -811,8 +813,21 @@ impl PioneersCore {
                 &self.data_dir,
                 self.helper_override.as_deref(),
             );
-        collections::fetch_and_verify_collections_for(&self.cfg, &active_faucet, helper_ready)
-            .to_string()
+        // A game's earlier Finisher collection shows only when this wallet holds a copy (0.9.0).
+        let held: std::collections::BTreeSet<String> =
+            collections::CollectionsLocalState::load(&self.data_dir)
+                .copies
+                .into_iter()
+                .map(|c| c.config)
+                .collect();
+        collections::fetch_and_verify_collections_held(
+            &self.cfg,
+            &active_faucet,
+            helper_ready,
+            collections::READ_BUDGET,
+            &held,
+        )
+        .to_string()
     }
 
     /// Returns this wallet's held copies (each re-checked on chain via `getAccountView`), any
@@ -847,7 +862,9 @@ impl PioneersCore {
     /// - `copies` (args `{game_id}`, 0.8.1): the referee's list of the game's printed Completion
     ///   copies (`GET <faucet>/finisher/copies?game=…`), each entry checked as a note is; bad
     ///   ones are left out and counted in `dropped`. A 404 answers `{ok: true, copies: [],
-    ///   none: true}`. Asked only when a collection view opens or its Refresh is pressed.
+    ///   none: true}`. Asked only when a collection view opens or its Refresh is pressed. 0.9.0:
+    ///   also version 2 lists (a Finisher collection whose copies have labelled rows), and a
+    ///   held copy with no block takes the list's when the chain can't give it.
     ///
     /// Every quote carries `answer` (`{ok, state, message, replay_cid, number}`) for an answer
     /// that ends the request (a refusal, a claim already accepted, or one running now).
@@ -886,7 +903,7 @@ impl PioneersCore {
                 jobs::finisher_poll(&self.data_dir, &cfg, args["game_id"].as_str().unwrap_or(""), true)
             }
             "claims" => jobs::finisher_claims(&self.data_dir),
-            "copies" => finisher::copies_answer(&cfg.faucet_url, &args),
+            "copies" => finisher::copies_answer_for(Some(&self.data_dir), &cfg.faucet_url, &args),
             other => json!({
                 "ok": false,
                 "error": format!("Unknown finisher operation '{other}'. Expected quote, status, claims, balance, or copies.")

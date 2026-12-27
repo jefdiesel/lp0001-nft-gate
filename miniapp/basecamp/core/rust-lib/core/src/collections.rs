@@ -286,6 +286,66 @@ pub(crate) fn insert_traits(view: &mut Value, traits: &[(&'static str, String)])
     }
 }
 
+// ── Labelled rows (note v2, 0.9.0) ────────────────────────────────────────────
+
+/// Most rows a note (or a list entry) may give: more are left out.
+pub const NOTE_MAX_ROWS: usize = 6;
+/// Most characters of a row's label, after cleaning.
+pub const NOTE_MAX_ROW_LABEL_CHARS: usize = 24;
+/// Most characters of a row's value, after cleaning.
+pub const NOTE_MAX_ROW_VALUE_CHARS: usize = 48;
+
+/// One row's text: control and direction characters gone, trimmed, then 1 to `max` characters.
+/// Longer text is not cut (a cut value could read as another one): the row is left out.
+fn row_text(v: &Value, max: usize) -> Option<String> {
+    let clean = crate::finisher::clean_text(v.as_str()?, usize::MAX);
+    let n = clean.chars().count();
+    (1..=max).contains(&n).then_some(clean)
+}
+
+/// A note's (or a list entry's) `rows`: each a `[label, value]` pair of strings, checked on its
+/// own ([`NOTE_MAX_ROW_LABEL_CHARS`], [`NOTE_MAX_ROW_VALUE_CHARS`]). A row that fails is left
+/// out, the first [`NOTE_MAX_ROWS`] that read are kept; none read: no rows.
+pub fn note_rows(v: &Value) -> Vec<(String, String)> {
+    let Some(list) = v.as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|row| {
+            let pair = row.as_array().filter(|p| p.len() == 2)?;
+            Some((
+                row_text(&pair[0], NOTE_MAX_ROW_LABEL_CHARS)?,
+                row_text(&pair[1], NOTE_MAX_ROW_VALUE_CHARS)?,
+            ))
+        })
+        .take(NOTE_MAX_ROWS)
+        .collect()
+}
+
+/// The labelled rows of a note v2 (a game NFT's copy, 0.9.0: `{"v":2, "rows": [[label, value],
+/// …], …}`, at most [`MAX_COPY_NOTE_BYTES`] of UTF-8 JSON; other fields are not read). Empty when
+/// it is no v2 note, can't be read or has no row that reads.
+pub fn parse_note_rows(bytes: &[u8]) -> Vec<(String, String)> {
+    if bytes.is_empty() || bytes.len() > MAX_COPY_NOTE_BYTES {
+        return Vec::new();
+    }
+    let Some(v) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+    else {
+        return Vec::new();
+    };
+    if v.get("v").and_then(Value::as_u64) != Some(2) {
+        return Vec::new();
+    }
+    note_rows(&v["rows"])
+}
+
+/// Rows as the app gets them: `[[label, value], …]`.
+pub fn rows_view(rows: &[(String, String)]) -> Value {
+    Value::Array(rows.iter().map(|(l, v)| json!([l, v])).collect())
+}
+
 /// Reads a Completion copy's note (at most [`MAX_COPY_NOTE_BYTES`] of UTF-8 JSON, version 1).
 /// Every field is checked and capped, text loses control and direction characters, and both
 /// CIDs must be well formed; anything that fails gives None.
@@ -604,7 +664,7 @@ struct BudgetReader {
 }
 
 /// The time one Collections call may spend (the app waits 25 s for its answer).
-const READ_BUDGET: Duration = Duration::from_secs(15);
+pub const READ_BUDGET: Duration = Duration::from_secs(15);
 /// The most one read may take, so a stuck one leaves time for its second try.
 const READ_TIMEOUT: Duration = Duration::from_secs(6);
 const READ_RETRY_PAUSE: Duration = Duration::from_millis(250);
@@ -722,6 +782,17 @@ pub struct FinisherInfo {
     /// The game's Completion collection (mint v4, 0.8.1): earned by a run with no Continue.
     #[serde(default)]
     pub completion: bool,
+    /// A Finisher collection under mint v4 (0.9.0): its copies keep the referee's note, with
+    /// labelled rows, and the referee lists them (`/finisher/copies`, version 2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noted: bool,
+    /// The game needs a newer Logos Pioneers to claim its NFT (`min_pioneers`, 0.9.0).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_needed: bool,
+    /// The game's earlier Finisher collection (0.9.0): no longer the one it lists to claim from,
+    /// shown only because this wallet holds a copy of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
 }
 
 /// Refusal for a claim from a collection with a minter (its copies are printed by the minter).
@@ -822,18 +893,47 @@ fn verified_from(
 }
 
 /// Checks a Finisher collection from the referee's games list on chain: its config is a mint v3
-/// PDA with a minter, its definition is the one the list names, and it passes every check a
-/// listed collection does except the creator's room entry (the referee prints the copies; the
-/// faucet that lists the game runs it).
+/// or (0.9.0) mint v4 PDA with a minter, its definition is the one the list names, and it passes
+/// every check a listed collection does except the creator's room entry (the referee prints the
+/// copies; the faucet that lists the game runs it).
+///
+/// The row's `finisher` collection (0.9.0) comes first; when it doesn't pass (not when the chain
+/// couldn't be read), the plain one counts, so a bad `finisher` object never breaks a claim.
 pub fn verify_finisher_game_with<F>(
     cfg: &NetworkConfig,
     game: &crate::finisher::FinisherGame,
+    mut view: F,
+) -> Result<VerifiedCollection, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    if let Some(target) = game.finisher.as_ref() {
+        let mut read_failed = false;
+        let got =
+            verify_finisher_pair_with(cfg, game, &target.config, &target.collection, |a, p| {
+                view(a, p).inspect_err(|_| read_failed = true)
+            });
+        match got {
+            Ok(col) => return Ok(col),
+            Err(e) if read_failed => return Err(e),
+            Err(_) => {}
+        }
+    }
+    verify_game_collection_with(cfg, game, false, view)
+}
+
+/// Checks one Finisher pair (`config`, `definition`) of `game` on chain, under mint v3 or v4.
+pub fn verify_finisher_pair_with<F>(
+    cfg: &NetworkConfig,
+    game: &crate::finisher::FinisherGame,
+    config: &str,
+    definition: &str,
     view: F,
 ) -> Result<VerifiedCollection, String>
 where
     F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
 {
-    verify_game_collection_with(cfg, game, false, view)
+    verify_game_pair_with(cfg, game, false, config, definition, view)
 }
 
 /// Checks a game's Completion collection (0.8.1) as [`verify_finisher_game_with`] checks its
@@ -853,34 +953,55 @@ fn verify_game_collection_with<F>(
     cfg: &NetworkConfig,
     game: &crate::finisher::FinisherGame,
     completion: bool,
+    view: F,
+) -> Result<VerifiedCollection, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    if completion {
+        let Some(c) = game.completion.as_ref() else {
+            return Err("This game has no Completion collection.".to_owned());
+        };
+        return verify_game_pair_with(cfg, game, true, &c.config, &c.collection, view);
+    }
+    verify_game_pair_with(cfg, game, false, &game.config, &game.collection, view)
+}
+
+/// A game collection's checks: a Completion collection's config is under mint v4; a Finisher
+/// one's under mint v3 or (0.9.0) mint v4, whichever holds its state (a config is a PDA of the
+/// program that made it, so only one does).
+fn verify_game_pair_with<F>(
+    cfg: &NetworkConfig,
+    game: &crate::finisher::FinisherGame,
+    completion: bool,
+    config: &str,
+    definition: &str,
     mut view: F,
 ) -> Result<VerifiedCollection, String>
 where
     F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
 {
-    let (mint, config, definition) = if completion {
-        let Some(c) = game.completion.as_ref() else {
-            return Err("This game has no Completion collection.".to_owned());
-        };
-        (
-            cfg.mint_program_v4.trim(),
-            c.config.as_str(),
-            c.collection.as_str(),
-        )
+    let (first, also) = if completion {
+        (cfg.mint_program_v4.trim(), "")
     } else {
-        (
-            cfg.mint_program_v3.trim(),
-            game.config.as_str(),
-            game.collection.as_str(),
-        )
+        (cfg.mint_program_v3.trim(), cfg.mint_program_v4.trim())
     };
     let what = crate::finisher::nft_word(completion);
-    if mint.is_empty() || cfg.nft_program.trim().is_empty() {
+    if first.is_empty() || cfg.nft_program.trim().is_empty() {
         return Err(format!("{what} collections aren't on this network yet."));
     }
     let config_id = parse_account_b58(config)?;
-    let raw = view(&config_id, mint)?
-        .ok_or_else(|| format!("The {what} collection was not found on chain."))?;
+    let mut found = None;
+    for prog in [first, also] {
+        if prog.is_empty() || found.is_some() {
+            continue;
+        }
+        if let Some(raw) = view(&config_id, prog)? {
+            found = Some((prog, raw));
+        }
+    }
+    let (mint, raw) =
+        found.ok_or_else(|| format!("The {what} collection was not found on chain."))?;
     let ms = check_mint_state(cfg, &config_id, mint, &raw, &mut view)?;
     if ms.minter.is_none() {
         return Err(format!(
@@ -891,11 +1012,15 @@ where
         return Err("The games list names another collection than its config holds.".to_owned());
     }
     let mut col = verified_from(cfg, config_id, mint, ms, "");
+    let noted = !completion && mint == cfg.mint_program_v4.trim();
     col.finisher = Some(FinisherInfo {
         game_id: game.game_id.clone(),
         name: game.name.clone(),
         title: game.shown_title(),
         completion,
+        noted,
+        update_needed: game.needs_newer_app(),
+        earlier: false,
     });
     Ok(col)
 }
@@ -1112,6 +1237,19 @@ pub fn fetch_and_verify_collections_within(
     helper_ready: bool,
     budget: Duration,
 ) -> Value {
+    fetch_and_verify_collections_held(cfg, faucet_url, helper_ready, budget, &BTreeSet::new())
+}
+
+/// [`fetch_and_verify_collections_within`], knowing which collections (configs) this wallet holds
+/// a copy of (0.9.0): a game's earlier Finisher collection, which its row still names in the plain
+/// fields for 0.8.x but no longer claims into, shows only when one is held, marked `earlier`.
+pub fn fetch_and_verify_collections_held(
+    cfg: &NetworkConfig,
+    faucet_url: &str,
+    helper_ready: bool,
+    budget: Duration,
+    held: &BTreeSet<String>,
+) -> Value {
     let reader = BudgetReader::new(cfg, budget);
     let started = Instant::now();
     // The referee's games list (0.7.2) is asked at the same time. An older faucet has none
@@ -1152,6 +1290,11 @@ pub fn fetch_and_verify_collections_within(
                 .iter()
                 .filter_map(|g| g.completion.as_ref().map(|c| c.config.clone())),
         )
+        .chain(
+            games
+                .iter()
+                .filter_map(|g| g.finisher.as_ref().map(|f| f.config.clone())),
+        )
         .collect();
     let known = known_mints()
         .lock()
@@ -1167,17 +1310,42 @@ pub fn fetch_and_verify_collections_within(
     let mut check = verify_listed_entries_with(cfg, &entries, &view);
     // Finisher collections first, each game's Completion one right after it (0.8.1); one listed
     // in both lists shows once, as a Finisher one.
+    // A game's earlier Finisher collection (0.9.0: the plain pair, when the row's `finisher` one
+    // is the one claimed into) is left out, also from the faucet's list, unless one is held.
+    let earlier: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let finishers: Vec<VerifiedCollection> = in_parallel(&games, |g| {
-        let mut both = Vec::new();
-        both.extend(verify_finisher_game_with(cfg, g, |a, p| view(a, p)).ok());
-        if g.completion.is_some() {
-            both.extend(verify_completion_game_with(cfg, g, |a, p| view(a, p)).ok());
+        let mut out = Vec::new();
+        let current = verify_finisher_game_with(cfg, g, |a, p| view(a, p)).ok();
+        let moved_on = current.as_ref().is_some_and(|c| c.config != g.config);
+        out.extend(current);
+        if moved_on {
+            earlier
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(g.config.clone());
+            if held.contains(&g.config) {
+                let old =
+                    verify_finisher_pair_with(cfg, g, &g.config, &g.collection, |a, p| view(a, p));
+                if let Ok(mut old) = old {
+                    if let Some(info) = old.finisher.as_mut() {
+                        info.earlier = true;
+                    }
+                    out.push(old);
+                }
+            }
         }
-        both
+        if g.completion.is_some() {
+            out.extend(verify_completion_game_with(cfg, g, |a, p| view(a, p)).ok());
+        }
+        out
     })
     .into_iter()
     .flatten()
     .collect();
+    let earlier = earlier.into_inner().unwrap_or_else(|e| e.into_inner());
+    check
+        .verified
+        .retain(|c| !earlier.contains(&c.config) || held.contains(&c.config));
     let finisher_count = finishers.len();
     if !finishers.is_empty() {
         check
@@ -1244,6 +1412,14 @@ pub struct HeldCopyRecord {
     /// it is read once.
     #[serde(default)]
     pub note_read: bool,
+    /// A copy the referee printed (0.9.0): the transaction that opened its holding, from which
+    /// the block it was printed in is looked for ([`find_print_block_with`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub holding_tx: String,
+    /// The blocks after its holding opened were searched for its print (found or not): it is
+    /// searched once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block_read: bool,
 }
 
 impl HeldCopyRecord {
@@ -1253,6 +1429,22 @@ impl HeldCopyRecord {
             return None;
         }
         parse_completion_note(&hex::decode(&self.note_hex).ok()?)
+    }
+
+    /// A game NFT's labelled rows (note v2, 0.9.0); empty when it has none that read.
+    pub fn note_rows(&self) -> Vec<(String, String)> {
+        if self.note_hex.is_empty() {
+            return Vec::new();
+        }
+        hex::decode(&self.note_hex)
+            .map(|b| parse_note_rows(&b))
+            .unwrap_or_default()
+    }
+
+    /// Whether the block it was printed in is still to be looked for: a copy the referee
+    /// printed (no claim transaction of this wallet's), its block unknown and not searched yet.
+    pub fn wants_print_block(&self) -> bool {
+        self.block == 0 && self.tx.is_empty() && !self.block_read && !self.holding.is_empty()
     }
 }
 
@@ -1389,7 +1581,14 @@ impl CollectionsLocalState {
 
     pub fn record_copy(&mut self, rec: HeldCopyRecord) {
         if let Some(existing) = self.copies.iter_mut().find(|c| c.config == rec.config) {
+            // The same copy recorded again keeps the block its print was found in (0.9.0).
+            let kept = (existing.holding == rec.holding && rec.block == 0)
+                .then_some((existing.block, existing.block_read));
             *existing = rec;
+            if let Some((block, read)) = kept {
+                existing.block = block;
+                existing.block_read |= read;
+            }
         } else {
             self.copies.push(rec);
         }
@@ -1434,6 +1633,13 @@ where
                 "verified_on_chain": held,
                 "unchecked": unchecked
             }));
+            // A game NFT's labelled rows (note v2, 0.9.0): only on a copy that has some.
+            let rows = rec.note_rows();
+            if !rows.is_empty() {
+                if let Some(last) = out.last_mut() {
+                    last["rows"] = rows_view(&rows);
+                }
+            }
         }
     }
     out
@@ -1541,6 +1747,246 @@ pub fn merge_copy_numbers(copies: &mut [HeldCopyRecord], found: &[HeldCopyRecord
     }
 }
 
+// ── The block a referee-printed copy was printed in (0.9.0) ───────────────────
+
+/// Most blocks read, from the one its holding was opened in, to find where the referee printed
+/// a copy. The referee prints within a minute or two of a claim (seen: two to three blocks later).
+pub const PRINT_BLOCK_SCAN: u64 = 240;
+
+/// What looking for a copy's print block gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintBlock {
+    /// The first block from its holding's that names its copy record: the print.
+    Found(u64),
+    /// Not in the [`PRINT_BLOCK_SCAN`] blocks read: not looked for again.
+    Absent,
+    /// The chain hasn't made all of those blocks yet: looked for again later.
+    Later,
+}
+
+/// Looks for the block a copy was printed in: the first block from `from` (the block its holding
+/// was opened in) whose bytes hold its copy record's account id (`record`): the print writes
+/// that account, and the holding's open can't name it. At most [`PRINT_BLOCK_SCAN`] blocks are
+/// read, none past `tip`; `block(n)` gives block `n`'s bytes. A failed read is an error.
+pub fn find_print_block_with<B>(
+    record: &[u8; 32],
+    from: u64,
+    tip: u64,
+    mut block: B,
+) -> Result<PrintBlock, String>
+where
+    B: FnMut(u64) -> Result<Option<Vec<u8>>, String>,
+{
+    if from == 0 {
+        return Ok(PrintBlock::Absent);
+    }
+    let last = from.saturating_add(PRINT_BLOCK_SCAN - 1);
+    for n in from..=last.min(tip) {
+        if let Some(bytes) = block(n)? {
+            if bytes.windows(32).any(|w| w == record) {
+                return Ok(PrintBlock::Found(n));
+            }
+        }
+    }
+    Ok(if tip < last {
+        PrintBlock::Later
+    } else {
+        PrintBlock::Absent
+    })
+}
+
+/// The chain reads [`print_block_for`] makes.
+pub trait BlockReads {
+    /// The block a transaction is in (None: not seen).
+    fn tx_block(&mut self, tx: &str) -> Result<Option<u64>, String>;
+    /// The newest block's number.
+    fn tip(&mut self) -> Result<u64, String>;
+    /// A block's bytes (None: no such block).
+    fn block(&mut self, n: u64) -> Result<Option<Vec<u8>>, String>;
+}
+
+/// The network's RPC, each read within `within`.
+pub struct RpcBlockReads {
+    pub rpc_url: String,
+    pub within: Duration,
+}
+
+impl BlockReads for RpcBlockReads {
+    fn tx_block(&mut self, tx: &str) -> Result<Option<u64>, String> {
+        let v = rpc::raw_rpc_call_within(
+            &self.rpc_url,
+            "getTransaction",
+            json!([tx.trim()]),
+            self.within,
+        )?;
+        Ok(v.as_array()
+            .and_then(|a| a.get(1))
+            .and_then(Value::as_u64)
+            .filter(|b| *b > 0))
+    }
+
+    fn tip(&mut self) -> Result<u64, String> {
+        rpc::raw_rpc_call_within(&self.rpc_url, "getLastBlockId", json!([]), self.within)?
+            .as_u64()
+            .ok_or_else(|| "getLastBlockId: not a number".to_owned())
+    }
+
+    fn block(&mut self, n: u64) -> Result<Option<Vec<u8>>, String> {
+        use base64::Engine as _;
+        let v = rpc::raw_rpc_call_within(&self.rpc_url, "getBlock", json!([n]), self.within)?;
+        let Some(text) = v.as_str() else {
+            return Ok(None);
+        };
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map(Some)
+            .map_err(|_| format!("getBlock({n}): not base64"))
+    }
+}
+
+/// Looks for the block a referee-printed copy (`rec`) was printed in, from the block of
+/// `holding_tx` (the transaction that opened its holding). Needs its mint program, config and
+/// holding; anything missing is [`PrintBlock::Absent`].
+pub fn print_block_for<R: BlockReads>(
+    rec: &HeldCopyRecord,
+    holding_tx: &str,
+    reads: &mut R,
+) -> Result<PrintBlock, String> {
+    let mint = rec.mint_program.trim();
+    if holding_tx.trim().is_empty() || mint.is_empty() {
+        return Ok(PrintBlock::Absent);
+    }
+    let Ok(record) = copy_pda(mint, &rec.config, &rec.holding).and_then(|a| decode_b58_32(&a))
+    else {
+        return Ok(PrintBlock::Absent);
+    };
+    let Some(from) = reads.tx_block(holding_tx)? else {
+        // Its holding's transaction isn't seen (yet, or any more): looked for again later.
+        return Ok(PrintBlock::Later);
+    };
+    let tip = reads.tip()?;
+    find_print_block_with(&record, from, tip, |n| reads.block(n))
+}
+
+/// The transaction that opened `rec`'s holding: its own, else its game claim's (claims saved
+/// before 0.9.0 keep it there).
+pub fn holding_tx_of(rec: &HeldCopyRecord, claims: &[crate::finisher::FinisherClaim]) -> String {
+    if !rec.holding_tx.trim().is_empty() {
+        return rec.holding_tx.trim().to_owned();
+    }
+    claims
+        .iter()
+        .find(|c| c.holding == rec.holding && !c.holding_tx.trim().is_empty())
+        .map(|c| c.holding_tx.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Looks for the print block of every held copy that wants one ([`HeldCopyRecord::wants_print_block`])
+/// and has a holding transaction, saving each answer into the state as it is on disk then. True
+/// if any changed.
+pub fn fill_print_blocks_with<R: BlockReads>(data_dir: &Path, reads: &mut R) -> bool {
+    let claims = crate::finisher::FinisherLocalState::load(data_dir).claims;
+    let wanted: Vec<(HeldCopyRecord, String)> = CollectionsLocalState::load(data_dir)
+        .copies
+        .into_iter()
+        .filter(HeldCopyRecord::wants_print_block)
+        .map(|rec| {
+            let tx = holding_tx_of(&rec, &claims);
+            (rec, tx)
+        })
+        .filter(|(_, tx)| !tx.is_empty())
+        .collect();
+    let mut changed = false;
+    for (rec, tx) in wanted {
+        let found = match print_block_for(&rec, &tx, reads) {
+            Ok(PrintBlock::Found(n)) => Some(n),
+            Ok(PrintBlock::Absent) => None,
+            Ok(PrintBlock::Later) | Err(_) => continue,
+        };
+        let _ = CollectionsLocalState::update(data_dir, |st| {
+            if let Some(r) = st
+                .copies
+                .iter_mut()
+                .find(|r| r.config == rec.config && r.holding == rec.holding && r.block == 0)
+            {
+                if let Some(n) = found {
+                    r.block = n;
+                }
+                r.block_read = true;
+                if r.holding_tx.is_empty() {
+                    r.holding_tx = tx.clone();
+                }
+            }
+        });
+        changed = true;
+    }
+    changed
+}
+
+static PRINT_BLOCKS_RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// [`fill_print_blocks_with`] over the network's RPC, in the background (one at a time), so no
+/// Collections call waits for it. Started when a copy lands and when held copies are listed; it
+/// does nothing when no copy wants a block.
+pub fn spawn_print_block_fill(data_dir: &Path, cfg: &NetworkConfig) {
+    let rpc_url = cfg.rpc.trim().to_owned();
+    if rpc_url.is_empty() {
+        return;
+    }
+    let wants = CollectionsLocalState::load(data_dir)
+        .copies
+        .iter()
+        .any(HeldCopyRecord::wants_print_block);
+    if !wants || PRINT_BLOCKS_RUNNING.swap(1, Ordering::SeqCst) == 1 {
+        return;
+    }
+    let dir = data_dir.to_path_buf();
+    std::thread::spawn(move || {
+        let mut reads = RpcBlockReads {
+            rpc_url,
+            within: READ_TIMEOUT,
+        };
+        let _ = fill_print_blocks_with(&dir, &mut reads);
+        PRINT_BLOCKS_RUNNING.store(0, Ordering::SeqCst);
+    });
+}
+
+/// Gives a held copy of `collection` (an NFT definition) printed to a listed holding the block
+/// the referee's list says (0.9.0), when it has no block and the chain can't give one: no
+/// holding transaction to start from, or its blocks were searched without finding it. The chain
+/// is read first because the list is the referee's word, not the chain's.
+pub fn fill_blocks_from_list(
+    data_dir: &Path,
+    collection: &str,
+    listed: &[crate::finisher::PrintedCopy],
+) {
+    let state = CollectionsLocalState::load(data_dir);
+    let claims = crate::finisher::FinisherLocalState::load(data_dir).claims;
+    let wants = |r: &HeldCopyRecord| {
+        r.definition == collection
+            && r.block == 0
+            && r.tx.is_empty()
+            && (r.block_read || holding_tx_of(r, &claims).is_empty())
+            && listed.iter().any(|c| c.holding == r.holding && c.block > 0)
+    };
+    if !state.copies.iter().any(wants) {
+        return;
+    }
+    let _ = CollectionsLocalState::update(data_dir, |st| {
+        for r in st.copies.iter_mut() {
+            if !wants(r) {
+                continue;
+            }
+            if let Some(c) = listed
+                .iter()
+                .find(|c| c.holding == r.holding && c.block > 0)
+            {
+                r.block = c.block;
+            }
+        }
+    });
+}
+
 pub fn load_verified_local_state(data_dir: &Path, cfg: &NetworkConfig) -> Value {
     load_verified_local_state_within(data_dir, cfg, READ_BUDGET)
 }
@@ -1552,6 +1998,9 @@ pub fn load_verified_local_state_within(
     budget: Duration,
 ) -> Value {
     let state = CollectionsLocalState::load(data_dir);
+    // The block a referee-printed copy was printed in is looked for apart (0.9.0), never within
+    // this call's time.
+    spawn_print_block_fill(data_dir, cfg);
     let reader = BudgetReader::new(cfg, budget);
     let read = |acct: &str, prog: &str| reader.read(acct, prog);
     let checked = in_parallel(&state.copies, |rec| {

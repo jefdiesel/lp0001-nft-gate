@@ -18,19 +18,19 @@ use crate::sdk::Caller;
 use crate::tests::{spawn_http_server, test_cfg};
 use crate::PioneersCore;
 
-const MINT_V3: &str = "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx";
-const NFT: &str = "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w";
+pub(crate) const MINT_V3: &str = "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx";
+pub(crate) const NFT: &str = "DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w";
 const ROOM: &str = "GpZ7aUR7bMARyUQgE5C3P4Jo8H1SQSMWN6BezRhphWrb";
-const FIN_CONFIG: &str = "5rgtCwddmHHBQUGVx4urwegDGtBundP7Qca8y99LHHSX";
-const FIN_DEF: &str = "8txFF6wdRoe529AWqUGbH6Z2cF3xeTJ2pNZ8SuUALeGz";
-const REFEREE: &str = "2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD";
-const PUB: &str = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH";
+pub(crate) const FIN_CONFIG: &str = "5rgtCwddmHHBQUGVx4urwegDGtBundP7Qca8y99LHHSX";
+pub(crate) const FIN_DEF: &str = "8txFF6wdRoe529AWqUGbH6Z2cF3xeTJ2pNZ8SuUALeGz";
+pub(crate) const REFEREE: &str = "2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD";
+pub(crate) const PUB: &str = "BVi17q8FubRfgVWFvvz6cmuyfz5po8cs9WcxvSGCJRbH";
 const PRIV: &str = "7hKAsv9WkB4Midctxxv5bppmyedBgM89FqGAuu1AZroi";
-const HOLD: &str = "eeqJ2zdj2usZ7BZRFFoVnb4c5bwizaomERtu6kftE8G";
-const GAME: &str = "fe1ceb2d5b6231c208f69ac7aabaf102";
-const ROOT: &str = "zR9mLqx4kT2bTestRootList";
+pub(crate) const HOLD: &str = "eeqJ2zdj2usZ7BZRFFoVnb4c5bwizaomERtu6kftE8G";
+pub(crate) const GAME: &str = "fe1ceb2d5b6231c208f69ac7aabaf102";
+pub(crate) const ROOT: &str = "zR9mLqx4kT2bTestRootList";
 // The referee takes bare ChunkTech CIDs ("z…").
-const REPLAY_CID: &str = "zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5";
+pub(crate) const REPLAY_CID: &str = "zz3MgqSM515M8ykdTyQxbbFNQeB5w2HksXo9RLDMspf56r2zK3nN5";
 
 /// The Gauntlet Run Finishers config (mint v3) and its NFT definition, as read from the
 /// official 0.4.1 testnet on 2026-12-24 (copy #1 printed).
@@ -38,18 +38,18 @@ const FIN_CONFIG_HEX: &str = "0309485618dafee71e5f935ca1ea405e402d360db13d66cf2e
 /// Mint v4 (0.8.1) and the Santa Run Completion collection, as read from the official 0.4.1
 /// testnet on 2026-12-25: its config, NFT definition, the holding that owns copy #1, and that
 /// copy's record (version 2, with the referee's note).
-const MINT_V4: &str = "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9";
-const CMP_CONFIG: &str = "7AqYKzSyprCQsza39wT2vbMsUthP7MDEvvWWuQyJKT7Y";
-const CMP_DEF: &str = "GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo";
-const CMP_HOLD_LIVE: &str = "AwtAn33aoRQbNjT4CMHc7djkzpJ6QUq1srjj4CjcJLUv";
+pub(crate) const MINT_V4: &str = "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9";
+pub(crate) const CMP_CONFIG: &str = "7AqYKzSyprCQsza39wT2vbMsUthP7MDEvvWWuQyJKT7Y";
+pub(crate) const CMP_DEF: &str = "GMXMrzxPGUChufZjTKQoCxQpPxHAGeMtqnhGnwow4sgo";
+pub(crate) const CMP_HOLD_LIVE: &str = "AwtAn33aoRQbNjT4CMHc7djkzpJ6QUq1srjj4CjcJLUv";
 const CMP_REC_LIVE: &str = "FoeenCGEUsYcKgqRmnJ3WHZd4TtdjTDXor98Caxm2GiR";
 const CMP_CONFIG_HEX: &str = "03a7598b4f840e86622d1187d55bd1d1561aa41a3b00731d4ceb4f65d2ad1197c33a2a74677077eac01baf48e9f057986bc5d4210260f3da2843787e929e356543e4213f759d417d501cab42263075b0bc62ff0bff75d4ccb4200b8fd9575df9a4d2e00418de08687154fd278c671c88e8f9167c5027d0076729a62bd19a1ad97e0000000000000000000000000000000019a93817fa9ad190ca897fbbeb45c5c4d520a2e910c081ad0d7ae445b40a99cc1400000053616e74612052756e20436f6d706c6574696f6e3b0000006369643a2f2f7a7a334d6771534d3535794e433137474c6a76527a6d654572506b3761534c6a386876356e675762636b3332454b51785747455174a186010000000000000000000000000001000000000000000119a93817fa9ad190ca897fbbeb45c5c4d520a2e910c081ad0d7ae445b40a99cc97000000466f722066696e697368696e672053616e74612052756e20286c6e733a2f2f73616e746172756e29206f6e207468726565206c697665732c2077697468206e6f20436f6e74696e75652e204561636820636f7079206b6565707320697473206368617261637465722c2073636f726520616e642074696d652c20636865636b6564206279207265706c6179696e67207468652072756e2e";
 const CMP_DEF_HEX: &str = "001400000053616e74612052756e20436f6d706c6574696f6ea1860100000000000000000000000000003b0000006369643a2f2f7a7a334d6771534d3535794e433137474c6a76527a6d654572506b3761534c6a386876356e675762636b3332454b517857474551742c000000326a41724c6952747078726d4b766377773847634b314e35704b535159783764646655315869757865507944";
 const CMP_HOLD_HEX: &str = "02e4213f759d417d501cab42263075b0bc62ff0bff75d4ccb4200b8fd9575df9a401";
-const CMP_REC_HEX: &str = "025bab3bbc00e98e821226539cedbc67ecd960b7617e85283df35dfe395331d3c393c8670a63790086c5c7fefe22ba5b2f90d3de245e5a61056c31657d29b198570100000000000000f10000007b2276223a312c2267616d65223a2273616e746172756e222c22636861726163746572223a22456c66222c2270696374757265223a226369643a2f2f7a7a334d6771534d354148326a696450616b79485574464234757a47707354367357766a5369624d576b526d57705353593261396b222c2273636f7265223a393937302c2274696d655f6d73223a3531323235302c226c69766573223a392c226c697665735f6c6f7374223a302c227265706c6179223a226369643a2f2f7a7a334d6771534d34796a534e6652727861584d5a784d57427a6b396e656761616d4a4b625379636169757a42384339317951426e227d";
+pub(crate) const CMP_REC_HEX: &str = "025bab3bbc00e98e821226539cedbc67ecd960b7617e85283df35dfe395331d3c393c8670a63790086c5c7fefe22ba5b2f90d3de245e5a61056c31657d29b198570100000000000000f10000007b2276223a312c2267616d65223a2273616e746172756e222c22636861726163746572223a22456c66222c2270696374757265223a226369643a2f2f7a7a334d6771534d354148326a696450616b79485574464234757a47707354367357766a5369624d576b526d57705353593261396b222c2273636f7265223a393937302c2274696d655f6d73223a3531323235302c226c69766573223a392c226c697665735f6c6f7374223a302c227265706c6179223a226369643a2f2f7a7a334d6771534d34796a534e6652727861584d5a784d57427a6b396e656761616d4a4b625379636169757a42384339317951426e227d";
 const FIN_DEF_HEX: &str = "00160000004761756e746c65742052756e2046696e697368657273a1860100000000000000000000000000003b0000006369643a2f2f7a7a334d6771534d353543537778504b6959336850423533345a5032636e6635534e714b567473736146757a50794e4a69567639702c000000326a41724c6952747078726d4b766377773847634b314e35704b535159783764646655315869757865507944";
 
-fn temp_dir(label: &str) -> PathBuf {
+pub(crate) fn temp_dir(label: &str) -> PathBuf {
     static SEQ: AtomicUsize = AtomicUsize::new(1);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -61,7 +61,7 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
-fn v3_cfg(rpc: &str, faucet: &str) -> NetworkConfig {
+pub(crate) fn v3_cfg(rpc: &str, faucet: &str) -> NetworkConfig {
     let mut cfg = test_cfg(rpc, faucet);
     cfg.mint_program_v3 = MINT_V3.to_owned();
     cfg.nft_program = NFT.to_owned();
@@ -69,7 +69,7 @@ fn v3_cfg(rpc: &str, faucet: &str) -> NetworkConfig {
     cfg
 }
 
-fn game() -> finisher::FinisherGame {
+pub(crate) fn game() -> finisher::FinisherGame {
     finisher::FinisherGame {
         game_id: GAME.to_owned(),
         name: "gauntletrun".to_owned(),
@@ -79,10 +79,12 @@ fn game() -> finisher::FinisherGame {
         config: FIN_CONFIG.to_owned(),
         minted: 1,
         completion: None,
+        finisher: None,
+        min_pioneers: String::new(),
     }
 }
 
-fn replay_text(game_id: &str, root: &str, status: &str) -> String {
+pub(crate) fn replay_text(game_id: &str, root: &str, status: &str) -> String {
     json!({
         "format": "lns-game-replay/1",
         "game_id": game_id,
@@ -101,7 +103,7 @@ fn replay_text(game_id: &str, root: &str, status: &str) -> String {
     .to_string()
 }
 
-fn params(replay: &str) -> Value {
+pub(crate) fn params(replay: &str) -> Value {
     json!({
         "version": "1",
         "game_root": format!("cid://{ROOT}"),
@@ -112,9 +114,9 @@ fn params(replay: &str) -> Value {
     })
 }
 
-type Chain = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
+pub(crate) type Chain = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
 
-fn chain_with_finisher() -> Chain {
+pub(crate) fn chain_with_finisher() -> Chain {
     let mut m = HashMap::new();
     m.insert(
         (FIN_CONFIG.to_owned(), MINT_V3.to_owned()),
@@ -145,7 +147,9 @@ fn chain_with_finisher() -> Chain {
     Arc::new(Mutex::new(m))
 }
 
-fn view_of(chain: &Chain) -> impl FnMut(&str, &str) -> Result<Option<Vec<u8>>, String> + '_ {
+pub(crate) fn view_of(
+    chain: &Chain,
+) -> impl FnMut(&str, &str) -> Result<Option<Vec<u8>>, String> + '_ {
     move |a: &str, p: &str| {
         Ok(chain
             .lock()
@@ -472,17 +476,17 @@ fn a_new_run_reuses_what_was_paid_for() {
 
 // ── A whole claim ────────────────────────────────────────────────────────────
 
-struct Fixture {
-    dir: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) dir: PathBuf,
     helper: PathBuf,
     log: PathBuf,
-    chain: Chain,
+    pub(crate) chain: Chain,
     rpc: crate::tests::FakeServer,
     faucet: crate::tests::FakeServer,
-    posts: Arc<AtomicUsize>,
+    pub(crate) posts: Arc<AtomicUsize>,
     faucet_claims: Arc<AtomicUsize>,
     /// What the referee answers to the next POST (0 = BUSY, then verified).
-    referee_landed: Arc<Mutex<bool>>,
+    pub(crate) referee_landed: Arc<Mutex<bool>>,
 }
 
 fn write_exec(path: &Path, content: &str) {
@@ -495,7 +499,7 @@ fn write_exec(path: &Path, content: &str) {
     }
 }
 
-fn fixture(label: &str) -> Fixture {
+pub(crate) fn fixture(label: &str) -> Fixture {
     let dir = temp_dir(label);
     let chain = chain_with_finisher();
     let chain_bg = chain.clone();
@@ -544,6 +548,11 @@ fn fixture(label: &str) -> Fixture {
     let with_completion = dir.join("games-completion");
     // The referee finds Continue in the run (USED_CONTINUE), while this file exists.
     let continued = dir.join("referee-continue");
+    // 0.9.0: the row's `finisher` collection ("<definition> <config>" in this file), its
+    // `min_pioneers` (this file's text), and a referee that has seen the run (REPLAY_USED).
+    let finisher_target = dir.join("games-finisher");
+    let min_pioneers = dir.join("games-min-pioneers");
+    let replay_used = dir.join("referee-replay-used");
     let faucet = spawn_http_server(move |path, body| {
         if path.ends_with("/finisher/games") && unlisted.exists() {
             return (200, json!({ "games": [] }).to_string());
@@ -558,6 +567,15 @@ fn fixture(label: &str) -> Fixture {
                     "mint_program": MINT_V4, "collection": CMP_DEF, "config": CMP_CONFIG,
                     "rule": "three-lives"
                 });
+            }
+            if let Ok(t) = std::fs::read_to_string(&finisher_target) {
+                let ids: Vec<&str> = t.split_whitespace().collect();
+                row["finisher"] = json!({
+                    "mint_program": MINT_V4, "collection": ids.first(), "config": ids.get(1)
+                });
+            }
+            if let Ok(m) = std::fs::read_to_string(&min_pioneers) {
+                row["min_pioneers"] = json!(m.trim());
             }
             return (200, json!({ "games": [row] }).to_string());
         }
@@ -589,6 +607,13 @@ fn fixture(label: &str) -> Fixture {
                 sent["account"] == HOLD || sent["account"] == CMP_HOLD_LIVE,
                 "the opened holding: {sent}"
             );
+            if replay_used.exists() {
+                posts_bg.fetch_add(1, Ordering::Relaxed);
+                return (
+                    409,
+                    json!({ "ok": false, "code": "REPLAY_USED", "message": "This run was already used." }).to_string(),
+                );
+            }
             if continued.exists() {
                 posts_bg.fetch_add(1, Ordering::Relaxed);
                 return (
@@ -759,7 +784,7 @@ impl Fixture {
     }
 
     /// The holding is open (empty) for the Finisher collection on chain.
-    fn open_holding_on_chain(&self) {
+    pub(crate) fn open_holding_on_chain(&self) {
         let mut empty = vec![2u8];
         empty.extend_from_slice(&bs58::decode(FIN_DEF).into_vec().unwrap());
         empty.push(0);
@@ -769,7 +794,7 @@ impl Fixture {
             .insert((HOLD.to_owned(), NFT.to_owned()), empty);
     }
 
-    fn runs(&self, what: &str) -> usize {
+    pub(crate) fn runs(&self, what: &str) -> usize {
         self.run_lines(what).len()
     }
 
@@ -784,14 +809,14 @@ impl Fixture {
     }
 
     /// A core with mint v4 on (0.8.1 Completion NFTs).
-    fn core_v4(&self) -> PioneersCore {
+    pub(crate) fn core_v4(&self) -> PioneersCore {
         let faucet = format!("{}/faucet/pioneers", self.faucet.url);
         let mut cfg = v3_cfg(&self.rpc.url, &faucet);
         cfg.mint_program_v4 = MINT_V4.to_owned();
         PioneersCore::with_config(self.dir.clone(), cfg, Some(self.helper.clone()))
     }
 
-    fn flag(&self, name: &str, on: bool) {
+    pub(crate) fn flag(&self, name: &str, on: bool) {
         let path = self.dir.join(name);
         if on {
             std::fs::write(path, "1").unwrap();
@@ -838,8 +863,13 @@ impl Fixture {
         *self.referee_landed.lock().unwrap() = true;
     }
 
+    /// Writes a fixture file the fake referee reads (0.9.0: `games-finisher`, `games-min-pioneers`).
+    pub(crate) fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.dir.join(name), text).unwrap();
+    }
+
     /// The referee printed copy #2 into the holding.
-    fn print_copy(&self) {
+    pub(crate) fn print_copy(&self) {
         let mut copy = vec![2u8];
         copy.extend_from_slice(&bs58::decode(FIN_DEF).into_vec().unwrap());
         copy.push(1);
@@ -860,11 +890,11 @@ impl Fixture {
     }
 }
 
-fn call(core: &mut PioneersCore, op: &str, args: &Value) -> Value {
+pub(crate) fn call(core: &mut PioneersCore, op: &str, args: &Value) -> Value {
     serde_json::from_str(&core.finisher(&Caller::Host, op, &args.to_string())).unwrap()
 }
 
-fn wait_job(core: &mut PioneersCore, started: &Value) -> Value {
+pub(crate) fn wait_job(core: &mut PioneersCore, started: &Value) -> Value {
     assert_eq!(started["ok"], true, "{started}");
     let id = started["job_id"].as_str().unwrap().to_owned();
     for _ in 0..400 {
@@ -1149,7 +1179,7 @@ fn assert_plain(words: &str) {
     }
 }
 
-fn start(core: &mut PioneersCore, args: &Value) -> Value {
+pub(crate) fn start(core: &mut PioneersCore, args: &Value) -> Value {
     serde_json::from_str(&core.start(&Caller::Host, "finisher_claim", &args.to_string())).unwrap()
 }
 
@@ -1684,7 +1714,7 @@ const OTHER_GAME: &str = "00112233445566778899aabbccddeeff";
 const THIRD_GAME: &str = "aabbccddeeff00112233445566778899";
 
 /// A saved claim for `game`, changed by `change`.
-fn save(dir: &Path, game: &str, change: impl FnOnce(&mut FinisherClaim)) {
+pub(crate) fn save(dir: &Path, game: &str, change: impl FnOnce(&mut FinisherClaim)) {
     crate::finisher::FinisherLocalState::update_claim(dir, game, |slot| {
         let c = slot.get_or_insert_with(|| FinisherClaim {
             game_id: game.to_owned(),
@@ -1695,7 +1725,7 @@ fn save(dir: &Path, game: &str, change: impl FnOnce(&mut FinisherClaim)) {
     .unwrap();
 }
 
-fn saved(dir: &Path, game: &str) -> FinisherClaim {
+pub(crate) fn saved(dir: &Path, game: &str) -> FinisherClaim {
     crate::finisher::FinisherLocalState::load(dir)
         .get(game)
         .cloned()
@@ -2796,12 +2826,12 @@ fn v4_cfg() -> NetworkConfig {
 }
 
 /// Starts a claim and waits for its job.
-fn start_and_wait(core: &mut PioneersCore, args: &Value) -> Value {
+pub(crate) fn start_and_wait(core: &mut PioneersCore, args: &Value) -> Value {
     let started = start(core, args);
     wait_job(core, &started)
 }
 
-fn with_nft(p: &Value, nft: &str) -> Value {
+pub(crate) fn with_nft(p: &Value, nft: &str) -> Value {
     let mut p = p.clone();
     p["nft"] = json!(nft);
     p
