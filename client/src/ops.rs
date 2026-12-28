@@ -552,11 +552,20 @@ pub async fn ensure_app_wallet(
     password: &str,
 ) -> Result<WalletAccounts> {
     let (mut wallet, _client, created) = open_guarded_wallet(sequencer, home_dir, password, true)?;
-    let mut dirty = created;
     if created {
-        let _ = wallet.start_at_chain_tip().await;
+        // Nothing is saved yet, so a wallet that can't learn the tip is not made at all (0.9.1).
+        // Saved without it, the wallet starts at block 0 and reads the whole chain once online.
+        wallet
+            .start_at_chain_tip()
+            .await
+            .map_err(status_unreachable)?;
     }
+    add_app_accounts(&mut wallet, created)
+}
 
+/// Adds the labeled accounts the wallet lacks and saves it if that, or `created`, changed it.
+fn add_app_accounts(wallet: &mut GuardedWallet, created: bool) -> Result<WalletAccounts> {
+    let mut dirty = created;
     let pub_label = Label::new(PUBLIC_LABEL);
     let public_id = match wallet.storage().resolve_label(&pub_label) {
         Some(AccountIdWithPrivacy::Public(id)) => id,
@@ -4425,14 +4434,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         // Nothing listens on port 9.
         let sequencer = "http://127.0.0.1:9";
-        ensure_app_wallet(sequencer, &dir, "test").await.unwrap();
-        let (mut wallet, _, _) = open_guarded_wallet(sequencer, &dir, "test", false).unwrap();
+        // A wallet made earlier, while the network was there.
+        let (mut wallet, _, created) = open_guarded_wallet(sequencer, &dir, "test", true).unwrap();
+        add_app_accounts(&mut wallet, created).unwrap();
+        // Its accounts are still known without the network.
+        assert!(
+            !ensure_app_wallet(sequencer, &dir, "test")
+                .await
+                .unwrap()
+                .created
+        );
         let err = read_app_status(&mut wallet, None, None, None)
             .await
             .unwrap_err();
         let words = format!("{err:#}");
         assert!(words.starts_with(STATUS_UNREACHABLE), "{words}");
         assert!(words.contains("refused"), "{words}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0.9.1: a wallet saved without the tip started at block 0 and had the whole chain to read.
+    #[tokio::test]
+    async fn a_new_wallet_is_not_saved_until_the_network_says_where_the_chain_is() {
+        let dir = std::env::temp_dir().join(format!("pioneers-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for _ in 0..2 {
+            let err = ensure_app_wallet("http://127.0.0.1:9", &dir, "test")
+                .await
+                .err()
+                .expect("no wallet without the network");
+            let words = format!("{err:#}");
+            assert!(words.starts_with(STATUS_UNREACHABLE), "{words}");
+            assert!(!wallet_paths(&dir).1.exists());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
