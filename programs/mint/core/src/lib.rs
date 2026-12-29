@@ -512,3 +512,124 @@ pub enum MintInternalV4 {
         note: Vec<u8>,
     },
 }
+
+// ---------------------------------------------------------------------------------------------
+// Mint v5: each copy is made from a prompt, and nobody else can have the same words
+// ---------------------------------------------------------------------------------------------
+//
+// Below the v4 items, so no earlier line moves. `Init`, the config, the claim's bytes and the copy
+// record are v4's; the claim's `note` is the prompt as typed. A v5 claim also takes the account of
+// the prompt's words, so a second claim of the same ones finds it taken.
+
+/// Longest prompt of a mint v5 copy, in bytes.
+pub const MAX_PROMPT_LEN: usize = 120;
+/// State version byte for [`WordsRecord`].
+pub const WORDS_RECORD_VERSION: u8 = 1;
+const DOMAIN_MINT_WORDS: &[u8] = b"logos-pioneers/mint/words/v5";
+
+/// The words of a prompt: lower case, `a` to `z`, with single spaces. An apostrophe is dropped, `3d`
+/// is `threed`, 0 to 3 are `no`, `one`, `two`, `three`, and anything else is a space. Prompts with
+/// the same words are the same copy. The rules are the Zombies font's own (its app has the same
+/// function and the same test cases).
+#[must_use]
+pub fn prompt_words(prompt: &[u8]) -> Vec<u8> {
+    let text: Vec<u8> = prompt
+        .iter()
+        .filter(|b| **b != b'\'')
+        .map(u8::to_ascii_lowercase)
+        .collect();
+    let in_word = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    let mut spaced = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] == b'3' && !(i > 0 && in_word(text.get(i - 1))) {
+            let mut j = i + 1;
+            while text.get(j) == Some(&b' ') {
+                j += 1;
+            }
+            if text.get(j) == Some(&b'-') {
+                j += 1;
+            }
+            if text.get(j) == Some(&b'd') && !in_word(text.get(j + 1)) {
+                spaced.extend_from_slice(b"threed");
+                i = j + 1;
+                continue;
+            }
+        }
+        match text[i] {
+            b'0' => spaced.extend_from_slice(b" no "),
+            b'1' => spaced.extend_from_slice(b" one "),
+            b'2' => spaced.extend_from_slice(b" two "),
+            b'3' => spaced.extend_from_slice(b" three "),
+            b if b.is_ascii_lowercase() => spaced.push(b),
+            _ => spaced.push(b' '),
+        }
+        i += 1;
+    }
+    let words: Vec<&[u8]> = spaced
+        .split(|b| *b == b' ')
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.join(&b' ')
+}
+
+/// The words of a prompt a v5 copy can have: 1 to [`MAX_PROMPT_LEN`] bytes of printable ASCII with
+/// at least one word in it. `None` otherwise.
+#[must_use]
+pub fn mintable_words(prompt: &[u8]) -> Option<Vec<u8>> {
+    if prompt.len() > MAX_PROMPT_LEN || !prompt.iter().all(|b| (b' '..=b'~').contains(b)) {
+        return None;
+    }
+    Some(prompt_words(prompt)).filter(|words| !words.is_empty())
+}
+
+/// Words PDA seed: one account per `(config, words)`.
+#[must_use]
+pub fn words_seed(config: &AccountId, words: &[u8]) -> PdaSeed {
+    PdaSeed::new(sha256_parts(&[DOMAIN_MINT_WORDS, config.value(), words]))
+}
+
+/// Words PDA account under `mint_program`: taken once a copy of `config` has these words.
+#[must_use]
+pub fn words_pda(mint_program: &AccountId, config: &AccountId, words: &[u8]) -> AccountId {
+    AccountId::for_public_pda(mint_program, &words_seed(config, words))
+}
+
+/// Who has these words, stored at `words_pda(config, words)` by the claim and never changed
+/// after. `holding` is where the copy was printed; it may have been sent on since.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct WordsRecord {
+    pub version: u8,
+    pub config: AccountId,
+    pub holding: AccountId,
+    /// The copy's number, as in its [`CopyRecordV2`].
+    pub number: u64,
+}
+
+impl WordsRecord {
+    /// `None` for an empty account, bytes that don't decode, or another record version.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        borsh::from_slice::<Self>(bytes)
+            .ok()
+            .filter(|r| r.version == WORDS_RECORD_VERSION)
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        borsh::to_vec(self).expect("borsh serialization is infallible")
+    }
+}
+
+/// The one internal message mint v5 adds to [`MintInternalV4`]'s, whose first bytes are 0 and 1.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum MintInternalV5 {
+    /// Sent by the v5 claim from the config actor to `words_pda(config, words)`.
+    TakeWords {
+        holding: AccountId,
+        number: u64,
+        words: Vec<u8>,
+    } = 2,
+}

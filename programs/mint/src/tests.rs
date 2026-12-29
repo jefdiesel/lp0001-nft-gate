@@ -51,6 +51,11 @@ impl TestChain {
         Self::with_handler(crate::mint_v4::handle_message)
     }
 
+    /// A chain whose `MINT_PROGRAM` runs the mint v5 handler.
+    pub(crate) fn new_v5() -> Self {
+        Self::with_handler(crate::mint_v5::handle_message)
+    }
+
     fn with_handler(mint_handler: fn(&ReceiveInput) -> Response) -> Self {
         let mut admitted = BTreeSet::new();
         for acct in [STAGING, ATTACKER, TREASURY, BUYER] {

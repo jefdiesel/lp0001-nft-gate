@@ -27,6 +27,11 @@ path = "src/bin/mint_v3.rs"
 name = "lp0001-mint-v4"
 path = "src/bin/mint_v4.rs"
 
+# Mint v5 (each copy has its own words): a separate program with its own image id.
+[[bin]]
+name = "lp0001-mint-v5"
+path = "src/bin/mint_v5.rs"
+
 [dependencies]
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
