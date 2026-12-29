@@ -335,3 +335,27 @@ and writes the run on it (note v1, JSON): `{"v":1, "game", "character", "picture
 The referee's games list names it on the game's row: `"completion": {"mint_program": "2FrbT6…",
 "collection": "GMXMrz…", "config": "7AqYKz…", "rule": "three-lives"}`. Logos Pioneers uses it only
 when `mint_program` is its own `mint_program_v4`.
+
+## Mint v5 (a copy for each prompt), deployed 2026-12-29
+
+A collection whose copies are made from what people type. The copy's record keeps the prompt as
+typed, and the prompt's words have one owner. A separate immutable program; v1 to v4 are unchanged.
+Source: `programs/mint/src/mint_v5.rs`.
+
+| What | Value (official LEZ v0.4.1 testnet) |
+|---|---|
+| Program | `A87cJcWrp5w4t5ttMogoz6b43TKdTnFGgcBfnAeUAjj2` (immutable) |
+| ImageID | `4351d6f2fa0a7a0a3aaf06778f192ad52d7b7c5c6e7a9e7082d3fc2c3e6ac9a6` |
+| Packaged binary sha256 | `53079cec9f47124938251123a5d690540ddd157e4364d543495c350f239992b4` |
+| Built from | commit `c9af9a8d192f21ff93114b44d412be2fec431e0f` |
+
+- Messages, config (version byte 3) and copy record (version 2) are v4's. `Claim`'s `note` is the
+  prompt: 1 to 120 bytes of printable ASCII with at least one word.
+- The program works out the words itself (`mint_core::prompt_words`) and creates
+  `words_pda(config, words)` = `{version u8 = 1, config [32], holding [32], number u64 LE}`. The
+  same words again: `mint: these words are taken`.
+- A claim needs no simulation: gas limit 273,000, 1.5 times the heaviest measured (181,647 cycles).
+- Known limit: a copy can be sent on with the NFT program, but its number and prompt stay recorded
+  under the account that claimed it (as in v2 to v4).
+- Test collection "Prompt test" (3 copies, all claimed): config
+  `EBAsZ9nPvBoZbsnpMb6N8pgnTZ3NxTbi1j44u5HaFaMA`. All three stored prompts were read back equal.
