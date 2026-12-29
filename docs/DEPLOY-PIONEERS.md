@@ -354,7 +354,7 @@ Source: `programs/mint/src/mint_v5.rs`.
 - The program works out the words itself (`mint_core::prompt_words`) and creates
   `words_pda(config, words)` = `{version u8 = 1, config [32], holding [32], number u64 LE}`. The
   same words again: `mint: these words are taken`.
-- A claim needs no simulation: gas limit 273,000, 1.5 times the heaviest measured (181,647 cycles).
+- A claim needs no simulation: gas limit 273,000, about 1.5 times the heaviest measured (182,712 cycles).
 - Known limit: a copy can be sent on with the NFT program, but its number and prompt stay recorded
   under the account that claimed it (as in v2 to v4).
 - Test collection "Prompt test" (3 copies, all claimed): config
