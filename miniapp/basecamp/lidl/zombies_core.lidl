@@ -1,0 +1,11 @@
+module zombies_core {
+  version "0.2.1"
+  depends []
+
+  method draw(description: tstr) -> tstr description "Draws the zombie of a description, at most 120 characters: {words, unknown, width, height, pixels}. `words` is the description as the font reads it; the same words are always the same zombie. `unknown`: words the font doesn't know. pixels: base64 of RGBA8, row by row, 80 x 80. About half a second. Any app may ask."
+  method save(description: tstr) -> tstr description "Keeps a description among one's saved zombies on this computer. Saving it twice keeps it once. The list, as `saved` gives it."
+  method minted(prompt: tstr, number: tstr) -> tstr description "Keeps a zombie that became an NFT, with its number: the prompt as the NFT has it, and the number as text. The list."
+  method saved() -> tstr description "The saved zombies, newest first: [{typed, words, nft}]; nft is its number, only on those that are NFTs."
+  method forget(words: tstr) -> tstr description "Takes one out of the saved zombies, by its words; the list."
+  method save_picture(description: tstr) -> tstr description "Writes the zombie as a PNG of 800 x 800, with the description as typed in its metadata, into the Downloads folder: {path, file}. Never replaces another file."
+}

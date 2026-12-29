@@ -648,11 +648,40 @@ function completionNote(copy) {
         traits: noteTraits(n) }
 }
 
+// Collections whose copies are drawn from their prompt (0.10.1): config -> the module that draws
+// them, with `draw(prompt)` = {success, value: {width, height, pixels (base64 RGBA)}}. The same
+// prompt always gives the same picture, so it needs no storing.
+export var PROMPT_DRAWERS = { "8BarYWtk4qp7bnenJspmy6vKbXTeNaf5PFpRuFQArvx8": "zombies_core" }
+
+// The picture address of a copy that is drawn from its prompt: "draw://<module>/<prompt>", else "".
+export function drawnPicture(copy) {
+    var c = copy && typeof copy === "object" ? copy : {}
+    var module = PROMPT_DRAWERS[stripPrefix(c.config)]
+    var prompt = rowText(c.prompt, 120)
+    return module && prompt !== "" ? "draw://" + module + "/" + prompt : ""
+}
+
+// The module and prompt of such an address, or null.
+export function drawnFrom(uri) {
+    var m = /^draw:\/\/([a-z_]{1,64})\/([\s\S]{1,120})$/.exec(String(uri || ""))
+    return m ? { module: m[1], prompt: m[2] } : null
+}
+
+// What a drawing module answered, as recordCidArt takes a picture, or null.
+export function drawnPixels(res) {
+    var v = res && res.success === true ? res.value : null
+    if (!v || typeof v.pixels !== "string") return null
+    var w = Number(v.width), h = Number(v.height)
+    return w >= 1 && w <= 256 && h >= 1 && h <= 256 ? { width: w, height: h, rgba_b64: v.pixels } : null
+}
+
 // The picture a held copy shows (0.8.1): a Completion copy's own picture from its note (a 384 ×
 // 384 picture on ChunkTech), else as heldCopyUri says. A copy with no readable note shows its
 // collection's picture.
 export function heldCopyPicture(copy) {
     var c = copy || {}
+    var drawn = drawnPicture(c)
+    if (drawn !== "") return drawn
     var note = completionNote(c)
     if (note && CID_RE.test(note.picture)) return note.picture
     return heldCopyUri(c.uri, c.copy_number, c.records_copies)

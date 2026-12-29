@@ -15,7 +15,8 @@
     }
   ],
   "optional_dependencies": [
-    "names"
+    "names",
+    "zombies_core"
   ],
   "provides": [
     {
@@ -97,6 +98,9 @@
   "dependency_overrides": {
     "names": {
       "file": "lidl/names.lidl"
+    },
+    "zombies_core": {
+      "file": "lidl/zombies_core.lidl"
     }
   }
 }

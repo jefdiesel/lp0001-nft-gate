@@ -14,5 +14,6 @@ Collections shows each one's prompt. No proving tools are needed.
   `landed`, `working` (sent, not in a block yet: ask again, nothing is paid twice), `taken`,
   `refused` or `cancelled`.
 - Only free mint v5 collections without a minter can be claimed this way.
-- Known limit: Collections shows the collection's picture for every copy, not each copy's own.
+- Collections shows each Zombies copy as its own zombie, drawn from its prompt by `zombies_core`
+  (an optional package). Without it, a copy shows the collection's picture.
 - 0.10.0 was a test build with the same code; it was never public.

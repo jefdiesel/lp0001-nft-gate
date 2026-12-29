@@ -3431,6 +3431,7 @@ Item {
         viewBigUri = ColUi.heldCopyPicture(copy)
         viewBigError = ""
         ensureCidBig(viewBigUri)
+        ensureDrawn(viewBigUri)
         // Its "Printed in block N" still on its way: asked once now (0.9.0).
         if (ColUi.copyWaitsForBlock(copy)) refreshHeldCopies()
         scrollToViewTop()
@@ -3527,6 +3528,7 @@ Item {
         var queue = []
         for (var i = 0; i < cards.length; i++) {
             var u = String(cards[i].picture || "")
+            if (u.indexOf("draw://") === 0) ensureDrawn(u)
             if (u.indexOf("cid://") === 0 && !cidArtCache[u] && !cidArtInFlight[u] && queue.indexOf(u) < 0) queue.push(u)
         }
         viewThumbQueue = queue
@@ -3601,8 +3603,44 @@ Item {
         }, 30000)
     }
 
+    // A copy drawn from its prompt (0.10.1): the module that draws it is asked once. Without that
+    // module (its app isn't installed) the copy shows its collection's picture.
+    function ensureDrawn(uri) {
+        var from = ColUi.drawnFrom(uri)
+        if (from === null || cidArtCache[uri] || cidArtInFlight[uri]) return
+        cidArtInFlight[uri] = true
+        var collectionPicture = function() {
+            var copy = null
+            for (var i = 0; i < heldCopies.length && copy === null; i++) {
+                if (ColUi.heldCopyPicture(heldCopies[i]) === uri) copy = heldCopies[i]
+            }
+            var asked = copy !== null && callModule(Ui.CORE_MODULE, "cid_pixels", [String(copy.uri), String(ColUi.THUMB_SIDE)], function(raw) {
+                delete cidArtInFlight[uri]
+                var res = parseJson(raw)
+                if (res && res.ok === true && res.value) recordCidArt(uri, res.value)
+            }, 25000)
+            if (!asked) delete cidArtInFlight[uri]
+        }
+        var asked = callModule(from.module, "draw", [from.prompt], function(raw) {
+            var res = parseJson(raw)
+            if (typeof res === "string") res = parseJson(res)
+            var pixels = ColUi.drawnPixels(res)
+            if (pixels === null) {
+                collectionPicture()
+                return
+            }
+            delete cidArtInFlight[uri]
+            recordCidArt(uri, pixels)
+        }, 20000)
+        if (!asked) delete cidArtInFlight[uri]
+    }
+
     function ensureCidThumb(uri) {
         var u = String(uri || "").trim()
+        if (u.indexOf("draw://") === 0) {
+            ensureDrawn(u)
+            return
+        }
         if (u === "" || u.indexOf("cid://") !== 0) return
         if (cidArtCache && cidArtCache[u]) return
         if (cidArtInFlight && cidArtInFlight[u]) return
