@@ -359,3 +359,8 @@ Source: `programs/mint/src/mint_v5.rs`.
   under the account that claimed it (as in v2 to v4).
 - Test collection "Prompt test" (3 copies, all claimed): config
   `EBAsZ9nPvBoZbsnpMb6N8pgnTZ3NxTbi1j44u5HaFaMA`. All three stored prompts were read back equal.
+- **"Zombies", the permanent collection** (10,000 copies, free, block 34672, 2026-12-29): config
+  `8BarYWtk4qp7bnenJspmy6vKbXTeNaf5PFpRuFQArvx8`, NFT definition
+  `DtnjynQJF1bWBmHztbKET5oKUxkBGGcpYoKDmJRSbVnb`, tx `4aab16c4…395f`, picture
+  `cid://zz3MgqSM4z6K4Zy4bhjTiBm2LRTYtN77KeSBaZQrayhEprfS29we1` (read back byte for byte).
+  The heaviest prompt (120 threes) measures 182,712 cycles on it. LNS page: `lns://zombies`.
