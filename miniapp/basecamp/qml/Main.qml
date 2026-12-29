@@ -4869,6 +4869,7 @@ Item {
                 faucetUrl: root.faucetUrl
                 onShown: Qt.callLater(function() { flick.contentY = 0 })
                 onLanded: root.refreshCollections(null)
+                onPaid: root.refreshActiveWalletBalances()
             }
 
             // Another app's membership proof request (0.9): above every tab, first thing seen.

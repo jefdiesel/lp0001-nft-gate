@@ -33,6 +33,8 @@ Rectangle {
 
     signal shown()
     signal landed()
+    // LEZ may have been spent: the page reads its balances again.
+    signal paid()
 
     objectName: "mintRequestSheet"
     visible: request !== null
@@ -75,6 +77,7 @@ Rectangle {
         tone = data.state === "landed" ? "good" : (data.ok === true ? "pending" : "bad")
         respond(data)
         if (data.state === "landed") landed()
+        if (quote) paid()
     }
 
     function close() {
@@ -95,6 +98,8 @@ Rectangle {
             if (res && res.retry_soon === true && tries < 6) { again.tries = tries + 1; again.restart(); return }
             if (res && res.ok === true && !res.already) {
                 if (!sheet.quote) { sheet.line = ""; sheet.tone = "" }
+                // The faucet's LEZ arrived.
+                else if (sheet.quote.enough !== true && res.enough === true) { sheet.line = ""; sheet.tone = ""; sheet.paid() }
                 sheet.quote = res
                 sheet.phase = "ask"
                 return
@@ -187,7 +192,7 @@ Rectangle {
             id: title
             textFormat: Text.PlainText
             Layout.fillWidth: true
-            text: sheet.model ? sheet.model.title : "Claim an NFT"
+            text: !sheet.model ? "Claim an NFT" : (sheet.phase === "ended" ? sheet.model.name : sheet.model.title)
             color: look.ink
             font.family: look.sans
             font.pixelSize: look.px(18)

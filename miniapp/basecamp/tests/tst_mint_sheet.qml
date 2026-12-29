@@ -47,7 +47,7 @@ Item {
             ask(); verify(find(it, "Checking that this one is free…")); tryCompare(it, "phase", "ask")
             verify(find(it, "Claim this Zombies NFT?")); verify(find(it, "Pink mohawk, 3D glasses!")); verify(find(it, "12 of 10,000")); verify(find(it, "Asked by zombies_ui"))
             press("Claim"); verify(find(it, "Claiming…") || it.phase === "claiming"); verify(!find(it, "Cancel"))
-            tryCompare(it, "phase", "ended", 9000); verify(find(it, "You own Zombies #13."))
+            tryCompare(it, "phase", "ended", 9000); verify(find(it, "You own Zombies #13.")); verify(find(it, "Zombies")); verify(!find(it, "Claim this Zombies NFT?"))
             compare(fake.answers.length, 1); compare(fake.answers[0][0], "r1"); compare(fake.answers[0][1].state, "landed"); compare(fake.count("start"), 1)
             press("Close"); verify(!it.visible); compare(fake.answers.length, 1)
             for (var c of fake.calls) for (var a of c) compare(typeof a, "string")

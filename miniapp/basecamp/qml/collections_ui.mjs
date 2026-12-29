@@ -27,7 +27,7 @@ export var TAB_PIONEER = "pioneer"
 export var TAB_COLLECTIONS = "collections"
 export var TAB_PORTRAITS = "portraits"
 
-export var NOT_ENTERED_LINE = "Claiming and adding collections are for Pioneers who entered the room. Game NFTs, earned by finishing a game in LNS Browser, don't need it."
+export var NOT_ENTERED_LINE = "Claiming and adding collections are for Pioneers who entered the room. Game NFTs from LNS Browser and NFTs you claim from another app, like Zombies, don't need it."
 export var COST_FAUCET_LINE = "Paid by the Logos Pioneers faucet"
 export var SOLD_OUT_LINE = "All copies are taken."
 export var EMPTY_COLLECTIONS_LINE = "No collections are listed yet."
@@ -679,6 +679,8 @@ export function completionLine(copy) {
 // The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note); a game NFT's
 // rows (0.9.0): "Game 501 · Score 501 to 156 · Darts 9".
 export function completionShortLine(copy) {
+    var made = copyRows(copy)
+    if (made.length === 1 && made[0].label === "Prompt") return "“" + made[0].value + "”"
     var note = completionNote(copy)
     if (note) return runShortLine(note.score, note.time)
     return rowsLine(copyRows(copy))

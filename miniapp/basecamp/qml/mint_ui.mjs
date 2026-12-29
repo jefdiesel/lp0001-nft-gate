@@ -37,6 +37,7 @@ export function sheet(quote) {
     if (!quote || !quote.collection) return null
     var c = quote.collection
     return {
+        name: cleanText(c.name, 64),
         title: "Claim this " + cleanText(c.name, 64) + " NFT?",
         description: cleanText(c.description, 300),
         rows: [
