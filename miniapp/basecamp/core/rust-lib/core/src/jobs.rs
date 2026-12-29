@@ -922,7 +922,12 @@ impl JobStore {
                         }),
                         Err((words, answer)) => {
                             let asked = args.clone();
-                            fail_job(store, id, words, json!({ "asked": asked, "answer": answer }));
+                            fail_job(
+                                store,
+                                id,
+                                words,
+                                json!({ "asked": asked, "answer": answer }),
+                            );
                         }
                     }
                 });

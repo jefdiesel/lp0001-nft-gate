@@ -46,7 +46,9 @@ fn collection(minted: u64, price: u128, minter: bool) -> (Vec<u8>, Vec<u8>) {
     c.extend_from_slice(&SALT);
     c.extend_from_slice(&STAGING);
     c.extend_from_slice(&raw(&definition()));
-    c.extend_from_slice(&raw(&collections::master_pda(MINT, &SALT, &STAGING).unwrap()));
+    c.extend_from_slice(&raw(
+        &collections::master_pda(MINT, &SALT, &STAGING).unwrap()
+    ));
     c.extend_from_slice(&price.to_le_bytes());
     c.extend_from_slice(&raw(PAYER));
     text(&mut c, "Zombies");
@@ -127,7 +129,10 @@ fn world(label: &str) -> World {
             Some(raw) => json!({ key.1: raw }),
             None => json!({}),
         };
-        (200, json!({ "result": { "data": { "actor_states": states } } }).to_string())
+        (
+            200,
+            json!({ "result": { "data": { "actor_states": states } } }).to_string(),
+        )
     });
     let helper = dir.join("fake-bin").join("pioneers");
     std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
@@ -212,35 +217,65 @@ fn a_wallet_claims_many_and_each_keeps_its_prompt() {
     let q = quoted(&mut core, "Pink mohawk, 3D glasses!");
     assert_eq!(q["ok"], true, "{q}");
     assert_eq!(q["words"], "pink mohawk threed glasses");
-    assert_eq!((&q["collection"]["name"], &q["collection"]["copies"]), (&json!("Zombies"), &json!(3)));
+    assert_eq!(
+        (&q["collection"]["name"], &q["collection"]["copies"]),
+        (&json!("Zombies"), &json!(3))
+    );
     assert_eq!((&q["account"], &q["enough"]), (&json!(PAYER), &json!(true)));
 
     let job = claimed(&mut core, "Pink mohawk, 3D glasses!");
     assert_eq!(job["state"], "done", "{job}");
     let a = &job["result"]["answer"];
-    assert_eq!((&a["ok"], &a["state"], &a["number"]), (&json!(true), &json!(LANDED), &json!(5)));
-    assert_eq!((&a["prompt"], &a["holding"]), (&json!("Pink mohawk, 3D glasses!"), &json!(holding(0))));
+    assert_eq!(
+        (&a["ok"], &a["state"], &a["number"]),
+        (&json!(true), &json!(LANDED), &json!(5))
+    );
+    assert_eq!(
+        (&a["prompt"], &a["holding"]),
+        (&json!("Pink mohawk, 3D glasses!"), &json!(holding(0)))
+    );
     assert_eq!(a["message"], "You own Zombies #5.");
 
     // The same words again, however typed: already this wallet's, and nothing is sent.
     let q = quoted(&mut core, "pink MOHAWK 3-d glasses");
-    assert_eq!((&q["already"], &q["answer"]["state"]), (&json!(true), &json!(LANDED)));
+    assert_eq!(
+        (&q["already"], &q["answer"]["state"]),
+        (&json!(true), &json!(LANDED))
+    );
     assert_eq!(q["answer"]["prompt"], "Pink mohawk, 3D glasses!");
-    assert_eq!(claimed(&mut core, "pink mohawk 3d glasses")["state"], "done");
+    assert_eq!(
+        claimed(&mut core, "pink mohawk 3d glasses")["state"],
+        "done"
+    );
     assert_eq!(w.claims().len(), 1);
 
     // Other words of the same collection go to an account of their own.
     let second = claimed(&mut core, "-skeleton 'king'");
-    assert_eq!(second["result"]["answer"]["holding"], json!(holding(1)), "{second}");
+    assert_eq!(
+        second["result"]["answer"]["holding"],
+        json!(holding(1)),
+        "{second}"
+    );
     assert_eq!(w.claims()[1], format!("{} -skeleton 'king'", holding(1)));
 
     let copies = copies_with(&w.dir, &w.core().cfg, |a, p| {
-        Ok(w.chain.lock().unwrap().get(&(a.to_owned(), p.to_owned())).cloned())
+        Ok(w.chain
+            .lock()
+            .unwrap()
+            .get(&(a.to_owned(), p.to_owned()))
+            .cloned())
     });
-    let prompts: Vec<_> = copies.iter().map(|c| c["prompt"].as_str().unwrap()).collect();
+    let prompts: Vec<_> = copies
+        .iter()
+        .map(|c| c["prompt"].as_str().unwrap())
+        .collect();
     assert_eq!(prompts, ["Pink mohawk, 3D glasses!", "-skeleton 'king'"]);
     // One that was sent on to somebody is not shown as held.
-    w.chain.lock().unwrap().get_mut(&(holding(0), NFT.to_owned())).unwrap()[33] = 0;
+    w.chain
+        .lock()
+        .unwrap()
+        .get_mut(&(holding(0), NFT.to_owned()))
+        .unwrap()[33] = 0;
     let state: Value = serde_json::from_str(&w.core().collections_state()).unwrap();
     assert_eq!(state["copies"].as_array().unwrap().len(), 1, "{state}");
 }
@@ -253,17 +288,31 @@ fn a_request_that_cannot_be_claimed_ends_before_anything_is_sent() {
         let q = quoted(core, prompt);
         assert_eq!(q["ok"], false, "{q}");
         assert_eq!(q["message"], q["answer"]["message"]);
-        (q["answer"]["state"].as_str().unwrap().to_owned(), q["message"].as_str().unwrap().to_owned())
+        (
+            q["answer"]["state"].as_str().unwrap().to_owned(),
+            q["message"].as_str().unwrap().to_owned(),
+        )
     };
     for bad in ["", "789", "caf\u{e9}", &"a".repeat(121)] {
         assert_eq!(ends(&mut core, bad), (REFUSED.into(), PROMPT_WORDS.into()));
     }
     put_copy(&w.chain, "skeleton king", &holding(9), 2);
-    assert_eq!(ends(&mut core, "Skeleton king!"), (STATE_TAKEN.into(), TAKEN.into()));
+    assert_eq!(
+        ends(&mut core, "Skeleton king!"),
+        (STATE_TAKEN.into(), TAKEN.into())
+    );
     let job = claimed(&mut core, "skeleton king");
-    assert_eq!((&job["state"], &job["result"]["answer"]["state"]), (&json!("failed"), &json!(STATE_TAKEN)));
+    assert_eq!(
+        (&job["state"], &job["result"]["answer"]["state"]),
+        (&json!("failed"), &json!(STATE_TAKEN))
+    );
 
-    let set = |c: (Vec<u8>, Vec<u8>)| w.chain.lock().unwrap().insert((config(), MINT.to_owned()), c.0);
+    let set = |c: (Vec<u8>, Vec<u8>)| {
+        w.chain
+            .lock()
+            .unwrap()
+            .insert((config(), MINT.to_owned()), c.0)
+    };
     set(collection(3, 0, false));
     assert_eq!(ends(&mut core, "a").1, SOLD_OUT);
     set(collection(0, 0, true));
@@ -278,8 +327,12 @@ fn a_request_that_cannot_be_claimed_ends_before_anything_is_sent() {
 
     // Only this app's own page and Basecamp may ask or claim.
     let other = Caller::App("some_app".to_owned());
-    assert!(core.mint(&other, "quote", &asked("a")).contains("\"ok\":false"));
-    assert!(core.start(&other, "prompt_claim", &asked("a")).contains("\"ok\":false"));
+    assert!(core
+        .mint(&other, "quote", &asked("a"))
+        .contains("\"ok\":false"));
+    assert!(core
+        .start(&other, "prompt_claim", &asked("a"))
+        .contains("\"ok\":false"));
 }
 
 #[test]
@@ -289,7 +342,10 @@ fn a_claim_is_never_lost_or_sent_twice() {
     // Somebody else's claim of the words lands first.
     w.mode("other");
     let job = claimed(&mut core, "first");
-    assert_eq!((&job["error"], &job["result"]["answer"]["state"]), (&json!(TAKEN), &json!(STATE_TAKEN)));
+    assert_eq!(
+        (&job["error"], &job["result"]["answer"]["state"]),
+        (&json!(TAKEN), &json!(STATE_TAKEN))
+    );
 
     // Short of LEZ, or reverted: a new try uses the same account.
     w.mode("short");
@@ -298,22 +354,39 @@ fn a_claim_is_never_lost_or_sent_twice() {
     assert_eq!(claimed(&mut core, "second")["error"], FAILED);
     // The helper's answer is lost, but the chain has the copy.
     w.mode("lost");
-    assert_eq!(claimed(&mut core, "second")["result"]["answer"]["state"], LANDED);
-    let used: std::collections::BTreeSet<_> =
-        w.claims()[1..].iter().map(|l| l.split(' ').next().unwrap().to_owned()).collect();
+    assert_eq!(
+        claimed(&mut core, "second")["result"]["answer"]["state"],
+        LANDED
+    );
+    let used: std::collections::BTreeSet<_> = w.claims()[1..]
+        .iter()
+        .map(|l| l.split(' ').next().unwrap().to_owned())
+        .collect();
     assert_eq!(used.len(), 1, "{used:?}");
 
     // Sent and not seen: asked again it is on its way, nothing more is sent, and once it is in a
     // block it shows among the copies with the prompt it was sent with.
     w.mode("unseen");
     let job = claimed(&mut core, "Third one");
-    assert_eq!((&job["state"], &job["result"]["answer"]["state"]), (&json!("done"), &json!(WORKING)));
+    assert_eq!(
+        (&job["state"], &job["result"]["answer"]["state"]),
+        (&json!("done"), &json!(WORKING))
+    );
     let sent = w.claims().len();
     let q = quoted(&mut core, "third ONE");
-    assert_eq!((&q["already"], &q["answer"]["state"]), (&json!(true), &json!(WORKING)));
-    assert_eq!(claimed(&mut core, "third ONE")["result"]["answer"]["state"], WORKING);
+    assert_eq!(
+        (&q["already"], &q["answer"]["state"]),
+        (&json!(true), &json!(WORKING))
+    );
+    assert_eq!(
+        claimed(&mut core, "third ONE")["result"]["answer"]["state"],
+        WORKING
+    );
     assert_eq!(w.claims().len(), sent);
-    let m = load(&w.dir).into_iter().find(|m| m.words == "third one").unwrap();
+    let m = load(&w.dir)
+        .into_iter()
+        .find(|m| m.words == "third one")
+        .unwrap();
     put_copy(&w.chain, "third one", &m.holding, 7);
     let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
     let shown = state["copies"].as_array().unwrap();
@@ -354,7 +427,11 @@ fn made_up_prompts_have_the_same_words_in_the_app_and_the_program() {
                 }
             })
             .collect();
-        for b in prompt_words(std::str::from_utf8(&prompt).unwrap()).as_bytes().iter().chain(b"\n") {
+        for b in prompt_words(std::str::from_utf8(&prompt).unwrap())
+            .as_bytes()
+            .iter()
+            .chain(b"\n")
+        {
             sum = (sum ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
         }
     }

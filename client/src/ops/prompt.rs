@@ -14,7 +14,9 @@ use mint_core::{
     MINT_STATE_V3_VERSION,
 };
 use serde::{Deserialize, Serialize};
-use wallet::{account::AccountIdWithPrivacy as _, AccountIdentity, ExecutionFailureKind, FeeParams};
+use wallet::{
+    account::AccountIdWithPrivacy as _, AccountIdentity, ExecutionFailureKind, FeeParams,
+};
 
 use super::{
     ensure_fresh_public_account, finish_guarded, holding_state, holds_public_key, measured,
@@ -88,9 +90,13 @@ pub async fn claim_prompt_copy(
     let (cfg, mint, nft) = (params.mint_config, params.mint_program, params.nft_program);
     let unread = |e: anyhow::Error| anyhow!("{}", nothing_sent_words(&e.to_string()));
 
-    let state = MintStateV3::decode_any(&public_actor_state(wallet, cfg, mint).await.map_err(unread)?)
-        .filter(|s| s.version == MINT_STATE_V3_VERSION)
-        .ok_or_else(|| anyhow!("Collection config {cfg} was not found on chain."))?;
+    let state = MintStateV3::decode_any(
+        &public_actor_state(wallet, cfg, mint)
+            .await
+            .map_err(unread)?,
+    )
+    .filter(|s| s.version == MINT_STATE_V3_VERSION)
+    .ok_or_else(|| anyhow!("Collection config {cfg} was not found on chain."))?;
     if config_pda(&mint, &state.salt, &state.staging) != cfg {
         bail!("Account {cfg} is not a valid config PDA of this mint program.");
     }
@@ -109,7 +115,9 @@ pub async fn claim_prompt_copy(
         fee_paid: "0".to_owned(),
         ..Default::default()
     };
-    let taken = public_actor_state(wallet, words_account, mint).await.map_err(unread)?;
+    let taken = public_actor_state(wallet, words_account, mint)
+        .await
+        .map_err(unread)?;
     match words_are(&taken, &cfg, params.holding.as_ref()) {
         WordsAre::Free => {}
         WordsAre::Ours(number) => {
@@ -132,7 +140,9 @@ pub async fn claim_prompt_copy(
             .parse::<AccountId>()?,
     };
     done.holding = holding.to_string();
-    let held = public_actor_state(wallet, holding, nft).await.map_err(unread)?;
+    let held = public_actor_state(wallet, holding, nft)
+        .await
+        .map_err(unread)?;
     if !matches!(
         holding_state(&held, &state.definition),
         HoldingState::Empty | HoldingState::Open
@@ -228,7 +238,10 @@ mod tests {
 
     #[test]
     fn a_prompt_is_checked_as_the_program_does() {
-        assert_eq!(words_of("Pink mohawk, 3D glasses!").unwrap(), b"pink mohawk threed glasses");
+        assert_eq!(
+            words_of("Pink mohawk, 3D glasses!").unwrap(),
+            b"pink mohawk threed glasses"
+        );
         for bad in ["", "  ", "789", "café", &"a".repeat(MAX_PROMPT_LEN + 1)] {
             assert_eq!(words_of(bad).unwrap_err().to_string(), PROMPT_REFUSED);
         }

@@ -40,7 +40,8 @@ pub const SOLD_OUT: &str = "All copies are taken.";
 pub const BUSY: &str = "Logos Pioneers is already claiming an NFT. Try again when it is done.";
 pub const HELPER: &str =
     "This needs the helper that comes with Logos Pioneers 0.10.0. Update or reopen Logos Pioneers.";
-pub const NO_CHAIN: &str = "The network can't be reached just now. Nothing was paid. Try again in a minute.";
+pub const NO_CHAIN: &str =
+    "The network can't be reached just now. Nothing was paid. Try again in a minute.";
 pub const NO_WALLET: &str =
     "Logos Pioneers could not open its wallet just now. Try again in a minute.";
 pub const ON_ITS_WAY: &str =
@@ -90,7 +91,10 @@ pub fn prompt_words(prompt: &str) -> String {
         }
         i += 1;
     }
-    spaced.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+    spaced
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The words of a prompt the program takes, or None.
@@ -249,7 +253,11 @@ where
 {
     let prompt = args["prompt"].as_str().unwrap_or_default();
     let mut m = PromptMint {
-        config: args["config"].as_str().unwrap_or_default().trim().to_owned(),
+        config: args["config"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
         prompt: prompt.to_owned(),
         ..Default::default()
     };
@@ -317,7 +325,11 @@ where
 /// the send (as it is on chain).
 fn land(data_dir: &Path, m: &PromptMint, holding: &str, number: u64) -> Result<PromptMint, String> {
     save(data_dir, &m.config, &m.words, |s| {
-        let prompt = if s.prompt.is_empty() { m.prompt.clone() } else { s.prompt.clone() };
+        let prompt = if s.prompt.is_empty() {
+            m.prompt.clone()
+        } else {
+            s.prompt.clone()
+        };
         *s = PromptMint {
             prompt,
             holding: holding.to_owned(),
@@ -337,7 +349,10 @@ fn land(data_dir: &Path, m: &PromptMint, holding: &str, number: u64) -> Result<P
 pub fn costs(prompt_len: usize, exec: u64, stor: u64) -> (u128, u128) {
     let (exec, stor, len) = (u128::from(exec), u128::from(stor), prompt_len as u128);
     let most = CLAIM_GAS_LIMIT * exec + (CLAIM_BYTES_LIMIT + len) * stor;
-    (most * 5 / 4, CLAIM_CYCLES * exec + (CLAIM_BYTES + len) * stor)
+    (
+        most * 5 / 4,
+        CLAIM_CYCLES * exec + (CLAIM_BYTES + len) * stor,
+    )
 }
 
 /// `mint("quote", {config, prompt})`: what the sheet shows. Pays and saves nothing.
@@ -412,8 +427,14 @@ pub(crate) fn claim(
         Err(r) if r["already"] == json!(true) => {
             let words = r["answer"]["words"].as_str().unwrap_or_default();
             let config = r["answer"]["config"].as_str().unwrap_or_default();
-            let state = if r["state"] == json!(LANDED) { LANDED } else { WORKING };
-            return saved(&dir, config, words).map(|m| (m, state)).ok_or_else(|| end(r));
+            let state = if r["state"] == json!(LANDED) {
+                LANDED
+            } else {
+                WORKING
+            };
+            return saved(&dir, config, words)
+                .map(|m| (m, state))
+                .ok_or_else(|| end(r));
         }
         Err(r) => return Err(end(r)),
     };
@@ -441,7 +462,14 @@ pub(crate) fn claim(
     };
     say("claiming", "Claiming your NFT…");
     let limits: StepLimits = store.step_limits();
-    let out = wallet::prompt_claim(&dir, cfg, helper_override, &m, limits.holding_open, limits.tx_wait);
+    let out = wallet::prompt_claim(
+        &dir,
+        cfg,
+        helper_override,
+        &m,
+        limits.holding_open,
+        limits.tx_wait,
+    );
     let sent = out.may_have_sent();
     // Whatever the helper said, the words' account says who owns them.
     let owner = owner_with(&m.mint_program, &m.config, &m.words, view);

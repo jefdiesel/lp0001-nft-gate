@@ -839,7 +839,7 @@ where
         cfg.mint_program_v5.trim(),
     ]
     .iter()
-        .any(|m| !m.is_empty() && *m == mint_prog);
+    .any(|m| !m.is_empty() && *m == mint_prog);
     if v3 != (ms.version == MINT_STATE_V3_VERSION) {
         return Err("Mint config layout does not match its mint program.".to_owned());
     }
