@@ -24,10 +24,10 @@ use crate::wallet::{self, CliError};
 pub const MAX_PROMPT_LEN: usize = 120;
 /// What the claim declares at most (helper 0.5.0, `client/src/network.rs`), and what it was
 /// measured to use: cycles, and bytes beyond its prompt.
-pub const CLAIM_GAS_LIMIT: u128 = 0;
-pub const CLAIM_CYCLES: u128 = 0;
+pub const CLAIM_GAS_LIMIT: u128 = 273_000;
+pub const CLAIM_CYCLES: u128 = 150_000;
 pub const CLAIM_BYTES_LIMIT: u128 = 1_500;
-pub const CLAIM_BYTES: u128 = 1_000;
+pub const CLAIM_BYTES: u128 = 1_210;
 /// After a send nobody saw land, a second one waits this long: the words' account then says
 /// whether the first did.
 const RESEND_AFTER_MS: u64 = 10 * 60 * 1000;

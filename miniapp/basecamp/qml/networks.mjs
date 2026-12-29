@@ -29,7 +29,7 @@ export var PIONEERS_TESTNET04 = {
     mintProgramV3: "7k5RtUxNEGzSGVLJMJxdNbT3mTqpwx8jZDtkKbvzxbpx",
     // Mint v4 (0.8.1): mint v3 plus a note on each copy, written by the minter (Completion NFTs).
     mintProgramV4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9",
-    mintProgramV5: "MINT_V5_ID",
+    mintProgramV5: "A87cJcWrp5w4t5ttMogoz6b43TKdTnFGgcBfnAeUAjj2",
     mintSalt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591",
     mintStaging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r",
     // Completion collections (NFT definitions) whose copies carry a "no" field (0.8.2): each
