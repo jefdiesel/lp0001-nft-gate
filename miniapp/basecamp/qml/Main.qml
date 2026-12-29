@@ -17,6 +17,7 @@ import "networks.mjs" as Networks
 import "verify.mjs" as Verify
 import "pioneers_ui.mjs" as Ui
 import "collections_ui.mjs" as ColUi
+import "mint_ui.mjs" as MintUi
 import "finisher_ui.mjs" as FinUi
 import "portraits_ui.mjs" as PortUi
 import "picture_anim.mjs" as PicAnim
@@ -890,6 +891,13 @@ Item {
         target: root.stubMode === "" && typeof logos !== "undefined" && logos ? logos : null
         ignoreUnknownSignals: true
         function onIntentRequested(requestId, intent, params, requesterName) {
+            if (intent === MintUi.INTENT) {
+                // A plain copy: what Basecamp hands over may be a host object, not a JS one.
+                var asked = null
+                try { asked = JSON.parse(JSON.stringify(params)) } catch (e) { asked = null }
+                mintSheet.open(requestId, asked, requesterName)
+                return
+            }
             if (intent !== FinUi.INTENT) return
             root.finisherIntentArrived(requestId, params, requesterName)
         }
@@ -1007,6 +1015,20 @@ Item {
         console.log("logos_pioneers: " + FinUi.INTENT + " answered ok=" + data.ok + " state=" + data.state + ": " + data.message)
         if (stubMode !== "" || typeof logos === "undefined" || !logos || !logos.respond) return
         logos.respond(requestId, true, data, "")
+    }
+
+    // MintRequestSheet's answer to the app that asked (0.10.0).
+    function respondTo(requestId, data) {
+        console.log("logos_pioneers: " + MintUi.INTENT + " answered ok=" + data.ok + " state=" + data.state + ": " + data.message)
+        if (stubMode === "" && typeof logos !== "undefined" && logos && logos.respond) logos.respond(requestId, true, data, "")
+    }
+
+    // The faucet pays an account never used on chain by its initial key: `account`'s, if it is
+    // the built-in wallet's ("" lets the core choose).
+    function mintFaucetAccount(account) {
+        var key = String(builtinPublicInitialKey || "").trim()
+        if (key === "" || Ui.stripAccountPrefix(account) !== Ui.stripAccountPrefix(builtinPublicAccount)) return ""
+        return Ui.defaultFaucetAccount(false, builtinPublicAccount, key, builtinPublicAccount)
     }
 
     // Answers the open request once; the sheet stays to show how it ended.
@@ -4836,6 +4858,17 @@ Item {
                 sentence: "Claim a free Logos Pioneers NFT, then enter the room. Posting order is bragging order."
                 network: root.networkLabel
                 networkDetail: Ui.walletBadgeLine(root.activeWalletModule)
+            }
+
+            // An NFT another app asks to claim from a prompt (0.10.0): above every tab too.
+            MintRequestSheet {
+                id: mintSheet
+                look: root.look
+                host: root
+                coreModule: Ui.CORE_MODULE
+                faucetUrl: root.faucetUrl
+                onShown: Qt.callLater(function() { flick.contentY = 0 })
+                onLanded: root.refreshCollections(null)
             }
 
             // Another app's membership proof request (0.9): above every tab, first thing seen.

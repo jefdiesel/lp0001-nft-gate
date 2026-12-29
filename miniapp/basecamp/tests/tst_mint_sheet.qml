@@ -1,0 +1,75 @@
+// The mint sheet with real presses: qmltestrunner -import … -input tests/tst_mint_sheet.qml
+import QtQuick
+import QtTest
+import "../qml"
+
+Item {
+    id: stage
+    width: 700; height: 640
+    QtObject {
+        id: fake
+        property var calls: []
+        property var answers: []
+        property string faucetFor: ""
+        // method or "mint"/"start"/"job" -> a list of replies, the last one kept.
+        property var replies: ({})
+        function parseJson(raw) { try { return JSON.parse(raw) } catch (e) { return null } }
+        function mintFaucetAccount(a) { return "key-of-" + a }
+        function respondTo(id, data) { answers = answers.concat([[id, data]]) }
+        function callModule(module, method, args, done) {
+            calls = calls.concat([[method].concat(args)])
+            var list = replies[method] || []
+            var r = list.length > 1 ? list.shift() : list[0]
+            Qt.callLater(function() { done(r === undefined ? "" : JSON.stringify(r)) })
+        }
+        function count(method) { return calls.filter(function(c) { return c[0] === method }).length }
+    }
+    Component { id: comp; MintRequestSheet { width: 660; x: 20; y: 20; height: implicitHeight; coreModule: "core"; faucetUrl: "http://f"; host: fake } }
+    TestCase {
+        name: "MintSheet"; when: windowShown
+        property var it
+        readonly property var asked: ({ version: "1", config: "Cfg", prompt: "Pink mohawk, 3D glasses!" })
+        function quote(enough) { return { ok: true, account: "2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD", balance: "50000000", enough: enough, total: "3000000", likely: "900000", prompt: asked.prompt,
+            collection: { name: "Zombies", description: "Type a zombie, own it.", minted: 12, copies: 10000 } } }
+        function reply(ok, state, message) { return { ok: ok, state: state, message: message, prompt: asked.prompt, number: 13, holding: "H" } }
+        function init() { fake.calls = []; fake.answers = []; fake.replies = ({}); it = createTemporaryObject(comp, stage); verify(!it.visible) }
+        function find(item, words) {
+            if (!item.visible) return null
+            if (item.label === words && item.pressed || item.text === words) return item
+            for (var i = 0; i < item.children.length; i++) { var hit = find(item.children[i], words); if (hit) return hit }
+            return null
+        }
+        function press(words) { var hit = find(it, words); verify(hit, words + " shows"); wait(30); mouseClick(hit) }
+        function ask() { it.open("r1", asked, "zombies_ui") }
+
+        function test_claims() {
+            fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "running", words: "Claiming your NFT…" }, { ok: true, state: "done", result: { answer: reply(true, "landed", "You own Zombies #13.") } }] }
+            ask(); verify(find(it, "Checking that this one is free…")); tryCompare(it, "phase", "ask")
+            verify(find(it, "Claim this Zombies NFT?")); verify(find(it, "Pink mohawk, 3D glasses!")); verify(find(it, "12 of 10,000")); verify(find(it, "Asked by zombies_ui"))
+            press("Claim"); verify(find(it, "Claiming…") || it.phase === "claiming"); verify(!find(it, "Cancel"))
+            tryCompare(it, "phase", "ended", 9000); verify(find(it, "You own Zombies #13."))
+            compare(fake.answers.length, 1); compare(fake.answers[0][0], "r1"); compare(fake.answers[0][1].state, "landed"); compare(fake.count("start"), 1)
+            press("Close"); verify(!it.visible); compare(fake.answers.length, 1)
+            for (var c of fake.calls) for (var a of c) compare(typeof a, "string")
+        }
+        function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0) }
+        function test_taken() { fake.replies = { mint: [{ ok: false, message: "x", answer: reply(false, "taken", "Someone already owns these words. Change them and try again.") }] }; ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "taken"); verify(!find(it, "Claim")) }
+        function test_short() {
+            fake.replies = { mint: [quote(false)], faucet: [{ ok: true }] }; ask(); tryCompare(it, "phase", "ask")
+            press("Claim"); compare(fake.count("start"), 0)
+            press("Get test LEZ"); tryVerify(function() { return find(it, "Test LEZ is on its way. Claim turns on once it arrives.") !== null })
+            verify(fake.calls[1][1].indexOf("key-of-2jAr") > 0)
+        }
+        function test_failure_can_be_tried_again() {
+            fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "failed", error: "The claim didn't go through. Try again.", result: { answer: reply(false, "refused", "x") } }, { ok: true, state: "done", result: { answer: reply(true, "landed", "You own Zombies #13.") } }] }
+            ask(); tryCompare(it, "phase", "ask"); press("Claim"); tryVerify(function() { return find(it, "Try again") !== null }, 5000); compare(fake.answers.length, 0)
+            press("Try again"); tryCompare(it, "phase", "ended", 5000); compare(fake.answers.length, 1); compare(fake.answers[0][1].ok, true)
+        }
+        function test_second_request_while_open() { fake.replies = { mint: [quote(true)] }; ask(); it.open("r2", asked, "x"); compare(fake.answers[0][0], "r2"); compare(fake.answers[0][1].ok, false); compare(it.request.id, "r1") }
+        function test_no_answer_and_bad_request() {
+            ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "refused"); press("Close")
+            it.open("r3", { version: 1, config: {}, prompt: null }, "x"); compare(fake.answers[1][0], "r3"); compare(fake.answers[1][1].ok, false)
+        }
+        function test_picture() { fake.replies = { mint: [quote(Qt.application.arguments.indexOf("short") < 0)] }; ask(); tryCompare(it, "phase", "ask"); wait(100); grabImage(stage).save("mint-sheet.png") }
+    }
+}

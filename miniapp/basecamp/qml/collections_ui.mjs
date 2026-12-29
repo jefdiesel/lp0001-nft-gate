@@ -580,6 +580,9 @@ export function rowsLine(rows) {
 
 // A held copy's rows (the core's `rows`), checked again.
 export function copyRows(copy) {
+    // What a copy was made from (0.10.0), as typed: at most 120 characters on chain.
+    var prompt = rowText(copy && typeof copy === "object" ? copy.prompt : null, 120)
+    if (prompt !== "") return [{ label: "Prompt", value: prompt }]
     return noteRows(copy && typeof copy === "object" ? copy.rows : null)
 }
 
