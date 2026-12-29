@@ -17,6 +17,7 @@ pub mod faucet;
 pub mod finisher;
 pub mod jobs;
 pub mod lns;
+pub mod mints;
 pub mod portraits;
 pub mod prover;
 pub mod rpc;
@@ -508,6 +509,7 @@ impl PioneersCore {
                 "mint_program_v2": self.cfg.mint_program_v2,
                 "mint_program_v3": self.cfg.mint_program_v3,
                 "mint_program_v4": self.cfg.mint_program_v4,
+                "mint_program_v5": self.cfg.mint_program_v5,
                 "mint_salt": self.cfg.mint_salt,
                 "mint_staging": self.cfg.mint_staging,
                 "mint_config": self.cfg.mint_config,
@@ -910,6 +912,27 @@ impl PioneersCore {
                 "ok": false,
                 "error": format!("Unknown finisher operation '{other}'. Expected quote, status, claims, balance, or copies.")
             }),
+        }
+        .to_string()
+    }
+
+    /// NFTs made from a prompt (0.10.0), owner only. `op` `quote` (args `{config, prompt}`): checks
+    /// the prompt, the collection and whether its words are free, and says what claiming costs;
+    /// nothing is paid. The claim itself is the background job `start("prompt_claim", …)`. Every
+    /// reply that ends the request carries `answer` for the app that asked.
+    pub fn mint(&mut self, caller: &Caller, op: &str, args_json: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
+        let args: Value = serde_json::from_str(args_json).unwrap_or(Value::Null);
+        match op.trim() {
+            "quote" => mints::quote(
+                &self.data_dir,
+                &self.cfg,
+                self.helper_override.as_deref(),
+                &args,
+            ),
+            other => json!({ "ok": false, "error": format!("Unknown mint operation '{other}'.") }),
         }
         .to_string()
     }

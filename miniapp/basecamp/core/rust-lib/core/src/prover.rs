@@ -45,6 +45,8 @@ pub const FINISHER_HELPER_MESSAGE: &str =
 pub const PINNED_HELPER_VERSION: &str = "0.3.3";
 pub const PINNED_HELPER_MESSAGE: &str =
     "This claim needs Logos Pioneers 0.8.2. Update or reopen Logos Pioneers, then try again.";
+/// Helper version that claims a copy made from a prompt (`app prompt-claim`, Logos Pioneers 0.10.0).
+pub const PROMPT_HELPER_VERSION: &str = "0.5.0";
 /// Helper version that makes an app's off-chain proof (`app prove --offchain`, Logos Pioneers
 /// 0.9.0). An older helper proves only for the room, so for another app it counts as missing.
 pub const OFFCHAIN_HELPER_VERSION: &str = "0.4.0";
@@ -860,6 +862,18 @@ pub fn helper_supports_pinned_claims(data_dir: &Path, helper_override: Option<&P
         Some((path, false)) => helper_version_cached(&path)
             .as_deref()
             .is_some_and(|v| is_version_at_least(v, PINNED_HELPER_VERSION)),
+    }
+}
+
+/// True when the helper claims copies made from prompts ([`PROMPT_HELPER_VERSION`]).
+/// Explicit `helper_override` and `PIONEERS_HELPER_BIN` dev/test paths always can.
+pub fn helper_supports_prompts(data_dir: &Path, helper_override: Option<&Path>) -> bool {
+    match find_helper_with_source(data_dir, helper_override) {
+        None => false,
+        Some((_, true)) => true,
+        Some((path, false)) => helper_version_cached(&path)
+            .as_deref()
+            .is_some_and(|v| is_version_at_least(v, PROMPT_HELPER_VERSION)),
     }
 }
 

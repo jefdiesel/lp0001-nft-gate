@@ -328,6 +328,27 @@ enum AppCommand {
         #[arg(long)]
         fresh_payer: bool,
     },
+    /// Claim a copy made from a prompt (a mint v5 collection), with a pinned fee; outputs JSON.
+    PromptClaim {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        mint_program: String,
+        #[arg(long)]
+        nft_program: String,
+        #[arg(long)]
+        mint_config: String,
+        /// The account of this wallet that will hold the copy; a new one without it.
+        #[arg(long)]
+        holding: Option<String>,
+        /// What the copy is made from, kept as typed in its record.
+        #[arg(long)]
+        prompt: String,
+        /// Test only: simulate the claim (needs RISC Zero's r0vm), print what it measured and
+        /// send nothing.
+        #[arg(long, hide = true)]
+        measure: bool,
+    },
     /// Claim 1 copy of a listed collection into a fresh unused public account; outputs JSON.
     CollectionClaim {
         #[arg(long, env = "LEE_WALLET_HOME_DIR")]
@@ -1185,6 +1206,38 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                 },
             )
             .await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::PromptClaim {
+            wallet_dir,
+            mint_program,
+            nft_program,
+            mint_config,
+            holding,
+            prompt,
+            measure,
+        } => {
+            // A prompt no copy can have is refused before the wallet is opened.
+            ops::prompt::words_of(&prompt)?;
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (payer, _) = ops::resolve_app_accounts(&wallet)?;
+            let id = |what: &str, s: &str| {
+                s.trim()
+                    .parse::<AccountId>()
+                    .map_err(|e| anyhow!("{what}: {e}"))
+            };
+            let params = ops::prompt::PromptClaimParams {
+                mint_program: id("mint_program", &mint_program)?,
+                nft_program: id("nft_program", &nft_program)?,
+                mint_config: id("mint_config", &mint_config)?,
+                holding: holding.as_deref().map(|h| id("holding", h)).transpose()?,
+                payer,
+                prompt,
+                measure,
+            };
+            let res = ops::prompt::claim_prompt_copy(&mut wallet, &client, params).await?;
             println!("{}", serde_json::to_string(&res)?);
             Ok(())
         }

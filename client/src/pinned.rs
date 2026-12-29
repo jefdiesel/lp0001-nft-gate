@@ -22,7 +22,8 @@ use wallet::{FeeParams, FeeStateQuote};
 
 use crate::network::{
     FALLBACK_TRANSFER_GAS_LIMIT, GAME_MANIFEST_GAS_LIMIT, GAME_PIECE_GAS_BASE,
-    GAME_PIECE_GAS_PER_KIB, HOLDING_OPEN_GAS_LIMIT, PUBLIC_TX_OVERHEAD_BYTES,
+    GAME_PIECE_GAS_PER_KIB, HOLDING_OPEN_GAS_LIMIT, PROMPT_CLAIM_GAS_LIMIT,
+    PUBLIC_TX_OVERHEAD_BYTES,
 };
 
 /// The largest ChunkTech piece a pinned upload sends: a run record is at most 256 KiB stored
@@ -69,6 +70,16 @@ impl PinnedSend {
     pub fn holding_open(instruction_len: usize) -> Self {
         Self {
             gas_limit: HOLDING_OPEN_GAS_LIMIT,
+            bytes_cap: bytes_cap(instruction_len),
+            debit: 0,
+        }
+    }
+
+    /// A mint v5 claim with its prompt, whose instruction is `instruction_len` bytes (0.5.0).
+    #[must_use]
+    pub fn prompt_claim(instruction_len: usize) -> Self {
+        Self {
+            gas_limit: PROMPT_CLAIM_GAS_LIMIT,
             bytes_cap: bytes_cap(instruction_len),
             debit: 0,
         }

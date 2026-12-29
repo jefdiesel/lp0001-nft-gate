@@ -76,6 +76,16 @@ fn derive_pda(program: &[u8; 32], seed: &[u8; 32]) -> String {
     bs58::encode(raw).into_string()
 }
 
+/// Mint v5's account of a prompt's words (`mint_core::words_pda`).
+pub fn words_pda(mint_program: &str, config: &str, words: &str) -> Result<String, String> {
+    let seed = sha256_parts(&[
+        b"lp0001/pioneers/mint/words/v1:",
+        &decode_b58_32(config)?,
+        words.as_bytes(),
+    ]);
+    Ok(derive_pda(&decode_b58_32(mint_program)?, &seed))
+}
+
 pub fn config_pda(
     mint_program: &str,
     salt: &[u8; 32],
@@ -823,8 +833,12 @@ where
     let ms =
         decode_mint_state(mint_raw)?.ok_or_else(|| "Mint config account is empty.".to_owned())?;
     // Mint v4 keeps v3's config layout and version byte (0.8.1): the program tells them apart.
-    let v3 = [cfg.mint_program_v3.trim(), cfg.mint_program_v4.trim()]
-        .iter()
+    let v3 = [
+        cfg.mint_program_v3.trim(),
+        cfg.mint_program_v4.trim(),
+        cfg.mint_program_v5.trim(),
+    ]
+    .iter()
         .any(|m| !m.is_empty() && *m == mint_prog);
     if v3 != (ms.version == MINT_STATE_V3_VERSION) {
         return Err("Mint config layout does not match its mint program.".to_owned());
@@ -869,6 +883,7 @@ fn verified_from(
         cfg.mint_program_v2.trim(),
         cfg.mint_program_v3.trim(),
         cfg.mint_program_v4.trim(),
+        cfg.mint_program_v5.trim(),
     ]
     .iter()
     .any(|m| !m.is_empty() && *m == mint_prog);
@@ -1023,6 +1038,29 @@ where
         earlier: false,
     });
     Ok(col)
+}
+
+/// Checks a collection whose copies are made from prompts (0.10.0): a free mint v5 collection
+/// that anyone may claim from. Anyone can make one, so its name and words are shown as its
+/// maker's.
+pub fn verify_prompt_collection_with<F>(
+    cfg: &NetworkConfig,
+    config: &str,
+    mut view: F,
+) -> Result<VerifiedCollection, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let mint = cfg.mint_program_v5.trim();
+    let config_id = parse_account_b58(config)?;
+    let raw = view(&config_id, mint)?
+        .filter(|raw| !raw.is_empty())
+        .ok_or_else(|| "This collection was not found on chain.".to_owned())?;
+    let ms = check_mint_state(cfg, &config_id, mint, &raw, &mut view)?;
+    if ms.minter.is_some() {
+        return Err(MINTER_COLLECTION_WORDS.to_owned());
+    }
+    Ok(verified_from(cfg, config_id, mint, ms, ""))
 }
 
 pub fn verify_collection_with<F>(
@@ -2056,6 +2094,9 @@ pub fn load_verified_local_state_within(
             merge_copy_numbers(&mut st.copies, &found)
         });
     }
+    // Copies made from a prompt (0.10.0): their own file, as a wallet may hold many of one
+    // collection.
+    copies.extend(crate::mints::copies_with(data_dir, cfg, read));
     json!({
         "ok": true,
         "copies": copies,

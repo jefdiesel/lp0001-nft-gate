@@ -65,6 +65,8 @@ pub const GAME_MANIFEST_GAS_LIMIT: u64 = 17_500;
 /// `InitializeHolding` with two signers (the holding and the payer) or the holding alone
 /// (41,488 measured).
 pub const HOLDING_OPEN_GAS_LIMIT: u64 = 62_500;
+/// A mint v5 claim with a prompt of up to 120 bytes. NOT MEASURED YET.
+pub const PROMPT_CLAIM_GAS_LIMIT: u64 = 0;
 /// The native transfer that funds a holding when the wallet won't build the two-signer send
 /// (0 measured: a little room in case protocol code is ever counted).
 pub const FALLBACK_TRANSFER_GAS_LIMIT: u64 = 1_000;

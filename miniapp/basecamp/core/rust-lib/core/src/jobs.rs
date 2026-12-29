@@ -871,6 +871,63 @@ impl JobStore {
                 });
                 json!({ "ok": true, "job_id": id })
             }
+            "prompt_claim" => {
+                let running = {
+                    let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .values()
+                        .find(|j| j.op == "prompt_claim" && j.state == "running")
+                        .cloned()
+                };
+                if let Some(running) = running {
+                    // The same request asked twice joins its own claim.
+                    return if running.result["asked"] == args {
+                        json!({ "ok": true, "job_id": running.id })
+                    } else {
+                        json!({ "ok": false, "busy_job": running.id, "error": crate::mints::BUSY })
+                    };
+                }
+                if !crate::prover::helper_supports_prompts(
+                    &self.data_dir,
+                    helper_override.as_deref(),
+                ) {
+                    return json!({ "ok": false, "error": crate::mints::HELPER });
+                }
+                let id = new_job_id("mint");
+                let now = now_ms();
+                self.insert(JobRecord {
+                    id: id.clone(),
+                    op: "prompt_claim".to_owned(),
+                    state: "running".to_owned(),
+                    step: "checking".to_owned(),
+                    words: "Checking that these words are free…".to_owned(),
+                    tx: None,
+                    block: None,
+                    result: json!({ "asked": args }),
+                    error: None,
+                    started_ms: now,
+                    updated_ms: now,
+                });
+                spawn_job(self, &id, move |store, id| {
+                    let say = |step: &str, words: &str| set_step(store, id, step, words);
+                    let helper = helper_override.as_deref();
+                    match crate::mints::claim(store, &cfg, helper, &args, say) {
+                        Ok((m, state)) => store.update(id, |j| {
+                            j.state = "done".to_owned();
+                            j.step = "done".to_owned();
+                            j.words = crate::mints::done_words(&m, state);
+                            j.tx = (!m.tx.is_empty()).then(|| m.tx.clone());
+                            j.block = (m.block > 0).then_some(m.block);
+                            j.result["answer"] = crate::mints::done_answer(&m, state);
+                        }),
+                        Err((words, answer)) => {
+                            let asked = args.clone();
+                            fail_job(store, id, words, json!({ "asked": asked, "answer": answer }));
+                        }
+                    }
+                });
+                json!({ "ok": true, "job_id": id })
+            }
             "collection_claim" => {
                 if !cfg.is_deployed() {
                     return json!({

@@ -1110,6 +1110,34 @@ pub fn holding_open(
     run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
 }
 
+/// Claims the copy of `m` (its collection, prompt and saved holding) with helper 0.5.0.
+pub fn prompt_claim(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    m: &crate::mints::PromptMint,
+    limit: Duration,
+    tx_wait: Duration,
+) -> StepOutcome {
+    let args = vec![
+        "app".to_owned(),
+        "prompt-claim".to_owned(),
+        "--wallet-dir".to_owned(),
+        wallet_dir(data_dir).display().to_string(),
+        "--mint-program".to_owned(),
+        m.mint_program.clone(),
+        "--nft-program".to_owned(),
+        cfg.nft_program.trim().to_owned(),
+        "--mint-config".to_owned(),
+        m.config.clone(),
+        "--holding".to_owned(),
+        m.holding.clone(),
+        // One argument: a prompt may start with '-', which would read as another option.
+        format!("--prompt={}", m.prompt),
+    ];
+    run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn collection_init(
     data_dir: &Path,

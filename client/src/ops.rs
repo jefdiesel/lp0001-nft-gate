@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod prompt;
+
 use anyhow::{anyhow, bail, Context as _, Result};
 use common::{transaction::LeeTransaction, HashType};
 use gate_core::{Fact, GateState, Sha2};

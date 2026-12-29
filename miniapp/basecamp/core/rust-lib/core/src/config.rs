@@ -175,6 +175,10 @@ pub struct NetworkConfig {
     /// a Completion NFT.
     #[serde(default)]
     pub mint_program_v4: String,
+    /// Mint v5 (a copy for each prompt, one owner for the same words): claimed here when another
+    /// app asks (`lez.nft.mint`). Empty: no app can ask.
+    #[serde(default)]
+    pub mint_program_v5: String,
     #[serde(default)]
     pub mint_salt: String,
     #[serde(default)]
@@ -279,6 +283,8 @@ impl Default for NetworkConfig {
             // Mint v4 (a note on each copy), deployed on the official 0.4.1 testnet 2026-12-25
             // (Completion NFTs, Santa Run first).
             mint_program_v4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9".to_owned(),
+            // Mint v5 (a copy for each prompt), deployed on the official 0.4.1 testnet 2026-12-29.
+            mint_program_v5: "MINT_V5_ID".to_owned(),
             mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591"
                 .to_owned(),
             mint_staging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r".to_owned(),
