@@ -342,3 +342,33 @@ fn prompts_have_the_words_the_font_reads() {
         );
     }
 }
+
+/// 200,000 made-up prompts: the mint program and the Zombies app must reach the same number.
+#[test]
+fn made_up_prompts_have_the_same_words_in_the_app_and_the_program() {
+    const PIECES: &[u8] = b"3d-_ '0123DdAaz9b~!";
+    let (mut seed, mut sum) = (0x5eed_u64, 0xcbf2_9ce4_8422_2325_u64);
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed as usize
+    };
+    for _ in 0..200_000 {
+        let length = next() % 121;
+        let any = next() % 2 == 0;
+        let prompt: Vec<u8> = (0..length)
+            .map(|_| {
+                if any {
+                    b' ' + (next() % 95) as u8
+                } else {
+                    PIECES[next() % PIECES.len()]
+                }
+            })
+            .collect();
+        for b in prompt_words(&prompt).iter().chain(b"\n") {
+            sum = (sum ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    assert_eq!(sum, 12_916_928_278_140_373_366);
+}

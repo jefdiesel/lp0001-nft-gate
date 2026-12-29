@@ -525,7 +525,7 @@ pub enum MintInternalV4 {
 pub const MAX_PROMPT_LEN: usize = 120;
 /// State version byte for [`WordsRecord`].
 pub const WORDS_RECORD_VERSION: u8 = 1;
-const DOMAIN_MINT_WORDS: &[u8] = b"logos-pioneers/mint/words/v5";
+const DOMAIN_MINT_WORDS: &[u8] = b"lp0001/pioneers/mint/words/v1:";
 
 /// The words of a prompt: lower case, `a` to `z`, with single spaces. An apostrophe is dropped, `3d`
 /// is `threed`, 0 to 3 are `no`, `one`, `two`, `three`, and anything else is a space. Prompts with
