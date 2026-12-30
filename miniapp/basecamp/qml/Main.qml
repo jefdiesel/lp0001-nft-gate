@@ -9842,7 +9842,7 @@ Item {
         onPaid: root.refreshActiveWalletBalances()
         picture: Component {
             ColThumbCanvas {
-                side: parent ? parent.side : 160
+                side: mintSheet.side
                 edge: true
                 crisp: true
                 fallbackLabel: ""
