@@ -1,7 +1,8 @@
-# The next mint program: options every new collection must offer
+# Mint: options for new collections
 
-Decided by the owner on 2026-12-30, after a bot claimed most of the first 852 Zombies through 29 or so
-wallets. Not built yet. Read this before starting any mint program after v5, or a new collection.
+**Planned, not built yet.** Every mint program after v5 must offer the options below (decided
+2026-12-30, after most of the first 852 Zombies went to what looks like one bot with many
+wallets). Read this before starting a new mint program or collection.
 
 Zombies and mint v5 stay as they are: v5 is immutable, and its config can't change after `Init`.
 
@@ -42,7 +43,7 @@ They must work alone and together, for ordinary collections and for prompt colle
 - A limit per wallet alone does not stop a bot: it makes more wallets. It works with an allowlist.
 - A price stops little on testnet, where LEZ is free.
 
-## For the owner to decide before a deploy (fixed values)
+## Open questions, to settle before a deploy (fixed values)
 
 - Can the creator change the list, limit or price, or pause, after the collection is made? If so,
   can they lock it for good?

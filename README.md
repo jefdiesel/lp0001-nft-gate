@@ -59,6 +59,7 @@ Still missing: a single clean-clone demo script with real proving.
 - [miniapp/README.md](miniapp/README.md) and [miniapp/basecamp/README.md](miniapp/basecamp/README.md)
   — the reference mini-app: a static web verifier page and the Logos Pioneers Basecamp app.
 - [sdk/gate/README.md](sdk/gate/README.md) — the members gate SDK for third-party Basecamp apps.
+- [sdk/mint/README.md](sdk/mint/README.md) — planned options for new mints: allowlist, limit per wallet, price.
 - [docs/DEMO.md](docs/DEMO.md) — the earlier local-chain runbook (a clean-clone demo with real
   proving is still to come).
 
