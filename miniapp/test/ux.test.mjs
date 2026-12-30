@@ -716,7 +716,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
   assert.equal(meta.icon, 'src/icons/icon.png');
-  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.8.0' }]);
+  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.8.2' }]);
   assert.deepEqual(meta.optional_dependencies, ['names', 'zombies_core']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
   // 0.7.2: Pioneers serves `lez.game.finish` for LNS Browser (string params only: Basecamp
