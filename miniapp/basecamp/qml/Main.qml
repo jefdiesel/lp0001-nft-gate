@@ -1038,6 +1038,57 @@ Item {
         return Ui.defaultFaucetAccount(false, builtinPublicAccount, key, builtinPublicAccount)
     }
 
+    // One payment from Names Wallet to an account of the built-in wallet, approved in Names (0.10.4).
+    // It has an SDK of its own, so the wallet Logos Pioneers uses never changes.
+    // tell(words, state): "open" while it waits, then "sent" or "failed".
+    property var namesPayer: null
+    property var namesPayment: null
+    function payFromNames(account, amount, tell) {
+        var ended = false
+        var fail = function(words) { if (ended) return; ended = true; namesPayment = null; tell(String(words || "Names Wallet didn't answer. Nothing was sent."), "failed") }
+        if (!namesPayer) {
+            namesPayer = SDK.create({
+                wallets: Ui.CANDIDATE_WALLETS.filter(function(w) { return w.name === Ui.NAMES_MODULE }),
+                call: function(m, method, args, cb, ms) { return root.callModule(m, method, args, cb, ms) },
+                later: function(fn, ms) { root.runLater(fn, ms) },
+                open: function(app) { root.bringForward(app) },
+                changed: function() {}
+            })
+        }
+        var s = namesPayer
+        var pay = function() {
+            var step = function(r) { if (!ended) tell(SDK.requestLine(r, "the payment"), "open") }
+            s.proposeTransfer("LEZ", String(amount), "Public/" + Ui.stripAccountPrefix(account), {
+                sent: function(r, watcher) { if (ended) { watcher.withdraw(); return } namesPayment = watcher; step(r) },
+                update: step,
+                done: function(r) {
+                    if (ended) return
+                    if (r.state !== "done") { fail(SDK.requestLine(r, "the payment")); return }
+                    ended = true
+                    namesPayment = null
+                    tell("", "sent")
+                },
+                failed: function(r) { fail(r && r.error) }
+            })
+        }
+        s.check({}, function(w) {
+            if (w.state === "connected") { pay(); return }
+            if (w.state !== "disconnected") { fail(w.problem || w.error); return }
+            s.connect("To send LEZ to your Logos Pioneers account, for the network fee of a claim.", {}, {
+                waiting: function(r) { if (!ended) tell(SDK.requestLine(r, "the connection"), "open") },
+                done: function(r) { if (ended) return; if (r && r.state === "approved") pay(); else fail(SDK.requestLine(r, "the connection")) },
+                failed: function(r) { fail(r && r.error) }
+            })
+        })
+    }
+
+    // The sheet closed: a payment nobody approved yet is withdrawn.
+    function stopNamesPayment() {
+        var w = namesPayment
+        namesPayment = null
+        if (w && w.request && w.request.state === "pending") w.withdraw()
+    }
+
     // Answers the open request once; the sheet stays to show how it ended.
     function answerFinisher(ok, message, replayCid, state, number) {
         if (!finIntent || finIntent.answered === true) return
@@ -9837,6 +9888,7 @@ Item {
         host: root
         coreModule: Ui.CORE_MODULE
         faucetUrl: root.faucetUrl
+        namesWallet: root.namesWalletAvailable
         onPictureUriChanged: root.ensureCidThumb(pictureUri)
         onLanded: root.refreshCollections(null)
         onPaid: root.refreshActiveWalletBalances()

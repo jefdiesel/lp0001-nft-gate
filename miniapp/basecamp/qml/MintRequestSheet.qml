@@ -29,6 +29,11 @@ Rectangle {
     property bool answered: false
     property string jobId: ""
     property bool faucetBusy: false
+    // Names Wallet is installed: it can send LEZ here (0.10.4).
+    property bool namesWallet: false
+    property bool namesBusy: false
+    // Counts what was asked of Names, so an answer for a closed sheet is dropped.
+    property int namesAsk: 0
     readonly property var model: MintUi.sheet(quote)
     readonly property bool busy: request !== null && phase !== "ended"
     readonly property string appName: request ? MintUi.appLabel(request.requester) : ""
@@ -46,6 +51,8 @@ Rectangle {
     // Kept clear of the status line, so the buttons don't move when it changes.
     readonly property real besideY: edge + body.y + Math.max(factsCol.implicitHeight + 20, (pictureBox.active ? side : 300) - buttons.implicitHeight)
     readonly property bool canAskFaucet: phase === "ask" && quote !== null && quote.enough !== true && faucetUrl !== ""
+    // Only to an account the chain knows already: a new one is paid by its initial key (the faucet).
+    readonly property bool canAskNames: namesWallet && phase === "ask" && quote !== null && quote.enough !== true && /[1-9]/.test(String(quote.balance || ""))
     readonly property string shortWords: phase === "ask" && model ? model.short : ""
     readonly property bool beside: !narrow && besideY + barCol.implicitHeight + 24 <= height
 
@@ -70,6 +77,8 @@ Rectangle {
         jobId = ""
         answered = false
         faucetBusy = false
+        namesBusy = false
+        namesAsk += 1
         page.contentY = 0
         if (p.version !== "1") { end(MintUi.answer(false, "refused", MintUi.UPDATE, p)); return }
         check(0)
@@ -96,6 +105,8 @@ Rectangle {
     function close() {
         if (phase === "claiming" || !request) return
         var from = request.requester
+        if (namesBusy) { namesBusy = false; host.stopNamesPayment() }
+        namesAsk += 1
         respond(MintUi.answer(false, "cancelled", MintUi.CANCELLED, request.params))
         request = null
         phase = ""
@@ -182,6 +193,23 @@ Rectangle {
             sheet.line = ok ? MintUi.FAUCET_SENT : String((res && (res.error || res.message)) || "The faucet didn't answer. Try again in a minute.")
             sheet.tone = ok ? "pending" : "bad"
         }, 25000)
+    }
+
+    // Names Wallet shows the payment and the person approves it there.
+    function askNames() {
+        if (namesBusy || !quote) return
+        var asked = ++namesAsk
+        namesBusy = true
+        line = "Asking Names Wallet…"
+        tone = "pending"
+        host.payFromNames(quote.account, MintUi.FROM_NAMES, function(words, state) {
+            if (asked !== sheet.namesAsk || !sheet.request) return
+            if (state !== "open") sheet.namesBusy = false
+            if (sheet.phase !== "ask" || (sheet.quote && sheet.quote.enough === true)) return
+            sheet.line = state === "sent" ? MintUi.NAMES_SENT : words
+            sheet.tone = state === "failed" ? "bad" : "pending"
+            if (state === "sent") sheet.check(0)
+        })
     }
 
     Timer { id: again; property int tries: 0; interval: 5000; onTriggered: if (sheet.request && sheet.phase === "checking") sheet.check(tries) }
@@ -354,7 +382,7 @@ Rectangle {
             ColumnLayout {
                 Layout.row: 2
                 Layout.fillWidth: true
-                visible: sheet.canAskFaucet || sheet.shortWords !== ""
+                visible: sheet.canAskFaucet || sheet.canAskNames || sheet.shortWords !== ""
                 spacing: 10
                 Text {
                     objectName: "mintShort"
@@ -366,6 +394,15 @@ Rectangle {
                     font.family: look.sans
                     font.pixelSize: look.px(14)
                     wrapMode: Text.Wrap
+                }
+                Action {
+                    look: sheet.look
+                    visible: sheet.canAskNames
+                    strong: true
+                    label: MintUi.FROM_NAMES_LABEL
+                    busyLabel: "Waiting for Names Wallet…"
+                    working: sheet.namesBusy
+                    onPressed: sheet.askNames()
                 }
                 Action {
                     look: sheet.look

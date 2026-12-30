@@ -16,6 +16,11 @@ Item {
         property var replies: ({})
         function parseJson(raw) { try { return JSON.parse(raw) } catch (e) { return null } }
         function mintFaucetAccount(a) { return "key-of-" + a }
+        property var paid: []
+        property var tell: null
+        property int stopped: 0
+        function payFromNames(account, amount, say) { paid = paid.concat([[account, amount]]); tell = say }
+        function stopNamesPayment() { stopped += 1 }
         function respondTo(id, data) { answers = answers.concat([[id, data]]) }
         function callModule(module, method, args, done) {
             calls = calls.concat([[method].concat(args)])
@@ -33,7 +38,7 @@ Item {
         function quote(enough) { return { ok: true, account: "2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD", balance: "50000000", enough: enough, total: "3000000", likely: "900000", prompt: asked.prompt,
             collection: { name: "Zombies", description: "Type a zombie, own it.", minted: 12, copies: 10000 } } }
         function reply(ok, state, message) { return { ok: ok, state: state, message: message, prompt: asked.prompt, number: 13, holding: "H" } }
-        function init() { fake.calls = []; fake.answers = []; fake.forward = []; fake.replies = ({}); stage.width = 900; stage.height = 760; it = createTemporaryObject(comp, stage); verify(!it.visible) }
+        function init() { fake.calls = []; fake.answers = []; fake.forward = []; fake.replies = ({}); fake.paid = []; fake.tell = null; fake.stopped = 0; stage.width = 900; stage.height = 760; it = createTemporaryObject(comp, stage); verify(!it.visible) }
         function find(item, words) {
             if (!item.visible) return null
             if (item.label === words && item.pressed || item.text === words) return item
@@ -60,6 +65,21 @@ Item {
             press("Claim"); compare(fake.count("start"), 0)
             press("Get test LEZ"); tryVerify(function() { return find(it, "Test LEZ is on its way. Claim turns on once it arrives.") !== null })
             verify(fake.calls[1][1].indexOf("key-of-2jAr") > 0)
+        }
+        readonly property string addLez: "Add 50,000,000 LEZ from Names Wallet"
+        function test_lez_from_names() {
+            fake.replies = { mint: [quote(false)] }; ask(); it.namesWallet = true; tryCompare(it, "phase", "ask")
+            press(addLez); compare(fake.paid, [["2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD", "50000000"]])
+            fake.tell("Waiting for you to approve the payment in Names Wallet.", "open"); verify(find(it, "Waiting for you to approve the payment in Names Wallet.")); verify(it.namesBusy)
+            fake.tell("You declined the payment in Names Wallet. Nothing was sent.", "failed"); verify(!it.namesBusy); verify(find(it, "You declined the payment in Names Wallet. Nothing was sent."))
+            press(addLez); compare(fake.paid.length, 2)
+            fake.replies = { mint: [quote(true)] }; fake.tell("", "sent")
+            tryVerify(function() { return it.quote.enough === true }); compare(it.line, ""); verify(!find(it, addLez))
+            var late = fake.tell; press("Cancel"); late("late", "failed"); compare(it.line, ""); compare(fake.stopped, 0)
+        }
+        function test_cancel_withdraws_the_payment() { fake.replies = { mint: [quote(false)] }; ask(); it.namesWallet = true; tryCompare(it, "phase", "ask"); press(addLez); press("Cancel"); compare(fake.stopped, 1); verify(!it.visible) }
+        function test_no_names_payment_to_a_new_account() {
+            var q = quote(false); q.balance = "0"; fake.replies = { mint: [q] }; ask(); it.namesWallet = true; tryCompare(it, "phase", "ask"); verify(!find(it, addLez)); verify(find(it, "Get test LEZ"))
         }
         function test_failure_can_be_tried_again() {
             fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "failed", error: "The claim didn't go through. Try again.", result: { answer: reply(false, "refused", "x") } }, { ok: true, state: "done", result: { answer: reply(true, "landed", "You own Zombies #13.") } }] }

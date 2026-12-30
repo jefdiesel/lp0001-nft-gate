@@ -18,6 +18,10 @@ export var BUSY = "Logos Pioneers is already claiming an NFT. Try again when it 
 export var UPDATE = "This request needs a newer Logos Pioneers."
 export var WORKING = "Your claim is still being sent. It shows in Logos Pioneers → Collections once it is in a block."
 export var PUBLIC_NOTE = "What you typed is public and stays on the NFT."
+// What the sheet asks Names Wallet for: about 40 claims' fees.
+export var FROM_NAMES = "50000000"
+export var FROM_NAMES_LABEL = "Add 50,000,000 LEZ from Names Wallet"
+export var NAMES_SENT = "Names Wallet sent it. Claim turns on once it arrives."
 export var FAUCET_SENT = "Test LEZ is on its way. Claim turns on once it arrives."
 
 // The request as plain text values; an app hands over text only.
@@ -63,6 +67,6 @@ export function sheet(quote) {
             { label: "Paid from", value: "Your Logos Pioneers account " + shortAccount(quote.account) + ", which holds " + lez(quote.balance) },
             { label: "Claimed so far", value: formatNumber(c.minted) + " of " + formatNumber(c.copies) }
         ],
-        short: quote.enough === true ? "" : "Your account needs " + lez(quote.total) + " before you can claim. That is more than the fee, because the exact fee is only known afterwards. What isn't used stays yours."
+        short: quote.enough === true ? "" : "Logos Pioneers pays from its own account, separate from Names Wallet. It needs " + lez(quote.total) + " there before you can claim: more than the fee, because the exact fee is only known afterwards. What isn't used stays yours."
     }
 }
