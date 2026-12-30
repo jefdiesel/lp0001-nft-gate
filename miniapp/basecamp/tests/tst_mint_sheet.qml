@@ -71,7 +71,7 @@ Item {
             ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "refused"); press("Back to Zombies")
             it.open("r3", { version: 1, config: {}, prompt: null }, "x"); compare(fake.answers[1][0], "r3"); compare(fake.answers[1][1].ok, false)
         }
-        function test_buttons_stay_put_data() { return [{ tag: "jef", w: 763, h: 830 }, { tag: "big", w: 1520, h: 1640 }, { tag: "wide", w: 900, h: 760 }, { tag: "short", w: 1100, h: 420 }, { tag: "narrow", w: 390, h: 700 }, { tag: "phone", w: 300, h: 600 }] }
+        function test_buttons_stay_put_data() { return [{ tag: "half screen", w: 763, h: 830 }, { tag: "big", w: 1520, h: 1640 }, { tag: "wide", w: 900, h: 760 }, { tag: "short", w: 1100, h: 420 }, { tag: "narrow", w: 390, h: 700 }, { tag: "phone", w: 300, h: 600 }] }
         function test_buttons_stay_put(d) {
             stage.width = d.w; stage.height = d.h
             fake.replies = { mint: [{ ok: false, retry_soon: true }, quote(false)] }; ask(); wait(100)
@@ -80,17 +80,17 @@ Item {
             var after = find(it, "Cancel").mapToItem(stage, 0, 0)
             compare(after.x, before.x); compare(Math.round(after.y), Math.round(before.y))
         }
-        // the owner 2026-12-30: "that button is so far down". Beside the picture, never below its lower edge.
-        function test_buttons_beside_the_picture_data() { return [{ tag: "jef", w: 763, h: 830 }, { tag: "big", w: 1520, h: 1640 }, { tag: "wide", w: 900, h: 760 }] }
+        // Beside the picture, never below its lower edge.
+        function test_buttons_beside_the_picture_data() { return [{ tag: "half screen", w: 763, h: 830 }, { tag: "big", w: 1520, h: 1640 }, { tag: "wide", w: 900, h: 760 }] }
         function test_buttons_beside_the_picture(d) {
             stage.width = d.w; stage.height = d.h
             fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "running", words: "Claiming your NFT…" }] }
             it.open("r1", { version: "1", config: "8BarYWtk4qp7bnenJspmy6vKbXTeNaf5PFpRuFQArvx8", prompt: "logos is private" }, "zombies_ui"); tryCompare(it, "phase", "ask"); wait(100)
             var pic = findChild(it, "mintPicture"), hit = find(it, "Claim"), at = hit.mapToItem(stage, 0, 0), from = pic.mapToItem(stage, 0, 0)
             verify(it.beside); verify(at.x >= from.x + pic.width); verify(at.y + hit.height <= from.y + pic.height + 40, at.y + " " + from.y)
-            grabImage(stage).save("mint-" + d.tag + ".png")
+            grabImage(stage).save("mint-" + d.w + ".png")
             press("Claim"); tryCompare(it, "line", "Claiming your NFT…", 5000); wait(50)
-            compare(hit.mapToItem(stage, 0, 0).y, at.y); grabImage(stage).save("mint-" + d.tag + "-claiming.png")
+            compare(hit.mapToItem(stage, 0, 0).y, at.y); grabImage(stage).save("mint-" + d.w + "-claiming.png")
         }
         function outside(item, list) {
             if (!item.visible) return list
