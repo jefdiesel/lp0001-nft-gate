@@ -390,3 +390,14 @@ App 0.10.3 (needs core >=0.8.2), core 0.8.2, helper 0.5.1. Public commit bb6d79e
 - `wait_landed()` in `client/src/ops.rs`: after a claim, wait for the block without another full sync.
 - Test it with a wallet that is a day behind, not a fresh one: a synced wallet never shows the problem.
   Measured with real claims of a test collection: 35 s and 75 s, mostly waiting for the next block.
+
+## 0.10.4 (2026-12-30): LEZ from Names Wallet
+
+App only; core stays 0.8.2 and the helper 0.5.1. Public commit 2f6f77a, tag `pioneers-0.10.4`,
+`logos_pioneers-0.10.4.lgx` sha256 `82e93800f5f30526742b7447ffa5ec401dd7912eb27f71bf65173aafa182629e`.
+
+- `payFromNames` in `Main.qml` uses a Names Wallet SDK of its own, so the wallet the app uses never changes.
+  Offered only to an account that holds LEZ already: a new one is paid by its initial key (the faucet).
+- Page tests use a stand-in for Names. Try the button in a real Basecamp with `names_ui` and a funded wallet.
+- To do: the faucet's refusal ("this account already had its Logos Pioneers funds") shows as the faucet
+  wrote it, and Get test LEZ stays although that account can't be paid again.
