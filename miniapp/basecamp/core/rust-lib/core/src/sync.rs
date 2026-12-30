@@ -135,7 +135,7 @@ pub fn start_refresh(data_dir: &Path, cfg: &NetworkConfig, helper_override: Opti
         let due = st.finished_ms == 0
             || since >= REFRESH_GAP_MS
             || (stale && st.error.is_none() && !st.helper_busy);
-        if !due || wallet::wallet_busy(data_dir) {
+        if !due || wallet::wallet_busy(data_dir) || wallet::claim_first(data_dir) {
             return false;
         }
         st.running = true;
@@ -148,7 +148,7 @@ pub fn start_refresh(data_dir: &Path, cfg: &NetworkConfig, helper_override: Opti
     std::thread::spawn(move || {
         let res = catch_unwind(AssertUnwindSafe(|| {
             wallet::ensure_wallet(&dir, &cfg, helper.as_deref())?;
-            wallet::read_wallet_status(&dir, &cfg, helper.as_deref()).map(|_| ())
+            wallet::refresh_wallet_status(&dir, &cfg, helper.as_deref()).map(|_| ())
         }))
         .unwrap_or_else(|_| Err("Internal error while syncing the wallet.".to_owned()));
         let mut runs = refreshes().lock().unwrap_or_else(|e| e.into_inner());

@@ -911,6 +911,7 @@ impl JobStore {
                 spawn_job(self, &id, move |store, id| {
                     let say = |step: &str, words: &str| set_step(store, id, step, words);
                     let helper = helper_override.as_deref();
+                    let _first = wallet::ClaimFirst::new(&store.data_dir);
                     match crate::mints::claim(store, &cfg, helper, &args, say) {
                         Ok((m, state)) => store.update(id, |j| {
                             j.state = "done".to_owned();

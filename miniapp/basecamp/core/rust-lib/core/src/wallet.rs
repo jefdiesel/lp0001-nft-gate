@@ -149,6 +149,45 @@ pub fn wallet_busy(data_dir: &Path) -> bool {
     )
 }
 
+/// Wallets with an NFT claim under way (0.10.3), by how many.
+fn claims_under_way() -> std::sync::MutexGuard<'static, HashMap<PathBuf, usize>> {
+    static CLAIMS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+    CLAIMS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// While held, the background status refresh of this wallet stops and none starts: it reads every
+/// block since the last one (17 minutes, 2026-12-30), and a claim needs none of them. What it
+/// read is kept: the wallet's file is replaced whole every 100 blocks or so.
+pub struct ClaimFirst(PathBuf);
+
+impl ClaimFirst {
+    pub fn new(data_dir: &Path) -> Self {
+        let dir = wallet_dir(data_dir);
+        *claims_under_way().entry(dir.clone()).or_default() += 1;
+        Self(dir)
+    }
+}
+
+impl Drop for ClaimFirst {
+    fn drop(&mut self) {
+        let mut claims = claims_under_way();
+        if let Some(n) = claims.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                claims.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Whether an NFT claim wants this wallet now.
+pub fn claim_first(data_dir: &Path) -> bool {
+    claims_under_way().contains_key(&wallet_dir(data_dir))
+}
+
 fn ensure_helper_up_to_date(
     data_dir: &Path,
     helper_override: Option<&Path>,
@@ -231,6 +270,8 @@ fn run_helper_output(
 struct RunOpts {
     limit: Option<Duration>,
     env: Vec<(&'static str, String)>,
+    /// Stopped as soon as an NFT claim wants the wallet: only for a run that sends nothing.
+    gives_way: bool,
 }
 
 /// What a helper run printed and how it ended.
@@ -240,7 +281,7 @@ struct Ran {
     stderr: String,
     code: Option<i32>,
     success: bool,
-    /// Stopped by Logos Pioneers at `RunOpts::limit`.
+    /// Stopped by Logos Pioneers, at `RunOpts::limit` or to give way.
     stopped: bool,
 }
 
@@ -306,6 +347,10 @@ fn spawn_helper(
     };
     if let Some(on_line) = on_line {
         let ran = run_watching_lines(cmd, on_line).map_err(start_failed)?;
+        return Ok((ran, password));
+    }
+    if opts.gives_way {
+        let ran = run_until(cmd, || claim_first(data_dir)).map_err(start_failed)?;
         return Ok((ran, password));
     }
     let Some(limit) = opts.limit else {
@@ -399,16 +444,21 @@ fn collect(rx: &mpsc::Receiver<Vec<u8>>, until: Instant) -> String {
 
 /// Runs `cmd` and stops it once it has run `limit` (0.7.2). Its output is read on threads, so a
 /// full pipe never blocks it; a pipe still held open after it ended is not waited for long.
-fn run_within_limit(mut cmd: Command, limit: Duration) -> std::io::Result<Ran> {
+fn run_within_limit(cmd: Command, limit: Duration) -> std::io::Result<Ran> {
+    let deadline = Instant::now() + limit;
+    run_until(cmd, || Instant::now() >= deadline)
+}
+
+/// Runs `cmd` and stops it once `stop` says so (see [`run_within_limit`]).
+fn run_until(mut cmd: Command, stop: impl Fn() -> bool) -> std::io::Result<Ran> {
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let out_rx = drain(child.stdout.take());
     let err_rx = drain(child.stderr.take());
-    let deadline = Instant::now() + limit;
     let mut stopped = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if stop() => {
                 stopped = true;
                 let _ = child.kill();
                 break child.wait().ok();
@@ -550,6 +600,7 @@ fn run_wallet_step(
     let opts = RunOpts {
         limit: Some(left_until(deadline)),
         env: vec![(WAIT_MS_ENV, tx_wait.as_millis().to_string())],
+        gives_way: false,
     };
     let out = match spawn_helper(data_dir, cfg, helper_override, args, &opts, None) {
         Ok((ran, password)) => StepOutcome {
@@ -656,6 +707,25 @@ pub fn read_wallet_status(
     cfg: &NetworkConfig,
     helper_override: Option<&Path>,
 ) -> Result<Value, String> {
+    read_status(data_dir, cfg, helper_override, false)
+}
+
+/// [`read_wallet_status`] for the background refresh: it gives way to an NFT claim
+/// ([`ClaimFirst`]) and then fails with [`HELPER_BUSY_WORDS`]. It sends nothing.
+pub fn refresh_wallet_status(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+) -> Result<Value, String> {
+    read_status(data_dir, cfg, helper_override, true)
+}
+
+fn read_status(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    gives_way: bool,
+) -> Result<Value, String> {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
         "app".to_owned(),
@@ -678,8 +748,19 @@ pub fn read_wallet_status(
     let lock = wallet_lock(data_dir);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     let started_ms = now_ms();
-    let val = run_helper_unlocked(data_dir, cfg, helper_override, &args)
-        .map_err(|e| e.message().to_owned())?;
+    let opts = RunOpts {
+        gives_way,
+        ..RunOpts::default()
+    };
+    let answer = spawn_helper(data_dir, cfg, helper_override, &args, &opts, None).and_then(
+        |(ran, password)| {
+            if ran.stopped {
+                return Err(CliError::Failed(HELPER_BUSY_WORDS.to_owned()));
+            }
+            read_helper_answer(&ran, &password)
+        },
+    );
+    let val = answer.map_err(|e| e.message().to_owned())?;
     sync::save_status(data_dir, started_ms, &val);
     if let (Some(p), Some(pr)) = (val["public"].as_str(), val["private"].as_str()) {
         if !p.is_empty() && !pr.is_empty() {
@@ -1237,6 +1318,7 @@ pub fn new_public_account_within(
     let opts = RunOpts {
         limit: Some(left_until(deadline)),
         env: Vec::new(),
+        gives_way: false,
     };
     let (ran, password) = spawn_helper(data_dir, cfg, helper_override, &args, &opts, None)?;
     new_account_from(&read_helper_answer(&ran, &password)?)
@@ -1549,6 +1631,39 @@ mod step_limit_tests {
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
         let err = read_helper_answer(&ran, "pw").unwrap_err();
         assert_eq!(err.message(), STEP_STOPPED_WORDS);
+    }
+
+    /// 2026-12-30: a claim waited 17 minutes for the background refresh to read a day of blocks.
+    #[cfg(unix)]
+    #[test]
+    fn the_background_refresh_gives_way_to_a_claim() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pio-gives-way-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("slow-helper");
+        std::fs::write(&helper, "#!/bin/sh\ntouch \"$LEE_WALLET_HOME_DIR/started\"\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = NetworkConfig::default();
+        let (d, c, h) = (dir.clone(), cfg.clone(), helper.clone());
+        let run = std::thread::spawn(move || refresh_wallet_status(&d, &c, Some(&h)));
+        let t0 = Instant::now();
+        while !wallet_dir(&dir).join("started").exists() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "the refresh never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(wallet_busy(&dir));
+        let t0 = Instant::now();
+        let first = ClaimFirst::new(&dir);
+        let second = ClaimFirst::new(&dir);
+        assert_eq!(run.join().unwrap().unwrap_err(), HELPER_BUSY_WORDS);
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        assert!(!wallet_busy(&dir));
+        drop(first);
+        assert!(claim_first(&dir));
+        assert!(!sync::start_refresh(&dir, &cfg, Some(&helper)), "no refresh starts during a claim");
+        drop(second);
+        assert!(!claim_first(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

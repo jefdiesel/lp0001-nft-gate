@@ -3,7 +3,8 @@
 // (`lez.nft.mint`). It holds its own state. `host` makes the calls (callModule, parseJson), sends
 // the answer (respondTo; Basecamp takes one answer a request) and brings the asking app forward
 // again (bringForward). 0.10.2: it fills the window, so nothing else of Logos Pioneers shows
-// meanwhile; the facts scroll, and the buttons stay in one place at the bottom.
+// meanwhile. 0.10.3: the buttons stand beside the picture, right under the facts. Only a window
+// too small for that keeps them at its bottom edge, under facts that scroll.
 
 import QtQuick
 import QtQuick.Layouts
@@ -37,7 +38,16 @@ Rectangle {
     property Component picture: null
     readonly property bool narrow: width < 560
     readonly property int edge: narrow ? 16 : look.edge
-    readonly property real column: Math.max(0, Math.min(look.pageWidth, width - edge * 2))
+    readonly property real column: Math.max(0, Math.min(narrow ? look.pageWidth : 960, width - edge * 2))
+    // The picture's side: whole steps of an 80-square drawing.
+    readonly property real side: narrow ? 160 : (column >= 860 && height >= 640 ? 400 : (column >= 640 && height >= 520 ? 320 : 240))
+    readonly property int gap: 28
+    // Where the buttons go beside the picture: under the facts, or level with its lower edge.
+    // Kept clear of the status line, so the buttons don't move when it changes.
+    readonly property real besideY: edge + body.y + Math.max(factsCol.implicitHeight + 20, (pictureBox.active ? side : 300) - buttons.implicitHeight)
+    readonly property bool canAskFaucet: phase === "ask" && quote !== null && quote.enough !== true && faucetUrl !== ""
+    readonly property string shortWords: phase === "ask" && model ? model.short : ""
+    readonly property bool beside: !narrow && besideY + barCol.implicitHeight + 24 <= height
 
     signal landed()
     // LEZ may have been spent: the page reads its balances again.
@@ -194,7 +204,7 @@ Rectangle {
     Flickable {
         id: page
         objectName: "mintPage"
-        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: bar.top }
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: sheet.beside ? parent.bottom : bar.top }
         contentWidth: width
         contentHeight: col.implicitHeight + sheet.edge * 2
         boundsBehavior: Flickable.StopAtBounds
@@ -220,25 +230,25 @@ Rectangle {
             }
 
             GridLayout {
+                id: body
                 Layout.fillWidth: true
                 columns: sheet.narrow ? 1 : 2
-                columnSpacing: 20
+                columnSpacing: sheet.gap
                 rowSpacing: 14
 
                 Loader {
                     id: pictureBox
                     objectName: "mintPicture"
-                    // Whole steps of an 80-square drawing.
-                    readonly property real side: sheet.narrow ? 160 : 240
                     active: sheet.pictureUri !== "" && sheet.picture !== null
                     visible: active
                     sourceComponent: sheet.picture
-                    Layout.preferredWidth: side
-                    Layout.preferredHeight: side
+                    Layout.preferredWidth: sheet.side
+                    Layout.preferredHeight: sheet.side
                     Layout.alignment: Qt.AlignTop | Qt.AlignLeft
                 }
 
                 ColumnLayout {
+                    id: factsCol
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
                     spacing: 12
@@ -282,55 +292,30 @@ Rectangle {
         }
     }
 
-    // The status line grows upward, so the buttons under it never move.
+    // Beside the picture the status is under the buttons; at the window's bottom edge it is above
+    // them and grows upward. Either way the buttons never move.
     Rectangle {
         id: bar
         objectName: "mintBar"
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        height: barCol.implicitHeight + 28
-        color: look.card
-        Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: look.line }
+        x: sheet.beside ? sheet.edge + body.x + factsCol.x : 0
+        y: sheet.beside ? sheet.besideY : sheet.height - height
+        width: sheet.beside ? factsCol.width : sheet.width
+        height: barCol.implicitHeight + (sheet.beside ? 0 : 28)
+        color: sheet.beside ? "transparent" : look.card
+        Rectangle { visible: !sheet.beside; anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: look.line }
 
-        ColumnLayout {
+        GridLayout {
             id: barCol
-            x: sheet.edge
-            anchors { bottom: parent.bottom; bottomMargin: 14 }
-            width: sheet.column
-            spacing: 10
+            x: sheet.beside ? 0 : sheet.edge
+            y: sheet.beside ? 0 : 14
+            width: sheet.beside ? bar.width : sheet.column
+            columns: 1
+            rowSpacing: 10
 
-            Text {
-                objectName: "mintShort"
-                textFormat: Text.PlainText
-                visible: sheet.phase === "ask" && text !== ""
-                Layout.fillWidth: true
-                text: sheet.model ? sheet.model.short : ""
-                color: look.ink
-                font.family: look.sans
-                font.pixelSize: look.px(14)
-                wrapMode: Text.Wrap
-            }
-            Text {
-                objectName: "mintLine"
-                textFormat: Text.PlainText
-                visible: text !== ""
-                Layout.fillWidth: true
-                text: sheet.line
-                color: sheet.tone === "good" ? look.good : (sheet.tone === "" ? look.ink : look.brass)
-                font.family: look.sans
-                font.pixelSize: look.px(15)
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-            }
-            Action {
-                look: sheet.look
-                visible: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough !== true && sheet.faucetUrl !== ""
-                label: "Get test LEZ"
-                busyLabel: "Asking…"
-                working: sheet.faucetBusy
-                onPressed: sheet.askFaucet()
-            }
             // Claim is there from the start, resting while the check runs: Cancel keeps its place.
             Flow {
+                id: buttons
+                Layout.row: sheet.beside ? 0 : 3
                 Layout.fillWidth: true
                 spacing: 10
 
@@ -351,6 +336,44 @@ Rectangle {
                     strong: sheet.phase === "ended"
                     label: sheet.phase !== "ended" ? "Cancel" : (sheet.appName !== "" ? "Back to " + sheet.appName : "Close")
                     onPressed: sheet.close()
+                }
+            }
+            Text {
+                objectName: "mintLine"
+                textFormat: Text.PlainText
+                visible: text !== ""
+                Layout.row: 1
+                Layout.fillWidth: true
+                text: sheet.line
+                color: sheet.tone === "good" ? look.good : (sheet.tone === "" ? look.ink : look.brass)
+                font.family: look.sans
+                font.pixelSize: look.px(15)
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            ColumnLayout {
+                Layout.row: 2
+                Layout.fillWidth: true
+                visible: sheet.canAskFaucet || sheet.shortWords !== ""
+                spacing: 10
+                Text {
+                    objectName: "mintShort"
+                    textFormat: Text.PlainText
+                    visible: text !== ""
+                    Layout.fillWidth: true
+                    text: sheet.shortWords
+                    color: look.ink
+                    font.family: look.sans
+                    font.pixelSize: look.px(14)
+                    wrapMode: Text.Wrap
+                }
+                Action {
+                    look: sheet.look
+                    visible: sheet.canAskFaucet
+                    label: "Get test LEZ"
+                    busyLabel: "Asking…"
+                    working: sheet.faucetBusy
+                    onPressed: sheet.askFaucet()
                 }
             }
         }

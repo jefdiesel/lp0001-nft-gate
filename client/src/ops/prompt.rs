@@ -19,8 +19,8 @@ use wallet::{
 };
 
 use super::{
-    ensure_fresh_public_account, finish_guarded, holding_state, holds_public_key, measured,
-    nothing_sent_words, pinned::PinnedSend, public_actor_state, read_balance, GuardedClient,
+    ensure_fresh_public_account, holding_state, holds_public_key, measured,
+    nothing_sent_words, pinned::PinnedSend, public_actor_state, read_balance, wait_landed, GuardedClient,
     GuardedWallet, HoldingState, MeasuredSend, PinnedPlan,
 };
 
@@ -207,7 +207,13 @@ pub async fn claim_prompt_copy(
             anyhow!("Claim send failed: {e}")
         }
     })?;
-    let finished = finish_guarded(wallet, client, hash).await;
+    let finished = match wait_landed(wallet, client, hash).await {
+        Ok((block, true)) => Err(anyhow!(
+            "{hash} included in block {block} but REVERTED"
+        )),
+        Ok((block, false)) => Ok(block),
+        Err(e) => Err(e),
+    };
     // Landed or reverted: the words' account says whose they are.
     let after = public_actor_state(wallet, words_account, mint).await;
     let block = match (finished, &after) {

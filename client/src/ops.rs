@@ -841,6 +841,25 @@ pub async fn finish_guarded_status(
     client: &GuardedClient,
     hash: HashType,
 ) -> Result<(u64, bool)> {
+    let (block_id, reverted) = wait_landed(wallet, client, hash).await?;
+    if reverted {
+        return Ok((block_id, true));
+    }
+    if let Err(e) = wallet.sync_to_latest_block().await {
+        eprintln!("warning: sync_to_latest_block after tx {hash} failed: {e}");
+    }
+    let _ = wallet.store_persistent_data();
+    Ok((block_id, false))
+}
+
+/// The block `hash` landed in, and whether it was reverted there. The wallet does not catch up
+/// with the chain (0.5.1): a public send changes no private note, and a wallet that is a day
+/// behind would read blocks for many minutes before it could say the send landed.
+pub async fn wait_landed(
+    wallet: &mut GuardedWallet,
+    client: &GuardedClient,
+    hash: HashType,
+) -> Result<(u64, bool)> {
     let budget = wait::wait_budget_from_env()?;
     let interval = Duration::from_millis(wait::DEFAULT_POLL_INTERVAL_MS);
     let inner = client.inner.clone();
@@ -875,14 +894,7 @@ pub async fn finish_guarded_status(
         key_chain.follow_transaction(&ptx.message, reverted, false, &mut index);
         wallet.store_persistent_data()?;
     }
-    if reverted {
-        return Ok((block_id, true));
-    }
-    if let Err(e) = wallet.sync_to_latest_block().await {
-        eprintln!("warning: sync_to_latest_block after tx {hash} failed: {e}");
-    }
-    let _ = wallet.store_persistent_data();
-    Ok((block_id, false))
+    Ok((block_id, reverted))
 }
 
 pub async fn shield_funds(
