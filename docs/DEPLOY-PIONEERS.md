@@ -376,3 +376,17 @@ App only; core stays 0.8.1 and the helper 0.5.0 (same bytes as in 0.10.1). Publi
   `Main.qml` asks for `basecamp.apps.launch` with the asking app's module name.
 - A new app that asks: add its name to `APP_NAMES` in `mint_ui.mjs`, and its collection to
   `PROMPT_DRAWERS` in `networks.mjs` if its module can draw a prompt.
+
+## 0.10.3 (2026-12-30): claims don't wait
+
+App 0.10.3 (needs core >=0.8.2), core 0.8.2, helper 0.5.1. Public commit bb6d79e, tag `pioneers-0.10.3`.
+`logos_pioneers-0.10.3.lgx` sha256 `7feda6d392e85db73c4487a32e42715f0e0ab9cdf7f8887bdf5bd4168dd3d3c9`;
+`logos_pioneers_core-0.8.2.lgx` sha256 `73fbc5e06e77d2e04417f3ae3aef85f7d62fd8bb36c18a934c2b35a365bf0b85`.
+
+- Cause: the background `app status` reads every missed block while it holds the wallet lock, and a claim
+  waited behind it (18 minutes with a wallet a few days behind, blocks at about 50 KB/s).
+- `ClaimFirst` in `core/rust-lib/core/src/wallet.rs`: a claim stops the running refresh and keeps a new one
+  from starting. Stopping is safe: the wallet file is written to a temporary file and renamed.
+- `wait_landed()` in `client/src/ops.rs`: after a claim, wait for the block without another full sync.
+- Test it with a wallet that is a day behind, not a fresh one: a synced wallet never shows the problem.
+  Measured with real claims of a test collection: 35 s and 75 s, mostly waiting for the next block.
