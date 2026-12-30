@@ -186,8 +186,11 @@ test('rows: a game that needs a newer app, and a game\'s earlier collection', ()
   assert.ok(MAIN_QML.includes('text: FinUi.earnLine(modelData.finisher)'));
   assert.ok(MAIN_QML.includes('&& (modelData.heldCopy === null || (!!modelData.finisher && modelData.finisher.earlier === true))'));
   assert.ok(MAIN_QML.includes('text: FinUi.earnLine(colViewHeadCol.item ? colViewHeadCol.item.finisher : null)'));
-  // The version the core compares min_pioneers with is the app's own.
-  assert.ok(FINISHER_RS.includes(`pub const PIONEERS_APP_VERSION: &str = "${META.version}";`));
+  // The version the core compares min_pioneers with is never newer than the app's own (an app
+  // release that keeps its core leaves it behind).
+  const num = (v) => v.split('.').reduce((n, x) => n * 1000 + Number(x), 0);
+  const core = /pub const PIONEERS_APP_VERSION: &str = "([0-9.]+)";/.exec(FINISHER_RS);
+  assert.ok(core && num(core[1]) <= num(META.version));
 });
 
 test('rows: the stub screens', () => {

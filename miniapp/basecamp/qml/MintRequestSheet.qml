@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Logos Pioneers (0.10.0): the one sheet for an NFT another app asks to claim from a prompt
-// (`lez.nft.mint`). It holds its own state. `host` makes the calls (callModule, parseJson) and
-// sends the answer (respondTo); Basecamp takes one answer a request.
+// (`lez.nft.mint`). It holds its own state. `host` makes the calls (callModule, parseJson), sends
+// the answer (respondTo; Basecamp takes one answer a request) and brings the asking app forward
+// again (bringForward). 0.10.2: it fills the window, so nothing else of Logos Pioneers shows
+// meanwhile; the facts scroll, and the buttons stay in one place at the bottom.
 
 import QtQuick
 import QtQuick.Layouts
@@ -28,22 +30,22 @@ Rectangle {
     property bool faucetBusy: false
     readonly property var model: MintUi.sheet(quote)
     readonly property bool busy: request !== null && phase !== "ended"
-    // The prompt is hers to read before she claims it: shown whole.
-    readonly property string appName: request ? request.requester : ""
+    readonly property string appName: request ? MintUi.appLabel(request.requester) : ""
+    // The picture of what is claimed, drawn from the prompt; "" when no module draws it.
+    readonly property string pictureUri: request ? MintUi.pictureUri(request.params) : ""
+    // Draws `pictureUri` at `side` pixels (Main's own picture box).
+    property Component picture: null
+    readonly property bool narrow: width < 560
+    readonly property int edge: narrow ? 16 : look.edge
+    readonly property real column: Math.max(0, Math.min(look.pageWidth, width - edge * 2))
 
-    signal shown()
     signal landed()
     // LEZ may have been spent: the page reads its balances again.
     signal paid()
 
     objectName: "mintRequestSheet"
     visible: request !== null
-    Layout.fillWidth: true
-    implicitHeight: col.implicitHeight + 28
-    radius: 8
-    color: look.card
-    border.width: 1
-    border.color: phase === "ended" ? look.line : look.brass
+    color: look.slate
     Accessible.role: Accessible.Dialog
     Accessible.name: title.text
 
@@ -51,7 +53,6 @@ Rectangle {
         var p = MintUi.plain(params)
         if (busy) {
             host.respondTo(requestId, MintUi.answer(false, "refused", MintUi.BUSY, p))
-            shown()
             return
         }
         request = { id: requestId, params: p, requester: String(requester || ""), received: Date.now() }
@@ -59,7 +60,7 @@ Rectangle {
         jobId = ""
         answered = false
         faucetBusy = false
-        shown()
+        page.contentY = 0
         if (p.version !== "1") { end(MintUi.answer(false, "refused", MintUi.UPDATE, p)); return }
         check(0)
     }
@@ -80,12 +81,16 @@ Rectangle {
         if (quote) paid()
     }
 
+    // Cancel, or done: answers, then takes the person back to the app they came from (Basecamp
+    // leaves them here: this intent is a hand-off).
     function close() {
-        if (phase === "claiming") return
-        if (request) respond(MintUi.answer(false, "cancelled", MintUi.CANCELLED, request.params))
+        if (phase === "claiming" || !request) return
+        var from = request.requester
+        respond(MintUi.answer(false, "cancelled", MintUi.CANCELLED, request.params))
         request = null
         phase = ""
         line = ""
+        if (from !== "") host.bringForward(from)
     }
 
     // `tries`: just after Logos Pioneers opens, its helper may still be being set up.
@@ -183,96 +188,138 @@ Rectangle {
         }
     }
 
-    ColumnLayout {
-        id: col
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
-        spacing: 10
+    // Keeps presses and the wheel from the page underneath.
+    MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: function(wheel) { wheel.accepted = true } }
 
-        Text {
-            id: title
-            textFormat: Text.PlainText
-            Layout.fillWidth: true
-            text: !sheet.model ? "Claim an NFT" : (sheet.phase === "ended" ? sheet.model.name : sheet.model.title)
-            color: look.ink
-            font.family: look.sans
-            font.pixelSize: look.px(18)
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-        }
-        Text {
-            textFormat: Text.PlainText
-            visible: sheet.phase !== "ended" && sheet.appName !== ""
-            Layout.fillWidth: true
-            text: "Asked by " + sheet.appName
-            color: look.dim
-            font.family: look.sans
-            font.pixelSize: look.px(13)
-            wrapMode: Text.Wrap
-        }
-        Text {
-            textFormat: Text.PlainText
-            visible: sheet.model !== null && sheet.phase !== "ended" && text !== ""
-            Layout.fillWidth: true
-            text: sheet.model ? sheet.model.description : ""
-            color: look.ink
-            font.family: look.sans
-            font.pixelSize: look.px(14)
-            wrapMode: Text.Wrap
-        }
-        Repeater {
-            model: sheet.model !== null && sheet.phase !== "ended" ? sheet.model.rows : []
-            delegate: FactRow {
-                required property var modelData
-                look: sheet.look
-                key: modelData.label
-                value: modelData.value
+    Flickable {
+        id: page
+        objectName: "mintPage"
+        anchors { left: parent.left; right: parent.right; top: parent.top; bottom: bar.top }
+        contentWidth: width
+        contentHeight: col.implicitHeight + sheet.edge * 2
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        ColumnLayout {
+            id: col
+            x: sheet.edge
+            y: sheet.edge
+            width: sheet.column
+            spacing: 14
+
+            Text {
+                id: title
+                textFormat: Text.PlainText
+                Layout.fillWidth: true
+                text: MintUi.title(sheet.model, sheet.phase, sheet.appName)
+                color: look.ink
+                font.family: look.sans
+                font.pixelSize: look.px(sheet.narrow ? 22 : 28)
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: sheet.narrow ? 1 : 2
+                columnSpacing: 20
+                rowSpacing: 14
+
+                Loader {
+                    id: pictureBox
+                    objectName: "mintPicture"
+                    // Whole steps of an 80-square drawing.
+                    readonly property real side: sheet.narrow ? 160 : 240
+                    active: sheet.pictureUri !== "" && sheet.picture !== null
+                    visible: active
+                    sourceComponent: sheet.picture
+                    Layout.preferredWidth: side
+                    Layout.preferredHeight: side
+                    Layout.alignment: Qt.AlignTop | Qt.AlignLeft
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 12
+
+                    // What was typed is theirs to read before they claim it: shown whole.
+                    Text {
+                        objectName: "mintPrompt"
+                        textFormat: Text.PlainText
+                        visible: text !== ""
+                        Layout.fillWidth: true
+                        text: sheet.request ? sheet.request.params.prompt : ""
+                        color: look.ink
+                        font.family: look.sans
+                        font.pixelSize: look.px(18)
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        visible: sheet.phase !== "ended"
+                        Layout.fillWidth: true
+                        text: MintUi.PUBLIC_NOTE
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: sheet.model !== null && sheet.phase !== "ended" ? sheet.model.rows : []
+                        delegate: ColumnLayout {
+                            id: fact
+                            required property var modelData
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: fact.modelData.label; color: look.dim; font.family: look.sans; font.pixelSize: look.px(13); wrapMode: Text.Wrap }
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: fact.modelData.value; color: look.ink; font.family: look.sans; font.pixelSize: look.px(15); wrapMode: Text.Wrap }
+                        }
+                    }
+                }
             }
         }
-        Text {
-            textFormat: Text.PlainText
-            visible: sheet.model !== null && sheet.phase !== "ended"
-            Layout.fillWidth: true
-            text: sheet.model ? sheet.model.note : ""
-            color: look.dim
-            font.family: look.sans
-            font.pixelSize: look.px(13)
-            wrapMode: Text.Wrap
-        }
-        Text {
-            textFormat: Text.PlainText
-            visible: sheet.phase === "ask" && text !== ""
-            Layout.fillWidth: true
-            text: sheet.model ? sheet.model.short : ""
-            color: look.brass
-            font.family: look.sans
-            font.pixelSize: look.px(14)
-            wrapMode: Text.Wrap
-        }
-        Text {
-            objectName: "mintLine"
-            textFormat: Text.PlainText
-            visible: text !== ""
-            Layout.fillWidth: true
-            text: sheet.line
-            color: sheet.tone === "good" ? look.good : (sheet.tone === "" ? look.ink : look.brass)
-            font.family: look.sans
-            font.pixelSize: look.px(15)
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-        }
-        Flow {
-            Layout.fillWidth: true
+    }
+
+    // The status line grows upward, so the buttons under it never move.
+    Rectangle {
+        id: bar
+        objectName: "mintBar"
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+        height: barCol.implicitHeight + 28
+        color: look.card
+        Rectangle { anchors { left: parent.left; right: parent.right; top: parent.top } height: 1; color: look.line }
+
+        ColumnLayout {
+            id: barCol
+            x: sheet.edge
+            anchors { bottom: parent.bottom; bottomMargin: 14 }
+            width: sheet.column
             spacing: 10
 
-            Action {
-                look: sheet.look
-                visible: sheet.phase === "ask" || sheet.phase === "claiming"
-                strong: true
-                label: sheet.tone === "bad" ? "Try again" : "Claim"
-                busyLabel: "Claiming…"
-                working: sheet.phase === "claiming"
-                enabledNow: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough === true
-                onPressed: sheet.claim()
+            Text {
+                objectName: "mintShort"
+                textFormat: Text.PlainText
+                visible: sheet.phase === "ask" && text !== ""
+                Layout.fillWidth: true
+                text: sheet.model ? sheet.model.short : ""
+                color: look.ink
+                font.family: look.sans
+                font.pixelSize: look.px(14)
+                wrapMode: Text.Wrap
+            }
+            Text {
+                objectName: "mintLine"
+                textFormat: Text.PlainText
+                visible: text !== ""
+                Layout.fillWidth: true
+                text: sheet.line
+                color: sheet.tone === "good" ? look.good : (sheet.tone === "" ? look.ink : look.brass)
+                font.family: look.sans
+                font.pixelSize: look.px(15)
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
             }
             Action {
                 look: sheet.look
@@ -282,11 +329,29 @@ Rectangle {
                 working: sheet.faucetBusy
                 onPressed: sheet.askFaucet()
             }
-            Action {
-                look: sheet.look
-                visible: sheet.phase !== "claiming"
-                label: sheet.phase === "ended" ? "Close" : "Cancel"
-                onPressed: sheet.close()
+            // Claim is there from the start, resting while the check runs: Cancel keeps its place.
+            Flow {
+                Layout.fillWidth: true
+                spacing: 10
+
+                Action {
+                    look: sheet.look
+                    visible: sheet.phase !== "ended"
+                    width: Math.max(implicitWidth, look.px(130))
+                    strong: true
+                    label: sheet.phase === "ask" && sheet.tone === "bad" && sheet.quote !== null && sheet.quote.enough === true ? "Try again" : "Claim"
+                    busyLabel: "Claiming…"
+                    working: sheet.phase === "claiming"
+                    enabledNow: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough === true
+                    onPressed: sheet.claim()
+                }
+                Action {
+                    look: sheet.look
+                    visible: sheet.phase !== "claiming"
+                    strong: sheet.phase === "ended"
+                    label: sheet.phase !== "ended" ? "Cancel" : (sheet.appName !== "" ? "Back to " + sheet.appName : "Close")
+                    onPressed: sheet.close()
+                }
             }
         }
     }

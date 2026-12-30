@@ -1023,6 +1023,13 @@ Item {
         if (stubMode === "" && typeof logos !== "undefined" && logos && logos.respond) logos.respond(requestId, true, data, "")
     }
 
+    // Takes the person back to the app that asked (0.10.2). Basecamp's answer is the same whether
+    // or not the app came forward, so nothing waits for it.
+    function bringForward(app) {
+        var b = resolveBridge()
+        if (b && b.request && app !== Ui.APP_NAME) b.request("basecamp.apps.launch", { app: app }, function() {})
+    }
+
     // The faucet pays an account never used on chain by its initial key: `account`'s, if it is
     // the built-in wallet's ("" lets the core choose).
     function mintFaucetAccount(account) {
@@ -4871,6 +4878,8 @@ Item {
     Flickable {
         id: flick
         anchors.fill: parent
+        // Out of sight, and out of the Tab order, while an NFT claim fills the window (0.10.2).
+        visible: mintSheet.request === null
         contentWidth: width
         contentHeight: mainCol.implicitHeight + look.edge * 2
         clip: true
@@ -4896,18 +4905,6 @@ Item {
                 sentence: "Claim a free Logos Pioneers NFT, then enter the room. Posting order is bragging order."
                 network: root.networkLabel
                 networkDetail: Ui.walletBadgeLine(root.activeWalletModule)
-            }
-
-            // An NFT another app asks to claim from a prompt (0.10.0): above every tab too.
-            MintRequestSheet {
-                id: mintSheet
-                look: root.look
-                host: root
-                coreModule: Ui.CORE_MODULE
-                faucetUrl: root.faucetUrl
-                onShown: Qt.callLater(function() { flick.contentY = 0 })
-                onLanded: root.refreshCollections(null)
-                onPaid: root.refreshActiveWalletBalances()
             }
 
             // Another app's membership proof request (0.9): above every tab, first thing seen.
@@ -9828,6 +9825,28 @@ Item {
                     font.pixelSize: look.px(13)
                     wrapMode: Text.Wrap
                 }
+            }
+        }
+    }
+
+    // An NFT another app asks to claim from a prompt (0.10.0): it has the window to itself.
+    MintRequestSheet {
+        id: mintSheet
+        anchors.fill: parent
+        look: root.look
+        host: root
+        coreModule: Ui.CORE_MODULE
+        faucetUrl: root.faucetUrl
+        onPictureUriChanged: root.ensureCidThumb(pictureUri)
+        onLanded: root.refreshCollections(null)
+        onPaid: root.refreshActiveWalletBalances()
+        picture: Component {
+            ColThumbCanvas {
+                side: parent ? parent.side : 160
+                edge: true
+                crisp: true
+                fallbackLabel: ""
+                pixels: root.cidArtCache[mintSheet.pictureUri] || null
             }
         }
     }

@@ -3,7 +3,7 @@
 // over a collection and what the person typed; Logos Pioneers shows one sheet and claims the
 // copy. Pure Qt 6.9.2 / 6.11 V4 JavaScript (no ?., ??, BigInt, generators, async/await, class).
 
-import { cleanText, formatNumber, shortAccount } from "./collections_ui.mjs"
+import { cleanText, drawnPicture, formatNumber, shortAccount } from "./collections_ui.mjs"
 
 export var INTENT = "lez.nft.mint"
 // Basecamp gives a provider 10 minutes to answer: answer by 9.
@@ -17,6 +17,7 @@ export var CANCELLED = "You cancelled in Logos Pioneers. Nothing was sent or pai
 export var BUSY = "Logos Pioneers is already claiming an NFT. Try again when it is done."
 export var UPDATE = "This request needs a newer Logos Pioneers."
 export var WORKING = "Your claim is still being sent. It shows in Logos Pioneers → Collections once it is in a block."
+export var PUBLIC_NOTE = "What you typed is public and stays on the NFT."
 export var FAUCET_SENT = "Test LEZ is on its way. Claim turns on once it arrives."
 
 // The request as plain text values; an app hands over text only.
@@ -32,21 +33,36 @@ export function answer(ok, state, message, p) {
 
 function lez(v) { return formatNumber(String(v)) + " LEZ" }
 
+// The asking app as people know it: Basecamp hands over its module name only.
+var APP_NAMES = { "zombies_ui": "Zombies" }
+export function appLabel(requester) {
+    var r = String(requester || "")
+    return Object.prototype.hasOwnProperty.call(APP_NAMES, r) ? APP_NAMES[r] : cleanText(r, 64)
+}
+
+// "draw://<module>/<prompt>" for a collection whose copies are drawn from their prompt, else "".
+export function pictureUri(p) { return drawnPicture(p) }
+
+// `model` is sheet()'s, null until the core has answered.
+export function title(model, phase, app) {
+    if (phase === "ended") return model ? model.name : (app !== "" ? app : "Claim an NFT")
+    if (model) return model.title
+    return app !== "" ? "Claim this NFT for " + app + "?" : "Claim this NFT?"
+}
+
 // What the sheet shows for the core's quote: the collection's name and words are its maker's.
 export function sheet(quote) {
     if (!quote || !quote.collection) return null
     var c = quote.collection
+    var name = cleanText(c.name, 64)
     return {
-        name: cleanText(c.name, 64),
-        title: "Claim this " + cleanText(c.name, 64) + " NFT?",
-        description: cleanText(c.description, 300),
+        name: name,
+        title: "Claim this " + name + " NFT?",
         rows: [
-            { label: "Made from", value: quote.prompt },
-            { label: "Claimed", value: formatNumber(c.minted) + " of " + formatNumber(c.copies) },
-            { label: "Price", value: "Free. The network fee is about " + lez(quote.likely) + "." },
-            { label: "Paid from", value: "Your Pioneers account " + shortAccount(quote.account) + ", which holds " + lez(quote.balance) }
+            { label: "Price", value: "Free. Only the network fee is paid, about " + lez(quote.likely) + "." },
+            { label: "Paid from", value: "Your Logos Pioneers account " + shortAccount(quote.account) + ", which holds " + lez(quote.balance) },
+            { label: "Claimed so far", value: formatNumber(c.minted) + " of " + formatNumber(c.copies) }
         ],
-        note: "What you typed is public and stays on the NFT.",
-        short: quote.enough === true ? "" : "Your Pioneers account needs " + lez(quote.total) + " to send this. What isn't used stays in it."
+        short: quote.enough === true ? "" : "Your account needs " + lez(quote.total) + " before you can claim. That is more than the fee, because the exact fee is only known afterwards. What isn't used stays yours."
     }
 }

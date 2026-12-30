@@ -388,7 +388,8 @@ test('views: the screens in Main.qml', () => {
   assert.ok(thumb.includes('&& drawSide >= (crop ? Math.min('), 'a small still is sharp only when drawn larger');
   assert.ok(thumb.includes('var step = scale >= 1 ? Math.floor(scale) : 1 / Math.ceil(1 / scale)'));
   const crispUses = MAIN_QML.match(/^\s+crisp: .*$/gm) || [];
-  assert.equal(crispUses.length, 1);
+  assert.equal(crispUses.length, 2);
+  assert.match(crispUses[1], /crisp: true/, 'the claim sheet draws pixel art (0.10.2)');
   assert.match(crispUses[0], /crisp: copyViewCol\.view !== null && copyViewCol\.view\.notePicture && copyViewCol\.big !== null/);
   assert.ok(MAIN_QML.includes('? ColUi.notePictureSide(width - 4) + 4'), 'the box adds its 2 px margin a side');
   // Your copies: a wrapping grid of cards that open the item view.

@@ -5,12 +5,13 @@ import "../qml"
 
 Item {
     id: stage
-    width: 700; height: 640
+    width: 900; height: 760
     QtObject {
         id: fake
         property var calls: []
         property var answers: []
-        property string faucetFor: ""
+        property var forward: []
+        function bringForward(app) { forward = forward.concat([app]) }
         // method or "mint"/"start"/"job" -> a list of replies, the last one kept.
         property var replies: ({})
         function parseJson(raw) { try { return JSON.parse(raw) } catch (e) { return null } }
@@ -24,7 +25,7 @@ Item {
         }
         function count(method) { return calls.filter(function(c) { return c[0] === method }).length }
     }
-    Component { id: comp; MintRequestSheet { width: 660; x: 20; y: 20; height: implicitHeight; coreModule: "core"; faucetUrl: "http://f"; host: fake } }
+    Component { id: comp; MintRequestSheet { width: stage.width; height: stage.height; picture: Component { Rectangle { color: "#3a5a40" } } coreModule: "core"; faucetUrl: "http://f"; host: fake } }
     TestCase {
         name: "MintSheet"; when: windowShown
         property var it
@@ -32,7 +33,7 @@ Item {
         function quote(enough) { return { ok: true, account: "2jArLiRtpxrmKvcww8GcK1N5pKSQYx7ddfU1XiuxePyD", balance: "50000000", enough: enough, total: "3000000", likely: "900000", prompt: asked.prompt,
             collection: { name: "Zombies", description: "Type a zombie, own it.", minted: 12, copies: 10000 } } }
         function reply(ok, state, message) { return { ok: ok, state: state, message: message, prompt: asked.prompt, number: 13, holding: "H" } }
-        function init() { fake.calls = []; fake.answers = []; fake.replies = ({}); it = createTemporaryObject(comp, stage); verify(!it.visible) }
+        function init() { fake.calls = []; fake.answers = []; fake.forward = []; fake.replies = ({}); stage.width = 900; stage.height = 760; it = createTemporaryObject(comp, stage); verify(!it.visible) }
         function find(item, words) {
             if (!item.visible) return null
             if (item.label === words && item.pressed || item.text === words) return item
@@ -45,15 +46,15 @@ Item {
         function test_claims() {
             fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "running", words: "Claiming your NFT…" }, { ok: true, state: "done", result: { answer: reply(true, "landed", "You own Zombies #13.") } }] }
             ask(); verify(find(it, "Checking that this one is free…")); tryCompare(it, "phase", "ask")
-            verify(find(it, "Claim this Zombies NFT?")); verify(find(it, "Pink mohawk, 3D glasses!")); verify(find(it, "12 of 10,000")); verify(find(it, "Asked by zombies_ui"))
+            verify(find(it, "Claim this Zombies NFT?")); verify(find(it, "Pink mohawk, 3D glasses!")); verify(find(it, "12 of 10,000")); verify(find(it, "Free. Only the network fee is paid, about 900,000 LEZ."))
             press("Claim"); verify(find(it, "Claiming…") || it.phase === "claiming"); verify(!find(it, "Cancel"))
             tryCompare(it, "phase", "ended", 9000); verify(find(it, "You own Zombies #13.")); verify(find(it, "Zombies")); verify(!find(it, "Claim this Zombies NFT?"))
             compare(fake.answers.length, 1); compare(fake.answers[0][0], "r1"); compare(fake.answers[0][1].state, "landed"); compare(fake.count("start"), 1)
-            press("Close"); verify(!it.visible); compare(fake.answers.length, 1)
+            press("Back to Zombies"); verify(!it.visible); compare(fake.answers.length, 1); compare(fake.forward, ["zombies_ui"])
             for (var c of fake.calls) for (var a of c) compare(typeof a, "string")
         }
-        function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0) }
-        function test_taken() { fake.replies = { mint: [{ ok: false, message: "x", answer: reply(false, "taken", "Someone already owns these words. Change them and try again.") }] }; ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "taken"); verify(!find(it, "Claim")) }
+        function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0); compare(fake.forward, ["zombies_ui"]) }
+        function test_taken() { fake.replies = { mint: [{ ok: false, message: "x", answer: reply(false, "taken", "Someone already owns these words. Change them and try again.") }] }; ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "taken"); verify(!find(it, "Claim")); verify(find(it, "Back to Zombies")) }
         function test_short() {
             fake.replies = { mint: [quote(false)], faucet: [{ ok: true }] }; ask(); tryCompare(it, "phase", "ask")
             press("Claim"); compare(fake.count("start"), 0)
@@ -67,9 +68,34 @@ Item {
         }
         function test_second_request_while_open() { fake.replies = { mint: [quote(true)] }; ask(); it.open("r2", asked, "x"); compare(fake.answers[0][0], "r2"); compare(fake.answers[0][1].ok, false); compare(it.request.id, "r1") }
         function test_no_answer_and_bad_request() {
-            ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "refused"); press("Close")
+            ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "refused"); press("Back to Zombies")
             it.open("r3", { version: 1, config: {}, prompt: null }, "x"); compare(fake.answers[1][0], "r3"); compare(fake.answers[1][1].ok, false)
         }
+        function test_buttons_stay_put_data() { return [{ tag: "wide", w: 900, h: 760 }, { tag: "narrow", w: 390, h: 700 }, { tag: "phone", w: 300, h: 600 }] }
+        function test_buttons_stay_put(d) {
+            stage.width = d.w; stage.height = d.h
+            fake.replies = { mint: [{ ok: false, retry_soon: true }, quote(false)] }; ask(); wait(100)
+            var before = find(it, "Cancel").mapToItem(stage, 0, 0)
+            tryCompare(it, "phase", "ask", 9000); wait(100)
+            var after = find(it, "Cancel").mapToItem(stage, 0, 0)
+            compare(after.x, before.x); compare(Math.round(after.y), Math.round(before.y))
+        }
+        function outside(item, list) {
+            if (!item.visible) return list
+            var x = item.mapToItem(stage, 0, 0).x
+            if (item.text !== undefined && item.text !== "" && (x < 0 || x + item.width > stage.width + 0.5 || item.contentWidth > item.width + 1)) list.push(item.text)
+            for (var i = 0; i < item.children.length; i++) outside(item.children[i], list)
+            return list
+        }
+        function test_nothing_cut_off_data() { return [{ tag: "390", w: 390 }, { tag: "300", w: 300 }, { tag: "700", w: 700 }] }
+        function test_nothing_cut_off(d) {
+            stage.width = d.w; fake.replies = { mint: [quote(false)] }
+            it.open("r1", { version: "1", config: "8BarYWtk4qp7bnenJspmy6vKbXTeNaf5PFpRuFQArvx8", prompt: "green eyes black glasses red scarf gold crown and a very long mohawk in pink with blood on it, smoking, one arm, big hat" }, "zombies_ui")
+            tryCompare(it, "phase", "ask"); wait(100); compare(outside(it, []), [])
+            verify(it.pictureUri.indexOf("draw://zombies_core/green") === 0)
+            grabImage(stage).save("mint-" + d.w + ".png")
+        }
+        function test_unknown_app() { fake.replies = { mint: [quote(true)] }; it.open("r1", asked, ""); compare(it.pictureUri, ""); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.forward, []) }
         function test_picture() { fake.replies = { mint: [quote(Qt.application.arguments.indexOf("short") < 0)] }; ask(); tryCompare(it, "phase", "ask"); wait(100); grabImage(stage).save("mint-sheet.png") }
     }
 }

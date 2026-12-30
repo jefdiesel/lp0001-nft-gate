@@ -3,6 +3,8 @@
 // Logos Pioneers Collections tab. Pure Qt 6.9.2 / 6.11 V4 JavaScript (no ?., ??, BigInt,
 // async/await, class, TextEncoder, or reserved words after a dot).
 
+import { PROMPT_DRAWERS } from "./networks.mjs"
+
 export var MAX_COLLECTIONS = 200
 export var MAX_NAME_BYTES = 64
 export var MAX_COPIES = 11111
@@ -647,11 +649,6 @@ function completionNote(copy) {
         timeMs: /^[0-9]{1,8}$/.test(timeMs) ? timeMs : "", replay: CID_RE.test(replay) ? replay : "",
         traits: noteTraits(n) }
 }
-
-// Collections whose copies are drawn from their prompt (0.10.1): config -> the module that draws
-// them, with `draw(prompt)` = {success, value: {width, height, pixels (base64 RGBA)}}. The same
-// prompt always gives the same picture, so it needs no storing.
-export var PROMPT_DRAWERS = { "8BarYWtk4qp7bnenJspmy6vKbXTeNaf5PFpRuFQArvx8": "zombies_core" }
 
 // The picture address of a copy that is drawn from its prompt: "draw://<module>/<prompt>", else "".
 export function drawnPicture(copy) {

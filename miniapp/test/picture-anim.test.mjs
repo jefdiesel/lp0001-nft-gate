@@ -214,7 +214,8 @@ test('anim: the picture boxes in Main.qml', () => {
     assert.match(u, /side: 120/);
     assert.match(u, /cornerColor: (viewCard|heldCard|colCard)\.color/);
   }
-  assert.equal(uses.filter((u) => /\bedge: true/.test(u)).length, 1);
+  // The collection view's header, and the claim sheet for an NFT made from a prompt (0.10.2).
+  assert.equal(uses.filter((u) => /\bedge: true/.test(u)).length, 2);
   const item = uses.find((u) => u.includes('side: copyViewCol.pictureSide'));
   assert.ok(!/\bcrop:|\bedge:/.test(item), 'the item view shows the whole picture');
   // Scrolling rechecks the boxes at most every 150 ms, not on every pixel.

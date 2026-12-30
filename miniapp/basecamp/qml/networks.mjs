@@ -21,6 +21,11 @@ export var DEPLOYED_TESTNET04 = {
 }
 
 // ── Logos Pioneers Mint + Room deployment slots (fill in after deploying) ──
+// Collections whose copies are drawn from their prompt (0.10.1): config -> the module that draws
+// them, with `draw(prompt)` = {success, value: {width, height, pixels (base64 RGBA)}}. The same
+// prompt always gives the same picture, so it needs no storing.
+export var PROMPT_DRAWERS = { "8BarYWtk4qp7bnenJspmy6vKbXTeNaf5PFpRuFQArvx8": "zombies_core" }
+
 export var PIONEERS_TESTNET04 = {
     mintProgram: "ExAMVE3LNeCgUhiSgLKot338XW8eSmSicb1SZTVUKBXN",
     // Mint v2 (copy records, 0.7.0) and mint v3 (a minter prints the copies: Finisher NFTs,
