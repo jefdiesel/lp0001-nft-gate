@@ -364,3 +364,15 @@ Source: `programs/mint/src/mint_v5.rs`.
   `DtnjynQJF1bWBmHztbKET5oKUxkBGGcpYoKDmJRSbVnb`, tx `4aab16c4…395f`, picture
   `cid://zz3MgqSM4z6K4Zy4bhjTiBm2LRTYtN77KeSBaZQrayhEprfS29we1` (read back byte for byte).
   The heaviest prompt (120 threes) measures 182,712 cycles on it. LNS page: `lns://zombies`.
+
+## 0.10.2 (2026-12-29): the claim page
+
+App only; core stays 0.8.1 and the helper 0.5.0 (same bytes as in 0.10.1). Public commit 24caed0, tag
+`pioneers-0.10.2`, `logos_pioneers-0.10.2.lgx` sha256
+`b53b23fab822958ef05cb69fa1025ea7ac650c15076c2568bc8eeba289b97ab9`.
+
+- `MintRequestSheet.qml` fills the window. Its tests: `miniapp/basecamp/tests/tst_mint_sheet.qml`.
+- `lez.nft.mint` is a hand-off, so Basecamp never returns the person by itself: `bringForward` in
+  `Main.qml` asks for `basecamp.apps.launch` with the asking app's module name.
+- A new app that asks: add its name to `APP_NAMES` in `mint_ui.mjs`, and its collection to
+  `PROMPT_DRAWERS` in `networks.mjs` if its module can draw a prompt.
