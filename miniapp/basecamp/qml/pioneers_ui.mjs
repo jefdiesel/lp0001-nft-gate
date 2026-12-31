@@ -1191,7 +1191,7 @@ export function resolveEntryNames(entries, cache, inFlight, lookupFn, onUpdate) 
         queued += 1
         ;(function(target) {
             lookupFn(target, function(displayName) {
-                delete inflight[target]
+                inflight[target] = false
                 var resolved = typeof displayName === "string" ? displayName.trim() : ""
                 c[target] = resolved
                 if (onUpdate) onUpdate(target, resolved)

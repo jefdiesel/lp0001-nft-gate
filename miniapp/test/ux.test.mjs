@@ -751,3 +751,15 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
   assert.ok(coreFlakeNix.includes('mkLogosModule'));
   assert.ok(iconSvg.includes('<svg') && iconSvg.includes('</svg>'));
 });
+
+test("no `delete object[key]` in the app: Qt 6.9.2 crashes on it after enough of them (0.10.9)", async () => {
+  const dir = new URL("../basecamp/qml/", import.meta.url), fs = await import("node:fs");
+  const files = fs.readdirSync(dir, { recursive: true }).map(String).filter((f) => /\.(qml|mjs|js)$/.test(f));
+  assert.ok(files.length > 10);
+  for (const f of files) {
+    fs.readFileSync(new URL(f, dir), "utf8").split("\n").forEach((line, i) => {
+      const code = line.replace(/\/\/.*$/, "").replace(/`[^`]*`/g, "");
+      assert.doesNotMatch(code, /(^|[^.\w])delete\s+[\w(]/, `${f}:${i + 1}: set the value to false or undefined, or use a Map`);
+    });
+  }
+});

@@ -273,6 +273,8 @@ Item {
     property bool heldCopiesReading: false
     property var pendingCreate: null
     property var cidArtCache: ({})
+    // Look-ups on their way: true, and false again when answered. Never `delete` a key of a plain object
+    // that lives on: Qt 6.9.2 crashes after enough of them (0.10.9, tests/tst_long_use.qml).
     property var cidArtInFlight: ({})
     // Animated pictures (0.8.2). Each atlas a picture box shows comes from Basecamp's
     // SandboxImages, counted per box and freed when no box on or near the screen holds it.
@@ -3655,13 +3657,13 @@ Item {
         viewThumbBusy = true
         cidArtInFlight[u] = true
         var asked = callModule(Ui.CORE_MODULE, "cid_pixels", [u, String(ColUi.THUMB_SIDE)], function(raw) {
-            delete cidArtInFlight[u]
+            cidArtInFlight[u] = false
             var res = parseJson(raw)
             if (res && res.ok === true && res.value) recordCidArt(u, res.value)
             nextViewThumb()
         }, 25000)
         if (!asked) {
-            delete cidArtInFlight[u]
+            cidArtInFlight[u] = false
             viewThumbQueue = []
             viewThumbBusy = false
         }
@@ -3688,7 +3690,7 @@ Item {
         if (cidBigCache[u] || cidBigInFlight[u]) return
         cidBigInFlight[u] = true
         callModule(Ui.CORE_MODULE, "cid_pixels", [u, String(ColUi.BIG_SIDE)], function(raw) {
-            delete cidBigInFlight[u]
+            cidBigInFlight[u] = false
             var res = parseJson(raw)
             var val = (res && res.ok === true) ? res.value : null
             var bytes = val ? ColUi.base64ToBytes(val.rgba_b64) : null
@@ -3722,11 +3724,11 @@ Item {
                 if (ColUi.heldCopyPicture(heldCopies[i]) === uri) copy = heldCopies[i]
             }
             var asked = copy !== null && callModule(Ui.CORE_MODULE, "cid_pixels", [String(copy.uri), String(ColUi.THUMB_SIDE)], function(raw) {
-                delete cidArtInFlight[uri]
+                cidArtInFlight[uri] = false
                 var res = parseJson(raw)
                 if (res && res.ok === true && res.value) recordCidArt(uri, res.value)
             }, 25000)
-            if (!asked) delete cidArtInFlight[uri]
+            if (!asked) cidArtInFlight[uri] = false
         }
         var asked = callModule(from.module, "draw", [from.prompt], function(raw) {
             var res = parseJson(raw)
@@ -3736,10 +3738,10 @@ Item {
                 collectionPicture()
                 return
             }
-            delete cidArtInFlight[uri]
+            cidArtInFlight[uri] = false
             recordCidArt(uri, pixels)
         }, 20000)
-        if (!asked) delete cidArtInFlight[uri]
+        if (!asked) cidArtInFlight[uri] = false
     }
 
     function ensureCidThumb(uri) {
@@ -3753,7 +3755,7 @@ Item {
         if (cidArtInFlight && cidArtInFlight[u]) return
         cidArtInFlight[u] = true
         callModule(Ui.CORE_MODULE, "cid_pixels", [u, String(ColUi.THUMB_SIDE)], function(raw) {
-            delete cidArtInFlight[u]
+            cidArtInFlight[u] = false
             var res = parseJson(raw)
             if (res && res.ok === true && res.value) {
                 recordCidArt(u, res.value)
