@@ -127,6 +127,23 @@ Item {
             ask(); tryCompare(it, "phase", "ask"); press("Claim"); tryVerify(function() { return find(it, "Try again") !== null }, 5000); compare(fake.answers.length, 0)
             press("Try again"); tryCompare(it, "phase", "ended", 5000); compare(fake.answers.length, 1); compare(fake.answers[0][1].ok, true)
         }
+        // An earlier claim was cut off (core 0.8.3): nothing is claimed without a second yes.
+        function test_a_claim_that_may_be_on_its_way_needs_a_second_yes() {
+            var maybe = quote(true); maybe.maybe_sent = true
+            fake.replies = { mint: [{ ok: true, already: true, state: "working", maybe_sent: true, message: "This claim may still be on its way.", answer: reply(true, "working", "This claim may still be on its way.") }, maybe], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: reply(true, "landed", "You own Zombies #13.") } }] }
+            ask(); tryCompare(it, "phase", "ended"); verify(find(it, "This claim may still be on its way.")); verify(find(it, "Back to Zombies")); compare(fake.count("start"), 0)
+            press("Claim again"); tryCompare(it, "phase", "ask"); compare(fake.count("start"), 0); verify(find(it, "An earlier claim of this NFT may still be on its way. Claim again only if it doesn't show up."))
+            press("Claim again"); tryCompare(it, "phase", "ended", 5000); compare(fake.count("start"), 1); compare(fake.answers.length, 1); verify(find(it, "You own Zombies #13.")); verify(!find(it, "Claim again"))
+            compare(fake.calls.filter(function(c) { return JSON.stringify(c).indexOf("again") >= 0 }).length, 2)
+            // The next request starts afresh.
+            fake.replies = { mint: [quote(true)] }; it.close(); ask(); tryCompare(it, "phase", "ask"); verify(find(it, "Claim")); verify(!find(it, "Claim again"))
+        }
+        // Long after that claim the core quotes at once, and still says so.
+        function test_an_old_claim_is_still_told() {
+            var maybe = quote(true); maybe.maybe_sent = true
+            fake.replies = { mint: [maybe], start: [{ ok: false, error: "No." }] }
+            ask(); tryCompare(it, "phase", "ask"); verify(find(it, "Claim again")); press("Claim again"); tryCompare(it, "phase", "ask"); verify(JSON.stringify(fake.calls.filter(function(c) { return c[0] === "start" })).indexOf("again") > 0)
+        }
         function test_second_request_while_open() { fake.replies = { mint: [quote(true)] }; ask(); it.open("r2", asked, "x"); compare(fake.answers[0][0], "r2"); compare(fake.answers[0][1].ok, false); compare(it.request.id, "r1") }
         function test_no_answer_and_bad_request() {
             ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "refused"); press("Back to Zombies")

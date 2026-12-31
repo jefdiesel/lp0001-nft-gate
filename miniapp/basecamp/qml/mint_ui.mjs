@@ -19,6 +19,9 @@ export var WAITING = "Logos Pioneers has another NFT open. Claim or cancel that 
 export var REPLACED = "You chose another one. Nothing was sent or paid for this one."
 export var UPDATE = "This request needs a newer Logos Pioneers."
 export var WORKING = "Your claim is still being sent. It shows in Logos Pioneers → Collections once it is in a block."
+// An earlier claim of the same words was cut off (core 0.8.3): Claim is a second yes then.
+export var MAYBE_SENT = "An earlier claim of this NFT may still be on its way. Claim again only if it doesn't show up."
+export var AGAIN = "Claim again"
 export var PUBLIC_NOTE = "What you typed is public and stays on the NFT."
 // What the sheet asks Names Wallet for: about 40 claims' fees.
 export var FROM_NAMES = "50000000"
@@ -57,6 +60,13 @@ export function plain(params) {
 
 export function answer(ok, state, message, p) {
     return { ok: ok, state: state, message: message, config: p.config, prompt: p.prompt, words: "", holding: "", number: 0, tx: "" }
+}
+
+// What the core is told: the request, and the person's second yes if they gave one.
+export function coreArgs(params, again) {
+    var p = { version: params.version, config: params.config, prompt: params.prompt }
+    if (again) p.again = true
+    return JSON.stringify(p)
 }
 
 function lez(v) { return formatNumber(String(v)) + " LEZ" }

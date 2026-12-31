@@ -62,11 +62,28 @@ impl JobStore {
         // Any job left "running" from a crashed/restarted process cannot still be running.
         for rec in map.values_mut() {
             if rec.state == "running" {
+                // A game claim cut off while its holding was being opened (0.8.3).
+                if rec.op == "finisher_claim" {
+                    if let Some(game) = rec.result["game_id"].as_str() {
+                        if load_claim(&data_dir, game)
+                            .is_some_and(|c| c.holding_maybe_sent && !c.holding_open)
+                        {
+                            save_claim(&data_dir, game, |c| {
+                                c.message = HOLDING_CUT_WORDS.to_owned();
+                            });
+                        }
+                    }
+                }
                 if rec.tx.as_deref().is_some_and(|t| !t.is_empty()) {
                     rec.state = "not_seen_yet".to_owned();
                     rec.words =
                         "The app restarted after sending a transaction. Checking the chain before doing anything else."
                             .to_owned();
+                } else if claim_marked(rec) {
+                    // Its send was due (0.8.3): held like an unseen one until the chain shows
+                    // how it ended, or `NOT_SEEN_CLAIM_HOLD` is over.
+                    rec.state = "not_seen_yet".to_owned();
+                    rec.words = crate::mints::MAYBE_SENT.to_owned();
                 } else {
                     // A collection claim saves its holding before it sends, so a claim that was
                     // waiting for its block can still land: the next Claim (and the Collections
@@ -163,7 +180,8 @@ impl JobStore {
             .cloned()
     }
 
-    /// The newest `not_seen_yet` claim of collection `config` that recorded a tx hash.
+    /// The newest `not_seen_yet` claim of collection `config` that recorded a tx hash, or that its
+    /// send was due (0.8.3).
     pub fn find_not_seen_claim(&self, config: &str) -> Option<JobRecord> {
         let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         guard
@@ -171,7 +189,7 @@ impl JobStore {
             .filter(|j| {
                 j.op == "collection_claim"
                     && j.state == "not_seen_yet"
-                    && j.tx.as_deref().is_some_and(|t| !t.is_empty())
+                    && (j.tx.as_deref().is_some_and(|t| !t.is_empty()) || claim_marked(j))
                     && j.result["config"].as_str() == Some(config)
             })
             .max_by_key(|j| j.updated_ms)
@@ -349,12 +367,46 @@ impl JobStore {
         Some(copy)
     }
 
+    /// Settles a collection claim that was cut off around its send and has no hash (0.8.3), by its
+    /// holding: the copy is there (recorded), or it can't come any more or was waited for long
+    /// enough (failed, so the next Claim is a new one into the same holding), or still unknown.
+    fn settle_marked_claim(&self, job: JobRecord, cfg: &NetworkConfig) -> Option<JobRecord> {
+        let holding = job.result["holding"].as_str().unwrap_or_default();
+        let definition = job.result["definition"].as_str().unwrap_or_default();
+        let age = now_ms().saturating_sub(job.result["sending_ms"].as_u64().unwrap_or(0));
+        // The holding signs its claim, so past this nonce the claim has ended. Read before the
+        // holding, and only after a minute: a node that is behind may show only half.
+        let ended = age >= 60_000
+            && job.result["holding_nonce"].as_u64().is_some_and(|before| {
+                crate::mints::nonce_of(cfg, holding).is_some_and(|now| now > before)
+            });
+        let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
+        match collections::check_claim_holding_with(&cfg.nft_program, holding, definition, view) {
+            Ok(collections::HoldingCheck::OwnsCopy) => {
+                let _ = self.record_found_copy(&job, view);
+            }
+            Ok(_) if ended || age >= duration_ms(NOT_SEEN_CLAIM_HOLD) => {
+                self.update(&job.id, |rec| {
+                    rec.state = "failed".to_owned();
+                    rec.step = "failed".to_owned();
+                    rec.error = Some(CLAIM_NOT_LANDED_WORDS.to_owned());
+                    rec.words = CLAIM_NOT_LANDED_WORDS.to_owned();
+                });
+            }
+            _ => {}
+        }
+        self.get(&job.id)
+    }
+
     /// Checks a `not_seen_yet` job's original tx hash on the sequencer before anything is re-sent.
     pub fn reconcile_not_seen(&self, id: &str, cfg: &NetworkConfig) -> Option<JobRecord> {
         let rpc_url = cfg.rpc.as_str();
         let current = self.get(id)?;
         if current.state != "not_seen_yet" {
             return Some(current);
+        }
+        if claim_marked(&current) && current.tx.as_deref().unwrap_or_default().is_empty() {
+            return self.settle_marked_claim(current, cfg);
         }
         let tx = current.tx.as_deref()?;
         if tx.is_empty() {
@@ -1739,6 +1791,16 @@ pub(crate) fn late_claim_record(job: &JobRecord, tx: &str, block: u64) -> Option
 /// A claim interrupted when the app closed, after it saved its holding (it may have sent).
 pub const CLAIM_STOPPED_WORDS: &str =
     "Stopped when the app closed. Claiming again checks the chain for this claim first and never makes a second copy.";
+/// A claim cut off around its send that never reached the chain (0.8.3).
+pub const CLAIM_NOT_LANDED_WORDS: &str = "The claim didn't go through. Press Claim to try again.";
+/// Whether a collection claim saved that its send was due, before it (0.8.3).
+fn claim_marked(job: &JobRecord) -> bool {
+    job.op == "collection_claim" && job.result["sending_ms"].as_u64().is_some_and(|t| t > 0)
+}
+/// The collection itself may have gone out in an earlier attempt that was cut off (0.8.3).
+pub const CREATE_MAYBE_SENT_WORDS: &str = "This collection may still be on its way. Give it a few minutes. If it doesn't show up, press Resume again.";
+/// How long that is said for before Resume just goes on.
+const CREATE_MAYBE_SENT_HOLD: Duration = Duration::from_secs(10 * 60);
 /// An unseen create send that a newer attempt (Resume or a new create) or Discard took over.
 pub const CREATE_TAKEN_OVER_WORDS: &str =
     "Not seen on chain. The next attempt checks the chain before it sends anything.";
@@ -3067,7 +3129,19 @@ fn run_collection_create_job(
         }
     }
     if pending.config.is_none() {
-        match wallet::collection_init(
+        // The chain doesn't have it yet, and an earlier send of it may still land: said once, and
+        // the next Resume is the person's yes (0.8.3). The addresses are the same either way, so
+        // a second send never makes a second collection.
+        let earlier = std::mem::take(&mut pending.init_sent_ms);
+        if earlier > 0 && now_ms().saturating_sub(earlier) < duration_ms(CREATE_MAYBE_SENT_HOLD) {
+            let _ =
+                CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
+            fail_job(store, id, CREATE_MAYBE_SENT_WORDS.to_owned(), Value::Null);
+            return;
+        }
+        pending.init_sent_ms = now_ms();
+        let _ = CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
+        let (made, sent) = wallet::collection_init(
             &store.data_dir,
             cfg,
             helper_override,
@@ -3077,7 +3151,16 @@ fn run_collection_create_job(
             &uri,
             pending.staging.as_deref(),
             pending.salt.as_deref(),
-        ) {
+        );
+        // Surely nothing is on its way: it never went out, or it ended in a block.
+        if made.is_ok()
+            || matches!(&made, Err(CliError::Failed(e)) if !sent || e.contains("REVERTED"))
+        {
+            pending.init_sent_ms = 0;
+            let _ =
+                CollectionsLocalState::set_pending_create(&store.data_dir, Some(pending.clone()));
+        }
+        match made {
             Ok(init) => {
                 pending.config = init["config"].as_str().map(str::to_owned);
                 pending.definition = init["definition"].as_str().map(str::to_owned);
@@ -3460,10 +3543,13 @@ fn run_collection_claim_job(
             "uri": verified.uri,
             "holding": holding,
             "mint_program": verified.mint_program,
-            "records_copies": verified.records_copies
+            "records_copies": verified.records_copies,
+            // Saved before the send (0.8.3): cut off from here on, it may still land.
+            "sending_ms": now_ms(),
+            "holding_nonce": crate::mints::nonce_of(cfg, &holding)
         });
     });
-    match wallet::collection_claim(
+    let (claimed, sent) = wallet::collection_claim(
         &store.data_dir,
         cfg,
         helper_override,
@@ -3471,7 +3557,8 @@ fn run_collection_claim_job(
         verified.records_copies,
         config_id,
         Some(&holding),
-    ) {
+    );
+    match claimed {
         Ok(res) => {
             let holding = res["holding"].as_str().unwrap_or_default().to_owned();
             // Mint v2: the number is the copy record's (the helper reads it). If the reply has
@@ -3561,6 +3648,11 @@ fn run_collection_claim_job(
                 None if sounds_prover_missing(e.message()) => {
                     fail_job_prover(store, id, CLAIM_SEND_PROVER_WORDS)
                 }
+                // It went out and its answer was lost (0.8.3): held like an unseen one.
+                None if sent && !e.message().contains("REVERTED") => store.update(id, |j| {
+                    j.state = "not_seen_yet".to_owned();
+                    j.words = crate::mints::MAYBE_SENT.to_owned();
+                }),
                 None => fail_job(store, id, e.message().to_owned(), Value::Null),
             }
         }
@@ -3632,6 +3724,8 @@ pub const HOLDING_NO_ANSWER_UNPAID_WORDS: &str =
     "The network didn't answer while opening your NFT holding. Nothing was paid for it. Try again.";
 /// The network stopped answering after the holding's transaction may have gone out.
 pub const HOLDING_NO_ANSWER_MAYBE_WORDS: &str = "The network didn't answer while opening your NFT holding. It may still go through: press Try again in a minute. The holding is checked first, so it is never paid for twice.";
+/// Logos Pioneers was closed while the holding was being opened (0.8.3).
+pub const HOLDING_CUT_WORDS: &str = "Logos Pioneers closed while opening your NFT holding. It may still go through: press Try again in a minute. The holding is checked first, so it is never paid for twice.";
 pub const HOLDING_NOT_SEEN_WORDS: &str = "Opening your NFT holding was sent but isn't in a block yet. Press Try again in a minute: it is checked first, so nothing is paid twice.";
 pub const HOLDING_SHORT_WORDS: &str = "Your Pioneers account may not hold enough LEZ to open your NFT holding. Nothing was paid for it. Get test LEZ, then press Try again.";
 pub const HOLDING_SHORT_MAYBE_WORDS: &str = "Your Pioneers account may not hold enough LEZ to open your NFT holding. Get test LEZ, then press Try again: the holding is checked first, so it is never paid for twice.";
@@ -4654,6 +4748,9 @@ fn run_finisher_claim_job(
             );
         }
         let send_limit = holding_step.for_helper();
+        // Saved before the send (0.8.3): the app may be closed from here on, and the helper can
+        // go on without it. Undone below only when the chain shows that nothing was paid.
+        save_claim(&dir, game_id, |c| c.holding_maybe_sent = true);
         let out = wallet::holding_open(
             &dir,
             cfg,
@@ -4668,7 +4765,6 @@ fn run_finisher_claim_job(
         let opened_tx = match out.result {
             Ok(res) => Some(res["tx"].as_str().unwrap_or_default().to_owned()),
             Err(CliError::NotSeenYet { .. }) => {
-                save_claim(&dir, game_id, |c| c.holding_maybe_sent = true);
                 return fail("", HOLDING_NOT_SEEN_WORDS.to_owned());
             }
             Err(e) => {
@@ -4695,8 +4791,8 @@ fn run_finisher_claim_job(
                     HoldingAfter::NothingPaid if earlier_send => HoldingAfter::Unknown,
                     other => other,
                 };
-                if after == HoldingAfter::Unknown {
-                    save_claim(&dir, game_id, |c| c.holding_maybe_sent = true);
+                if after == HoldingAfter::NothingPaid {
+                    save_claim(&dir, game_id, |c| c.holding_maybe_sent = false);
                 }
                 if after != HoldingAfter::Open {
                     return fail("", holding_failure_words(&e, out.stopped, after));
@@ -4706,6 +4802,7 @@ fn run_finisher_claim_job(
         };
         save_claim(&dir, game_id, |c| {
             c.holding_open = true;
+            c.holding_maybe_sent = false;
             if let Some(tx) = opened_tx.filter(|t| !t.is_empty()) {
                 c.holding_tx = tx;
             }

@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,6 +32,9 @@ pub const CLAIM_BYTES: u128 = 1_210;
 /// After a send nobody saw land, a second one waits this long: the words' account then says
 /// whether the first did.
 const RESEND_AFTER_MS: u64 = 10 * 60 * 1000;
+/// The chain's own sign that a send can't land any more (its holding's nonce is used, the words
+/// are free) counts from this long after the send: a node that is behind may show only half.
+const SETTLES_AFTER_MS: u64 = 60 * 1000;
 
 pub const OFF: &str = "NFTs from a prompt aren't on this network yet.";
 pub const PROMPT_WORDS: &str =
@@ -46,6 +50,9 @@ pub const NO_WALLET: &str =
     "Logos Pioneers could not open its wallet just now. Try again in a minute.";
 pub const ON_ITS_WAY: &str =
     "Your NFT was sent and isn't in a block yet. It shows in Logos Pioneers → Collections once it is.";
+/// The app or its helper stopped around the send (0.8.3): nobody knows whether it went out.
+pub const MAYBE_SENT: &str =
+    "This claim may still be on its way. If it arrives, it shows in Logos Pioneers → Collections.";
 pub const SHORT: &str = "There isn't enough LEZ for this claim. Nothing was paid.";
 pub const FAILED: &str = "The claim didn't go through. Try again.";
 
@@ -121,9 +128,26 @@ pub struct PromptMint {
     pub number: u64,
     pub tx: String,
     pub block: u64,
-    /// When a send went out that nobody saw land (0: none).
+    /// When a send went out that nobody saw land (0: none). Saved before the helper starts
+    /// (0.8.3), so a claim cut off anywhere is known when the app opens again.
     pub sent_ms: u64,
+    /// `sent_ms` is set, but no answer said that it went out (0.8.3).
+    pub unsure: bool,
+    /// The holding's nonce before that send (0.8.3). The holding signs its claim, so past this
+    /// nonce the claim can't land any more, and two claims into one holding never both land.
+    pub holding_nonce: Option<u64>,
     pub landed: bool,
+}
+
+impl PromptMint {
+    /// How a claim that was sent, or may have been, is told.
+    fn on_its_way(&self) -> &'static str {
+        if self.unsure {
+            MAYBE_SENT
+        } else {
+            ON_ITS_WAY
+        }
+    }
 }
 
 fn file(data_dir: &Path) -> PathBuf {
@@ -207,6 +231,31 @@ where
     }
 }
 
+/// An account's nonce on chain (0 for one the chain doesn't know). None: not readable now.
+pub(crate) fn nonce_of(cfg: &NetworkConfig, account: &str) -> Option<u64> {
+    let v = crate::rpc::raw_rpc_call_within(
+        &cfg.rpc,
+        "getAccount",
+        json!([account]),
+        Duration::from_secs(10),
+    )
+    .ok()?;
+    if v.is_null() {
+        return Some(0);
+    }
+    let n = &v["nonce"];
+    n.as_u64()
+        .or_else(|| n.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+/// Whether an unseen send of `m` can't land any more: its holding's nonce is used.
+fn nonce_used(cfg: &NetworkConfig, m: &PromptMint) -> bool {
+    m.sent_ms > 0
+        && now_ms().saturating_sub(m.sent_ms) >= SETTLES_AFTER_MS
+        && m.holding_nonce
+            .is_some_and(|before| nonce_of(cfg, &m.holding).is_some_and(|now| now > before))
+}
+
 /// The answer the asking app gets.
 fn answer(ok: bool, state: &str, message: &str, m: &PromptMint) -> Value {
     json!({
@@ -283,6 +332,8 @@ where
     m.name = collection.name.clone();
     m.uri = collection.uri.clone();
     let earlier = saved(data_dir, &m.config, &m.words);
+    // Read before the owner: free words after it mean that the send ended without the copy.
+    let ended = earlier.as_ref().is_some_and(|e| nonce_used(cfg, e));
     match owner_with(program, &m.config, &m.words, &mut view) {
         Err(_) => return Err(refusal(REFUSED, NO_CHAIN, &m)),
         Ok(Owner::Copy { holding, number }) => {
@@ -301,15 +352,24 @@ where
     if let Some(e) = earlier {
         // Its holding is used again, so the same words are never claimed into two.
         m.holding = e.holding;
-        m.tx = e.tx;
-        m.sent_ms = e.sent_ms;
-        if m.sent_ms > 0 {
+        if e.sent_ms > 0 && !ended {
+            m.tx = e.tx;
+            m.sent_ms = e.sent_ms;
+            m.unsure = e.unsure;
+            m.holding_nonce = e.holding_nonce;
             // It may land yet, with the prompt as it was typed then.
             m.prompt = e.prompt;
         }
-        if m.sent_ms > 0 && now_ms().saturating_sub(m.sent_ms) < RESEND_AFTER_MS {
+        // Claimed again only on the person's own second yes (`again`), or after a while: a send
+        // nobody sees any more must not keep the words for ever.
+        if m.sent_ms > 0
+            && args["again"] != json!(true)
+            && now_ms().saturating_sub(m.sent_ms) < RESEND_AFTER_MS
+        {
+            let words = m.on_its_way();
             return Err(json!({ "ok": true, "already": true, "state": WORKING,
-                "message": ON_ITS_WAY, "answer": answer(true, WORKING, ON_ITS_WAY, &m) }));
+                "maybe_sent": m.unsure, "message": words,
+                "answer": answer(true, WORKING, words, &m) }));
         }
     }
     if collection.sold_out {
@@ -338,6 +398,8 @@ fn land(data_dir: &Path, m: &PromptMint, holding: &str, number: u64) -> Result<P
             block: s.block,
             landed: true,
             sent_ms: 0,
+            unsure: false,
+            holding_nonce: None,
             ..m.clone()
         };
     })
@@ -395,6 +457,8 @@ pub fn quote(
         "likely": likely.to_string(),
         "prompt": c.mint.prompt,
         "words": c.mint.words,
+        // An earlier claim of these words may still land (0.8.3): claiming now is a second yes.
+        "maybe_sent": c.mint.sent_ms > 0,
         "collection": {
             "config": c.collection.config,
             "definition": c.collection.definition,
@@ -442,7 +506,9 @@ pub(crate) fn claim(
         Err((words.to_owned(), answer(false, state, words, m)))
     };
 
-    // The account that will hold it is saved, with the prompt, before anything is sent.
+    // The account that will hold it is saved, with the prompt, before anything is sent. So is
+    // that a send is due (0.8.3): the app may be closed or killed from here on, and the helper
+    // can go on without it.
     let holding = if m.holding.is_empty() {
         match wallet::new_public_account(&dir, cfg, helper_override, None) {
             Ok(h) => h,
@@ -451,9 +517,14 @@ pub(crate) fn claim(
     } else {
         m.holding.clone()
     };
+    let holding_nonce = nonce_of(cfg, &holding);
+    let earlier = m.clone();
     let m = match save(&dir, &m.config, &m.words, |s| {
         *s = PromptMint {
             holding,
+            sent_ms: now_ms(),
+            unsure: true,
+            holding_nonce,
             ..m.clone()
         };
     }) {
@@ -471,10 +542,19 @@ pub(crate) fn claim(
         limits.tx_wait,
     );
     let sent = out.may_have_sent();
+    // Nothing more can come of this claim: only what an earlier one left stays.
+    let ended = |s: &mut PromptMint, still: &PromptMint| {
+        s.tx = still.tx.clone();
+        s.sent_ms = still.sent_ms;
+        s.unsure = still.unsure;
+        s.holding_nonce = still.holding_nonce;
+    };
+    let nothing_left = PromptMint::default();
     // Whatever the helper said, the words' account says who owns them.
     let owner = owner_with(&m.mint_program, &m.config, &m.words, view);
     if let Ok(Owner::Copy { holding, number }) = &owner {
         if *holding != m.holding {
+            let _ = save(&dir, &m.config, &m.words, |s| ended(s, &nothing_left));
             return fail(STATE_TAKEN, TAKEN, &m);
         }
         let (tx, block) = match &out.result {
@@ -509,11 +589,15 @@ pub(crate) fn claim(
     let reverted = raw.contains("revert");
     if (sent || !hash.is_empty()) && !reverted {
         let kept = save(&dir, &m.config, &m.words, |s| {
+            s.unsure = hash.is_empty();
             s.tx = hash;
             s.sent_ms = now_ms();
         });
         return Ok((kept.unwrap_or(m), WORKING));
     }
+    // Reverted: its nonce is used, so no earlier send can land either. Else nothing was sent now.
+    let still = if reverted { &nothing_left } else { &earlier };
+    let _ = save(&dir, &m.config, &m.words, |s| ended(s, still));
     if raw.contains("not enough lez") {
         return fail(REFUSED, SHORT, &m);
     }
@@ -532,7 +616,7 @@ pub fn done_words(m: &PromptMint, state: &str) -> String {
     if state == LANDED {
         landed_words(m)
     } else {
-        ON_ITS_WAY.to_owned()
+        m.on_its_way().to_owned()
     }
 }
 
@@ -542,8 +626,20 @@ pub fn done_answer(m: &PromptMint, state: &str) -> Value {
     if state == LANDED {
         landed_answer(m)
     } else {
-        answer(true, WORKING, ON_ITS_WAY, m)
+        answer(true, WORKING, m.on_its_way(), m)
     }
+}
+
+/// Claims that were sent, or may have been, and aren't on chain yet (0.8.3), for "Your copies":
+/// `{prompt, sent_ms, maybe}`. Each leaves the list when it lands or after [`RESEND_AFTER_MS`].
+/// Read after [`copies_with`], which finds the ones that landed.
+pub fn on_their_way(data_dir: &Path, now: u64) -> Vec<Value> {
+    load(data_dir)
+        .iter()
+        .filter(|m| !m.landed && m.sent_ms > 0)
+        .filter(|m| now.saturating_sub(m.sent_ms) < RESEND_AFTER_MS)
+        .map(|m| json!({ "prompt": m.prompt, "sent_ms": m.sent_ms, "maybe": m.unsure }))
+        .collect()
 }
 
 /// This wallet's copies for "Your copies", each read on chain again; a claim that landed after

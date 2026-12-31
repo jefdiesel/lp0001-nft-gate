@@ -3836,6 +3836,9 @@ Item {
         pendingCreate = stRes.pending_create || null
         colSentClaims = ColUi.sentClaimsFrom(stRes)
         if (sentMint && heldCopies.some(function(c) { return c && c.prompt === sentMint.prompt })) sentMint = null
+        // One that was sent, or may have been, before Logos Pioneers was closed (core 0.8.3).
+        var sent = Array.isArray(stRes.sent_prompts) ? stRes.sent_prompts[0] : null
+        if (!sentMint && sent && typeof sent.prompt === "string") sentMint = { prompt: sent.prompt, sentMs: Number(sent.sent_ms) || Date.now(), maybe: sent.maybe === true }
     }
 
     function lookForSentMint() {
@@ -4313,8 +4316,10 @@ Item {
             }
             if (st === "not_seen_yet") {
                 if (colClaimNotSeenSinceMs === 0) colClaimNotSeenSinceMs = Date.now()
+                // No transaction of it is known (core 0.8.3): it may have gone out or not.
+                var maybe = !res.tx && !!res.words
                 if (Date.now() - colClaimNotSeenSinceMs < notSeenGiveUpMs) {
-                    colClaimLine = "Sent. Waiting for the chain to show it…"
+                    colClaimLine = maybe ? String(res.words) : "Sent. Waiting for the chain to show it…"
                     return
                 }
                 colClaimBusy = false
@@ -4322,7 +4327,7 @@ Item {
                 colClaimNotSeenSinceMs = 0
                 colClaimLine = ""
                 colClaimRefused = true
-                colClaimError = "The claim was sent but the chain hasn't shown it yet. Try again later: it checks this claim first and never sends a second one."
+                colClaimError = maybe ? String(res.words) : "The claim was sent but the chain hasn't shown it yet. Try again later: it checks this claim first and never sends a second one."
                 refreshBalancesAfterFaucet()
                 // Without the proving tools (0.8.0): whether its Claim still only follows it (or a
                 // new claim, which needs them, is due) is read again.
@@ -6193,7 +6198,7 @@ Item {
                             textFormat: Text.PlainText
                             visible: root.sentMint !== null
                             Layout.fillWidth: true
-                            text: root.sentMint ? "“" + root.sentMint.prompt + "” was sent and isn't in a block yet. It shows here once it is." : ""
+                            text: !root.sentMint ? "" : "“" + root.sentMint.prompt + (root.sentMint.maybe ? "” may still be on its way. It shows here once it is in a block." : "” was sent and isn't in a block yet. It shows here once it is.")
                             color: look.brass
                             font.family: look.sans
                             font.pixelSize: look.px(14)

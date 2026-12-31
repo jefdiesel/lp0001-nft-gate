@@ -1544,6 +1544,10 @@ pub struct PendingCreateState {
     /// Pictures already stored, by index, so Resume never pays to store one twice.
     #[serde(default)]
     pub picture_uris: BTreeMap<u32, String>,
+    /// When the collection itself was about to be sent, saved first (0.8.3; 0: it wasn't, or
+    /// surely nothing went out). The first Resume after a cut only says it may still arrive.
+    #[serde(default)]
+    pub init_sent_ms: u64,
 }
 
 /// Folder (in the data folder) for the unfinished create's upload progress files.

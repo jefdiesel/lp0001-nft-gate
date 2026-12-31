@@ -697,6 +697,7 @@ case "$sub" in
       short) echo "FAILED: $short" >&2; exit 1 ;;
       hang|hang-old) exec sleep 30 ;;
       hang-bump) touch "{dir}/nonce-bumped"; exec sleep 30 ;;
+      cut) echo "SENDING_TX {tx}" >&2; touch "{dir}/at"; while [ ! -e "{dir}/release" ]; do sleep 0.05; done; exit 1 ;;
       hang-sent) echo "SENDING_TX {tx}" >&2; exec sleep 30 ;;
       timeout) echo "FAILED: Nothing was sent: the chain could not be read (get_account_view: Request timeout). Try again in a minute." >&2; exit 1 ;;
     esac
@@ -1470,6 +1471,39 @@ fn a_stopped_step_that_may_have_sent_never_says_nothing_was_paid() {
 }
 
 #[cfg(unix)]
+/// A game claim killed while its holding was being opened (0.8.3): it is known as maybe sent, and
+/// says so instead of nothing.
+#[cfg(unix)]
+#[test]
+fn a_holding_open_cut_off_by_a_kill_is_known_after_the_restart() {
+    let fx = fixture("cut-holding");
+    fx.holding_mode("cut");
+    let run = replay_text(GAME, ROOT, "WON");
+    let mut core = fx.core();
+    let started = start(&mut core, &params(&run));
+    assert_eq!(started["ok"], true, "{started}");
+    crate::tests::wait_for_file(&fx.dir.join("at"));
+    fx.holding_mode("");
+    let copy = fx.dir.join("reopened-1");
+    crate::tests::copy_data(&fx.dir, &copy);
+    let faucet = format!("{}/faucet/pioneers", fx.faucet.url);
+    let cfg = v3_cfg(&fx.rpc.url, &faucet);
+    let mut core = PioneersCore::with_config(copy.clone(), cfg, Some(fx.helper.clone()));
+    let c = saved(&copy, GAME);
+    assert!(c.holding_maybe_sent && !c.holding_open, "{c:?}");
+    let claims = call(&mut core, "claims", &json!({}));
+    let words = claims["claims"][0]["message"].as_str().unwrap();
+    assert!(words.contains("It may still go through"), "{claims}");
+    assert_eq!(claims["claims"][0]["can_retry"], true, "{claims}");
+    // Try again goes on with the same holding.
+    let started = start(&mut core, &json!({ "game_id": GAME, "resume": "true" }));
+    let _ = wait_job(&mut core, &started);
+    let c = saved(&copy, GAME);
+    assert!(c.holding_open && !c.holding_maybe_sent, "{c:?}");
+    assert_eq!(c.holding, HOLD);
+    let _ = std::fs::write(fx.dir.join("release"), "1");
+}
+
 #[test]
 fn a_game_already_held_answers_landed_with_its_number_and_pays_nothing() {
     let fx = fixture("held");

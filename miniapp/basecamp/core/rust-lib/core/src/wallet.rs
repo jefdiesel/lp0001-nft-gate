@@ -238,6 +238,31 @@ fn run_wallet_tx_output(
     res
 }
 
+/// [`run_wallet_tx`], also saying whether the helper announced a send (0.8.3): a failure after
+/// one leaves a transaction that may still land.
+fn run_wallet_tx_told(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    args: &[String],
+) -> (Result<Value, CliError>, bool) {
+    if let Err(e) = ensure_helper_up_to_date(data_dir, helper_override) {
+        return (Err(e), false);
+    }
+    let lock = wallet_lock(data_dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let opts = RunOpts::default();
+    let out = match spawn_helper(data_dir, cfg, helper_override, args, &opts, None) {
+        Ok((ran, password)) => {
+            let sent = ran.stderr.contains(SENDING_MARK);
+            (read_helper_answer(&ran, &password), sent)
+        }
+        Err(e) => (Err(e), false),
+    };
+    sync::mark_changed(data_dir);
+    out
+}
+
 /// Runs the `pioneers` helper binary with `args`, passing the wallet password in env (never argv)
 /// and wiring `RISC0_SERVER_PATH` + `RISC0_PROVER=ipc` when outside dev mode. The caller holds
 /// the wallet lock.
@@ -1230,7 +1255,7 @@ pub fn collection_init(
     uri: &str,
     staging: Option<&str>,
     salt: Option<&str>,
-) -> Result<Value, CliError> {
+) -> (Result<Value, CliError>, bool) {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
         "app".to_owned(),
@@ -1256,7 +1281,7 @@ pub fn collection_init(
         args.push("--salt".to_owned());
         args.push(s.trim().to_owned());
     }
-    run_wallet_tx(data_dir, cfg, helper_override, &args)
+    run_wallet_tx_told(data_dir, cfg, helper_override, &args)
 }
 
 /// Makes a fresh public account in the built-in wallet, checked unused on chain, and returns its
@@ -1324,7 +1349,7 @@ pub fn new_public_account_within(
     new_account_from(&read_helper_answer(&ran, &password)?)
 }
 
-/// Claims one copy of `mint_config` under `mint_program`. `record_copy` is set for a mint v2
+/// (its answer, whether a send was announced.) Claims one copy of `mint_config` under `mint_program`. `record_copy` is set for a mint v2
 /// collection (the claim also writes the copy's number on chain; needs helper 0.3.0).
 pub fn collection_claim(
     data_dir: &Path,
@@ -1334,7 +1359,7 @@ pub fn collection_claim(
     record_copy: bool,
     mint_config: &str,
     holding: Option<&str>,
-) -> Result<Value, CliError> {
+) -> (Result<Value, CliError>, bool) {
     let wdir = wallet_dir(data_dir);
     let mut args = vec![
         "app".to_owned(),
@@ -1355,7 +1380,7 @@ pub fn collection_claim(
     if record_copy {
         args.push("--record-copy".to_owned());
     }
-    run_wallet_tx(data_dir, cfg, helper_override, &args)
+    run_wallet_tx_told(data_dir, cfg, helper_override, &args)
 }
 
 pub fn validate_room_message(msg: &str) -> Result<(), String> {
@@ -1641,14 +1666,21 @@ mod step_limit_tests {
         let dir = std::env::temp_dir().join(format!("pio-gives-way-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let helper = dir.join("slow-helper");
-        std::fs::write(&helper, "#!/bin/sh\ntouch \"$LEE_WALLET_HOME_DIR/started\"\nexec sleep 60\n").unwrap();
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\ntouch \"$LEE_WALLET_HOME_DIR/started\"\nexec sleep 60\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = NetworkConfig::default();
         let (d, c, h) = (dir.clone(), cfg.clone(), helper.clone());
         let run = std::thread::spawn(move || refresh_wallet_status(&d, &c, Some(&h)));
         let t0 = Instant::now();
         while !wallet_dir(&dir).join("started").exists() {
-            assert!(t0.elapsed() < Duration::from_secs(10), "the refresh never started");
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "the refresh never started"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(wallet_busy(&dir));
@@ -1660,7 +1692,10 @@ mod step_limit_tests {
         assert!(!wallet_busy(&dir));
         drop(first);
         assert!(claim_first(&dir));
-        assert!(!sync::start_refresh(&dir, &cfg, Some(&helper)), "no refresh starts during a claim");
+        assert!(
+            !sync::start_refresh(&dir, &cfg, Some(&helper)),
+            "no refresh starts during a claim"
+        );
         drop(second);
         assert!(!claim_first(&dir));
         let _ = std::fs::remove_dir_all(&dir);

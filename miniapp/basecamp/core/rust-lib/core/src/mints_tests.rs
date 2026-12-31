@@ -122,6 +122,12 @@ fn world(label: &str) -> World {
             let fees = json!({ "height": 1, "base_fee_exec": 8, "base_fee_stor": 8 });
             return (200, json!({ "result": fees }).to_string());
         }
+        if req["method"] == "getAccount" {
+            let used = std::fs::read_to_string(at.join("nonce")).ok();
+            let used = used.and_then(|n| n.parse::<u64>().ok());
+            let account = used.map(|n| json!({ "nonce": n, "data": { "actor_states": {} } }));
+            return (200, json!({ "result": account }).to_string());
+        }
         let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         let p = &req["params"][0];
         let key = (text(&p["account_id"]), text(&p["program_account_id"]));
@@ -147,6 +153,8 @@ done
 mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
 echo "$sub $hold $prompt" >> "$d/runs"
 echo "SENDS_MARKED 1" >&2
+cut() {{ touch "$d/at"; while [ ! -e "$d/release" ]; do sleep 0.05; done; exit 1; }}
+sending() {{ echo "SENDING_TX aa" >&2; echo "$sub" >> "$d/sends"; }}
 case "$sub" in
   ensure-wallet) echo '{{"public":"{PAYER}","private":"{PAYER}","created":false}}' ;;
   new-public-account)
@@ -154,12 +162,16 @@ case "$sub" in
     case "$n" in 0) echo '{{"account":"Public/{h0}"}}' ;; *) echo '{{"account":"Public/{h1}"}}' ;; esac ;;
   prompt-claim)
     case "$(cat "$d/mode" 2>/dev/null)" in
+      cut-before) cut ;;
+      cut-during) sending; cut ;;
+      cut-after) sending; printf '%s\n%s\n' "$hold" "$prompt" > "$d/claimed"; cut ;;
       other) printf '%s\n%s\n' "{other}" "$prompt" > "$d/claimed"; echo "FAILED: Someone already owns these words." >&2; exit 1 ;;
       unseen) echo "SENDING_TX aa" >&2; echo "NOT_SEEN_YET aabb: sent, not in a block yet. Do not resend."; exit 3 ;;
       short) echo "FAILED: Not enough LEZ: it holds 5. No transaction went out." >&2; exit 1 ;;
       revert) echo "SENDING_TX aa" >&2; echo "FAILED: REVERTED in block 9 (tx aa)" >&2; exit 1 ;;
       lost) echo "SENDING_TX aa" >&2; printf '%s\n%s\n' "$hold" "$prompt" > "$d/claimed"; echo "FAILED: read failed" >&2; exit 1 ;;
     esac
+    sending
     printf '%s\n%s\n' "$hold" "$prompt" > "$d/claimed"
     echo '{{"tx":"aabb","block":40,"copy_number":5}}' ;;
 esac
@@ -196,6 +208,214 @@ impl World {
             .map(str::to_owned)
             .collect()
     }
+}
+
+// ── A claim cut off (0.8.3) ─────────────────────────────────────────────────
+// The app is killed while its helper stands still at one point of the claim: what it had saved
+// then is opened by a new core, as after a restart. `sends` counts what reached the network.
+
+const MAYBE: &str =
+    "This claim may still be on its way. If it arrives, it shows in Logos Pioneers → Collections.";
+
+impl World {
+    /// Starts a claim of `prompt`, kills the app at `mode` and opens it again.
+    fn killed(&self, prompt: &str, mode: &str) -> PioneersCore {
+        self.mode(mode);
+        let mut core = self.core();
+        let started = core.start(&Caller::Host, "prompt_claim", &asked(prompt));
+        assert!(started.contains("\"ok\":true"), "{started}");
+        crate::tests::wait_for_file(&self.dir.join("at"));
+        self.mode("");
+        self.reopened()
+    }
+    /// The data folder as it is now, in a new core.
+    fn reopened(&self) -> PioneersCore {
+        let copy = self.dir.join(format!("reopened-{}", crate::jobs::now_ms()));
+        crate::tests::copy_data(&self.dir, &copy);
+        let mut cfg = test_cfg(&self.rpc.url, "http://127.0.0.1:9");
+        cfg.mint_program_v5 = MINT.to_owned();
+        cfg.nft_program = NFT.to_owned();
+        let helper = self.dir.join("fake-bin").join("pioneers");
+        PioneersCore::with_config(copy, cfg, Some(helper))
+    }
+    fn sends(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("sends"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+}
+impl Drop for World {
+    /// The helper that stands still ends with the test.
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.dir.join("release"), "1");
+    }
+}
+
+/// The saved claim, changed as text: an older or a later time, or fields left out.
+fn change_saved(core: &PioneersCore, change: impl Fn(&mut Value)) {
+    let path = core.data_dir.join("prompt-mints.json");
+    let mut all: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut all[0]);
+    std::fs::write(&path, all.to_string()).unwrap();
+}
+fn minutes_ago(n: u64) -> Value {
+    json!(crate::jobs::now_ms() - n * 60_000)
+}
+fn again(prompt: &str) -> String {
+    json!({ "version": "1", "config": config(), "prompt": prompt, "again": true }).to_string()
+}
+
+/// After the restart nothing is sent without a second yes, and that yes ends well.
+fn asks_before_it_sends_again(w: &World, core: &mut PioneersCore, sent: usize) {
+    let q = quoted(core, "skeleton king");
+    assert_eq!(
+        (&q["already"], &q["maybe_sent"], &q["message"]),
+        (&json!(true), &json!(true), &json!(MAYBE)),
+        "{q}"
+    );
+    let job = claimed(core, "skeleton king");
+    assert_eq!(job["result"]["answer"]["state"], WORKING, "{job}");
+    assert_eq!(job["words"], MAYBE);
+    assert_eq!(w.sends(), sent, "nothing more was sent");
+    let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(
+        state["sent_prompts"][0]["prompt"], "Skeleton king",
+        "{state}"
+    );
+    assert_eq!(state["sent_prompts"][0]["maybe"], true, "{state}");
+    // The second yes.
+    let q: Value =
+        serde_json::from_str(&core.mint(&Caller::Host, "quote", &again("skeleton king"))).unwrap();
+    assert_eq!(
+        (&q["ok"], &q["already"], &q["maybe_sent"]),
+        (&json!(true), &Value::Null, &json!(true)),
+        "{q}"
+    );
+    let started: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "prompt_claim", &again("skeleton king")))
+            .unwrap();
+    let job = wait_job(core, &started);
+    assert_eq!(job["result"]["answer"]["state"], LANDED, "{job}");
+    assert_eq!(w.sends(), sent + 1);
+    let holders: std::collections::BTreeSet<_> = w.claims().into_iter().collect();
+    assert_eq!(holders.len(), 1, "one account and one prompt: {holders:?}");
+    let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(state["sent_prompts"], json!([]), "{state}");
+    assert_eq!(state["copies"].as_array().unwrap().len(), 1, "{state}");
+}
+
+#[test]
+fn killed_before_the_send() {
+    let w = world("mint-cut-before");
+    let mut core = w.killed("Skeleton king", "cut-before");
+    asks_before_it_sends_again(&w, &mut core, 0);
+}
+
+#[test]
+fn killed_during_the_send() {
+    let w = world("mint-cut-during");
+    let mut core = w.killed("Skeleton king", "cut-during");
+    asks_before_it_sends_again(&w, &mut core, 1);
+}
+
+#[test]
+fn killed_after_the_send_before_the_answer() {
+    let w = world("mint-cut-after");
+    let mut core = w.killed("Skeleton king", "cut-after");
+    // The chain has it: shown, and nothing is sent.
+    let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(state["copies"][0]["prompt"], "Skeleton king", "{state}");
+    let waiting = state["sent_prompts"].as_array();
+    assert!(waiting.is_none_or(Vec::is_empty), "{state}");
+    let q = quoted(&mut core, "skeleton king");
+    assert_eq!(q["answer"]["state"], LANDED, "{q}");
+    assert_eq!(claimed(&mut core, "skeleton king")["state"], "done");
+    assert_eq!(w.sends(), 1);
+}
+
+#[test]
+fn killed_after_the_answer() {
+    let w = world("mint-cut-answered");
+    assert_eq!(claimed(&mut w.core(), "Skeleton king")["state"], "done");
+    let mut core = w.reopened();
+    let q = quoted(&mut core, "skeleton king");
+    assert_eq!(q["answer"]["state"], LANDED, "{q}");
+    assert_eq!(w.sends(), 1);
+}
+
+#[test]
+fn a_mark_that_never_resolves_ends_by_itself() {
+    let w = world("mint-mark-ends");
+    let mut core = w.killed("Skeleton king", "cut-during");
+    // Its account's number is used on chain and the words are free: it can't land any more.
+    std::fs::write(w.dir.join("nonce"), "1").unwrap();
+    assert_eq!(quoted(&mut core, "skeleton king")["already"], true);
+    change_saved(&core, |m| m["sent_ms"] = minutes_ago(2));
+    let q = quoted(&mut core, "skeleton king");
+    assert_eq!(
+        (&q["ok"], &q["already"], &q["maybe_sent"]),
+        (&json!(true), &Value::Null, &json!(false)),
+        "{q}"
+    );
+    // Never used: after ten minutes it can be claimed again, and the page still says it.
+    std::fs::remove_file(w.dir.join("nonce")).unwrap();
+    assert_eq!(quoted(&mut core, "skeleton king")["already"], true);
+    change_saved(&core, |m| m["sent_ms"] = minutes_ago(11));
+    let q = quoted(&mut core, "skeleton king");
+    assert_eq!(
+        (&q["ok"], &q["already"], &q["maybe_sent"]),
+        (&json!(true), &Value::Null, &json!(true)),
+        "{q}"
+    );
+    let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(state["sent_prompts"], json!([]), "{state}");
+    // The version before this one asks for no second yes: it must not be stuck either.
+    let job = claimed(&mut core, "skeleton king");
+    assert_eq!(job["result"]["answer"]["state"], LANDED, "{job}");
+}
+
+#[test]
+fn a_claim_that_surely_sent_nothing_leaves_no_mark() {
+    let w = world("mint-no-mark");
+    let mut core = w.core();
+    for mode in ["short", "revert"] {
+        w.mode(mode);
+        assert_eq!(claimed(&mut core, "Skeleton king")["state"], "failed");
+        let q = quoted(&mut core, "skeleton king");
+        assert_eq!(
+            (&q["ok"], &q["maybe_sent"]),
+            (&json!(true), &json!(false)),
+            "{mode}: {q}"
+        );
+    }
+    // One that may be on its way keeps its mark when the second yes sends nothing.
+    let mut core = w.killed("Skeleton king", "cut-during");
+    w.mode("short");
+    let started: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "prompt_claim", &again("skeleton king")))
+            .unwrap();
+    assert_eq!(wait_job(&mut core, &started)["error"], SHORT);
+    assert_eq!(quoted(&mut core, "skeleton king")["maybe_sent"], true);
+}
+
+#[test]
+fn claims_saved_by_an_older_version_still_open() {
+    let w = world("mint-old-file");
+    let mut core = w.killed("Skeleton king", "cut-during");
+    change_saved(&core, |m| {
+        let m = m.as_object_mut().unwrap();
+        m.remove("unsure");
+        m.remove("holding_nonce");
+        m["sent_ms"] = minutes_ago(3);
+    });
+    let q = quoted(&mut core, "skeleton king");
+    assert_eq!(
+        (&q["already"], &q["answer"]["state"]),
+        (&json!(true), &json!(WORKING))
+    );
+    change_saved(&core, |m| m["sent_ms"] = json!(0));
+    assert_eq!(quoted(&mut core, "skeleton king")["maybe_sent"], false);
 }
 
 fn asked(prompt: &str) -> String {

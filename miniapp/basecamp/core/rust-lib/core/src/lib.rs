@@ -853,6 +853,8 @@ impl PioneersCore {
             jobs::now_ms(),
             |a, p| collections::read_actor_state(&rpc_url, a, p),
         ));
+        // Prompt claims cut off around their send are told after a restart too (0.8.3).
+        state["sent_prompts"] = Value::Array(mints::on_their_way(&self.data_dir, jobs::now_ms()));
         state.to_string()
     }
 

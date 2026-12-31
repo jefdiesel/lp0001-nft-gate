@@ -27,6 +27,11 @@ Rectangle {
     // "", "good", "pending" or "bad": the colour of `line`.
     property string tone: ""
     property bool answered: false
+    // This one ended because an earlier claim of it may still land: it can be claimed again.
+    property bool canRepeat: false
+    // The person chose that.
+    property bool again: false
+    readonly property bool maybeSent: quote !== null && quote.maybe_sent === true
     property string jobId: ""
     property bool faucetBusy: false
     // Names Wallet is installed: it can send LEZ here (0.10.4).
@@ -96,6 +101,8 @@ Rectangle {
         quote = null
         jobId = ""
         answered = false
+        canRepeat = false
+        again = false
         faucetBusy = false
         namesBusy = false
         namesAsk += 1
@@ -137,14 +144,23 @@ Rectangle {
         if (from !== "") host.bringForward(from)
     }
 
+    // The second yes, first half: the page asks anew, and Claim there is the other half.
+    function askAgain() {
+        if (phase !== "ended" || !canRepeat) return
+        canRepeat = false
+        again = true
+        quote = null
+        check(0)
+    }
+
     // `tries`: just after Logos Pioneers opens, its helper may still be being set up.
     function check(tries) {
         var asked = request.id
         if (!quote) { phase = "checking"; line = MintUi.CHECKING; tone = "pending" }
-        host.callModule(coreModule, "mint", ["quote", JSON.stringify(request.params)], function(raw) {
+        host.callModule(coreModule, "mint", ["quote", MintUi.coreArgs(request.params, again)], function(raw) {
             if (!sheet.request || sheet.request.id !== asked || sheet.phase === "claiming" || sheet.phase === "ended") return
             var res = host.parseJson(raw)
-            if (res && res.retry_soon === true && tries < 6) { again.tries = tries + 1; again.restart(); return }
+            if (res && res.retry_soon === true && tries < 6) { checkLater.tries = tries + 1; checkLater.restart(); return }
             if (res && res.ok === true && !res.already) {
                 if (res.enough === true) sheet.lezSentMs = 0
                 if (!sheet.quote) { sheet.line = sheet.lezOnItsWay ? MintUi.ON_ITS_WAY : ""; sheet.tone = sheet.lezOnItsWay ? "pending" : "" }
@@ -152,9 +168,10 @@ Rectangle {
                 else if (sheet.quote.enough !== true && res.enough === true) { sheet.line = ""; sheet.tone = ""; sheet.paid() }
                 sheet.quote = res
                 sheet.phase = "ask"
+                if (sheet.maybeSent && sheet.line === "") { sheet.line = MintUi.MAYBE_SENT; sheet.tone = "pending" }
                 return
             }
-            if (res && res.answer) { sheet.end(res.answer); return }
+            if (res && res.answer) { sheet.canRepeat = res.maybe_sent === true; sheet.end(res.answer); return }
             if (!sheet.quote) sheet.end(MintUi.answer(false, "refused", MintUi.NO_CORE, sheet.request.params))
         }, 45000)
     }
@@ -168,7 +185,7 @@ Rectangle {
     }
 
     function startJob(second) {
-        host.callModule(coreModule, "start", ["prompt_claim", JSON.stringify(request.params)], function(raw) {
+        host.callModule(coreModule, "start", ["prompt_claim", MintUi.coreArgs(request.params, again || maybeSent)], function(raw) {
             var res = host.parseJson(raw)
             if (res && res.ok === true && res.job_id) { sheet.jobId = String(res.job_id); return }
             // No answer: it may have started. Asked again, the core joins the claim that runs.
@@ -246,7 +263,7 @@ Rectangle {
         })
     }
 
-    Timer { id: again; property int tries: 0; interval: 5000; onTriggered: if (sheet.request && sheet.phase === "checking") sheet.check(tries) }
+    Timer { id: checkLater; property int tries: 0; interval: 5000; onTriggered: if (sheet.request && sheet.phase === "checking") sheet.check(tries) }
     Timer { interval: 2000; repeat: true; running: sheet.jobId !== ""; onTriggered: sheet.poll() }
     Timer { interval: MintUi.CHECK_AGAIN_MS; repeat: true; running: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough !== true; onTriggered: { sheet.stopWaiting(); sheet.check(0) } }
     Timer {
@@ -383,14 +400,14 @@ Rectangle {
 
                 Action {
                     look: sheet.look
-                    visible: sheet.phase !== "ended"
+                    visible: sheet.phase !== "ended" || sheet.canRepeat
                     width: Math.max(implicitWidth, look.px(130))
-                    strong: true
-                    label: sheet.phase === "ask" && sheet.tone === "bad" && sheet.quote !== null && sheet.quote.enough === true ? "Try again" : "Claim"
+                    strong: sheet.phase !== "ended"
+                    label: sheet.canRepeat || sheet.maybeSent ? MintUi.AGAIN : sheet.phase === "ask" && sheet.tone === "bad" && sheet.quote !== null && sheet.quote.enough === true ? "Try again" : "Claim"
                     busyLabel: "Claiming…"
                     working: sheet.phase === "claiming"
-                    enabledNow: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough === true
-                    onPressed: sheet.claim()
+                    enabledNow: sheet.canRepeat || (sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough === true)
+                    onPressed: sheet.canRepeat ? sheet.askAgain() : sheet.claim()
                 }
                 Action {
                     look: sheet.look

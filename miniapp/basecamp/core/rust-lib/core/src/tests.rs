@@ -4934,6 +4934,33 @@ struct ClaimFixture {
     _faucet: FakeServer,
 }
 
+/// Waits until the fake helper stands still at the point a test chose.
+pub(crate) fn wait_for_file(path: &Path) {
+    for _ in 0..600 {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("the helper never came to {}", path.display());
+}
+
+/// The files of a data folder (what a killed app leaves), without earlier copies of it.
+pub(crate) fn copy_data(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("reopened-") {
+            continue;
+        }
+        if entry.path().is_dir() {
+            copy_data(&entry.path(), &to.join(&name));
+        } else {
+            let _ = std::fs::copy(entry.path(), to.join(&name));
+        }
+    }
+}
+
 #[cfg(unix)]
 fn claim_fixture(label: &str, owned_at_start: bool, mode: &str) -> ClaimFixture {
     use crate::collections;
@@ -5047,6 +5074,8 @@ for a in "$@"; do
 done
 mkdir -p "${{wdir:-/tmp}}"; touch "${{wdir:-/tmp}}/storage.json"
 echo "$sub $holding" >> "{log}"
+cut() {{ touch "{dir}/at"; while [ ! -e "{dir}/release" ]; do sleep 0.05; done; exit 1; }}
+sending() {{ echo "SENDING_TX {TEST_TX}" >&2; echo "$sub" >> "{dir}/sends"; }}
 case "$sub" in
   ensure-wallet) echo '{{"public":"{TEST_PUB}","private":"{TEST_PRIV}","created":false}}' ;;
   new-public-account) echo '{{"account":"Public/{TEST_OTHER_PUB}"}}' ;;
@@ -5054,6 +5083,10 @@ case "$sub" in
     # The claim's simulation without RISC Zero's prover 3.1.0 (0.8.0): none, or an older one.
     revert="The transaction reverts when simulated and would still pay its fee, so it was not sent"
     case "$(cat "{claim_mode}" 2>/dev/null)" in
+      cut-before) cut ;;
+      cut-during) sending; cut ;;
+      cut-after) sending; touch "{landed}"; cut ;;
+      lost) sending; echo "FAILED: read failed" >&2; exit 1 ;;
       no-r0vm) echo "FAILED: $revert: Failed to execute program: No such file or directory (os error 2)" >&2; exit 1 ;;
       old-r0vm) printf '%s\n' "FAILED: $revert: Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate." "Do one of the following to fix this issue:" "" "* Run cargo risczero install" "" "risc0-zkvm version: 3.1.0" "r0vm server version: 3.0.5" >&2; exit 1 ;;
     esac
@@ -5062,12 +5095,14 @@ case "$sub" in
       echo "FAILED: Could not read the balance after the claim." >&2
       exit 1
     fi
+    sending
     echo "{{\"holding\":\"$holding\",\"tx\":\"{TEST_TX}\",\"block\":31}}"
     ;;
   *) echo "unknown subcommand: $sub" >&2; exit 1 ;;
 esac
 "#,
             log = log.display(),
+            dir = dir.display(),
             landed = landed.display(),
             claim_mode = dir.join("claim-mode").display(),
         ),
@@ -5139,6 +5174,107 @@ impl ClaimFixture {
             let _ = std::fs::remove_file(r0vm);
         }
     }
+}
+
+#[cfg(unix)]
+impl ClaimFixture {
+    /// Starts a claim, kills the app while the helper stands still at `mode`, opens it again.
+    fn killed(&self, mode: &str) -> PioneersCore {
+        self.claim_mode(mode);
+        let mut core = self.core();
+        let started = self.claim(&mut core);
+        assert_eq!(started["ok"], true, "{started}");
+        wait_for_file(&self.dir.join("at"));
+        self.claim_mode("");
+        let copy = self.dir.join("reopened-1");
+        copy_data(&self.dir, &copy);
+        let faucet = format!("{}/faucet/pioneers", self._faucet.url);
+        PioneersCore::with_config(
+            copy,
+            test_cfg(&self.rpc.url, &faucet),
+            Some(self.helper.clone()),
+        )
+    }
+    fn claim(&self, core: &mut PioneersCore) -> Value {
+        let args = json!({ "config": self.cfg_id }).to_string();
+        serde_json::from_str(&core.start(&Caller::Host, "collection_claim", &args)).unwrap()
+    }
+    fn sends(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("sends"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+}
+
+/// A collection claim cut off around its send (0.8.3) is held back like an unseen one, says so,
+/// and is let go after `NOT_SEEN_CLAIM_HOLD`; one that landed is recorded.
+#[cfg(unix)]
+#[test]
+fn a_collection_claim_cut_off_around_its_send_is_not_sent_again_at_once() {
+    const MAYBE: &str = "This claim may still be on its way. If it arrives, it shows in Logos Pioneers → Collections.";
+    for (mode, sent) in [("cut-before", 0), ("cut-during", 1)] {
+        let fx = claim_fixture(&format!("col-{mode}"), false, "ok");
+        let mut core = fx.killed(mode);
+        let next = fx.claim(&mut core);
+        assert_eq!(next["reused_not_seen_yet"], true, "{mode}: {next}");
+        let id = next["job_id"].as_str().unwrap().to_owned();
+        let job: Value = serde_json::from_str(&core.job(&id)).unwrap();
+        assert_eq!(
+            (&job["state"], &job["words"]),
+            (&json!("not_seen_yet"), &json!(MAYBE)),
+            "{mode}: {job}"
+        );
+        let st: Value = serde_json::from_str(&core.collections_state()).unwrap();
+        assert_eq!(st["sent_claims"][0]["job_id"], id.as_str(), "{mode}: {st}");
+        assert_eq!(fx.sends(), sent, "{mode}: nothing more was sent");
+        // Fifteen minutes later it is given up, and Claim is a new claim into the same account.
+        let file = core.data_dir.join("jobs.json");
+        let mut jobs: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let old = crate::jobs::now_ms() - 16 * 60_000;
+        jobs[&id]["result"]["sending_ms"] = json!(old);
+        std::fs::write(&file, jobs.to_string()).unwrap();
+        let faucet = format!("{}/faucet/pioneers", fx._faucet.url);
+        let mut core = PioneersCore::with_config(
+            core.data_dir.clone(),
+            test_cfg(&fx.rpc.url, &faucet),
+            Some(fx.helper.clone()),
+        );
+        let job: Value = serde_json::from_str(&core.job(&id)).unwrap();
+        assert_eq!(job["state"], "failed", "{mode}: {job}");
+        let next = fx.claim(&mut core);
+        let job = wait_for_job(&mut core, next["job_id"].as_str().unwrap());
+        assert_eq!(job["state"], "done", "{mode}: {job}");
+        assert_eq!(fx.sends(), sent + 1, "{mode}");
+        assert_eq!(
+            fx.helper_runs().matches("new-public-account").count(),
+            1,
+            "{mode}: one account for both"
+        );
+        let _ = std::fs::write(fx.dir.join("release"), "1");
+    }
+    // It landed: the copy is there, and nothing is claimed again.
+    let fx = claim_fixture("col-cut-after", false, "ok");
+    let mut core = fx.killed("cut-after");
+    let st: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(st["copies"][0]["holding"], TEST_OTHER_PUB, "{st}");
+    let next = fx.claim(&mut core);
+    assert_eq!(next["already_held"], true, "{next}");
+    assert_eq!(fx.sends(), 1);
+    let _ = std::fs::write(fx.dir.join("release"), "1");
+    // Its answer was lost, with the app open: the same.
+    let fx = claim_fixture("col-lost", false, "ok");
+    fx.claim_mode("lost");
+    let mut core = fx.core();
+    let started = fx.claim(&mut core);
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap());
+    assert_eq!(
+        (&job["state"], &job["words"]),
+        (&json!("not_seen_yet"), &json!(MAYBE)),
+        "{job}"
+    );
+    assert_eq!(fx.claim(&mut core)["reused_not_seen_yet"], true);
+    assert_eq!(fx.sends(), 1);
 }
 
 /// Finding 10: a claim that landed after the app closed is found from its saved holding: the
@@ -6115,6 +6251,7 @@ fn a_note_or_name_starting_with_a_hyphen_reaches_the_helper_as_one_argument() {
         None,
         None,
     )
+    .0
     .unwrap();
     let args = last_args();
     assert!(args.lines().any(|a| a == "--name=-Zero-"), "{args}");
@@ -7337,6 +7474,7 @@ fails() {{
   case "$(cat "{dir}/$1-mode" 2>/dev/null)" in
     no-r0vm) echo "FAILED: ChunkTech piece 0 send failed: $revert: Failed to execute program: No such file or directory (os error 2)" >&2; exit 1 ;;
     old-r0vm) printf '%s\n' "FAILED: $revert: Failed to execute program: Your installation of the r0vm server is not compatible with your host's risc0-zkvm crate." "Do one of the following to fix this issue:" "" "* Run cargo risczero install" "" "risc0-zkvm version: 3.1.0" "r0vm server version: 3.0.5" >&2; exit 1 ;;
+    cut) echo "SENDING_TX {TEST_TX}" >&2; touch "{dir}/at"; while [ ! -e "{dir}/release" ]; do sleep 0.05; done; exit 1 ;;
     gone) echo "FAILED: Could not read /gone/picture.png: No such file or directory" >&2; exit 1 ;;
   esac
 }}
@@ -7599,6 +7737,56 @@ fn a_create_whose_prover_fails_gets_proving_tools_words_and_is_kept() {
         "one staging account: {r}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The collection itself was being sent when the app was killed (0.8.3): the first Resume says it
+/// may still arrive and sends nothing, the second one is the person's yes.
+#[cfg(unix)]
+#[test]
+fn a_create_cut_off_around_its_send_asks_before_it_sends_again() {
+    use crate::collections::{CollectionsLocalState, PendingCreateState};
+    let dir = temp_dir("col-create-cut");
+    let helper = create_prover_helper(&dir);
+    let (rpc, faucet) = empty_chain_and_faucet();
+    let cfg = test_cfg(&rpc.url, &format!("{}/faucet/pioneers", faucet.url));
+    let pending = PendingCreateState {
+        name: "Orbit Postcards".to_owned(),
+        copies: 12,
+        step: "init".to_owned(),
+        uri: Some(LIST_CID_A.to_owned()),
+        faucet_tx: Some("22".repeat(32)),
+        ..Default::default()
+    };
+    CollectionsLocalState::set_pending_create(&dir, Some(pending)).unwrap();
+    std::fs::write(dir.join("init-mode"), "cut").unwrap();
+    let resume = |core: &mut PioneersCore| -> Value {
+        let args = r#"{"resume":true}"#;
+        serde_json::from_str(&core.start(&Caller::Host, "collection_create", args)).unwrap()
+    };
+    let mut core = PioneersCore::with_config(dir.clone(), cfg.clone(), Some(helper.clone()));
+    assert_eq!(resume(&mut core)["ok"], true);
+    wait_for_file(&dir.join("at"));
+    std::fs::write(dir.join("init-mode"), "").unwrap();
+    let copy = dir.join("reopened-1");
+    copy_data(&dir, &copy);
+    let sends = || {
+        let runs = std::fs::read_to_string(dir.join("helper-runs.txt")).unwrap_or_default();
+        runs.matches("collection-init").count()
+    };
+    let mut core = PioneersCore::with_config(copy.clone(), cfg, Some(helper));
+    let first = resume(&mut core);
+    let job = wait_for_job(&mut core, first["job_id"].as_str().unwrap());
+    assert_eq!(
+        job["error"],
+        "This collection may still be on its way. Give it a few minutes. If it doesn't show up, press Resume again.",
+        "{job}"
+    );
+    assert_eq!(sends(), 1);
+    let second = resume(&mut core);
+    let job = wait_for_job(&mut core, second["job_id"].as_str().unwrap());
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(sends(), 2);
+    let _ = std::fs::write(dir.join("release"), "1");
 }
 
 #[test]
