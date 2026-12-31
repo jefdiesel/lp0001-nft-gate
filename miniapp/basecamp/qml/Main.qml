@@ -61,6 +61,7 @@ Item {
     property bool deployedKnown: false
     // Built-in wallet: the core answered status, its sync (Ui.coreSyncView), and what it showed.
     property bool coreAnswered: false
+    property bool networkFailed: false
     property var coreSync: ({ known: false, fresh: false, running: false, seconds: 0, busy: false, error: "" })
     property bool coreHelperInstalled: false
     property string coreWalletError: ""
@@ -1725,7 +1726,7 @@ Item {
         for (var i = 0; i < 2 && typeof cur === "string"; i++) {
             try { cur = JSON.parse(cur) } catch (e) { break }
         }
-        return cur
+        return Ui.plainAnswer(cur)
     }
 
     function setFaucetFieldAddress(addr) {
@@ -2012,6 +2013,8 @@ Item {
                 var view = Ui.coreSyncView(st)
                 coreAnswered = true
                 coreSync = view
+                if (view.error !== "") networkFailed = true
+                else if (networkFailed && !view.running) { networkFailed = false; readAgainWhatFailed() }
                 if (balanceCheckAskedMs > 0 && !usingNamesWallet
                         && ((Number(st.synced_at_ms) || 0) >= balanceCheckAskedMs
                             || (view.error !== "" && !view.running && (view.finishedMs === 0 || view.finishedMs >= balanceCheckAskedMs))
@@ -2367,9 +2370,16 @@ Item {
                 syncOwnRoomEntry()
                 resolveRoomEntryNames(roomEntries)
             } else {
-                roomError = (res && res.error) ? String(res.error) : "Could not read the room."
+                roomError = (res && res.error) ? Ui.plainError(res.error) : "Could not read the room."
             }
         })
+    }
+
+    // The network is back after its errors: what failed is read again.
+    function readAgainWhatFailed() {
+        if (artState === "error") loadCollectionArt()
+        if (roomError !== "" && !roomLoading) refreshRoomList()
+        if (collectionsError !== "" && !collectionsLoading) refreshCollections(null)
     }
 
     // ── Connect wallet via SDK (with in-app approval for built-in wallet) ────
@@ -7053,7 +7063,7 @@ Item {
 
                             Text {
                                 textFormat: Text.PlainText
-                                text: root.collectionsLoaded ? ("(" + String(root.mergedCollections.length) + ")") : ""
+                                text: root.collectionsLoaded && (root.collectionsError === "" || root.mergedCollections.length > 0) ? ("(" + String(root.mergedCollections.length) + ")") : ""
                                 color: look.dim
                                 font.family: look.sans
                                 font.pixelSize: look.px(15)

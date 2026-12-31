@@ -1461,10 +1461,32 @@ export function walletAddressLine(o) {
     return "Creating wallet…"
 }
 
+// What a failed connection looks like in the core's and the helper's own errors.
+var NET_WORDS = /Network Error|https?:\/\/\S+: |Unexpected EOF|connection (closed|refused|reset)|Dns Failed|timed out reading|Could not reach the (sequencer|network)/i
+
+/// An error for the person (0.10.6): addresses and the network's own error are left out, the rest
+/// is said as it was.
+export function plainError(text) {
+    var said = String(text || "")
+    if (!NET_WORDS.test(said)) return said
+    // Brackets with one pair inside: "(… (connection closed))".
+    said = said.replace(/\s*\((?:[^()]|\([^()]*\))*\)/g, function(m) { return NET_WORDS.test(m) ? "" : m })
+    return said.replace(/Could not reach the sequencer: .*$/, "Can't reach the network just now. Check your connection and try again.")
+}
+
+/// One answer with its error made plain. The full words stay in `error_detail`.
+export function plainAnswer(res) {
+    if (!res || typeof res !== "object" || typeof res.error !== "string") return res
+    var plain = plainError(res.error)
+    if (plain !== res.error) { res.error_detail = res.error; res.error = plain }
+    return res
+}
+
 /// The sync line under the address (empty when the numbers are current).
 export function walletSyncLine(view) {
     if (!view) return ""
     if (view.running) return "Syncing with the testnet… " + formatElapsed(view.seconds)
+    if (view.error && NET_WORDS.test(view.error)) return "Can't reach the testnet just now. Trying again shortly."
     if (view.error) return "Couldn't sync with the testnet (" + view.error + "). Trying again shortly."
     if (view.busy) return "Balances update when the current transaction finishes."
     if (view.known && !view.fresh) return "Updating after your transaction…"

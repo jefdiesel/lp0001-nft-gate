@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as MintUi from '../basecamp/qml/mint_ui.mjs';
+import * as Ui from '../basecamp/qml/pioneers_ui.mjs';
 import { loadMain } from './main-qml-harness.mjs';
 
 const DOWN = { ok: false, unreachable: true, error: 'Could not reach the faucet (https://lez.itsremi.app/faucet/pioneers: Dns Failed: resolve dns name). Check your connection and try again.' };
@@ -28,4 +29,40 @@ test('step 1 shows those words, never an address or a network error', () => {
   h.main.requestTestLez();
   h.take('faucet').reply(DOWN);
   assert.equal(h.main.faucetLine, 'Could not reach the faucet. Check your connection and try again.');
+});
+
+test('0.10.6: no address or raw network error reaches the person', () => {
+  const raw = 'Could not reach the sequencer: https://rpc.example/x: Network Error: Unexpected EOF';
+  assert.equal(Ui.plainError(raw), "Can't reach the network just now. Check your connection and try again.");
+  assert.equal(Ui.plainError('Could not check the chain for this collection (Could not reach the sequencer: https://a: Network Error: x (y)). Press Resume to try again.'),
+    'Could not check the chain for this collection. Press Resume to try again.');
+  for (const kept of ['Sold out (3 / 3).', 'timeout', 'room: full', '']) assert.equal(Ui.plainError(kept), kept);
+  assert.equal(Ui.walletSyncLine({ error: 'Could not reach the network to check your account. (connection closed before message completed)' }),
+    "Can't reach the testnet just now. Trying again shortly.");
+  assert.equal(Ui.walletSyncLine({ error: 'odd' }), "Couldn't sync with the testnet (odd). Trying again shortly.");
+  // The room, the list of collections and a faucet that didn't answer, through the app.
+  const h = loadMain({ stubMode: '', faucetUrl: 'https://f.example', activePublicAccount: 'Acc' });
+  const m = h.main;
+  assert.equal(m.parseJson(JSON.stringify({ ok: false, error: raw })).error_detail, raw);
+  m.refreshCollections(null);
+  h.take('collections_list').reply(DOWN);
+  assert.equal(m.collectionsError, "Can't reach the list of collections just now. Check your connection, then press Refresh.");
+  m.requestTestLez();
+  h.take('faucet').reply(LATE);
+  assert.match(m.faucetLine, /^The faucet didn't answer/);
+});
+
+test('0.10.6: when the network is back, what failed is read again by itself, once', () => {
+  const h = loadMain({ stubMode: '', artState: 'error', roomError: 'x', collectionsError: 'x', roomProgram: 'R' });
+  const m = h.main;
+  const read = [];
+  for (const f of ['loadCollectionArt', 'refreshRoomList', 'refreshCollections']) m[f] = () => read.push(f);
+  const status = (sync) => { m.refreshCoreStatus(null); h.take('status').reply({ ok: true, sync: { known: true, ...sync } }); };
+  status({ error: 'Could not reach the network to check your account.' });
+  status({ running: true });
+  assert.deepEqual(read, []);
+  status({ fresh: true });
+  assert.deepEqual(read, ['loadCollectionArt', 'refreshRoomList', 'refreshCollections']);
+  status({ fresh: true });
+  assert.equal(read.length, 3);
 });

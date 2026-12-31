@@ -33,7 +33,7 @@ export var FAUCET_SENT = "Test LEZ is on its way. Claim turns on once it arrives
 // own error, which nobody needs. No answer in time: it may have paid, so nobody is told it didn't.
 export function faucetWords(res) {
     var said = cleanText(String((res && (res.error || res.message)) || ""), 300)
-    if (said === "" || /timed? ?out/i.test(said)) return "The faucet didn't answer. If it paid, the LEZ shows here in a few minutes. If not, ask again then."
+    if (said === "" || /timed? ?out/i.test(said + String((res && res.error_detail) || ""))) return "The faucet didn't answer. If it paid, the LEZ shows here in a few minutes. If not, ask again then."
     if (res.unreachable === true) return "Could not reach the faucet. Check your connection and try again."
     return said
 }

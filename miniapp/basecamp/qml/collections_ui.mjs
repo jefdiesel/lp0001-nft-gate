@@ -1329,6 +1329,9 @@ export function newOwnCollection(items, name, before) {
 }
 
 export function listErrorLine(res) {
+    // The list comes from the faucet's address: nobody asked the faucet for anything here.
+    if (res && res.unreachable === true || /^Could not reach the faucet/.test(String((res && res.error) || "")))
+        return "Can't reach the list of collections just now. Check your connection, then press Refresh."
     return replyError(res, "Could not load collections right now. Press Refresh to try again.")
 }
 
