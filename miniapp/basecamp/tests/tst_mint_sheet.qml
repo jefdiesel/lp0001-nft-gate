@@ -66,6 +66,16 @@ Item {
             press("Get test LEZ"); tryVerify(function() { return find(it, "Test LEZ is on its way. Claim turns on once it arrives.") !== null })
             verify(fake.calls[1][1].indexOf("key-of-2jAr") > 0)
         }
+        // 0.10.6: another one asked for by the same app takes the place of one nobody claimed yet.
+        function test_the_one_asked_for_last_is_shown() {
+            fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "running", words: "Claiming your NFT…" }] }
+            ask(); tryCompare(it, "phase", "ask")
+            it.open("r2", { version: "1", config: "Cfg", prompt: "Second one" }, "zombies_ui"); compare(it.request.id, "r2"); verify(!find(it, "Claim").live); tryCompare(it, "phase", "ask")
+            compare(fake.answers.length, 1); compare(fake.answers[0][0], "r1"); compare(fake.answers[0][1].state, "cancelled")
+            // Not by another app, and not while it is being claimed.
+            it.open("r3", asked, "other_ui"); compare(it.request.id, "r2"); compare(fake.answers[1][0], "r3"); compare(fake.answers[1][1].message, "Logos Pioneers has another NFT open. Claim or cancel that one first.")
+            press("Claim"); compare(it.phase, "claiming"); it.open("r4", asked, "zombies_ui"); compare(it.request.id, "r2"); compare(fake.answers[2][1].message, "Logos Pioneers is already claiming an NFT. Try again when it is done.")
+        }
         // 0.10.5: LEZ that was sent isn't asked for a second time while it is on its way.
         function test_sent_lez_is_not_asked_for_twice() {
             var poor = quote(false); poor.balance = "0"

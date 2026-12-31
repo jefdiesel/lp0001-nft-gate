@@ -4955,6 +4955,19 @@ Item {
         onHeightChanged: root.picViewMoved()
         onWidthChanged: root.picViewMoved()
 
+        // Tab goes to a button further down: the page follows it (0.10.6).
+        readonly property Item focused: Window.activeFocusItem
+        onFocusedChanged: Qt.callLater(followFocus)
+        function followFocus() {
+            var f = focused
+            for (var p = f; p && p !== mainCol; p = p.parent) {}
+            if (!f || !p || f.height > height) return
+            var top = f.mapToItem(contentItem, 0, 0).y
+            if (top >= contentY && top + f.height <= contentY + height) return
+            var to = top < contentY ? top - 24 : top + f.height + 24 - height
+            contentY = Math.max(0, Math.min(to, contentHeight - height))
+        }
+
         ColumnLayout {
             id: mainCol
             x: root.pageEdge
@@ -7485,7 +7498,7 @@ Item {
                                 code: true
                                 hint: "e.g. K7QH-2MXA"
                                 text: root.portraitSeed
-                                onTextChanged: root.portraitSeed = text
+                                onTextChanged: { if (text !== root.portraitSeed) root.portraitError = ""; root.portraitSeed = text }
                                 onAccepted: root.generatePortraits("generate", null)
                             }
 
@@ -7526,7 +7539,7 @@ Item {
                             code: true
                             hint: PortUi.DEFAULT_COUNT
                             text: root.portraitCount
-                            onTextChanged: root.portraitCount = text
+                            onTextChanged: { if (text !== root.portraitCount) root.portraitError = ""; root.portraitCount = text }
                             onAccepted: root.generatePortraits("generate", null)
                         }
 
@@ -7564,7 +7577,9 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
-                            visible: root.portraitError !== ""
+                            // Not a second time what already stands under its box.
+                            visible: root.portraitError !== "" && !(root.portraitSeed !== "" && root.portraitError === root.portraitSeedCheck.error)
+                                && !(root.portraitCount !== "" && root.portraitError === root.portraitCountCheck.error)
                             Layout.fillWidth: true
                             text: root.portraitError
                             color: look.brass

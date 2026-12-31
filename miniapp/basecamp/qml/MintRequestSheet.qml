@@ -72,8 +72,13 @@ Rectangle {
 
     function open(requestId, params, requester) {
         var p = MintUi.plain(params)
-        if (busy) {
-            host.respondTo(requestId, MintUi.answer(false, "refused", MintUi.BUSY, p))
+        // The same app asks for another one while this one only waits for Claim: the new one is
+        // what the person wants to see. Another app never takes the place of what is on screen.
+        if (busy && phase !== "claiming" && request.requester !== "" && String(requester || "") === request.requester) {
+            if (namesBusy) host.stopNamesPayment()
+            respond(MintUi.answer(false, "cancelled", MintUi.REPLACED, request.params))
+        } else if (busy) {
+            host.respondTo(requestId, MintUi.answer(false, "refused", phase === "claiming" ? MintUi.BUSY : MintUi.WAITING, p))
             return
         }
         request = { id: requestId, params: p, requester: String(requester || ""), received: Date.now() }

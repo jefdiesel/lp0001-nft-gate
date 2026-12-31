@@ -28,6 +28,7 @@ Rectangle {
         font.pixelSize: field.code ? field.size - 1 : field.size
         clip: true
         selectByMouse: true
+        activeFocusOnTab: true
         onAccepted: field.accepted()
         onTextChanged: if (!activeFocus) cursorPosition = 0
     }
