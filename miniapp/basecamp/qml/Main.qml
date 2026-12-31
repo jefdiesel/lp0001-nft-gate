@@ -1227,6 +1227,8 @@ Item {
             var res = parseJson(raw)
             var read = res && res.ok === true && Array.isArray(res.claims)
             if (read) takeFinisherClaims(res.claims)
+            // The page under the sheet: its list wasn't read yet when the request opened it (0.10.8).
+            if (!collectionsLoaded && !collectionsLoading) refreshCollections(null)
             if (!finIntent || finIntent.id !== askedFor || finIntent.answered === true) return
             // The headline names the game when the saved claims know it (0.7.2).
             if (read && String(finIntent.title || "") === "") {
@@ -7182,7 +7184,7 @@ Item {
 
                         Text {
                             textFormat: Text.PlainText
-                            visible: !root.collectionsLoading && root.collectionsError === "" && root.collectionsNotice === "" && root.mergedCollections.length === 0
+                            visible: root.collectionsLoaded && !root.collectionsLoading && root.collectionsError === "" && root.collectionsNotice === "" && root.mergedCollections.length === 0
                             Layout.fillWidth: true
                             text: ColUi.EMPTY_COLLECTIONS_LINE
                             color: look.dim

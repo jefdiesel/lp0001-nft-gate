@@ -2449,3 +2449,11 @@ test("test LEZ sent to another account leaves this wallet's own claim open (0.10
     assert.equal(mine.faucetState, "waiting")
   }
 })
+
+test("a refused game claim still gets the page under it its list of collections (0.10.8)", () => {
+  const h = loadMain({ stubMode: "" })
+  h.main.finisherIntentArrived("r1", {}, "lns_browser")
+  h.take("finisher").reply({ ok: true, claims: [] })
+  h.take("collections_list")
+  assert.match(MAIN_QML, /visible: root\.collectionsLoaded && [^\n]*mergedCollections\.length === 0\n[^\n]*\n\s*text: ColUi\.EMPTY_COLLECTIONS_LINE/)
+})

@@ -5,7 +5,7 @@
 // prints the copy. Pure Qt 6.9.2 / 6.11 V4 JavaScript (no ?., ??, BigInt, generators,
 // async/await, class, TextEncoder, or reserved words after a dot).
 
-import { cleanText, formatNumber, shortAccount, stripPrefix } from "./collections_ui.mjs"
+import { appTitle, cleanText, formatNumber, shortAccount, stripPrefix } from "./collections_ui.mjs"
 
 export var INTENT = "lez.game.finish"
 export var INTENT_VERSION = "1"
@@ -320,7 +320,7 @@ export function earnLine(finisher) {
 
 // Who asked, as Basecamp names the app (shown on the sheet; never acted on).
 export function askedByLine(requester) {
-    var r = shownText(requester, 64)
+    var r = shownText(appTitle(requester), 64)
     return "Asked by " + (r !== "" ? r : "another app") + " in Basecamp"
 }
 

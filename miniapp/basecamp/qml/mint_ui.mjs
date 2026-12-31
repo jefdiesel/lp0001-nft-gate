@@ -3,7 +3,7 @@
 // over a collection and what the person typed; Logos Pioneers shows one sheet and claims the
 // copy. Pure Qt 6.9.2 / 6.11 V4 JavaScript (no ?., ??, BigInt, generators, async/await, class).
 
-import { cleanText, drawnPicture, formatNumber, shortAccount } from "./collections_ui.mjs"
+import { appTitle, cleanText, drawnPicture, formatNumber, shortAccount } from "./collections_ui.mjs"
 
 export var INTENT = "lez.nft.mint"
 // Basecamp gives a provider 10 minutes to answer: answer by 9.
@@ -62,11 +62,7 @@ export function answer(ok, state, message, p) {
 function lez(v) { return formatNumber(String(v)) + " LEZ" }
 
 // The asking app as people know it: Basecamp hands over its module name only.
-var APP_NAMES = { "zombies_ui": "Zombies" }
-export function appLabel(requester) {
-    var r = String(requester || "")
-    return Object.prototype.hasOwnProperty.call(APP_NAMES, r) ? APP_NAMES[r] : cleanText(r, 64)
-}
+export function appLabel(requester) { return cleanText(appTitle(requester), 64) }
 
 // "draw://<module>/<prompt>" for a collection whose copies are drawn from their prompt, else "".
 export function pictureUri(p) { return drawnPicture(p) }

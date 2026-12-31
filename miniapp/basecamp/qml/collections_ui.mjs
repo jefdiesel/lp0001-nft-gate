@@ -1294,6 +1294,13 @@ export function noAnswer(res) {
     return res.ok !== true && /^\s*(timeout|timed out)\.?\s*$/i.test(String(res.error || ""))
 }
 
+// An app's name as people know it, for the module names Basecamp hands over; else what it gave.
+var APP_TITLES = { "zombies_ui": "Zombies", "lns_browser": "LNS Browser" }
+export function appTitle(requester) {
+    var r = String(requester || "")
+    return Object.prototype.hasOwnProperty.call(APP_TITLES, r) ? APP_TITLES[r] : r
+}
+
 // The core's own words for a failed call, or `fallback` when it gave none.
 export function replyError(res, fallback) {
     if (noAnswer(res) || !res.error) return fallback

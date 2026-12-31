@@ -187,6 +187,8 @@ test('a Finisher collection says how to earn one instead of a Claim button', () 
   assert.equal(FinUi.finishToEarnLine(''), 'Finish this game in LNS Browser to earn one');
   assert.equal(FinUi.sheetTitle(''), 'Claim your Finisher NFT for this game');
   assert.equal(FinUi.askedByLine('LNS Browser'), 'Asked by LNS Browser in Basecamp');
+  // What Basecamp really hands over is the module name (0.10.8).
+  assert.equal(FinUi.askedByLine('lns_browser'), 'Asked by LNS Browser in Basecamp');
 
   const list = [
     {
