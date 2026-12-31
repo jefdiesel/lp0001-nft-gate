@@ -406,7 +406,7 @@ test('views: the screens in Main.qml', () => {
   // The views hide the rest of the tab, but never a Finisher sheet.
   assert.ok(MAIN_QML.includes('id: finSheetCard\n                    visible: root.finIntent !== null\n'));
   assert.ok(MAIN_QML.includes('visible: root.colListShown\n                    Layout.fillWidth: true\n                    implicitHeight: listCardCol.implicitHeight + 28'));
-  assert.ok(MAIN_QML.includes('visible: root.colListShown && root.heldCopies.length > 0'));
+  assert.ok(MAIN_QML.includes('visible: root.colListShown && (root.heldCopies.length > 0 || root.sentMint !== null)'));
   // Every text in the views is plain.
   const views = MAIN_QML.slice(MAIN_QML.indexOf('// ── Item view (0.8.1)'), MAIN_QML.indexOf('// Non-entrant notice'));
   assert.equal((views.match(/textFormat: Text\.PlainText/g) || []).length, (views.match(/^\s+Text \{$/gm) || []).length);

@@ -1468,6 +1468,7 @@ var NET_WORDS = /Network Error|https?:\/\/\S+: |Unexpected EOF|connection (close
 /// is said as it was.
 export function plainError(text) {
     var said = String(text || "")
+    if (/^Invalid JSON from sequencer/.test(said)) return "The network gave an answer that can't be read. Try again in a minute."
     if (!NET_WORDS.test(said)) return said
     // Brackets with one pair inside: "(… (connection closed))".
     said = said.replace(/\s*\((?:[^()]|\([^()]*\))*\)/g, function(m) { return NET_WORDS.test(m) ? "" : m })

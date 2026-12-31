@@ -62,6 +62,8 @@ Item {
     // Built-in wallet: the core answered status, its sync (Ui.coreSyncView), and what it showed.
     property bool coreAnswered: false
     property bool networkFailed: false
+    // An NFT claimed for another app that was sent and isn't in a block yet (0.10.6), until it is.
+    property var sentMint: null
     property var coreSync: ({ known: false, fresh: false, running: false, seconds: 0, busy: false, error: "" })
     property bool coreHelperInstalled: false
     property string coreWalletError: ""
@@ -770,6 +772,14 @@ Item {
         repeat: true
         running: root.stubMode === "" && root.addBusy && root.addJobId !== ""
         onTriggered: root.pollCollectionCreateJob()
+    }
+
+    // An NFT that was sent: its copy is looked for while Collections is open.
+    Timer {
+        interval: 20000
+        repeat: true
+        running: root.stubMode === "" && root.sentMint !== null && root.colListShown && root.activeTab === ColUi.TAB_COLLECTIONS
+        onTriggered: root.lookForSentMint()
     }
 
     // While a held copy waits for its print block: one quiet held-copies read a tick (0.9.0).
@@ -3797,6 +3807,14 @@ Item {
         heldCopiesKnown = true
         pendingCreate = stRes.pending_create || null
         colSentClaims = ColUi.sentClaimsFrom(stRes)
+        if (sentMint && heldCopies.some(function(c) { return c && c.prompt === sentMint.prompt })) sentMint = null
+    }
+
+    function lookForSentMint() {
+        if (collectionsLoading || heldCopiesReading) return
+        // The core lets the same words be sent again after 10 minutes.
+        if (sentMint && Date.now() - sentMint.sentMs > 10 * 60000) { sentMint = null; return }
+        refreshHeldCopies()
     }
 
     function ensureHeldThumbs() {
@@ -6111,7 +6129,7 @@ Item {
                 // Your copies (verified on chain)
                 Rectangle {
                     // Anyone holding copies (a Finisher NFT needs no room entry).
-                    visible: root.colListShown && root.heldCopies.length > 0
+                    visible: root.colListShown && (root.heldCopies.length > 0 || root.sentMint !== null)
                     Layout.fillWidth: true
                     implicitHeight: copiesCardCol.implicitHeight + 28
                     radius: 8
@@ -6133,9 +6151,21 @@ Item {
                             font.weight: Font.DemiBold
                         }
 
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.sentMint !== null
+                            Layout.fillWidth: true
+                            text: root.sentMint ? "“" + root.sentMint.prompt + "” was sent and isn't in a block yet. It shows here once it is." : ""
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
                         // A grid of picture cards (0.8.1): wraps to two a row in a narrow window. A card
                         // opens the copy's item view.
                         Flow {
+                            visible: root.heldCopies.length > 0
                             Layout.fillWidth: true
                             spacing: 12
 
@@ -9972,6 +10002,7 @@ Item {
         namesWallet: root.namesWalletAvailable
         onPictureUriChanged: root.ensureCidThumb(pictureUri)
         onLanded: root.refreshCollections(null)
+        onOnItsWay: prompt => root.sentMint = { prompt: prompt, sentMs: Date.now() }
         onPaid: root.refreshActiveWalletBalances()
         picture: Component {
             ColThumbCanvas {

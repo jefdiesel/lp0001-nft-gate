@@ -36,6 +36,7 @@ test('0.10.6: no address or raw network error reaches the person', () => {
   assert.equal(Ui.plainError(raw), "Can't reach the network just now. Check your connection and try again.");
   assert.equal(Ui.plainError('Could not check the chain for this collection (Could not reach the sequencer: https://a: Network Error: x (y)). Press Resume to try again.'),
     'Could not check the chain for this collection. Press Resume to try again.');
+  assert.equal(Ui.plainError('Invalid JSON from sequencer: expected value at line 1'), "The network gave an answer that can't be read. Try again in a minute.");
   for (const kept of ['Sold out (3 / 3).', 'timeout', 'room: full', '']) assert.equal(Ui.plainError(kept), kept);
   assert.equal(Ui.walletSyncLine({ error: 'Could not reach the network to check your account. (connection closed before message completed)' }),
     "Can't reach the testnet just now. Trying again shortly.");
@@ -65,4 +66,21 @@ test('0.10.6: when the network is back, what failed is read again by itself, onc
   assert.deepEqual(read, ['loadCollectionArt', 'refreshRoomList', 'refreshCollections']);
   status({ fresh: true });
   assert.equal(read.length, 3);
+});
+
+test('0.10.6: an NFT that was sent shows in Collections until its copy does', () => {
+  const h = loadMain({ stubMode: '', activeTab: 'collections' });
+  const m = h.main;
+  m.ensureHeldThumbs = () => {};
+  m.sentMint = { prompt: 'blue one', sentMs: h.clock.now };
+  m.lookForSentMint();
+  h.take('collections_state').reply({ ok: true, copies: [{ prompt: 'other one' }] });
+  assert.equal(m.sentMint.prompt, 'blue one');
+  m.lookForSentMint();
+  h.take('collections_state').reply({ ok: true, copies: [{ prompt: 'other one' }, { prompt: 'blue one' }] });
+  assert.equal(m.sentMint, null);
+  m.sentMint = { prompt: 'lost one', sentMs: h.clock.now - 11 * 60000 };
+  m.lookForSentMint();
+  assert.equal(m.sentMint, null);
+  assert.equal(h.waiting('collections_state'), 0);
 });

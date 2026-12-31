@@ -61,6 +61,8 @@ Rectangle {
     readonly property bool beside: !narrow && besideY + barCol.implicitHeight + 24 <= height
 
     signal landed()
+    // Sent, and no block showed it while the sheet waited.
+    signal onItsWay(string prompt)
     // LEZ may have been spent: the page reads its balances again.
     signal paid()
 
@@ -106,6 +108,7 @@ Rectangle {
         tone = data.state === "landed" ? "good" : (data.ok === true ? "pending" : "bad")
         respond(data)
         if (data.state === "landed") landed()
+        else if (data.state === "working") onItsWay(String(data.prompt || ""))
         if (quote) paid()
     }
 
