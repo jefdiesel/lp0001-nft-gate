@@ -4520,7 +4520,12 @@ Item {
         radius: 6
         color: viewCardArea.containsMouse && opens ? root.look.raised : root.look.slate
         border.width: 1
-        border.color: card && card.yours ? root.look.brass : root.look.line
+        border.color: activeFocus || (card && card.yours) ? root.look.brass : root.look.line
+        activeFocusOnTab: opens
+        Accessible.role: Accessible.Button
+        Accessible.name: card ? String(card.numberLine || "") : ""
+        Keys.onReturnPressed: if (opens) root.openCopyView(card.holding, "collection")
+        Keys.onSpacePressed: if (opens) root.openCopyView(card.holding, "collection")
         opacity: card && card.printed === false ? 0.7 : 1
 
         ColumnLayout {
@@ -5029,8 +5034,8 @@ Item {
                     height: implicitHeight
                     radius: 6
                     color: isActive ? look.brass : (tabPioneerArea.containsMouse ? look.raised : look.card)
-                    border.width: isActive ? 0 : 1
-                    border.color: look.line
+                    border.width: activeFocus ? 2 : (isActive ? 0 : 1)
+                    border.color: activeFocus ? (isActive ? look.ink : look.brass) : look.line
                     activeFocusOnTab: true
                     Accessible.role: Accessible.PageTab
                     Accessible.name: "Your Pioneer"
@@ -5066,8 +5071,8 @@ Item {
                     height: implicitHeight
                     radius: 6
                     color: isActive ? look.brass : (tabCollectionsArea.containsMouse ? look.raised : look.card)
-                    border.width: isActive ? 0 : 1
-                    border.color: look.line
+                    border.width: activeFocus ? 2 : (isActive ? 0 : 1)
+                    border.color: activeFocus ? (isActive ? look.ink : look.brass) : look.line
                     activeFocusOnTab: true
                     Accessible.role: Accessible.PageTab
                     Accessible.name: "Collections"
@@ -5103,8 +5108,8 @@ Item {
                     height: implicitHeight
                     radius: 6
                     color: isActive ? look.brass : (tabPortraitsArea.containsMouse ? look.raised : look.card)
-                    border.width: isActive ? 0 : 1
-                    border.color: look.line
+                    border.width: activeFocus ? 2 : (isActive ? 0 : 1)
+                    border.color: activeFocus ? (isActive ? look.ink : look.brass) : look.line
                     activeFocusOnTab: true
                     Accessible.role: Accessible.PageTab
                     Accessible.name: "Portraits"
@@ -6149,7 +6154,12 @@ Item {
                                     radius: 6
                                     color: heldCardArea.containsMouse ? look.raised : look.slate
                                     border.width: 1
-                                    border.color: heldCardArea.containsMouse ? look.brass : look.line
+                                    border.color: heldCardArea.containsMouse || activeFocus ? look.brass : look.line
+                                    activeFocusOnTab: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: String(modelData.name || "NFT") + " #" + String(modelData.copy_number || "")
+                                    Keys.onReturnPressed: root.openCopyView(heldCard.modelData.holding, "copies")
+                                    Keys.onSpacePressed: root.openCopyView(heldCard.modelData.holding, "copies")
 
                                     ColumnLayout {
                                         id: heldCardCol
@@ -7750,12 +7760,15 @@ Item {
                                     PortraitCanvas {
                                         pixel: 3
                                         pixels: index < root.portraits.length ? root.portraits[index].pixels : null
-                                        selected: root.portraitBig === index
+                                        selected: root.portraitBig === index || activeFocus
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: "Portrait " + (index + 1)
+                                        Keys.onReturnPressed: root.openPortrait(index)
+                                        Keys.onSpacePressed: root.openPortrait(index)
                                         MouseArea {
                                             anchors.fill: parent
                                             cursorShape: Qt.PointingHandCursor
-                                            Accessible.role: Accessible.Button
-                                            Accessible.name: "Portrait " + (index + 1)
                                             onClicked: root.openPortrait(index)
                                         }
                                     }
