@@ -1297,6 +1297,10 @@ export function noAnswer(res) {
 // The core's own words for a failed call, or `fallback` when it gave none.
 export function replyError(res, fallback) {
     if (noAnswer(res) || !res.error) return fallback
+    // The core's words for a picture of the wrong size, said the way a person would (0.10.8).
+    var size = /(?:Image|PNG) dimensions \(([0-9]+)x([0-9]+)\) are outside allowed bounds \(1\.\.=([0-9]+)\)\./.exec(String(res.error))
+    if (size) return "That picture is " + formatNumber(size[1]) + " × " + formatNumber(size[2]) + " px. Choose one of at most "
+        + formatNumber(size[3]) + " px a side."
     return cleanText(String(res.error), 220)
 }
 

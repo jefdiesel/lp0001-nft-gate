@@ -558,3 +558,10 @@ test('0.9: a referee-printed copy waits for its print block until the core has l
   assert.equal(ColUi.blockPollDue([waiting], t0, t0 + 179999), true);
   assert.equal(ColUi.blockPollDue([waiting], t0, t0 + 180000), false, 'time is up');
 });
+
+test('a picture of the wrong size is refused in plain words (0.10.8)', () => {
+  const says = (e) => ColUi.replyError({ ok: false, error: e }, 'x');
+  assert.equal(says('PNG dimensions (3000x20) are outside allowed bounds (1..=2048).'), 'That picture is 3,000 × 20 px. Choose one of at most 2,048 px a side.');
+  assert.equal(says('Image dimensions (0x5) are outside allowed bounds (1..=2048).'), 'That picture is 0 × 5 px. Choose one of at most 2,048 px a side.');
+  assert.equal(says('That picture file is empty.'), 'That picture file is empty.');
+});
