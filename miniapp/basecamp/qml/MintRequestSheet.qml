@@ -58,7 +58,16 @@ Rectangle {
     // Only to an account the chain knows already: a new one is paid by its initial key (the faucet).
     readonly property bool canAskNames: namesWallet && phase === "ask" && quote !== null && quote.enough !== true && /[1-9]/.test(String(quote.balance || ""))
     readonly property string shortWords: phase === "ask" && model ? model.short : ""
-    readonly property bool beside: !narrow && besideY + barCol.implicitHeight + 24 <= height
+    // Beside the picture until it doesn't fit there, then at the window's edge until the window or
+    // the request changes. Worked out as a step, not a binding: the words wrap differently in the
+    // two places, so each could make the other true, for ever (0.10.6).
+    property bool tooTall: false
+    readonly property bool beside: !narrow && !tooTall
+    readonly property bool overBeside: beside && besideY + barCol.implicitHeight + 24 > height
+    onOverBesideChanged: Qt.callLater(settle)
+    onWidthChanged: { tooTall = false; Qt.callLater(settle) }
+    onHeightChanged: { tooTall = false; Qt.callLater(settle) }
+    function settle() { if (overBeside) tooTall = true }
 
     signal landed()
     // Sent, and no block showed it while the sheet waited.
@@ -91,6 +100,8 @@ Rectangle {
         namesBusy = false
         namesAsk += 1
         page.contentY = 0
+        tooTall = false
+        Qt.callLater(settle)
         if (p.version !== "1") { end(MintUi.answer(false, "refused", MintUi.UPDATE, p)); return }
         check(0)
     }

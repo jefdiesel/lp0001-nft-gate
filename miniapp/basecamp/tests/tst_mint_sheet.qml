@@ -73,6 +73,15 @@ Item {
             for (var words of [addLez, "Get test LEZ", "Cancel", "Claim"]) { var b = find(it, words); verify(b, words); var x = b.mapToItem(it, 0, 0).x; verify(x >= 0 && x + b.width <= d.w, words + " ends at " + (x + b.width) + " of " + d.w) }
             for (var t of ["mintShort", "mintLine"]) { var s = findChild(it, t); verify(!s.visible || s.mapToItem(it, s.width, 0).x <= d.w, t) }
         }
+        // 0.10.6: every size settles. At some, the bar fitted beside the picture only while it wasn't there.
+        function test_every_window_size_settles() {
+            fake.replies = { mint: [quote(false)] }; ask(); it.namesWallet = true; tryCompare(it, "phase", "ask")
+            for (var w = 560; w <= 1000; w += 20) for (var h = 420; h <= 860; h += 20) {
+                stage.width = w; stage.height = h; wait(0)
+                var bar = findChild(it, "mintBar"), was = [it.beside, bar.y, bar.height].join(); wait(0)
+                compare([it.beside, bar.y, bar.height].join(), was, w + "x" + h); verify(bar.y + bar.height <= h, w + "x" + h + " ends inside")
+            }
+        }
         // 0.10.6: another one asked for by the same app takes the place of one nobody claimed yet.
         function test_the_one_asked_for_last_is_shown() {
             fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "running", words: "Claiming your NFT…" }] }
