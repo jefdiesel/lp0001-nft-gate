@@ -40,6 +40,9 @@ pub const OFF: &str = "NFTs from a prompt aren't on this network yet.";
 pub const PROMPT_WORDS: &str =
     "Use 1 to 120 plain letters, numbers and signs, with at least one word.";
 pub const TAKEN: &str = "Someone already owns these words. Change them and try again.";
+/// The words stay with the account the copy was claimed into, also after it was sent (0.9.0).
+pub const SENT_AWAY: &str =
+    "You made this one and sent it to someone. Its words stay taken. Change them and try again.";
 pub const SOLD_OUT: &str = "All copies are taken.";
 pub const BUSY: &str = "Logos Pioneers is already claiming an NFT. Try again when it is done.";
 pub const HELPER: &str =
@@ -140,6 +143,24 @@ pub struct PromptMint {
 }
 
 impl PromptMint {
+    /// This landed claim as "Your copies" keeps a copy.
+    pub(crate) fn held_copy(&self) -> collections::HeldCopyRecord {
+        let m = self.clone();
+        collections::HeldCopyRecord {
+            config: m.config,
+            definition: m.definition,
+            name: m.name,
+            uri: m.uri,
+            holding: m.holding,
+            copy_number: m.number,
+            tx: m.tx,
+            block: m.block,
+            mint_program: m.mint_program,
+            records_copies: true,
+            ..Default::default()
+        }
+    }
+
     /// How a claim that was sent, or may have been, is told.
     fn on_its_way(&self) -> &'static str {
         if self.unsure {
@@ -233,13 +254,12 @@ where
 
 /// An account's nonce on chain (0 for one the chain doesn't know). None: not readable now.
 pub(crate) fn nonce_of(cfg: &NetworkConfig, account: &str) -> Option<u64> {
-    let v = crate::rpc::raw_rpc_call_within(
-        &cfg.rpc,
-        "getAccount",
-        json!([account]),
-        Duration::from_secs(10),
-    )
-    .ok()?;
+    nonce_within(cfg, account, Duration::from_secs(10))
+}
+
+pub(crate) fn nonce_within(cfg: &NetworkConfig, account: &str, within: Duration) -> Option<u64> {
+    let v =
+        crate::rpc::raw_rpc_call_within(&cfg.rpc, "getAccount", json!([account]), within).ok()?;
     if v.is_null() {
         return Some(0);
     }
@@ -338,7 +358,21 @@ where
         Err(_) => return Err(refusal(REFUSED, NO_CHAIN, &m)),
         Ok(Owner::Copy { holding, number }) => {
             let ours = earlier.filter(|e| !holding.is_empty() && e.holding == holding);
+            // Made here, and no longer in the account it was made into: sent away (0.9.0).
+            let sent = ours.is_some()
+                && matches!(
+                    collections::check_claim_holding_with(
+                        cfg.nft_program.trim(),
+                        &holding,
+                        &m.definition,
+                        &mut view
+                    ),
+                    Ok(collections::HoldingCheck::Empty)
+                )
+                && view(&holding, cfg.nft_program.trim())
+                    .is_ok_and(|raw| raw.is_some_and(|r| !r.is_empty()));
             return Err(match ours {
+                Some(_) if sent => refusal(STATE_TAKEN, SENT_AWAY, &m),
                 Some(_) => match land(data_dir, &m, &holding, number) {
                     Ok(done) => json!({ "ok": true, "already": true, "state": LANDED,
                         "message": landed_words(&done), "answer": landed_answer(&done) }),
@@ -667,19 +701,7 @@ where
         if !m.landed {
             return Vec::new();
         }
-        let rec = collections::HeldCopyRecord {
-            config: m.config,
-            definition: m.definition,
-            name: m.name,
-            uri: m.uri,
-            holding: m.holding,
-            copy_number: m.number,
-            tx: m.tx,
-            block: m.block,
-            mint_program: m.mint_program,
-            records_copies: true,
-            ..Default::default()
-        };
+        let rec = m.held_copy();
         let mut shown = collections::verify_held_copies_with(cfg.nft_program.trim(), &[rec], &view);
         for s in &mut shown {
             s["prompt"] = json!(m.prompt);

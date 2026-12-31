@@ -22,6 +22,7 @@ pub mod portraits;
 pub mod prover;
 pub mod rpc;
 pub mod sdk;
+pub mod sends;
 pub mod sync;
 pub mod wallet;
 
@@ -853,6 +854,18 @@ impl PioneersCore {
             jobs::now_ms(),
             |a, p| collections::read_actor_state(&rpc_url, a, p),
         ));
+        // An NFT being sent says so, and the ones sent away are listed apart (0.9.0).
+        let mut copies = match state["copies"].take() {
+            Value::Array(c) => c,
+            _ => Vec::new(),
+        };
+        state["sent_copies"] = Value::Array(sends::follow_with(
+            &self.data_dir,
+            &self.cfg,
+            &mut copies,
+            |a, p| collections::read_actor_state(&rpc_url, a, p),
+        ));
+        state["copies"] = Value::Array(copies);
         // Prompt claims cut off around their send are told after a restart too (0.8.3).
         state["sent_prompts"] = Value::Array(mints::on_their_way(&self.data_dir, jobs::now_ms()));
         state.to_string()
@@ -935,6 +948,28 @@ impl PioneersCore {
                 &args,
             ),
             other => json!({ "ok": false, "error": format!("Unknown mint operation '{other}'.") }),
+        }
+        .to_string()
+    }
+
+    /// Sending an NFT to someone else's account (0.9.0), owner only. `op` `quote` (args
+    /// `{holding, to}`): checks on chain that this wallet holds it and that the account can take
+    /// it, and says what sending costs; nothing is paid. A refusal is `{ok: false, code,
+    /// message}`, with the `link` its owner opens an account with. Without `to` it answers that
+    /// link alone. The send itself is the background job `start("nft_send", {holding, to})`.
+    pub fn nft_send(&mut self, caller: &Caller, op: &str, args_json: &str) -> String {
+        if let Some(refused) = refuse_unless_owner(caller) {
+            return refused;
+        }
+        let args: Value = serde_json::from_str(args_json).unwrap_or(Value::Null);
+        match op.trim() {
+            "quote" => sends::quote(
+                &self.jobs,
+                &self.cfg,
+                self.helper_override.as_deref(),
+                &args,
+            ),
+            other => json!({ "ok": false, "error": format!("Unknown send operation '{other}'.") }),
         }
         .to_string()
     }

@@ -5344,6 +5344,59 @@ fn claim_retry_reuses_the_saved_holding() {
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
+/// A copy that was sent away (0.9.0): claiming its collection again asks first, then goes into a
+/// new account. The mint keeps the sent copy's record under the old one and refuses it for ever.
+#[cfg(unix)]
+#[test]
+fn a_claim_after_a_send_asks_first_and_takes_a_new_account() {
+    let fx = claim_fixture("col-claim-after-send", false, "ok");
+    crate::jobs::JobStore::load(fx.dir.clone()).insert(fx.earlier_attempt("done", 1));
+    let copy = json!({
+        "config": fx.cfg_id, "definition": fx.def, "name": "Faces", "uri": LIST_CID_A,
+        "holding": fx.hold, "copy_number": 2, "tx": "", "block": 0
+    });
+    let state = json!({ "copies": [copy], "pending_create": null });
+    std::fs::write(fx.dir.join("collections_state.json"), state.to_string()).unwrap();
+    let send = |state: &str| {
+        let sends = json!([{ "copy": copy, "to": TEST_OTHER_PUB, "state": state,
+            "sent_ms": crate::jobs::now_ms(), "holding_nonce": 0 }]);
+        std::fs::write(fx.dir.join("nft-sends.json"), sends.to_string()).unwrap();
+    };
+    let mut core = fx.core();
+    // While it is being sent, nothing is claimed.
+    send("sending");
+    let r = fx.claim(&mut core);
+    assert_eq!(r["error"], crate::sends::CLAIM_WAITS, "{r}");
+    // Sent: a question, not a claim.
+    send("sent");
+    let r = fx.claim(&mut core);
+    assert_eq!(
+        (&r["ok"], &r["sent_before"]),
+        (&json!(false), &json!(true)),
+        "{r}"
+    );
+    assert_eq!(
+        r["error"],
+        "You sent Faces #2 to someone. Claiming again makes a new copy and pays its fee."
+    );
+    assert!(!fx.helper_runs().contains("collection-claim"));
+    let args = json!({ "config": fx.cfg_id, "again": "true" }).to_string();
+    let started: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "collection_claim", &args)).unwrap();
+    let job = wait_for_job(&mut core, started["job_id"].as_str().unwrap_or_default());
+    assert_eq!(job["state"], "done", "{started} {job}");
+    let runs = fx.helper_runs();
+    assert!(
+        runs.contains(&format!("collection-claim {TEST_OTHER_PUB}")),
+        "a new account: {runs}"
+    );
+    assert!(
+        !runs.contains(&format!("collection-claim {}", fx.hold)),
+        "{runs}"
+    );
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
 /// Finding 23 + 10: an old unseen claim whose holding still reads empty is closed, and the new
 /// claim goes into that same holding (so the old one can never add a second copy).
 #[cfg(unix)]

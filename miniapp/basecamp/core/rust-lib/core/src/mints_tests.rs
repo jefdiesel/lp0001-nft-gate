@@ -669,3 +669,28 @@ fn made_up_prompts_have_the_same_words_in_the_app_and_the_program() {
     }
     assert_eq!(sum, 12_916_928_278_140_373_366);
 }
+
+/// Sent away (0.9.0): the words stay with the account it was made into, so the asking app is
+/// told that, and never that the person still owns it.
+#[test]
+fn the_words_of_a_copy_sent_away_stay_taken() {
+    let w = world("mint-sent-away");
+    let mut core = w.core();
+    assert_eq!(claimed(&mut core, "Skeleton king")["state"], "done");
+    let mut empty = vec![2u8];
+    empty.extend_from_slice(&raw(&definition()));
+    empty.push(0);
+    w.chain
+        .lock()
+        .unwrap()
+        .insert((holding(0), NFT.to_owned()), empty);
+    let q = quoted(&mut core, "Skeleton king");
+    assert_eq!(
+        (&q["ok"], &q["message"]),
+        (&json!(false), &json!(SENT_AWAY)),
+        "{q}"
+    );
+    assert_eq!(q["answer"]["state"], STATE_TAKEN, "{q}");
+    let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
+    assert_eq!(state["copies"], json!([]), "{state}");
+}

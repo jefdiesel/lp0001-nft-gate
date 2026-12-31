@@ -1244,6 +1244,33 @@ pub fn prompt_claim(
     run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
 }
 
+/// Sends the NFT of `s` from its account to `s.to` with helper 0.6.0.
+pub fn nft_send(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    s: &crate::sends::NftSend,
+    limit: Duration,
+    tx_wait: Duration,
+) -> StepOutcome {
+    let args = [
+        "app",
+        "nft-send",
+        "--wallet-dir",
+        &wallet_dir(data_dir).display().to_string(),
+        "--nft-program",
+        cfg.nft_program.trim(),
+        "--definition",
+        &s.copy.definition,
+        "--from",
+        &s.copy.holding,
+        "--to",
+        &s.to,
+    ]
+    .map(str::to_owned);
+    run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn collection_init(
     data_dir: &Path,

@@ -74,7 +74,18 @@ impl JobStore {
                         }
                     }
                 }
-                if rec.tx.as_deref().is_some_and(|t| !t.is_empty()) {
+                if rec.op == "nft_send" {
+                    // Saved before anything went out (0.9.0): no record, nothing sent.
+                    let holding = rec.result["holding"].as_str().unwrap_or_default();
+                    let (state, words, _) = crate::sends::saved_job_state(&data_dir, holding);
+                    rec.state = state.to_owned();
+                    rec.words = if state == "failed" {
+                        crate::sends::STOPPED.to_owned()
+                    } else {
+                        words
+                    };
+                    rec.error = (state == "failed").then(|| rec.words.clone());
+                } else if rec.tx.as_deref().is_some_and(|t| !t.is_empty()) {
                     rec.state = "not_seen_yet".to_owned();
                     rec.words =
                         "The app restarted after sending a transaction. Checking the chain before doing anything else."
@@ -247,6 +258,18 @@ impl JobStore {
         found
     }
 
+    /// The accounts this wallet's collection claims made or used (0.9.0).
+    pub fn claim_holdings(&self) -> Vec<String> {
+        let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .values()
+            .filter(|j| j.op == "collection_claim")
+            .filter_map(|j| j.result["holding"].as_str())
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Closes every `not_seen_yet` job of `op` with a plain sentence (a newer attempt that checks
     /// the chain first takes over, or the person discarded what it was for).
     pub fn close_not_seen(&self, op: &str, words: &str) {
@@ -404,6 +427,24 @@ impl JobStore {
         let current = self.get(id)?;
         if current.state != "not_seen_yet" {
             return Some(current);
+        }
+        if current.op == "nft_send" {
+            // Its end is read from the account the NFT leaves (0.9.0), not from its hash: LEZ puts
+            // failed transactions in blocks too.
+            let holding = current.result["holding"].as_str().unwrap_or_default();
+            let (state, words, sent) = crate::sends::job_state(&self.data_dir, cfg, holding);
+            if state != "not_seen_yet" {
+                self.update(id, |rec| {
+                    rec.state = state.to_owned();
+                    rec.step = state.to_owned();
+                    rec.error = (state == "failed").then(|| words.clone());
+                    rec.words = words;
+                    if let Some(s) = sent {
+                        rec.block = (s.block > 0).then_some(s.block);
+                    }
+                });
+            }
+            return self.get(id);
         }
         if claim_marked(&current) && current.tx.as_deref().unwrap_or_default().is_empty() {
             return self.settle_marked_claim(current, cfg);
@@ -986,6 +1027,66 @@ impl JobStore {
                 });
                 json!({ "ok": true, "job_id": id })
             }
+            "nft_send" => {
+                let running = {
+                    let guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .values()
+                        .find(|j| j.op == "nft_send" && j.state == "running")
+                        .cloned()
+                };
+                if let Some(running) = running {
+                    // The same send asked twice joins the running one.
+                    return if running.result["holding"] == args["holding"]
+                        && running.result["to"] == args["to"]
+                    {
+                        json!({ "ok": true, "job_id": running.id })
+                    } else {
+                        json!({ "ok": false, "busy_job": running.id, "error": crate::sends::BUSY })
+                    };
+                }
+                if !crate::prover::helper_supports_send(&self.data_dir, helper_override.as_deref())
+                {
+                    return json!({ "ok": false, "error": crate::sends::HELPER });
+                }
+                let id = new_job_id("send");
+                let now = now_ms();
+                self.insert(JobRecord {
+                    id: id.clone(),
+                    op: "nft_send".to_owned(),
+                    state: "running".to_owned(),
+                    step: "checking".to_owned(),
+                    words: "Checking the account…".to_owned(),
+                    tx: None,
+                    block: None,
+                    result: json!({ "holding": args["holding"], "to": args["to"] }),
+                    error: None,
+                    started_ms: now,
+                    updated_ms: now,
+                });
+                spawn_job(self, &id, move |store, id| {
+                    let say = |step: &str, words: &str| set_step(store, id, step, words);
+                    let _first = wallet::ClaimFirst::new(&store.data_dir);
+                    match crate::sends::send(store, &cfg, helper_override.as_deref(), &args, say) {
+                        Ok(s) => store.update(id, |j| {
+                            let (state, words, _) =
+                                crate::sends::saved_job_state(&store.data_dir, &s.copy.holding);
+                            j.state = state.to_owned();
+                            j.step = state.to_owned();
+                            j.words = words;
+                            j.tx = (!s.tx.is_empty()).then(|| s.tx.clone());
+                            j.block = (s.block > 0).then_some(s.block);
+                        }),
+                        Err((code, words)) => {
+                            let result = json!({
+                                "holding": args["holding"], "to": args["to"], "code": code
+                            });
+                            fail_job(store, id, words, result);
+                        }
+                    }
+                });
+                json!({ "ok": true, "job_id": id })
+            }
             "collection_claim" => {
                 if !cfg.is_deployed() {
                     return json!({
@@ -1046,6 +1147,16 @@ impl JobStore {
                         }
                     }
                 }
+                // The copy of this collection is being sent, or was (0.9.0): a new claim waits for
+                // the first, and the second needs a yes of its own (`again`).
+                let (being_sent, sent_before) =
+                    crate::sends::claim_after_send(&self.data_dir, &cfg, &config_id);
+                if being_sent {
+                    return json!({ "ok": false, "error": crate::sends::CLAIM_WAITS });
+                }
+                let again = args["again"].as_str() == Some("true") || args["again"] == json!(true);
+                let ask_again =
+                    |words: String| json!({ "ok": false, "sent_before": true, "error": words });
                 // One copy per collection per wallet, also when the room account pays its own fees.
                 // The local record is checked on chain (0.7.1): a record of a claim that reverted
                 // must not refuse every later claim, and a chain that can't be read never lets a
@@ -1069,6 +1180,9 @@ impl JobStore {
                         HeldOnChain::Unknown(_) => {
                             return json!({ "ok": false, "error": HELD_CHECK_FAILED });
                         }
+                        HeldOnChain::Gone if sent_before.is_some() && !again => {
+                            return ask_again(sent_before.unwrap_or_default());
+                        }
                         // Not on chain: the record is dropped and the claim goes ahead.
                         HeldOnChain::Gone if !prover_ok() => {
                             return prover_refusal(CLAIM_PROVER_WORDS);
@@ -1081,6 +1195,8 @@ impl JobStore {
                             });
                         }
                     }
+                } else if let Some(words) = sent_before.filter(|_| !again) {
+                    return ask_again(words);
                 }
                 if !prover_ok() {
                     return prover_refusal(CLAIM_PROVER_WORDS);
@@ -1115,7 +1231,7 @@ impl JobStore {
             other => json!({
                 "ok": false,
                 "error": format!(
-                    "Unknown job operation '{other}'. Expected claim, enter, refresh, install, collection_create, collection_claim, or finisher_claim."
+                    "Unknown job operation '{other}'. Expected claim, enter, refresh, install, collection_create, collection_claim, nft_send, or finisher_claim."
                 )
             }),
         }
@@ -3373,41 +3489,44 @@ fn run_collection_claim_job(
     // it (the app closed while it waited for its block, or a read after the send failed). Its
     // holding is checked first, before the faucet or a send, and an empty one is reused below:
     // the program refuses a second copy into one holding, so a retry can never claim twice.
-    let reuse_holding = match earlier_claim_outcome(
-        &store.claim_attempts(config_id, id),
-        &cfg.nft_program,
-        &verified.definition,
-        view,
-    ) {
-        EarlierClaim::None => None,
-        EarlierClaim::Reuse(h) => Some(h),
-        EarlierClaim::Landed(mut attempt) => {
-            // The copy is recorded as the chain shows this collection now.
-            for (key, value) in [
-                ("definition", json!(verified.definition)),
-                ("name", json!(verified.name)),
-                ("uri", json!(verified.uri)),
-                ("mint_program", json!(verified.mint_program)),
-                ("records_copies", json!(verified.records_copies)),
-            ] {
-                attempt.result[key] = value;
+    // An account a copy was sent away from is never claimed into again (0.9.0): the mint keeps
+    // that copy's record under it, so a second claim there always fails and still pays.
+    let mut attempts = store.claim_attempts(config_id, id);
+    attempts.retain(|a| {
+        let holding = a.result["holding"].as_str().unwrap_or_default();
+        !crate::sends::gone_from(&store.data_dir, holding)
+    });
+    let reuse_holding =
+        match earlier_claim_outcome(&attempts, &cfg.nft_program, &verified.definition, view) {
+            EarlierClaim::None => None,
+            EarlierClaim::Reuse(h) => Some(h),
+            EarlierClaim::Landed(mut attempt) => {
+                // The copy is recorded as the chain shows this collection now.
+                for (key, value) in [
+                    ("definition", json!(verified.definition)),
+                    ("name", json!(verified.name)),
+                    ("uri", json!(verified.uri)),
+                    ("mint_program", json!(verified.mint_program)),
+                    ("records_copies", json!(verified.records_copies)),
+                ] {
+                    attempt.result[key] = value;
+                }
+                match store.record_found_copy(&attempt, view) {
+                    Some(copy) => finish_found_claim(store, id, &copy),
+                    None => fail_job(store, id, CLAIM_CHECK_FAILED.to_owned(), Value::Null),
+                }
+                return;
             }
-            match store.record_found_copy(&attempt, view) {
-                Some(copy) => finish_found_claim(store, id, &copy),
-                None => fail_job(store, id, CLAIM_CHECK_FAILED.to_owned(), Value::Null),
+            EarlierClaim::Unreadable(e) => {
+                fail_job(
+                    store,
+                    id,
+                    format!("{CLAIM_CHECK_FAILED} ({e})"),
+                    json!({ "config": config_id }),
+                );
+                return;
             }
-            return;
-        }
-        EarlierClaim::Unreadable(e) => {
-            fail_job(
-                store,
-                id,
-                format!("{CLAIM_CHECK_FAILED} ({e})"),
-                json!({ "config": config_id }),
-            );
-            return;
-        }
-    };
+        };
     // A collection with a minter (mint v3: Finisher NFTs) is printed by its minter only: refused
     // here, before the faucet is asked or anything is sent. Mint v4 (0.8.1: Completion NFTs)
     // takes a claim this app doesn't send, so its collections are never claimed here either.
