@@ -742,7 +742,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
 
   const coreMeta = JSON.parse(coreMetaRaw);
   assert.equal(coreMeta.name, 'logos_pioneers_core');
-  assert.equal(coreMeta.version, '0.8.2');
+  assert.equal(coreMeta.version, '0.8.3');
   assert.equal(coreMeta.author, 'lns:nameswallet');
   assert.equal(coreMeta.type, 'core');
   assert.equal(coreMeta.category, 'wallet');
