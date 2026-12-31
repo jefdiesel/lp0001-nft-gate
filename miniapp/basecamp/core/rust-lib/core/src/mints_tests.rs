@@ -167,6 +167,7 @@ case "$sub" in
       cut-after) sending; printf '%s\n%s\n' "$hold" "$prompt" > "$d/claimed"; cut ;;
       other) printf '%s\n%s\n' "{other}" "$prompt" > "$d/claimed"; echo "FAILED: Someone already owns these words." >&2; exit 1 ;;
       unseen) echo "SENDING_TX aa" >&2; echo "NOT_SEEN_YET aabb: sent, not in a block yet. Do not resend."; exit 3 ;;
+      busy) echo "WALLET_BUSY another run has it" >&2; exit 4 ;;
       short) echo "FAILED: Not enough LEZ: it holds 5. No transaction went out." >&2; exit 1 ;;
       revert) echo "SENDING_TX aa" >&2; echo "FAILED: REVERTED in block 9 (tx aa)" >&2; exit 1 ;;
       lost) echo "SENDING_TX aa" >&2; printf '%s\n%s\n' "$hold" "$prompt" > "$d/claimed"; echo "FAILED: read failed" >&2; exit 1 ;;
@@ -268,16 +269,16 @@ fn again(prompt: &str) -> String {
 
 /// After the restart nothing is sent without a second yes, and that yes ends well.
 fn asks_before_it_sends_again(w: &World, core: &mut PioneersCore, sent: usize) {
+    let job = claimed(core, "skeleton king");
+    assert_eq!(w.sends(), sent, "nothing more was sent");
+    assert_eq!(job["result"]["answer"]["state"], WORKING, "{job}");
+    assert_eq!(job["words"], MAYBE);
     let q = quoted(core, "skeleton king");
     assert_eq!(
         (&q["already"], &q["maybe_sent"], &q["message"]),
         (&json!(true), &json!(true), &json!(MAYBE)),
         "{q}"
     );
-    let job = claimed(core, "skeleton king");
-    assert_eq!(job["result"]["answer"]["state"], WORKING, "{job}");
-    assert_eq!(job["words"], MAYBE);
-    assert_eq!(w.sends(), sent, "nothing more was sent");
     let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
     assert_eq!(
         state["sent_prompts"][0]["prompt"], "Skeleton king",
@@ -397,6 +398,17 @@ fn a_claim_that_surely_sent_nothing_leaves_no_mark() {
             .unwrap();
     assert_eq!(wait_job(&mut core, &started)["error"], SHORT);
     assert_eq!(quoted(&mut core, "skeleton king")["maybe_sent"], true);
+    // The same while the cut-off claim's own helper still has the wallet: said as it is.
+    w.mode("busy");
+    let started: Value =
+        serde_json::from_str(&core.start(&Caller::Host, "prompt_claim", &again("skeleton king")))
+            .unwrap();
+    assert_eq!(
+        wait_job(&mut core, &started)["error"],
+        crate::wallet::HELPER_BUSY_WORDS
+    );
+    assert_eq!(quoted(&mut core, "skeleton king")["maybe_sent"], true);
+    assert_eq!(w.sends(), 1);
 }
 
 #[test]

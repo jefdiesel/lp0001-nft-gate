@@ -598,6 +598,10 @@ pub(crate) fn claim(
     // Reverted: its nonce is used, so no earlier send can land either. Else nothing was sent now.
     let still = if reverted { &nothing_left } else { &earlier };
     let _ = save(&dir, &m.config, &m.words, |s| ended(s, still));
+    // The helper of a claim that was cut off still has the wallet.
+    if raw == wallet::HELPER_BUSY_WORDS.to_ascii_lowercase() {
+        return fail(REFUSED, wallet::HELPER_BUSY_WORDS, &m);
+    }
     if raw.contains("not enough lez") {
         return fail(REFUSED, SHORT, &m);
     }

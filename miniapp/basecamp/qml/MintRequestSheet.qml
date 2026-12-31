@@ -197,7 +197,8 @@ Rectangle {
     // A claim that didn't go through stays open for another try, unless the words are gone.
     function failed(words, data) {
         jobId = ""
-        if (answered || (data && data.state === "taken")) {
+        // After a second yes the app was answered already, and it can still be tried again.
+        if ((answered && !again) || (data && data.state === "taken")) {
             end(data || MintUi.answer(false, "refused", words, request.params))
             return
         }

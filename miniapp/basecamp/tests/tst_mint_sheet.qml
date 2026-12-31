@@ -138,6 +138,14 @@ Item {
             // The next request starts afresh.
             fake.replies = { mint: [quote(true)] }; it.close(); ask(); tryCompare(it, "phase", "ask"); verify(find(it, "Claim")); verify(!find(it, "Claim again"))
         }
+        // The second yes fails (the cut-off claim's helper still works): it can be tried again.
+        function test_a_second_yes_that_fails_can_be_tried_again() {
+            var maybe = quote(true); maybe.maybe_sent = true
+            fake.replies = { mint: [{ ok: true, already: true, state: "working", maybe_sent: true, message: "m", answer: reply(true, "working", "This claim may still be on its way.") }, maybe], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "failed", error: "Wait a minute, then try again.", result: { answer: reply(false, "refused", "x") } }, { ok: true, state: "done", result: { answer: reply(true, "landed", "You own Zombies #13.") } }] }
+            ask(); tryCompare(it, "phase", "ended"); press("Claim again"); tryCompare(it, "phase", "ask"); press("Claim again")
+            tryVerify(function() { return find(it, "Wait a minute, then try again.") !== null && it.phase === "ask" }, 5000); press("Claim again")
+            tryCompare(it, "phase", "ended", 5000); compare(fake.count("start"), 2); compare(fake.answers.length, 1); verify(find(it, "You own Zombies #13."))
+        }
         // Long after that claim the core quotes at once, and still says so.
         function test_an_old_claim_is_still_told() {
             var maybe = quote(true); maybe.maybe_sent = true
