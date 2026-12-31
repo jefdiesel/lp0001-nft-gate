@@ -2,7 +2,7 @@
   "name": "logos_pioneers",
   "display_name": "Logos Pioneers",
   "author": "lns:nameswallet",
-  "version": "0.10.5",
+  "version": "0.10.6",
   "type": "ui_qml",
   "category": "social",
   "description": "Claim a free Logos Pioneers NFT into your private account, prove membership privately, enter the Logos Pioneers room, and claim or add collections",
