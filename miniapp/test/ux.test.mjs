@@ -711,7 +711,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
   const meta = JSON.parse(metaRaw);
   assert.equal(meta.name, 'logos_pioneers');
   assert.equal(meta.display_name, 'Logos Pioneers');
-  assert.equal(meta.version, '0.10.4');
+  assert.equal(meta.version, '0.10.5');
   assert.equal(meta.author, 'lns:nameswallet');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
