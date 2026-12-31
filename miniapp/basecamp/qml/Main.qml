@@ -4787,11 +4787,21 @@ Item {
             onHeightChanged: if (visible) requestPaint()
             Connections {
                 target: thumbBox
-                function onPixelsChanged() { thumbCnv.requestPaint() }
+                // Every picture that arrives makes a new cache, so this fires on all cards at once:
+                // only the one whose own picture changed paints (0.10.9; 100 copies froze the app).
+                function onPixelsChanged() {
+                    var bytes = thumbBox.pixels ? thumbBox.pixels.bytes : null
+                    if (bytes === thumbCnv.paintedBytes) return
+                    thumbCnv.requestPaint()
+                }
                 function onSharpChanged() { thumbCnv.requestPaint() }
                 function onCropChanged() { thumbCnv.requestPaint() }
             }
+            property var paintedBytes: null
+            property int paints: 0
             onPaint: {
+                paints++
+                paintedBytes = thumbBox.pixels ? thumbBox.pixels.bytes : null
                 var ctx = getContext("2d")
                 ctx.reset()
                 if (!thumbBox.showsImage) return

@@ -34,5 +34,18 @@ Item {
                 else if (waiting.length) waiting.splice(rnd(waiting.length), 1)[0]('{"ok":false}')
             }
         }
+        function canvases(it, out) {
+            if (it.paints !== undefined && it.visible) out.push(it)
+            for (var i = 0; i < it.children.length; i++) canvases(it.children[i], out)
+            return out
+        }
+        // One more picture for the page paints that picture, not every card again (0.10.9).
+        function test_a_new_picture_paints_no_other_card() {
+            var m = page(); wait(500); var cards = canvases(m, [])
+            verify(cards.length > 3, "cards on the page: " + cards.length)
+            var before = cards.map(function(c) { return c.paints }).join();
+            for (var i = 0; i < 5; i++) { m.recordCidArt("cid://other" + i, { width: 1, height: 1, rgba_b64: "AAAAAA==" }); wait(60) }
+            verify(m.cidArtCache["cid://other4"]); compare(cards.map(function(c) { return c.paints }).join(), before)
+        }
     }
 }
