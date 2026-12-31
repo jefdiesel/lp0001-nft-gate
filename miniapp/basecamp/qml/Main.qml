@@ -2762,7 +2762,7 @@ Item {
                 refreshBalancesAfterFaucet()
             } else {
                 faucetState = "error"
-                faucetLine = String((res && res.error) || "Could not claim from the faucet.")
+                faucetLine = MintUi.faucetWords(res)
             }
         }, 25000)
     }
@@ -8225,7 +8225,8 @@ Item {
                         text: root.helperOutdated
                             ? "The proving tools need an update for Collections."
                             : root.proverMessage
-                        color: look.alarm
+                        // Something to install once is a step, not a fault.
+                        color: root.proverInstallConfigured && !root.helperOutdated ? look.ink : look.alarm
                         font.family: look.sans
                         font.pixelSize: look.px(15)
                         wrapMode: Text.Wrap

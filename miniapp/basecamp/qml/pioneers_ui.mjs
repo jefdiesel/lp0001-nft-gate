@@ -59,7 +59,7 @@ export function bundledHelperArgs(path, sha256) {
 
 /// Under the proving tools card (0.7.0).
 export var PROVER_SHARED_NOTE =
-    "RISC Zero's prover is shared with Names Wallet and other Logos apps, so it's downloaded once (about 70 MB). The Logos Pioneers helper comes inside this app."
+    "About 70 MB, downloaded once for all your Logos apps."
 
 export var PROVING_NOTE =
     "Proving runs on this computer for several minutes (about 8 minutes and ~7.5 GB RAM without a GPU)."

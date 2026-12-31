@@ -196,7 +196,7 @@ Rectangle {
             var res = host.parseJson(raw)
             var ok = !!res && res.ok === true
             if (ok) sheet.lezSentMs = Date.now()
-            sheet.line = ok ? MintUi.FAUCET_SENT : String((res && (res.error || res.message)) || "The faucet didn't answer. Try again in a minute.")
+            sheet.line = ok ? MintUi.FAUCET_SENT : MintUi.faucetWords(res)
             sheet.tone = ok ? "pending" : "bad"
         }, 25000)
     }

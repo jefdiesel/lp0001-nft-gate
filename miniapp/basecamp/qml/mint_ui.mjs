@@ -29,6 +29,15 @@ export var ON_ITS_WAY = "LEZ is on its way. Claim turns on once it arrives."
 export var NOT_ARRIVED = "The LEZ hasn't arrived yet. You can wait, or ask again."
 export var FAUCET_SENT = "Test LEZ is on its way. Claim turns on once it arrives."
 
+// The faucet's refusal in its own words. No connection: the core adds the address and the network's
+// own error, which nobody needs. No answer in time: it may have paid, so nobody is told it didn't.
+export function faucetWords(res) {
+    var said = cleanText(String((res && (res.error || res.message)) || ""), 300)
+    if (said === "" || /timed? ?out/i.test(said)) return "The faucet didn't answer. If it paid, the LEZ shows here in a few minutes. If not, ask again then."
+    if (res.unreachable === true) return "Could not reach the faucet. Check your connection and try again."
+    return said
+}
+
 // The request as plain text values; an app hands over text only.
 export function plain(params) {
     var p = params && typeof params === "object" ? params : {}
