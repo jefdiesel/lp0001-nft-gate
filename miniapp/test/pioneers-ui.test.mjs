@@ -1667,3 +1667,10 @@ test("fees short: the wallet module's words get a number people can read (0.10.8
   assert.match(readFileSync(new URL("../basecamp/core/rust-lib/core/src/wallet.rs", import.meta.url), "utf8"),
     /Not enough test LEZ yet: need \{min_shield\} more in your private account \(plus \{shield_fee\} move fee\); short by \{short\}\. Claim/)
 })
+
+test("a damaged wallet file is said as that, without its path (0.10.8)", () => {
+  const raw = "Failed to load storage from /home/someone/x/wallet/storage.json: EOF while parsing"
+  assert.equal(Ui.walletSyncLine({ error: raw }), Ui.WALLET_FILE_LINE)
+  assert.equal(Ui.plainAnswer({ ok: false, error: raw }).error, Ui.WALLET_FILE_LINE)
+  assert.doesNotMatch(Ui.WALLET_FILE_LINE, /\/|testnet/)
+})

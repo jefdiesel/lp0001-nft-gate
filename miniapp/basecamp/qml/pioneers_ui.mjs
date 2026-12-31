@@ -1464,10 +1464,16 @@ export function walletAddressLine(o) {
 // What a failed connection looks like in the core's and the helper's own errors.
 var NET_WORDS = /Network Error|https?:\/\/\S+: |Unexpected EOF|connection (closed|refused|reset)|Dns Failed|timed out reading|Could not reach the (sequencer|network)/i
 
+/// The wallet's own file can't be read (damaged, or its password file is): not the network's fault,
+/// and never with the path (0.10.8).
+export var WALLET_FILE_LINE = "This wallet's file can't be read, so nothing can be claimed or sent. Nothing was changed. Restart Basecamp; if it stays, keep the wallet's files and put a backup back."
+var WALLET_FILE_WORDS = /Failed to load storage/i
+
 /// An error for the person (0.10.6): addresses and the network's own error are left out, the rest
 /// is said as it was.
 export function plainError(text) {
     var said = String(text || "")
+    if (WALLET_FILE_WORDS.test(said)) return WALLET_FILE_LINE
     if (/^Invalid JSON from sequencer/.test(said)) return "The network gave an answer that can't be read. Try again in a minute."
     if (!NET_WORDS.test(said)) return said
     // Brackets with one pair inside: "(… (connection closed))".
@@ -1488,6 +1494,7 @@ export function walletSyncLine(view) {
     if (!view) return ""
     if (view.running) return "Syncing with the testnet… " + formatElapsed(view.seconds)
     if (view.error && NET_WORDS.test(view.error)) return "Can't reach the testnet just now. Trying again shortly."
+    if (view.error && WALLET_FILE_WORDS.test(view.error)) return WALLET_FILE_LINE
     if (view.error) return "Couldn't sync with the testnet (" + view.error + "). Trying again shortly."
     if (view.busy) return "Balances update when the current transaction finishes."
     if (view.known && !view.fresh) return "Updating after your transaction…"
