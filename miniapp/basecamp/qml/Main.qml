@@ -120,6 +120,8 @@ Item {
 
     // ── Faucet UI state ──────────────────────────────────────────────────────
     property string faucetFieldAddress: ""
+    // "Another account" was pressed: the box is the person's, no refresh fills it again (0.10.8).
+    property bool faucetOther: false
     property string faucetState: ""         // "" | asking | waiting | arrived | error
     property string faucetLine: ""
     property bool faucetRequestedOnce: false
@@ -1746,6 +1748,7 @@ Item {
     }
 
     function setFaucetFieldAddress(addr) {
+        if (faucetOther) return
         var next = String(addr || "")
         faucetFieldAddress = next
         if (typeof faucetAddressField !== "undefined" && faucetAddressField && faucetAddressField.text !== next) {
@@ -8368,6 +8371,7 @@ Item {
             // ── Step 1: Get test LEZ ─────────────────────────────────────────
             Rectangle {
                 id: step1Card
+                readonly property bool typing: root.faucetOther || root.builtinPublicAccount === "" || root.faucetFieldAddress !== root.builtinPublicInitialKey
                 readonly property bool isNow: root.stepFaucet.state === "now"
                 readonly property bool isDone: root.stepFaucet.state === "done"
                 readonly property bool isInspecting: isDone && root.inspectStepId === "faucet"
@@ -8486,7 +8490,7 @@ Item {
                         look: root.look
                         visible: step1Card.isInspecting && root.faucetFieldAddress !== ""
                         key: "Funded account"
-                        value: root.faucetFieldAddress
+                        value: root.faucetFieldAddress === root.builtinPublicInitialKey ? Ui.stripAccountPrefix(root.builtinPublicAccount) : root.faucetFieldAddress
                         monospace: true
                     }
 
@@ -8504,9 +8508,32 @@ Item {
                         wrapMode: Text.Wrap
                     }
 
+                    // The wallet's own account by its address, as everywhere else; the faucet gets its
+                    // initial key all the same. The box is only for another account (0.10.8).
+                    RowLayout {
+                        visible: step1Card.isNow && !step1Card.typing
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: "It goes to your Logos Pioneers account " + Ui.shortAccount(root.builtinPublicAccount)
+                            color: look.ink
+                            font.family: look.sans
+                            font.pixelSize: look.px(15)
+                            wrapMode: Text.Wrap
+                        }
+                        Link {
+                            look: root.look
+                            visible: !root.faucetClaimedNow
+                            text: "Another account"
+                            onPressed: { root.faucetOther = true; root.faucetFieldAddress = ""; faucetAddressField.forceActiveFocus() }
+                        }
+                    }
+
                     Field {
                         id: faucetAddressField
-                        visible: step1Card.isNow
+                        visible: step1Card.isNow && step1Card.typing
                         look: root.look
                         Layout.fillWidth: true
                         code: true

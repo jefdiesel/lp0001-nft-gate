@@ -25,6 +25,26 @@ Item {
         }
         function test_pages_data() { return ["empty", "claimed", "entered", "collections-list-3", "add-form", "copies-grid", "copy-view", "collection-view-percopy", "portraits-big", "finisher-sheet"].map(function(m) { return { tag: m } }) }
         function test_pages(d) { verify(stops(d.tag).length > 3) }
+        function byText(it, t) {
+            if (it.visible && it.text === t) return it
+            for (var i = 0; i < it.children.length; i++) { var f = byText(it.children[i], t); if (f) return f }
+            return null
+        }
+        function shows(it, re) {
+            if (it.visible && it.text !== undefined && re.test(String(it.text))) return true
+            for (var i = 0; i < it.children.length; i++) if (shows(it.children[i], re)) return true
+            return false
+        }
+        // Step 1 names the account as everywhere else; the faucet still gets its initial key (0.10.8).
+        function test_step_one_shows_an_address_not_a_key() {
+            ld.setSource("../qml/Main.qml", { stubMode: "empty" }); wait(1800); var m = ld.item
+            compare(m.faucetFieldAddress, m.builtinPublicInitialKey); verify(m.faucetFieldAddress.length >= 64)
+            verify(shows(m, /^It goes to your Logos Pioneers account /)); verify(!shows(m, /[0-9a-f]{64}/), "no key on the page")
+            byText(m, "Another account").pressed(); wait(3000)
+            compare(m.faucetFieldAddress, "", "an empty box, and it stays empty"); verify(!byText(m, "Another account"))
+            m.faucetFieldAddress = "someone else's"; m.refreshCoreStatus(null); wait(1500)
+            compare(m.faucetFieldAddress, "someone else's", "a refresh never puts the wallet's own account back")
+        }
         function test_a_card_opens_with_return() {
             stops("copies-grid"); var win = ld.item.Window.window
             for (var i = 0; i < 20 && !/ #\d/.test(win.activeFocusItem.Accessible.name); i++) { keyClick(Qt.Key_Tab); wait(15) }

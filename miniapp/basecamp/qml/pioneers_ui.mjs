@@ -667,7 +667,7 @@ export function enterStatusLine(proofReq, callReq, isNamesWallet) {
         if (st === "rejected") return "You declined the proof. Nothing was sent."
         if (st === "cancelled") return "You cancelled the proof. Nothing was sent."
         if (st === "failed") {
-            return String((proofReq.status && proofReq.status.plain_message) || proofReq.error || "Could not prove membership.")
+            return feeShortWords((proofReq.status && proofReq.status.plain_message) || proofReq.error || "Could not prove membership.")
         }
     }
     return ""
@@ -2075,7 +2075,7 @@ export function proofSheetProgress(status, app, topupReady, nowMs) {
         var until = ends > 0 ? ", good until " + clockTime(ends, nowMs) : ""
         return { phase: "done", line: "Done. " + name + " has its pass" + until + ".", tone: "good", detail: "" }
     }
-    if (st === "failed") return { phase: "failed", line: proofFailureLine(String(s.code || ""), name, topupReady), tone: "bad", detail: cleanLine(s.plain_message, 240) }
+    if (st === "failed") return { phase: "failed", line: proofFailureLine(String(s.code || ""), name, topupReady), tone: "bad", detail: feeShortWords(cleanLine(s.plain_message, 240)) }
     if (st === "rejected") return { phase: "failed", line: declinedLine(name), tone: "", detail: "" }
     if (st === "cancelled") return { phase: "failed", line: name + " stopped the request. Nothing was proved.", tone: "", detail: "" }
     if (st === "expired") return { phase: "failed", line: requestGoneLine(name, true), tone: "", detail: "" }
@@ -2091,6 +2091,14 @@ export function proofSheetProgress(status, app, topupReady, nowMs) {
         return { phase: "progress", line: PROOF_SENT_LINE, tone: "", detail: "" }
     }
     return { phase: "progress", line: "Checking your wallet…", tone: "", detail: "" }
+}
+
+/// The wallet module's own words when the fees are short, with a number people can read (0.10.8).
+/// Any other text comes back as it is.
+export function feeShortWords(text) {
+    var t = String(text || "")
+    var m = /^Not enough test LEZ yet: need [0-9]+ more in your private account \(plus [0-9]+ move fee\); short by ([0-9]+)\./.exec(t)
+    return m ? "The fees need " + formatLez(m[1]) + " more than this wallet has." : t
 }
 
 /// Words for a proof that stopped, by the core's code; each ends with what to do next.

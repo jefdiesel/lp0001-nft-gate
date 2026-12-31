@@ -461,13 +461,16 @@ Rectangle {
 
                 Action {
                     look: sheet.look
-                    strong: sheet.ended
+                    strong: sheet.ended && !topupAction.visible
                     label: "Back to " + sheet.appName
                     width: Math.min(implicitWidth, parent.width)
                     onPressed: sheet.back()
                 }
                 Action {
+                    id: topupAction
                     look: sheet.look
+                    // What the line above says to press (0.10.8).
+                    strong: true
                     visible: sheet.topupShown && sheet.phase === "failed"
                     label: "Get a top-up"
                     busyLabel: "Asking…"

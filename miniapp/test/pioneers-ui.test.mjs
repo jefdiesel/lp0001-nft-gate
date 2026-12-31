@@ -1658,3 +1658,12 @@ test('0.7.0: the helper ships inside the package and the install job gets its pa
   assert.match(main, /if \(st\.prover\) installBundledHelperQuietly\(\)/);
   assert.match(main, /Qt\.resolvedUrl\("bundled\/" \+ file\)/);
 });
+
+test("fees short: the wallet module's words get a number people can read (0.10.8)", () => {
+  // The exact text of core/wallet.rs plan_shield.
+  const core = "Not enough test LEZ yet: need 4600000 more in your private account (plus 5500000 move fee); short by 8050000. Claim test LEZ from the faucet first."
+  assert.equal(Ui.feeShortWords(core), "The fees need 8,050,000 LEZ more than this wallet has.")
+  assert.equal(Ui.feeShortWords("Something else 8050000"), "Something else 8050000")
+  assert.match(readFileSync(new URL("../basecamp/core/rust-lib/core/src/wallet.rs", import.meta.url), "utf8"),
+    /Not enough test LEZ yet: need \{min_shield\} more in your private account \(plus \{shield_fee\} move fee\); short by \{short\}\. Claim/)
+})
