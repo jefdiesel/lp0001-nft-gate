@@ -194,7 +194,7 @@ Item {
     readonly property string topupNextLine: Ui.topupNextLine(topupNextMs, sheetNowMs > 0 ? Math.max(sheetNowMs, Date.now()) : Date.now())
     onPublicBalanceChanged: noteTopupArrival()
     readonly property bool topupOfferedNow: Ui.proofSheetCallable("topup", stubMode !== "")
-        && Ui.topupOffered({ namesWallet: usingNamesWallet, faucetClaimed: faucetClaimedNow, holdsNft: holdsNft })
+        && Ui.topupOffered({ namesWallet: usingNamesWallet, faucetClaimed: ownFaucetClaimed, holdsNft: holdsNft })
     onTopupOfferedNowChanged: if (topupOfferedNow) loadTopupInfo(false)
 
     // ── In-app approval sheets (for built-in wallet SDK requests) ────────────
@@ -567,6 +567,9 @@ Item {
         usingNamesWallet: usingNamesWallet,
         proverReady: proverReady
     })
+    // This wallet's own claim, for the steps and the top-up; faucetClaimedNow is about the account in
+    // the box, which can be someone else's (0.10.8).
+    readonly property bool ownFaucetClaimed: usingNamesWallet ? faucetClaimedNow : coreFaucetClaimed
     readonly property bool faucetClaimedNow: Ui.isFaucetClaimedForAccount({
         target: faucetFieldAddress,
         usingNamesWallet: usingNamesWallet,
@@ -600,7 +603,7 @@ Item {
         lnsName: lnsNames[Ui.stripAccountPrefix(activePublicAccount)] || ""
     })
     readonly property var stepsModel: Ui.pioneerSteps({
-        faucetClaimed: faucetClaimedNow,
+        faucetClaimed: ownFaucetClaimed,
         faucetClaimedAmount: faucetClaimedAmount,
         publicBalance: publicBalance,
         privateBalance: privateBalance,
@@ -8491,7 +8494,7 @@ Item {
                         textFormat: Text.PlainText
                         visible: step1Card.isInspecting
                         Layout.fillWidth: true
-                        text: root.faucetClaimedNow ? Ui.faucetClaimedLine(root.faucetClaimedAmount) : root.stepFaucet.line
+                        text: root.ownFaucetClaimed ? Ui.faucetClaimedLine(root.faucetClaimedAmount) : root.stepFaucet.line
                         color: look.good
                         font.family: look.sans
                         font.pixelSize: look.px(15)
@@ -8869,7 +8872,7 @@ Item {
 
                     // Faucet funds still arriving helper
                     RowLayout {
-                        visible: step2Card.isNow && root.faucetClaimedNow && !root.canAffordClaimNow
+                        visible: step2Card.isNow && root.ownFaucetClaimed && !root.canAffordClaimNow
                         Layout.fillWidth: true
                         spacing: 10
 
@@ -8894,7 +8897,7 @@ Item {
 
                     Text {
                         textFormat: Text.PlainText
-                        visible: step2Card.isNow && root.claimPrereq !== "" && !(root.faucetClaimedNow && !root.canAffordClaimNow)
+                        visible: step2Card.isNow && root.claimPrereq !== "" && !(root.ownFaucetClaimed && !root.canAffordClaimNow)
                         Layout.fillWidth: true
                         text: root.claimPrereq
                         color: look.dim

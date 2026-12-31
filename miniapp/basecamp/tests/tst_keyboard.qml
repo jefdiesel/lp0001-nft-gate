@@ -44,6 +44,8 @@ Item {
             compare(m.faucetFieldAddress, "", "an empty box, and it stays empty"); verify(!byText(m, "Another account"))
             m.faucetFieldAddress = "someone else's"; m.refreshCoreStatus(null); wait(1500)
             compare(m.faucetFieldAddress, "someone else's", "a refresh never puts the wallet's own account back")
+            m.markFaucetClaimed("someone else's", "25000000"); wait(300)
+            compare(m.stepFaucet.state, "now", "their LEZ is not this wallet's step 1"); verify(m.faucetClaimedNow && !m.ownFaucetClaimed)
             byText(m, "Back to my own account").pressed(); compare(m.faucetFieldAddress, m.builtinPublicInitialKey)
             verify(byText(m, "Another account"))
         }
