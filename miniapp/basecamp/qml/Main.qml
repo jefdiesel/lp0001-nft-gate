@@ -1756,6 +1756,12 @@ Item {
         }
     }
 
+    // Is `target` this wallet's own account, by its address or its initial key?
+    function ownFaucetTarget(target) {
+        var t = String(target || "").trim()
+        return t === "" || t === builtinPublicInitialKey || Ui.stripAccountPrefix(t) === Ui.stripAccountPrefix(builtinPublicAccount)
+    }
+
     function markFaucetClaimed(target, amount) {
         var key = String(target || "").trim()
         var nextMap = {}
@@ -1764,7 +1770,7 @@ Item {
             nextMap[keys[i]] = faucetClaimedMap[keys[i]]
         }
         if (key !== "") nextMap[key] = true
-        if (!usingNamesWallet) {
+        if (!usingNamesWallet && ownFaucetTarget(key)) {
             coreFaucetClaimed = true
             if (builtinPublicInitialKey !== "") nextMap[builtinPublicInitialKey] = true
             if (builtinPublicAccount !== "") nextMap[builtinPublicAccount] = true
@@ -2785,6 +2791,12 @@ Item {
             if (res && res.ok === true) {
                 faucetRequestedOnce = true
                 markFaucetClaimed(target, res.amount)
+                // Someone else's account: nothing to watch for here, and this wallet's own claim stays open (0.10.8).
+                if (!usingNamesWallet && !ownFaucetTarget(target)) {
+                    faucetState = "arrived"
+                    faucetLine = "Sent to " + Ui.shortAccount(target) + ". It gets there in about a minute."
+                    return
+                }
                 faucetState = "waiting"
                 faucetLine = Ui.faucetStatusLine(faucetUrl, "waiting", res)
                 watchTx("faucet", before)
@@ -8540,6 +8552,17 @@ Item {
                         hint: "Public initial key or account address"
                         text: root.faucetFieldAddress
                         onTextChanged: if (text !== root.faucetFieldAddress) root.faucetFieldAddress = text
+                    }
+
+                    Link {
+                        look: root.look
+                        visible: step1Card.isNow && root.faucetOther && root.builtinPublicInitialKey !== "" && root.faucetState !== "asking"
+                        text: "Back to my own account"
+                        onPressed: {
+                            root.faucetOther = false
+                            root.setFaucetFieldAddress(root.builtinPublicInitialKey)
+                            if (root.faucetState !== "waiting") { root.faucetState = ""; root.faucetLine = "" }
+                        }
                     }
 
                     GridLayout {

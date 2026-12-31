@@ -44,6 +44,8 @@ Item {
             compare(m.faucetFieldAddress, "", "an empty box, and it stays empty"); verify(!byText(m, "Another account"))
             m.faucetFieldAddress = "someone else's"; m.refreshCoreStatus(null); wait(1500)
             compare(m.faucetFieldAddress, "someone else's", "a refresh never puts the wallet's own account back")
+            byText(m, "Back to my own account").pressed(); compare(m.faucetFieldAddress, m.builtinPublicInitialKey)
+            verify(byText(m, "Another account"))
         }
         function test_a_card_opens_with_return() {
             stops("copies-grid"); var win = ld.item.Window.window

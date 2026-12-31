@@ -2431,3 +2431,21 @@ test("a first payment from Names Wallet brings Names forward again once it went 
   assert.deepEqual(payFromNamesWith("disconnected", "rejected").forward, [], "answered already: nobody is moved")
   assert.deepEqual(payFromNamesWith("connected", "pending").forward, [], "connected before: Names stays in front by itself")
 })
+
+test("test LEZ sent to another account leaves this wallet's own claim open (0.10.8)", () => {
+  const own = "00" + "ab".repeat(32), addr = "5Vduukb2wW6ckNSvXmgApg9rmPJCRgU6UrnEAo99V2x2", other = "57z8PukAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  const claim = (to) => {
+    const h = loadMain({ faucetUrl: "https://lez.itsremi.app/faucet/pioneers", builtinPublicInitialKey: own, builtinPublicAccount: addr, faucetFieldAddress: to })
+    h.main.requestTestLez(); h.take("faucet").reply({ ok: true, amount: "25000000" })
+    return h.main
+  }
+  const sent = claim(other)
+  assert.equal(sent.coreFaucetClaimed, false)
+  assert.equal(sent.faucetState, "arrived")
+  assert.equal(sent.faucetLine, "Sent to 57z8Pu…AAAAAA. It gets there in about a minute.")
+  for (const to of [own, addr, "Public/" + addr]) {
+    const mine = claim(to)
+    assert.equal(mine.coreFaucetClaimed, true, to)
+    assert.equal(mine.faucetState, "waiting")
+  }
+})
