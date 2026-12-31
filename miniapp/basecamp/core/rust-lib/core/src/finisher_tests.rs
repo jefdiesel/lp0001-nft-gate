@@ -347,7 +347,7 @@ fn every_referee_answer_reads_as_one_plain_state() {
             assert_eq!((code.as_str(), status), ("ALREADY_CLAIMED", 409));
             assert_eq!(
                 finisher::refusal_words(&code, &message, None, false),
-                "You already have this game's Finisher NFT (#4)."
+                "You already claimed this game's Finisher NFT (#4)."
             );
         }
         other => panic!("{other:?}"),
@@ -1023,7 +1023,7 @@ fn a_finisher_claim_runs_end_to_end_and_a_retry_pays_nothing_twice() {
     assert_eq!(later["already"], true, "{later}");
     assert_eq!(
         later["message"],
-        "You already have this game's Finisher NFT (#2)."
+        "You already claimed this game's Finisher NFT (#2)."
     );
     assert_eq!(later["answer"]["state"], "landed", "{later}");
     assert_eq!(later["answer"]["number"], "2", "{later}");
@@ -1531,7 +1531,7 @@ fn a_game_already_held_answers_landed_with_its_number_and_pays_nothing() {
     assert_eq!(q["title"], "Gauntlet Run", "named by the referee: {q}");
     assert_eq!(
         q["message"],
-        "You already have this game's Finisher NFT (#2)."
+        "You already claimed this game's Finisher NFT (#2)."
     );
     let a = &q["answer"];
     assert_eq!(
@@ -3519,11 +3519,11 @@ fn which_nft_a_run_is_claimed_for() {
 fn completion_words_name_the_completion_nft_and_finisher_words_stay() {
     assert_eq!(
         finisher::refusal_words("ALREADY_CLAIMED", "", Some(1), true),
-        "You already have this game's Completion NFT (#1)."
+        "You already claimed this game's Completion NFT (#1)."
     );
     assert_eq!(
         finisher::refusal_words("ALREADY_CLAIMED", "", Some(1), false),
-        "You already have this game's Finisher NFT (#1)."
+        "You already claimed this game's Finisher NFT (#1)."
     );
     assert_eq!(
         finisher::refusal_words("USED_CONTINUE", "Continue was used", None, true),
@@ -3690,7 +3690,7 @@ fn a_completion_claim_runs_end_to_end_and_shows_the_runs_note() {
     assert_eq!(later["already"], true, "{later}");
     assert_eq!(
         later["message"],
-        "You already have this game's Completion NFT (#2)."
+        "You already claimed this game's Completion NFT (#2)."
     );
     let later = call(&mut core, "quote", &params(&continued_run()));
     assert_eq!(
@@ -3854,7 +3854,7 @@ fn a_held_finisher_nft_after_a_moved_completion_nft_gets_its_own_record() {
     let cont = call(&mut core, "quote", &params(&continued_run()));
     assert_eq!(cont["already"], true, "{cont}");
     assert_eq!(
-        cont["message"], "You already have this game's Finisher NFT (#7).",
+        cont["message"], "You already claimed this game's Finisher NFT (#7).",
         "{cont}"
     );
     let c = saved(&fx.dir, GAME);
@@ -3968,7 +3968,7 @@ fn a_run_with_continue_earns_the_finisher_nft_and_one_run_never_earns_both() {
     assert_eq!(again["already"], true, "{again}");
     assert_eq!(
         again["message"],
-        "You already have this game's Finisher NFT (#2)."
+        "You already claimed this game's Finisher NFT (#2)."
     );
     let again = start(&mut core, &with_nft(&params(&cont), "completion"));
     assert!(again["already"].is_object(), "{again}");
@@ -4131,7 +4131,7 @@ fn an_upgrade_stopped_before_paying_never_offers_a_second_finisher_nft() {
     assert_eq!(q["already"], true, "{q}");
     assert_eq!(
         q["message"],
-        "You already have this game's Finisher NFT (#2)."
+        "You already claimed this game's Finisher NFT (#2)."
     );
     let again = start(&mut core, &with_nft(&params(&cont2), "finisher"));
     assert!(again["already"].is_object(), "{again}");

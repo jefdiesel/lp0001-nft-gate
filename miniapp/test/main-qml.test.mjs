@@ -686,7 +686,7 @@ test('review #44: a claim ends in its own row, beside the button that was presse
   assert.ok(MAIN_QML.includes('visible: root.colClaimRefused && root.colClaimError !== "" && !root.colClaimInList\n'));
   assert.ok(MAIN_QML.includes('visible: root.colClaimLine !== "" && !root.colClaimInList\n'));
   const row = MAIN_QML.slice(MAIN_QML.indexOf('id: colRow'), MAIN_QML.indexOf('id: bigArtCol'));
-  assert.match(row, /visible: colCard\.claimNote !== ""\s+Layout\.fillWidth: true[\s\S]*?text: colCard\.claimNote[\s\S]*?label: "Claim"/);
+  assert.match(row, /visible: colCard\.claimNote !== ""\s+Layout\.fillWidth: true[\s\S]*?text: colCard\.claimNote[\s\S]*?label: root\.colClaimAskConfig === modelData\.config \? "Claim again" : "Claim"/);
   m.collectionsRaw = [];
   assert.equal(m.colClaimInList, false);
 });
@@ -943,8 +943,8 @@ test('0.7.2: refusals before paying are ok: false refused, Cancel is cancelled, 
 
   const l = finMain();
   l.m.finisherIntentArrived('req-1', Stub.stubFinisherParams('finisher-sheet'), 'LNS Browser');
-  l.h.take('finisher', 'quote').reply({ ok: true, already: true, state: 'landed', number: 2, replay_cid: '', message: "You already have this game's Finisher NFT (#2).",
-    answer: { ok: true, state: 'landed', message: "You already have this game's Finisher NFT (#2).", replay_cid: '', number: '2' } });
+  l.h.take('finisher', 'quote').reply({ ok: true, already: true, state: 'landed', number: 2, replay_cid: '', message: "You already claimed this game's Finisher NFT (#2).",
+    answer: { ok: true, state: 'landed', message: "You already claimed this game's Finisher NFT (#2).", replay_cid: '', number: '2' } });
   assert.deepEqual([l.answers[0].data.ok, l.answers[0].data.state, l.answers[0].data.number], [true, 'landed', '2']);
   assert.equal(l.h.waiting('start'), 0, 'nothing to pay');
 

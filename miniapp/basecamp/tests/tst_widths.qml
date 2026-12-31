@@ -18,7 +18,7 @@ Item {
             for (var i = 0; i < it.children.length; i++) out(it.children[i], list)
             return list
         }
-        function test_pages_data() { return ["empty", "claimed", "entered", "room_full", "collections-list-3", "add-form", "add-resume", "copies-grid-rows", "copy-view-finisher", "collection-view-completion", "collection-view-percopy", "portraits-big", "sheet-ask-short", "sheet-done", "finisher-sheet-short", "finisher-stopped"].map(function(m) { return { tag: m } }) }
+        function test_pages_data() { return ["empty", "claimed", "entered", "room_full", "collections-list-3", "add-form", "add-resume", "copies-grid-rows", "copy-view-finisher", "collection-view-completion", "collection-view-percopy", "copy-send", "copy-send-refused", "copy-send-confirm", "copy-sent", "portraits-big", "sheet-ask-short", "sheet-done", "finisher-sheet-short", "finisher-stopped"].map(function(m) { return { tag: m } }) }
         function test_pages(d) {
             w.width = 1180; ld.setSource("../qml/Main.qml", { stubMode: d.tag }); wait(1500)
             for (var i = 288; i <= 1180; i += i < 700 ? 13 : 60) { w.width = i; wait(20); compare(out(ld.item, []).join(" | "), "", "at " + i) }

@@ -94,7 +94,8 @@ var STUB_CMP_NOTE = { game: "santarun", character: "Elf", picture: STUB_CMP_PICT
 var VIEW_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
     "collection-view-percopy", "collection-view-nolist", "collection-view-other",
     "copies-grid-anim", "copy-view-anim", "collection-view-anim",
-    "copies-grid-rows", "copy-view-rows", "collection-view-rows"]
+    "copies-grid-rows", "copy-view-rows", "collection-view-rows",
+    "copy-send", "copy-send-refused", "copy-send-confirm", "copy-send-short", "copy-sending", "copy-sent"]
 // A game NFT with labelled rows (0.9.0): Parallel Shelf Darts' Finisher collection under mint v4
 // (its copies keep the referee's note v2), its earlier mint v3 collection (shown as earlier: a
 // copy of it is held), Your copies, the item view of a copy with rows and the referee's list.
@@ -179,13 +180,26 @@ var STUB_ANIM_PRINTED = [
 // The core's words when the referee's list can't be reached (finisher.rs COPIES_UNREACHABLE_WORDS).
 var STUB_COPIES_UNREACHABLE = "The referee's list of printed copies couldn't be reached just now. Check your connection and press Refresh."
 
+var STUB_SEND_TO = "AxZMcyHoFGtgzJg4a3PMR27XcNminaMe8iPWr6NT5wa9"
+var STUB_SEND_LINK = "nft:DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w/" + STUB_CMP_DEF
+var STUB_SEND_WAITS = "Sent, and not in a block yet. Don't send it again: this page shows when it has arrived."
+
 // The held copy a view stub screen opens ("" for none).
 export function stubViewHolding(mode) {
     var m = String(mode || "")
     if (m === "copy-view" || m === "copy-view-anim") return STUB_VIEW_HOLD_CMP
     if (m === "copy-view-finisher") return STUB_VIEW_HOLD_FIN
     if (m === "copy-view-rows") return STUB_DARTS_HOLD_1
+    // Sending a copy (0.11.0): the first step, a refused account, the confirm, a balance short of
+    // the fee, one on its way, and one that arrived.
+    if (m.indexOf("copy-send") === 0 || m === "copy-sent") return STUB_VIEW_HOLD_CMP
     return ""
+}
+
+// The account the send screens have pasted, "" to stay at the first step.
+export function stubSendTo(mode) {
+    var m = String(mode || "")
+    return m === "copy-send-refused" || m === "copy-send-confirm" || m === "copy-send-short" || m === "copy-sent" ? "Public/" + STUB_SEND_TO : ""
 }
 
 // The collection a view stub screen opens ("" for none).
@@ -217,7 +231,7 @@ var STUB_HOLDING_STOPPED = "The network didn't answer while opening your NFT hol
 var STUB_ROOT_FORM = "This run record names its copy of the game in a form the referee doesn't take, so it can't be claimed. Nothing was paid. Update LNS Browser, finish the game again and claim from the finish screen."
 var STUB_GAMES_UNREACHABLE = "Could not reach the referee's list of games. Check your connection and try again."
 var STUB_REFEREE_UNREACHABLE = "The referee couldn't be reached to take your claim back. Press Try again in a few minutes: your run record and NFT holding are already paid for, so nothing is paid again."
-var STUB_ALREADY_HELD = "You already have this game's Finisher NFT (#2)."
+var STUB_ALREADY_HELD = "You already claimed this game's Finisher NFT (#2)."
 // A second game for the "finisher-unreachable" claims list.
 var STUB_GAME_ID_2 = "00112233445566778899aabbccddeeff"
 
@@ -2122,6 +2136,15 @@ export function createStubBridge(mode) {
                 }
                 return JSON.stringify({ ok: true, job_id: jidInstall })
             }
+            if (op === "nft_send") {
+                var sendArgs = JSON.parse(String(a[1]))
+                var gone = state.heldCopies.filter(function(c) { return c.holding === sendArgs.holding })[0]
+                state.heldCopies = state.heldCopies.filter(function(c) { return c !== gone })
+                state.sentCopies = [{ name: gone.name, copy_number: gone.copy_number, holding: gone.holding, to: STUB_SEND_TO, block: 37026 }]
+                var jidSend = nextId("send")
+                state.jobs[jidSend] = { ok: true, id: jidSend, op: "nft_send", state: "done", words: "Sent. " + gone.name + " #" + gone.copy_number + " is in its new account." }
+                return JSON.stringify({ ok: true, job_id: jidSend })
+            }
             if (state.helperOutdated && (op === "claim" || op === "enter" || op === "collection_create" || op === "collection_claim")) {
                 return JSON.stringify({
                     ok: false,
@@ -2417,12 +2440,26 @@ export function createStubBridge(mode) {
                 }
             })
         }
+        if (method === "nft_send") {
+            var ask = {}
+            try { ask = JSON.parse(String(a[1] || "{}")) } catch (e) { ask = {} }
+            if (!ask.to) return JSON.stringify({ ok: true, link: STUB_SEND_LINK })
+            if (state.mode === "copy-send-refused") return JSON.stringify({ ok: false, code: "not_ready", message: "That account isn't ready for this collection yet.", link: STUB_SEND_LINK })
+            var asked = state.heldCopies.filter(function(c) { return c.holding === ask.holding })[0]
+            return JSON.stringify({ ok: true, name: asked.name, copy_number: asked.copy_number, holding: asked.holding,
+                to: String(ask.to).replace("Public/", ""), link: STUB_SEND_LINK, balance: state.mode === "copy-send-short" ? "1200" : "24500000",
+                enough: state.mode !== "copy-send-short", total: "687400", likely: "218400", earlier: false })
+        }
         if (method === "collections_state") {
+            for (var sc = 0; state.mode === "copy-sending" && sc < state.heldCopies.length; sc++) {
+                if (state.heldCopies[sc].holding === STUB_VIEW_HOLD_CMP) state.heldCopies[sc].sending = { to: STUB_SEND_TO, message: STUB_SEND_WAITS }
+            }
             return JSON.stringify({
                 ok: true,
                 copies: state.heldCopies,
                 pending_create: state.pendingCreate,
-                sent_claims: state.sentClaims
+                sent_claims: state.sentClaims,
+                sent_copies: state.sentCopies || []
             })
         }
         if (method === "clear_pending_create") {

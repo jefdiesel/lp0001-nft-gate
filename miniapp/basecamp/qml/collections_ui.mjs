@@ -1111,7 +1111,8 @@ export function droppedLine(dropped) {
 export var VIEW_STUB_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-view-completion",
     "collection-view-percopy", "collection-view-nolist", "collection-view-other",
     "copies-grid-anim", "copy-view-anim", "collection-view-anim",
-    "copies-grid-rows", "copy-view-rows", "collection-view-rows"]
+    "copies-grid-rows", "copy-view-rows", "collection-view-rows",
+    "copy-send", "copy-send-refused", "copy-send-confirm", "copy-send-short", "copy-sending", "copy-sent"]
 
 export function isViewStubMode(mode) {
     return VIEW_STUB_MODES.indexOf(String(mode || "")) >= 0

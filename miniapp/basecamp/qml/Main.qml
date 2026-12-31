@@ -18,6 +18,7 @@ import "verify.mjs" as Verify
 import "pioneers_ui.mjs" as Ui
 import "collections_ui.mjs" as ColUi
 import "mint_ui.mjs" as MintUi
+import "send_ui.mjs" as SendUi
 import "finisher_ui.mjs" as FinUi
 import "portraits_ui.mjs" as PortUi
 import "picture_anim.mjs" as PicAnim
@@ -64,6 +65,12 @@ Item {
     property bool networkFailed: false
     // An NFT claimed for another app that was sent and isn't in a block yet (0.10.6), until it is.
     property var sentMint: null
+    // The NFTs sent to other wallets (0.11.0; core 0.9.0), and whether the core can send.
+    property var sentCopies: []
+    property bool coreCanSend: false
+    property int sentCopiesShown: 3
+    // The collection whose copy was sent before: claiming it again takes a second yes.
+    property string colClaimAskConfig: ""
     property var coreSync: ({ known: false, fresh: false, running: false, seconds: 0, busy: false, error: "" })
     property bool coreHelperInstalled: false
     property string coreWalletError: ""
@@ -787,6 +794,14 @@ Item {
         repeat: true
         running: root.stubMode === "" && root.sentMint !== null && root.colListShown && root.activeTab === ColUi.TAB_COLLECTIONS
         onTriggered: root.lookForSentMint()
+    }
+
+    // A copy on its way to another wallet: the chain is read again while Collections is open.
+    Timer {
+        interval: 20000
+        repeat: true
+        running: root.stubMode === "" && root.activeTab === ColUi.TAB_COLLECTIONS && SendUi.anySending(root.heldCopies)
+        onTriggered: root.refreshHeldCopies()
     }
 
     // While a held copy waits for its print block: one quiet held-copies read a tick (0.9.0).
@@ -1922,6 +1937,11 @@ Item {
                     else if (Stub.stubViewConfig(stubMode) !== "") openCollectionView(Stub.stubViewConfig(stubMode))
                     // The Completion copy's screen shows its Details unfolded (the Finisher one folded).
                     if (stubMode === "copy-view" && typeof copyViewDetails !== "undefined") copyViewDetails.open = true
+                    if (stubMode.indexOf("copy-send") === 0 && stubMode !== "copy-sending" || stubMode === "copy-sent") {
+                        openSend()
+                        if (Stub.stubSendTo(stubMode) !== "") runLater(function() { sendCard.checkFor(Stub.stubSendTo(stubMode)) }, 100)
+                        if (stubMode === "copy-sent") runLater(function() { sendCard.send() }, 400)
+                    }
                 })
             } else if (ColUi.isCollectionStubMode(stubMode)) {
                 activeTab = ColUi.TAB_COLLECTIONS
@@ -3530,6 +3550,7 @@ Item {
         var fromView = from === "collection" && colViewShown
         if (fromView) colViewReturnY = flickY()
         else if (colListShown) listReturnY = flickY()
+        closeSendCard()
         copyViewHolding = ColUi.stripPrefix(copy.holding)
         copyViewFrom = fromView ? "collection" : "copies"
         if (typeof copyViewDetails !== "undefined" && copyViewDetails) copyViewDetails.open = false
@@ -3546,7 +3567,45 @@ Item {
         scrollToViewTop()
     }
 
+    // The wallet module on this computer is older than the app: it can't send.
+    readonly property bool sendNeedsUpdate: heldCopiesKnown && !coreCanSend
+
+    function openSend() {
+        if (copyViewItem === null) return
+        sendCard.open(copyViewItem, copyViewOwnPicture || copyViewModel.notePicture)
+        showSendCard()
+    }
+
+    // Once the page has its new size, as in scrollAfterLayout.
+    function showSendCard() {
+        runLater(function() {
+            if (!sendCard.visible) return
+            var y = sendCard.mapToItem(mainCol, 0, 0).y + mainCol.y - root.pageEdge
+            flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+        }, 100)
+    }
+
+    // The copies are read again; once it has left, its view closes and the result stays in sight.
+    function afterSend() {
+        var holding = copyViewHolding
+        refreshCollections(function() {
+            if (holding === "" || copyViewHolding !== holding || copyViewItem !== null) return
+            leaveCopyView()
+            showSendCard()
+        })
+    }
+
     function closeCopyView() {
+        closeSendCard()
+        leaveCopyView()
+    }
+
+    // Not while it sends: its result still has to be shown.
+    function closeSendCard() {
+        if (typeof sendCard !== "undefined" && sendCard) sendCard.close()
+    }
+
+    function leaveCopyView() {
         var back = copyViewFrom === "collection" && colViewItem !== null
         copyViewHolding = ""
         copyViewFrom = ""
@@ -3562,6 +3621,7 @@ Item {
         var item = ColUi.findCollection(mergedCollections, config)
         if (item === null) return
         if (colListShown) listReturnY = flickY()
+        closeSendCard()
         colViewConfig = item.config
         copyViewHolding = ""
         copyViewFrom = ""
@@ -3585,6 +3645,7 @@ Item {
 
     // Closes both views at once (a Finisher sheet to show, another tab).
     function closeCollectionViews() {
+        closeSendCard()
         copyViewHolding = ""
         copyViewFrom = ""
         colViewConfig = ""
@@ -3835,6 +3896,8 @@ Item {
         heldCopiesKnown = true
         pendingCreate = stRes.pending_create || null
         colSentClaims = ColUi.sentClaimsFrom(stRes)
+        coreCanSend = SendUi.coreCanSend(stRes)
+        sentCopies = SendUi.sentLines(stRes.sent_copies)
         if (sentMint && heldCopies.some(function(c) { return c && c.prompt === sentMint.prompt })) sentMint = null
         // One that was sent, or may have been, before Logos Pioneers was closed (core 0.8.3).
         if (!sentMint) sentMint = MintUi.newestSent(stRes.sent_prompts)
@@ -4273,7 +4336,10 @@ Item {
         colClaimLastItem = item
         colClaimNotSeenSinceMs = 0
         colClaimLine = ColUi.claimStatusLine("faucet", colClaimName, 0, "")
-        var argsJson = JSON.stringify({ config: colClaimConfig })
+        // Their copy was sent to someone: this press is the second yes (0.11.0).
+        var again = colClaimAskConfig !== "" && colClaimAskConfig === colClaimConfig
+        colClaimAskConfig = ""
+        var argsJson = JSON.stringify(again ? { config: colClaimConfig, again: "true" } : { config: colClaimConfig })
         callModule(Ui.CORE_MODULE, "start", ["collection_claim", argsJson], function(raw) {
             var res = parseJson(raw)
             if (res && res.ok === true && res.job_id) {
@@ -4286,6 +4352,7 @@ Item {
                 colClaimLine = ""
                 colClaimRefused = true
                 colClaimError = String((res && res.error) || "Could not start the claim.")
+                if (res && res.sent_before === true) colClaimAskConfig = colClaimConfig
                 adoptBusyJob(res)
                 // Refused for want of the proving tools (0.8.0): once their state says so, the
                 // list's line and Install button take over from the refusal's words.
@@ -4300,6 +4367,12 @@ Item {
                 }
             }
         }, 20000)
+    }
+
+    function dismissClaimError() {
+        colClaimRefused = false
+        colClaimError = ""
+        colClaimAskConfig = ""
     }
 
     function pollCollectionClaimJob() {
@@ -5587,7 +5660,47 @@ Item {
                             working: root.collectionsLoading
                             onPressed: root.refreshCollections(null)
                         }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.copyViewItem !== null && !!root.copyViewItem.sending && !sendCard.opened
+                            Layout.fillWidth: true
+                            text: visible ? String(root.copyViewItem.sending.message || "") : ""
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
+
+                        Action {
+                            look: root.look
+                            visible: root.copyViewItem !== null && !root.copyViewItem.sending && !copyViewCol.view.unchecked && !sendCard.opened && !root.sendNeedsUpdate
+                            label: "Send"
+                            onPressed: root.openSend()
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: root.sendNeedsUpdate
+                            Layout.fillWidth: true
+                            text: SendUi.UPDATE
+                            color: look.dim
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
+                        }
                     }
+                }
+
+                // Sending it (0.11.0). Stays with its result once the copy has left.
+                SendCard {
+                    id: sendCard
+                    look: root.look
+                    host: root
+                    coreModule: Ui.CORE_MODULE
+                    copiedFor: root.copyFeedbackFor
+                    onMoved: root.afterSend()
+                    onPaid: root.refreshActiveWalletBalances()
                 }
 
                 // The item view's ids, folded (0.8.1): its holding, its collection, its run record.
@@ -5817,7 +5930,7 @@ Item {
 
                                     Action {
                                         look: root.look
-                                        label: "Claim"
+                                        label: colViewHeadCol.item !== null && root.colClaimAskConfig === colViewHeadCol.item.config ? "Claim again" : "Claim"
                                         busyLabel: colViewHeadCol.viewBusyLabel
                                         working: root.colClaimBusy && colViewHeadCol.item !== null && root.colClaimConfig === colViewHeadCol.item.config
                                         enabledNow: !root.colClaimBusy && !root.addBusy && !ColUi.claimWaitsForProver(colViewHeadCol.item, root.colProverWaiting, root.colSentClaims)
@@ -6084,7 +6197,7 @@ Item {
                             Action {
                                 look: root.look
                                 visible: root.colClaimLastItem !== null
-                                label: "Try again"
+                                label: root.colClaimAskConfig !== "" ? "Claim again" : "Try again"
                                 // Off while the proving tools aren't ready, unless its claim was
                                 // already sent (0.8.0): then it follows that claim.
                                 enabledNow: !root.colClaimBusy && !root.addBusy && !root.colClaimRetryWaits
@@ -6093,7 +6206,7 @@ Item {
                             Link {
                                 look: root.look
                                 text: "Dismiss"
-                                onPressed: { root.colClaimRefused = false; root.colClaimError = "" }
+                                onPressed: root.dismissClaimError()
                             }
                         }
 
@@ -6171,7 +6284,7 @@ Item {
                 // Your copies (verified on chain)
                 Rectangle {
                     // Anyone holding copies (a Finisher NFT needs no room entry).
-                    visible: root.colListShown && (root.heldCopies.length > 0 || root.sentMint !== null)
+                    visible: root.colListShown && (root.heldCopies.length > 0 || root.sentMint !== null || root.sentCopies.length > 0)
                     Layout.fillWidth: true
                     implicitHeight: copiesCardCol.implicitHeight + 28
                     radius: 8
@@ -6287,6 +6400,17 @@ Item {
 
                                         Text {
                                             textFormat: Text.PlainText
+                                            visible: !!modelData.sending
+                                            Layout.fillWidth: true
+                                            text: "Being sent"
+                                            color: look.brass
+                                            font.family: look.sans
+                                            font.pixelSize: look.px(12)
+                                            wrapMode: Text.Wrap
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
                                             visible: modelData.unchecked === true
                                             Layout.fillWidth: true
                                             text: ColUi.UNCHECKED_LINE
@@ -6308,6 +6432,38 @@ Item {
                                     }
                                 }
                             }
+                        }
+
+                        // What left for another wallet, newest first.
+                        Repeater {
+                            model: root.sentCopies.slice(0, root.sentCopiesShown)
+                            delegate: RowLayout {
+                                id: sentRow
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Text {
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                    text: sentRow.modelData.line
+                                    color: look.dim
+                                    font.family: look.sans
+                                    font.pixelSize: look.px(14)
+                                    wrapMode: Text.Wrap
+                                }
+                                Link {
+                                    look: root.look
+                                    Layout.alignment: Qt.AlignTop
+                                    text: root.copyFeedbackFor === "sent-" + sentRow.modelData.holding ? "Copied." : "Copy account"
+                                    onPressed: root.copyToClipboard(sentRow.modelData.to, "sent-" + sentRow.modelData.holding)
+                                }
+                            }
+                        }
+                        Link {
+                            look: root.look
+                            visible: root.sentCopies.length > root.sentCopiesShown
+                            text: "Show all " + root.sentCopies.length + " sent"
+                            onPressed: root.sentCopiesShown = root.sentCopies.length
                         }
                     }
                 }
@@ -7414,7 +7570,7 @@ Item {
                                             look: root.look
                                             visible: colCard.claimNote !== "" && root.colClaimError !== ""
                                             text: "Dismiss"
-                                            onPressed: { root.colClaimRefused = false; root.colClaimError = "" }
+                                            onPressed: root.dismissClaimError()
                                         }
 
                                         // Its claim was sent and the proving tools aren't ready (0.8.0):
@@ -7463,7 +7619,7 @@ Item {
                                         Action {
                                             look: root.look
                                             visible: ColUi.showsClaim(modelData, root.heldCopiesKnown)
-                                            label: "Claim"
+                                            label: root.colClaimAskConfig === modelData.config ? "Claim again" : "Claim"
                                             // Short: the line under the collection's name says the rest. Following
                                             // a claim already sent is checking, not claiming.
                                             busyLabel: root.colClaimLine === ColUi.LOST_CLAIM_LINE || (root.colClaimJobId !== "" && root.colClaimJobId === ColUi.sentClaimJob(root.colSentClaims, modelData.config)) ? "Checking…" : "Claiming…"

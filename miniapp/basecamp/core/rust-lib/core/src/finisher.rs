@@ -197,8 +197,8 @@ pub fn refusal_words(code: &str, message: &str, number: Option<u64>, completion:
     let what = nft_word(completion);
     match code {
         "ALREADY_CLAIMED" => match number.or_else(|| number_in(message)) {
-            Some(n) => format!("You already have this game's {what} NFT (#{n})."),
-            None => format!("You already have this game's {what} NFT."),
+            Some(n) => format!("You already claimed this game's {what} NFT (#{n})."),
+            None => format!("You already claimed this game's {what} NFT."),
         },
         "NOT_WON" => format!("The referee replayed your run and it did not finish the game, so it can't earn a {what} NFT. Finish the whole game in LNS Browser and claim again."),
         "REPLAY_REFUSED" => "The referee could not use this run record. Play the game again in LNS Browser, finish it, and claim from the finish screen.".to_owned(),
