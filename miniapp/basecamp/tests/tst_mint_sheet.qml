@@ -66,6 +66,13 @@ Item {
             press("Get test LEZ"); tryVerify(function() { return find(it, "Test LEZ is on its way. Claim turns on once it arrives.") !== null })
             verify(fake.calls[1][1].indexOf("key-of-2jAr") > 0)
         }
+        // 0.10.6: "Add LEZ from Names Wallet" ran off a 390 or 700 px window (288 and 600 px for the app).
+        function test_nothing_sticks_out_when_short_of_lez_data() { return [{ tag: "290", w: 288 }, { tag: "600", w: 600 }, { tag: "1180", w: 1180 }] }
+        function test_nothing_sticks_out_when_short_of_lez(d) {
+            stage.width = d.w; fake.replies = { mint: [quote(false)] }; ask(); it.namesWallet = true; tryCompare(it, "phase", "ask"); wait(50)
+            for (var words of [addLez, "Get test LEZ", "Cancel", "Claim"]) { var b = find(it, words); verify(b, words); var x = b.mapToItem(it, 0, 0).x; verify(x >= 0 && x + b.width <= d.w, words + " ends at " + (x + b.width) + " of " + d.w) }
+            for (var t of ["mintShort", "mintLine"]) { var s = findChild(it, t); verify(!s.visible || s.mapToItem(it, s.width, 0).x <= d.w, t) }
+        }
         // 0.10.6: another one asked for by the same app takes the place of one nobody claimed yet.
         function test_the_one_asked_for_last_is_shown() {
             fake.replies = { mint: [quote(true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "running", words: "Claiming your NFT…" }] }

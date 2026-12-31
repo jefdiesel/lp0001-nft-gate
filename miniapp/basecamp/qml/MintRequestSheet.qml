@@ -385,6 +385,7 @@ Rectangle {
                     look: sheet.look
                     visible: sheet.phase !== "claiming"
                     strong: sheet.phase === "ended"
+                    width: Math.min(implicitWidth, parent.width)
                     label: sheet.phase !== "ended" ? "Cancel" : (sheet.appName !== "" ? "Back to " + sheet.appName : "Close")
                     onPressed: sheet.close()
                 }
@@ -423,6 +424,9 @@ Rectangle {
                     visible: sheet.canAskNames
                     strong: true
                     label: MintUi.FROM_NAMES_LABEL
+                    // Never wider than the page: its words wrap instead (0.10.6).
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: implicitWidth
                     busyLabel: sheet.namesBusy ? "Waiting for Names Wallet…" : "On its way…"
                     working: sheet.namesBusy || sheet.lezOnItsWay
                     onPressed: sheet.askNames()
