@@ -192,7 +192,7 @@ test('a Finisher collection says how to earn one instead of a Claim button', () 
     {
       config: FIN_CFG, definition: FIN_DEF, creator: REFEREE, name: 'Gauntlet Run Finishers',
       uri: 'cid://zz3MgqSM55CSwxPK', copies: 100000, minted: 1, records_copies: true, minter: REFEREE,
-      description: 'For everyone who finishes Gauntlet Run.',
+      description: 'For everyone who finishes Gauntlet Run (lns://gauntletrun) in LNS Browser.',
       finisher: { game_id: GAME, name: 'gauntletrun', title: 'Gauntlet Run' },
     },
     // Over the 11,111 cap without a minter: dropped as before.
@@ -206,8 +206,15 @@ test('a Finisher collection says how to earn one instead of a Claim button', () 
   const fin = merged.items[0];
   assert.equal(fin.minter, REFEREE);
   assert.equal(fin.copiesLine, '1 printed so far');
-  assert.equal(fin.description, 'For everyone who finishes Gauntlet Run.');
+  assert.equal(fin.description, 'For everyone who finishes Gauntlet Run (lns://gauntletrun) in LNS Browser.');
   assert.deepEqual(fin.finisher, { gameId: GAME, name: 'gauntletrun', title: 'Gauntlet Run' });
+  assert.equal(FinUi.earnLine(fin.finisher), 'Finish Gauntlet Run in LNS Browser to earn one');
+  // 0.10.5: another app's game (its words name no LNS Browser) doesn't send people to LNS Browser.
+  const darts = ColUi.mergeCollectionsList([{ ...list[0], name: 'Parallel Shelf Darts',
+    description: "For readers who beat Bagira at darts in Parallel Shelf. The darts are counted, but not seen: it goes on the player's word.",
+    finisher: { game_id: GAME, name: 'shelfdarts', title: 'Parallel Shelf Darts' } }], [], ACCOUNT).items[0];
+  assert.equal(FinUi.earnLine(darts.finisher), 'Finish Parallel Shelf Darts to earn one');
+  assert.equal(FinUi.copyKindLine(darts.finisher), 'A Finisher NFT, printed by the referee for finishing Parallel Shelf Darts.');
   assert.equal(ColUi.showsClaim(fin, true), false);
   // A bad game id is no Finisher info (the row then says only its minter prints copies).
   const odd = ColUi.mergeCollectionsList([{ ...list[0], finisher: { game_id: 'xyz' } }], [], ACCOUNT).items[0];

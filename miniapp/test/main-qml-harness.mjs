@@ -30,6 +30,7 @@ export function loadMain(props = {}) {
     },
   };
   ctx.root = ctx;
+  ctx.width = 1180;
   vm.createContext(ctx);
 
   const functions = [];

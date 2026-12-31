@@ -32,6 +32,10 @@ Rectangle {
     // Names Wallet is installed: it can send LEZ here (0.10.4).
     property bool namesWallet: false
     property bool namesBusy: false
+    // When LEZ was last sent here (ms; 0: none on its way). Kept when the sheet closes: the next
+    // claim waits for the same LEZ.
+    property double lezSentMs: 0
+    readonly property bool lezOnItsWay: lezSentMs > 0
     // Counts what was asked of Names, so an answer for a closed sheet is dropped.
     property int namesAsk: 0
     readonly property var model: MintUi.sheet(quote)
@@ -123,7 +127,8 @@ Rectangle {
             var res = host.parseJson(raw)
             if (res && res.retry_soon === true && tries < 6) { again.tries = tries + 1; again.restart(); return }
             if (res && res.ok === true && !res.already) {
-                if (!sheet.quote) { sheet.line = ""; sheet.tone = "" }
+                if (res.enough === true) sheet.lezSentMs = 0
+                if (!sheet.quote) { sheet.line = sheet.lezOnItsWay ? MintUi.ON_ITS_WAY : ""; sheet.tone = sheet.lezOnItsWay ? "pending" : "" }
                 // The faucet's LEZ arrived.
                 else if (sheet.quote.enough !== true && res.enough === true) { sheet.line = ""; sheet.tone = ""; sheet.paid() }
                 sheet.quote = res
@@ -190,9 +195,18 @@ Rectangle {
             if (sheet.phase !== "ask") return
             var res = host.parseJson(raw)
             var ok = !!res && res.ok === true
+            if (ok) sheet.lezSentMs = Date.now()
             sheet.line = ok ? MintUi.FAUCET_SENT : String((res && (res.error || res.message)) || "The faucet didn't answer. Try again in a minute.")
             sheet.tone = ok ? "pending" : "bad"
         }, 25000)
+    }
+
+    // Sent LEZ that never came: the buttons that ask for it come back.
+    function stopWaiting() {
+        if (!lezOnItsWay || Date.now() - lezSentMs < MintUi.ARRIVES_WITHIN_MS) return
+        lezSentMs = 0
+        line = MintUi.NOT_ARRIVED
+        tone = "pending"
     }
 
     // Names Wallet shows the payment and the person approves it there.
@@ -205,6 +219,7 @@ Rectangle {
         host.payFromNames(quote.account, MintUi.FROM_NAMES, function(words, state) {
             if (asked !== sheet.namesAsk || !sheet.request) return
             if (state !== "open") sheet.namesBusy = false
+            if (state === "sent") sheet.lezSentMs = Date.now()
             if (sheet.phase !== "ask" || (sheet.quote && sheet.quote.enough === true)) return
             sheet.line = state === "sent" ? MintUi.NAMES_SENT : words
             sheet.tone = state === "failed" ? "bad" : "pending"
@@ -214,7 +229,7 @@ Rectangle {
 
     Timer { id: again; property int tries: 0; interval: 5000; onTriggered: if (sheet.request && sheet.phase === "checking") sheet.check(tries) }
     Timer { interval: 2000; repeat: true; running: sheet.jobId !== ""; onTriggered: sheet.poll() }
-    Timer { interval: MintUi.CHECK_AGAIN_MS; repeat: true; running: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough !== true; onTriggered: sheet.check(0) }
+    Timer { interval: MintUi.CHECK_AGAIN_MS; repeat: true; running: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough !== true; onTriggered: { sheet.stopWaiting(); sheet.check(0) } }
     Timer {
         interval: 5000
         repeat: true
@@ -400,16 +415,16 @@ Rectangle {
                     visible: sheet.canAskNames
                     strong: true
                     label: MintUi.FROM_NAMES_LABEL
-                    busyLabel: "Waiting for Names Wallet…"
-                    working: sheet.namesBusy
+                    busyLabel: sheet.namesBusy ? "Waiting for Names Wallet…" : "On its way…"
+                    working: sheet.namesBusy || sheet.lezOnItsWay
                     onPressed: sheet.askNames()
                 }
                 Action {
                     look: sheet.look
-                    visible: sheet.canAskFaucet
+                    visible: sheet.canAskFaucet && !(sheet.canAskNames && sheet.lezOnItsWay)
                     label: "Get test LEZ"
-                    busyLabel: "Asking…"
-                    working: sheet.faucetBusy
+                    busyLabel: sheet.faucetBusy ? "Asking…" : "On its way…"
+                    working: sheet.faucetBusy || sheet.lezOnItsWay
                     onPressed: sheet.askFaucet()
                 }
             }

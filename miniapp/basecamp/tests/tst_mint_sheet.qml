@@ -66,6 +66,21 @@ Item {
             press("Get test LEZ"); tryVerify(function() { return find(it, "Test LEZ is on its way. Claim turns on once it arrives.") !== null })
             verify(fake.calls[1][1].indexOf("key-of-2jAr") > 0)
         }
+        // 0.10.5: LEZ that was sent isn't asked for a second time while it is on its way.
+        function test_sent_lez_is_not_asked_for_twice() {
+            var poor = quote(false); poor.balance = "0"
+            fake.replies = { mint: [poor], faucet: [{ ok: true }] }; ask(); tryCompare(it, "phase", "ask")
+            press("Get test LEZ"); tryVerify(function() { return find(it, "On its way…") !== null }); press("On its way…"); compare(fake.count("faucet"), 1)
+            // Closed and asked again: still on its way.
+            press("Cancel"); it.open("r2", asked, "zombies_ui"); tryCompare(it, "phase", "ask"); verify(!find(it, "Get test LEZ").live); verify(find(it, "LEZ is on its way. Claim turns on once it arrives."))
+            // Never came: it can be asked for again.
+            it.lezSentMs = Date.now() - 6 * 60 * 1000; it.stopWaiting(); verify(find(it, "Get test LEZ").live); verify(find(it, "The LEZ hasn't arrived yet. You can wait, or ask again."))
+        }
+        function test_names_payment_is_not_asked_for_twice() {
+            fake.replies = { mint: [quote(false)] }; ask(); it.namesWallet = true; tryCompare(it, "phase", "ask")
+            press(addLez); fake.tell("", "sent"); verify(!find(it, addLez).live); verify(!find(it, "Get test LEZ")); press("On its way…"); compare(fake.paid.length, 1)
+            fake.replies = { mint: [quote(true)] }; it.check(0); tryVerify(function() { return it.quote.enough === true }); compare(it.lezSentMs, 0); compare(it.line, "")
+        }
         readonly property string addLez: "Add 50,000,000 LEZ from Names Wallet"
         function test_lez_from_names() {
             fake.replies = { mint: [quote(false)] }; ask(); it.namesWallet = true; tryCompare(it, "phase", "ask")

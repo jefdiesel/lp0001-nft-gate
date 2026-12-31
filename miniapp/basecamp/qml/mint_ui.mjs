@@ -22,6 +22,11 @@ export var PUBLIC_NOTE = "What you typed is public and stays on the NFT."
 export var FROM_NAMES = "50000000"
 export var FROM_NAMES_LABEL = "Add 50,000,000 LEZ from Names Wallet"
 export var NAMES_SENT = "Names Wallet sent it. Claim turns on once it arrives."
+// LEZ sent from either place shows here after a block or two. The buttons that ask for it rest
+// that long, so a second press can't send it twice; then they come back.
+export var ARRIVES_WITHIN_MS = 5 * 60 * 1000
+export var ON_ITS_WAY = "LEZ is on its way. Claim turns on once it arrives."
+export var NOT_ARRIVED = "The LEZ hasn't arrived yet. You can wait, or ask again."
 export var FAUCET_SENT = "Test LEZ is on its way. Claim turns on once it arrives."
 
 // The request as plain text values; an app hands over text only.

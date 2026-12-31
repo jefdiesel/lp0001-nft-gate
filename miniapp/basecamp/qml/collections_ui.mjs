@@ -1192,7 +1192,9 @@ export function printedLine(minted) {
     return formatNumber(n) + " printed so far"
 }
 
-function finisherOf(raw) {
+// `words`: the collection's own description. One that never names LNS Browser is for another
+// app's game, so nothing here sends people to LNS Browser for it.
+function finisherOf(raw, words) {
     if (!raw || typeof raw !== "object") return null
     var gameId = String(raw.game_id || "").trim().toLowerCase()
     if (!/^[0-9a-f]{32}$/.test(gameId)) return null
@@ -1209,6 +1211,8 @@ function finisherOf(raw) {
     if (raw.noted === true) info.noted = true
     if (raw.update_needed === true) info.updateNeeded = true
     if (raw.earlier === true) info.earlier = true
+    var said = String(words || "")
+    if (said !== "" && !/LNS Browser|lns:\/\//i.test(said)) info.elsewhere = true
     return info
 }
 
@@ -1277,7 +1281,7 @@ export function mergeCollectionsList(rawList, heldCopies, ownActor) {
             // its game.
             minter: minter,
             description: cleanText(item.description, MAX_DESCRIPTION_BYTES),
-            finisher: finisherOf(item.finisher)
+            finisher: finisherOf(item.finisher, item.description)
         })
     }
     return { items: out, dropped: dropped }

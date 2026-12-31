@@ -28,6 +28,9 @@ Item {
     id: root
     objectName: "logosPioneers.root"
     property Look look: Look {}
+    // From the window's edge to the page: less in a narrow window (a 390 px Basecamp window leaves
+    // the app 290), as on the claim page.
+    readonly property int pageEdge: width < 560 ? 16 : look.edge
 
     // Set `stubMode` (e.g. "empty", "funded", "claimed", "entered", "entered_pioneer_name",
     // "names_wallet", "not_deployed", "prover_missing", "room_full", "first_line_done",
@@ -816,7 +819,7 @@ Item {
     function showOwnEntry() {
         inspectStepId = "enter"
         Qt.callLater(function() {
-            var y = step3Card.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            var y = step3Card.mapToItem(mainCol, 0, 0).y + mainCol.y - root.pageEdge
             flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
         })
     }
@@ -1113,7 +1116,7 @@ Item {
         closeCollectionViews()
         Qt.callLater(function() {
             if (typeof finSheetCard === "undefined" || !finSheetCard || typeof flick === "undefined" || !flick) return
-            var y = finSheetCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            var y = finSheetCard.mapToItem(mainCol, 0, 0).y + mainCol.y - root.pageEdge
             flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
         })
     }
@@ -3262,7 +3265,7 @@ Item {
     function showPortraitBig() {
         Qt.callLater(function() {
             if (typeof portraitBigCard === "undefined" || !portraitBigCard || typeof flick === "undefined" || !flick) return
-            var y = portraitBigCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            var y = portraitBigCard.mapToItem(mainCol, 0, 0).y + mainCol.y - root.pageEdge
             flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
         })
     }
@@ -3366,7 +3369,7 @@ Item {
         portraitHandoffLine = PortUi.handoffDoneLine(paths.length)
         Qt.callLater(function() {
             if (typeof addCard === "undefined" || !addCard || typeof flick === "undefined" || !flick) return
-            var y = addCard.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            var y = addCard.mapToItem(mainCol, 0, 0).y + mainCol.y - root.pageEdge
             flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
         })
     }
@@ -3376,7 +3379,7 @@ Item {
         inspectStepId = ""
         Qt.callLater(function() {
             if (typeof step3Card !== "undefined" && step3Card) {
-                var y = step3Card.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+                var y = step3Card.mapToItem(mainCol, 0, 0).y + mainCol.y - root.pageEdge
                 flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
             }
         })
@@ -3466,7 +3469,7 @@ Item {
     function scrollToViewTop() {
         Qt.callLater(function() {
             if (typeof collectionsTabCol === "undefined" || !collectionsTabCol || typeof flick === "undefined" || !flick) return
-            var y = collectionsTabCol.mapToItem(mainCol, 0, 0).y + mainCol.y - look.edge
+            var y = collectionsTabCol.mapToItem(mainCol, 0, 0).y + mainCol.y - root.pageEdge
             if (flick.contentY > y) flick.contentY = Math.max(0, y)
         })
     }
@@ -4431,7 +4434,7 @@ Item {
         // the user is looking at something else.
         if (addShownAtForm && activeTab === ColUi.TAB_COLLECTIONS && typeof addCard !== "undefined") {
             var top = addCard.mapToItem(mainCol, 0, 0).y + mainCol.y
-            if (top < flick.contentY && top + addCard.height > flick.contentY) flick.contentY = Math.max(0, top - look.edge)
+            if (top < flick.contentY && top + addCard.height > flick.contentY) flick.contentY = Math.max(0, top - root.pageEdge)
         }
         addLine = ""
         addError = ""
@@ -4921,7 +4924,7 @@ Item {
     Binding {
         target: flick
         property: "contentY"
-        value: Math.max(0, proofSheetItem.y + mainCol.y - look.edge)
+        value: Math.max(0, proofSheetItem.y + mainCol.y - root.pageEdge)
         when: root.sheetAsking
         restoreMode: Binding.RestoreNone
     }
@@ -4932,7 +4935,7 @@ Item {
         // Out of sight, and out of the Tab order, while an NFT claim fills the window (0.10.2).
         visible: mintSheet.request === null
         contentWidth: width
-        contentHeight: mainCol.implicitHeight + look.edge * 2
+        contentHeight: mainCol.implicitHeight + root.pageEdge * 2
         clip: true
         // Held while a proof request asks (0.9): see the sheet below.
         interactive: !root.sheetAsking
@@ -4944,9 +4947,9 @@ Item {
 
         ColumnLayout {
             id: mainCol
-            x: look.edge
-            y: look.edge
-            width: Math.max(320, Math.min(look.pageWidth, flick.width - look.edge * 2))
+            x: root.pageEdge
+            y: root.pageEdge
+            width: Math.max(224, Math.min(look.pageWidth, flick.width - root.pageEdge * 2))
             spacing: 22
 
             // 1. Header + top tab bar (left-aligned, never centred, not tiny)
@@ -4964,7 +4967,7 @@ Item {
             ProofRequestSheet {
                 id: proofSheetItem
                 look: root.look
-                maxHeight: flick.height - look.edge * 2
+                maxHeight: flick.height - root.pageEdge * 2
                 model: root.proofSheet
                 phase: root.sheetPhase
                 line: root.sheetLine
@@ -7019,9 +7022,14 @@ Item {
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
                         spacing: 14
 
-                        RowLayout {
+                        // Refresh goes under the title in a narrow window.
+                        GridLayout {
+                            id: colListHead
+                            readonly property bool narrow: width < 320
                             Layout.fillWidth: true
-                            spacing: 10
+                            columns: narrow ? 3 : 4
+                            columnSpacing: 10
+                            rowSpacing: 10
 
                             Text {
                                 textFormat: Text.PlainText
@@ -7047,6 +7055,7 @@ Item {
                                 label: "Refresh"
                                 busyLabel: "Checking…"
                                 working: root.collectionsLoading
+                                Layout.columnSpan: colListHead.narrow ? 3 : 1
                                 onPressed: root.refreshCollections(null)
                             }
                         }
@@ -7162,8 +7171,10 @@ Item {
                                 GridLayout {
                                     id: colRow
                                     readonly property bool narrow: colCard.width < 560
+                                    // Too narrow for words beside the picture: they go under it.
+                                    readonly property bool oneColumn: colCard.width < 330
                                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
-                                    columns: narrow ? 2 : 3
+                                    columns: oneColumn ? 1 : (narrow ? 2 : 3)
                                     columnSpacing: 12
                                     rowSpacing: 8
 
@@ -7316,7 +7327,7 @@ Item {
                                     ColumnLayout {
                                         visible: (root.roomEntered && (modelData.heldCopy !== null || !modelData.soldOut))
                                             || (String(modelData.minter || "") !== "" && modelData.heldCopy !== null)
-                                        Layout.columnSpan: colRow.narrow ? 2 : 1
+                                        Layout.columnSpan: colRow.narrow && !colRow.oneColumn ? 2 : 1
                                         Layout.fillWidth: colRow.narrow
                                         Layout.alignment: Qt.AlignVCenter
                                         spacing: 4
@@ -7848,23 +7859,30 @@ Item {
             Rectangle {
                 id: stepBarCard
                 Layout.fillWidth: true
-                Layout.preferredHeight: 68
-                implicitHeight: 68
+                // One row of four; two rows of two when their names don't fit.
+                readonly property bool twoRows: width < 640
+                Layout.preferredHeight: implicitHeight
+                implicitHeight: twoRows ? stepGrid.implicitHeight + 16 : 68
                 radius: 8
                 color: look.card
                 border.width: 1
                 border.color: look.line
 
-                RowLayout {
-                    anchors { fill: parent; leftMargin: 10; rightMargin: 10; topMargin: 8; bottomMargin: 8 }
-                    spacing: 4
+                GridLayout {
+                    id: stepGrid
+                    anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 10; rightMargin: 10; topMargin: 8 }
+                    height: stepBarCard.twoRows ? implicitHeight : 52
+                    columns: stepBarCard.twoRows ? 2 : 4
+                    columnSpacing: 4
+                    rowSpacing: 4
 
                     Repeater {
                         model: root.stepsModel.steps
                         delegate: RowLayout {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            Layout.preferredWidth: index === 1 ? 190 : (index === 2 ? 155 : (index === 0 ? 150 : 125))
+                            // Four in a row share it by the length of their names.
+                            Layout.preferredWidth: stepBarCard.twoRows ? 10 : stepName.implicitWidth + 17 + (index > 0 ? 10 : 0)
                             spacing: 4
 
                             readonly property bool isNow: modelData.state === "now"
@@ -7873,7 +7891,7 @@ Item {
 
                             Text {
                                 textFormat: Text.PlainText
-                                visible: index > 0
+                                visible: index > 0 && !stepBarCard.twoRows
                                 text: "·"
                                 color: look.dim
                                 font.family: look.sans
@@ -7885,16 +7903,19 @@ Item {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
+                                implicitHeight: stepWords.implicitHeight + 8
                                 radius: 6
                                 color: isNow ? look.raised : "transparent"
                                 border.width: isNow ? 1 : 0
                                 border.color: look.brass
 
                                 ColumnLayout {
+                                    id: stepWords
                                     anchors { fill: parent; leftMargin: 8; rightMargin: 8; topMargin: 4; bottomMargin: 4 }
                                     spacing: 2
 
                                     Text {
+                                        id: stepName
                                         textFormat: Text.PlainText
                                         Layout.fillWidth: true
                                         text: root.stepGlyph(modelData.state) + " " + modelData.number + " " + modelData.title
@@ -7903,7 +7924,8 @@ Item {
                                         font.family: look.sans
                                         font.pixelSize: look.px(12)
                                         font.weight: isNow ? Font.Bold : Font.Normal
-                                        elide: Text.ElideRight
+                                        wrapMode: stepBarCard.twoRows ? Text.WordWrap : Text.NoWrap
+                                        elide: stepBarCard.twoRows ? Text.ElideNone : Text.ElideRight
                                     }
 
                                     Text {
@@ -8335,6 +8357,7 @@ Item {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: "Step 1 · Get test LEZ"
+                            wrapMode: Text.WordWrap
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(19)
@@ -8526,6 +8549,7 @@ Item {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: "Step 2 · Claim your Pioneer"
+                            wrapMode: Text.WordWrap
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(19)
@@ -8861,6 +8885,7 @@ Item {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: "Step 3 · Enter the room"
+                            wrapMode: Text.WordWrap
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(19)
@@ -9592,12 +9617,13 @@ Item {
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
                     spacing: 12
 
-                    // Title, count and Refresh on one line; in a narrow window (390 px) the count goes
-                    // under the title and Refresh stays top right, where the three ran off the card's
-                    // right edge (0.9). The switch is measured from the three items, not a fixed width.
+                    // Title, count and Refresh on one line; in a narrow window the count goes under the
+                    // title and Refresh stays top right (0.9), or under the count when even those two don't
+                    // fit (290 px, a 390 px Basecamp window). Measured from the items, not a fixed width.
                     GridLayout {
                         id: roomHead
                         readonly property bool narrow: roomCol.width < roomTitle.implicitWidth + roomCount.implicitWidth + roomRefreshBtn.implicitWidth + 3 * columnSpacing
+                        readonly property bool tight: roomCol.width < roomTitle.implicitWidth + roomRefreshBtn.implicitWidth + 3 * columnSpacing
                         Layout.fillWidth: true
                         columns: 4
                         columnSpacing: 10
@@ -9648,8 +9674,8 @@ Item {
 
                         Rectangle {
                             id: roomRefreshBtn
-                            Layout.row: 0
-                            Layout.column: 3
+                            Layout.row: roomHead.tight ? 2 : 0
+                            Layout.column: roomHead.tight ? 0 : 3
                             radius: 4
                             color: refreshMouse.containsMouse ? "#16381d" : "#0c1c10"
                             border.width: 1

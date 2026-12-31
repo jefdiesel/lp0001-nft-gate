@@ -458,8 +458,9 @@ test('review #44: the Claim button stays short while the banner says the rest', 
 
 test('review #39: on a narrow window the held line wraps under the name', () => {
   const row = MAIN_QML.slice(MAIN_QML.indexOf('id: colRow'), MAIN_QML.indexOf('id: bigArtCol'));
-  assert.match(row, /columns: narrow \? 2 : 3/);
-  assert.match(row, /Layout\.columnSpan: colRow\.narrow \? 2 : 1/);
+  // 0.10.5: one column when words don't fit beside the picture (290 px, a 390 px Basecamp window).
+  assert.match(row, /columns: oneColumn \? 1 : \(narrow \? 2 : 3\)/);
+  assert.match(row, /Layout\.columnSpan: colRow\.narrow && !colRow\.oneColumn \? 2 : 1/);
   assert.match(row, /Layout\.fillWidth: true\s+wrapMode: Text\.Wrap\s+text: ColUi\.heldLine\(modelData\)/);
 });
 
@@ -2281,9 +2282,11 @@ test('0.9: the Room header stays inside the card at 390 px: the count goes under
   assert.match(head, /id: roomTitle\s+Layout\.row: 0\s+Layout\.column: 0\s/);
   assert.match(head, /id: roomCount\s+Layout\.row: roomHead\.narrow \? 1 : 0\s+Layout\.column: roomHead\.narrow \? 0 : 1\s+Layout\.columnSpan: roomHead\.narrow \? 4 : 1\s/);
   assert.match(head, /Item \{\s+Layout\.row: 0\s+Layout\.column: 2\s+Layout\.fillWidth: true\s+\}/);
-  // Refresh stays top right at its own size: it is a touch target.
+  // Refresh stays top right at its own size: it is a touch target. Under the count (0.10.5) only
+  // where the title and Refresh don't fit side by side.
   const btn = head.slice(head.indexOf('id: roomRefreshBtn'), head.indexOf('id: refreshLabel'));
-  assert.match(btn, /Layout\.row: 0\s+Layout\.column: 3\s/);
+  assert.match(btn, /Layout\.row: roomHead\.tight \? 2 : 0\s+Layout\.column: roomHead\.tight \? 0 : 3\s/);
+  assert.match(head, /readonly property bool tight: roomCol\.width < roomTitle\.implicitWidth \+ roomRefreshBtn\.implicitWidth \+ 3 \* columnSpacing\n/);
   assert.match(btn, /implicitWidth: refreshLabel\.implicitWidth \+ 18\s+implicitHeight: refreshLabel\.implicitHeight \+ 10\s/);
   assert.doesNotMatch(btn, /Layout\.(fillWidth|preferredWidth|maximumWidth)/);
   // narrow is measured from the three items, not a fixed width: FULL and SYNCING fit at 390.

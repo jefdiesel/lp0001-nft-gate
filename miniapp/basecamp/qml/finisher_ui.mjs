@@ -293,10 +293,11 @@ function shownText(text, maxLen) {
 }
 
 // The words on a Finisher (or Completion, 0.8.1) collection instead of a Claim button.
-export function finishToEarnLine(title, completion) {
+// `elsewhere`: the game is another app's (Parallel Shelf's darts); the collection's words say where.
+export function finishToEarnLine(title, completion, elsewhere) {
     var t = shownText(title, 64)
     return "Finish " + (t !== "" ? t : "this game") + (completion === true ? " without Continue" : "")
-        + " in LNS Browser to earn one"
+        + (elsewhere === true ? "" : " in LNS Browser") + " to earn one"
 }
 
 // A collection with a minter whose game isn't known (listed by its creator, not by the referee).
@@ -314,7 +315,7 @@ export function earnLine(finisher) {
     if (!f) return MINTER_ONLY_LINE
     if (f.earlier === true) return EARLIER_COLLECTION_LINE
     if (f.updateNeeded === true) return UPDATE_TO_CLAIM_LINE
-    return finishToEarnLine(f.title, f.completion)
+    return finishToEarnLine(f.title, f.completion, f.elsewhere)
 }
 
 // Who asked, as Basecamp names the app (shown on the sheet; never acted on).
@@ -542,7 +543,7 @@ export function copyKindLine(finisher) {
         return "A Completion NFT, printed by the referee for finishing " + t
             + " without Continue. The referee replayed the run to check the character, score and time on it."
     }
-    return "A Finisher NFT, printed by the referee for finishing " + t + " in LNS Browser."
+    return "A Finisher NFT, printed by the referee for finishing " + t + (finisher.elsewhere === true ? "." : " in LNS Browser.")
 }
 
 // The heading over the saved claims: as in 0.8.0, unless one is for a Completion NFT (0.8.1).
