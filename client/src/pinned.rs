@@ -22,7 +22,7 @@ use wallet::{FeeParams, FeeStateQuote};
 
 use crate::network::{
     FALLBACK_TRANSFER_GAS_LIMIT, GAME_MANIFEST_GAS_LIMIT, GAME_PIECE_GAS_BASE,
-    GAME_PIECE_GAS_PER_KIB, HOLDING_OPEN_GAS_LIMIT, PROMPT_CLAIM_GAS_LIMIT,
+    GAME_PIECE_GAS_PER_KIB, HOLDING_OPEN_GAS_LIMIT, NFT_SEND_GAS_LIMIT, PROMPT_CLAIM_GAS_LIMIT,
     PUBLIC_TX_OVERHEAD_BYTES,
 };
 
@@ -80,6 +80,16 @@ impl PinnedSend {
     pub fn prompt_claim(instruction_len: usize) -> Self {
         Self {
             gas_limit: PROMPT_CLAIM_GAS_LIMIT,
+            bytes_cap: bytes_cap(instruction_len),
+            debit: 0,
+        }
+    }
+
+    /// A copy sent to another public account, whose instruction is `instruction_len` bytes (0.6.0).
+    #[must_use]
+    pub fn nft_transfer(instruction_len: usize) -> Self {
+        Self {
+            gas_limit: NFT_SEND_GAS_LIMIT,
             bytes_cap: bytes_cap(instruction_len),
             debit: 0,
         }
@@ -283,6 +293,7 @@ mod tests {
         // instruction with two new signers.
         assert!(GAME_MANIFEST_GAS_LIMIT * 2 >= 11_664 * 3);
         assert!(HOLDING_OPEN_GAS_LIMIT * 2 >= 41_488 * 3);
+        assert!(NFT_SEND_GAS_LIMIT * 2 >= 37_000 * 3);
         assert!(PUBLIC_TX_OVERHEAD_BYTES * 2 >= 784 * 3);
         assert!(FALLBACK_TRANSFER_GAS_LIMIT > 0);
     }

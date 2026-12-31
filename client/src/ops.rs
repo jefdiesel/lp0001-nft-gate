@@ -12,6 +12,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod prompt;
+pub mod send;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use common::{transaction::LeeTransaction, HashType};

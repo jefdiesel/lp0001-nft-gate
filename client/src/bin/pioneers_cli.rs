@@ -349,6 +349,26 @@ enum AppCommand {
         #[arg(long, hide = true)]
         measure: bool,
     },
+    /// Send a copy this wallet holds in a public account to another public account that is open
+    /// for its collection, with a pinned fee; outputs JSON.
+    NftSend {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        nft_program: String,
+        #[arg(long)]
+        definition: String,
+        /// The account of this wallet that holds the copy.
+        #[arg(long)]
+        from: String,
+        /// The receiving account (`Public/<id>` or the id alone).
+        #[arg(long)]
+        to: String,
+        /// Test only: simulate the send (needs RISC Zero's r0vm), print what it measured and
+        /// send nothing.
+        #[arg(long, hide = true)]
+        measure: bool,
+    },
     /// Claim 1 copy of a listed collection into a fresh unused public account; outputs JSON.
     CollectionClaim {
         #[arg(long, env = "LEE_WALLET_HOME_DIR")]
@@ -1238,6 +1258,42 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                 measure,
             };
             let res = ops::prompt::claim_prompt_copy(&mut wallet, &client, params).await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::NftSend {
+            wallet_dir,
+            nft_program,
+            definition,
+            from,
+            to,
+            measure,
+        } => {
+            let id = |what: &str, s: &str| {
+                let s = s.trim();
+                s.strip_prefix("Public/")
+                    .unwrap_or(s)
+                    .parse::<AccountId>()
+                    .map_err(|_| anyhow!("{what} isn't a valid account."))
+            };
+            let (nft_program, definition, from, to) = (
+                id("The NFT program", &nft_program)?,
+                id("The collection", &definition)?,
+                id("The sending account", &from)?,
+                id("The receiving account", &to)?,
+            );
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (payer, _) = ops::resolve_app_accounts(&wallet)?;
+            let params = ops::send::NftSendParams {
+                nft_program,
+                definition,
+                from,
+                to,
+                payer,
+                measure,
+            };
+            let res = ops::send::send_copy(&mut wallet, &client, params).await?;
             println!("{}", serde_json::to_string(&res)?);
             Ok(())
         }
@@ -2845,11 +2901,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_nft_send() {
+        let args = |extra: &[&str]| {
+            let mut a = vec!["pioneers-cli", "app", "nft-send", "--wallet-dir", "/tmp/w"];
+            a.extend(["--nft-program", "n", "--definition", "d", "--from", "f"]);
+            a.extend(extra);
+            Cli::try_parse_from(a)
+        };
+        assert!(args(&[]).is_err(), "a send names its receiver");
+        assert!(matches!(
+            args(&["--to", "Public/t"]).unwrap().command,
+            Command::App {
+                cmd: AppCommand::NftSend { to, measure: false, .. }
+            } if to == "Public/t"
+        ));
+    }
+
+    #[test]
     fn prints_version_flag() {
         let err = Cli::try_parse_from(["pioneers-cli", "--version"])
             .err()
             .expect("--version should exit with DisplayVersion");
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(err.to_string(), "pioneers-cli 0.5.1\n");
+        assert_eq!(err.to_string(), "pioneers-cli 0.6.0\n");
     }
 }

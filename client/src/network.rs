@@ -68,6 +68,10 @@ pub const HOLDING_OPEN_GAS_LIMIT: u64 = 62_500;
 /// A mint v5 claim with a prompt of up to 120 bytes: 1.5 times the heaviest measured (181,647
 /// cycles, a prompt of 120 threes, each read as the word "three"; "king" measured 139,082).
 pub const PROMPT_CLAIM_GAS_LIMIT: u64 = 273_000;
+/// A copy sent to another public account (`Transfer`, helper 0.6.0): 1.5 times the most measured
+/// for one (Names Wallet: 28,000 to 37,000). Two sends on the official testnet, 2026-12-31, were
+/// each charged 27,276 cycles and bytes together.
+pub const NFT_SEND_GAS_LIMIT: u64 = 56_000;
 /// The native transfer that funds a holding when the wallet won't build the two-signer send
 /// (0 measured: a little room in case protocol code is ever counted).
 pub const FALLBACK_TRANSFER_GAS_LIMIT: u64 = 1_000;
