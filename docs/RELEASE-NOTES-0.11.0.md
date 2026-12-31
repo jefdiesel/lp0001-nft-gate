@@ -1,4 +1,4 @@
-# Logos Pioneers 0.11.0 with wallet module 0.9.0 (not published)
+# Logos Pioneers 0.11.0 with wallet module 0.9.0 (release candidate)
 
 - **Send an NFT to another wallet.** Open a copy in Collections → Your copies and press Send. Copy
   the link for the other person: in Names Wallet they use it under Collectibles → Receive an NFT, and
