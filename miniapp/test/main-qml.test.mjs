@@ -2400,3 +2400,34 @@ test('0.9: Collections opening starts it only while a copy waits, and an item vi
   const timer = MAIN_QML.slice(MAIN_QML.indexOf('id: blockPollTimer'), MAIN_QML.indexOf('id: progressTickTimer'));
   assert.match(timer, /interval: ColUi\.BLOCK_POLL_MS\s+repeat: true\s+running: root\.stubMode === "" && root\.blockPollSinceMs > 0\s+onTriggered: root\.pollHeldBlocks\(\)/);
 });
+
+// 0.10.7: the first payment from Names Wallet. Right after sharing an account Names goes back to
+// Pioneers, on top of the payment page that opened meanwhile, so Pioneers brings Names forward again.
+function payFromNamesWith(stateAtCheck, stateLater) {
+  const src = readFileSync(new URL("../basecamp/qml/Main.qml", import.meta.url), "utf8")
+  const from = src.indexOf("    function payFromNames(account, amount, tell) {")
+  const body = src.slice(from, src.indexOf("\n    }\n", from) + 7)
+  const forward = [], timers = [], said = []
+  const watcher = { request: { state: "pending" }, withdraw() {} }
+  const wallet = {
+    current: { app: "names_ui" },
+    check(_o, cb) { cb({ state: stateAtCheck }) },
+    connect(_w, _o, h) { h.waiting({ state: "pending" }); h.done({ state: "approved" }) },
+    proposeTransfer(_a, _n, _t, h) { h.sent(watcher.request, watcher) },
+  }
+  const root = { bringForward: (a) => forward.push(a), runLater: (f, ms) => timers.push([f, ms]), callModule() {} }
+  const SDK = { create: () => wallet, requestLine: (r, t) => t + " " + r.state }
+  const Ui = { CANDIDATE_WALLETS: [], NAMES_MODULE: "names", stripAccountPrefix: (a) => a }
+  new Function("root", "SDK", "Ui", "MintUi", "let namesPayer = null, namesPayment = null;\n" + body + "\nreturn payFromNames")(root, SDK, Ui, { namesWords: (w) => w })("abc", 5, (w, s) => said.push([w, s]))
+  watcher.request.state = stateLater
+  timers.forEach(([f]) => f())
+  return { forward, timers, said }
+}
+
+test("a first payment from Names Wallet brings Names forward again once it went back", () => {
+  const first = payFromNamesWith("disconnected", "pending")
+  assert.deepEqual(first.forward, ["names_ui"])
+  assert.ok(first.timers[0][1] > 700, "after Names went back (0.7 s)")
+  assert.deepEqual(payFromNamesWith("disconnected", "rejected").forward, [], "answered already: nobody is moved")
+  assert.deepEqual(payFromNamesWith("connected", "pending").forward, [], "connected before: Names stays in front by itself")
+})

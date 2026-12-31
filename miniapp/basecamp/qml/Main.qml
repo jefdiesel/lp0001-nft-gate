@@ -1070,10 +1070,16 @@ Item {
             })
         }
         var s = namesPayer
-        var pay = function() {
+        // `connected`: the person shared an account a moment ago. Names Wallet then goes back to the
+        // app that asked, on top of the payment that opened meanwhile, so it comes forward again (0.10.7).
+        var pay = function(connected) {
             var step = function(r) { if (!ended) tell(SDK.requestLine(r, "the payment"), "open") }
             s.proposeTransfer("LEZ", String(amount), "Public/" + Ui.stripAccountPrefix(account), {
-                sent: function(r, watcher) { if (ended) { watcher.withdraw(); return } namesPayment = watcher; step(r) },
+                sent: function(r, watcher) { if (ended) { watcher.withdraw(); return } namesPayment = watcher; step(r)
+                    if (connected) root.runLater(function() {
+                        if (!ended && namesPayment === watcher && watcher.request && watcher.request.state === "pending" && s.current) root.bringForward(s.current.app)
+                    }, 1500)
+                },
                 update: step,
                 done: function(r) {
                     if (ended) return
@@ -1086,11 +1092,11 @@ Item {
             })
         }
         s.check({}, function(w) {
-            if (w.state === "connected") { pay(); return }
+            if (w.state === "connected") { pay(false); return }
             if (w.state !== "disconnected") { fail(w.problem || w.error); return }
             s.connect("To send LEZ to your Logos Pioneers account, for the network fee of a claim.", {}, {
                 waiting: function(r) { if (!ended) tell(SDK.requestLine(r, "the connection"), "open") },
-                done: function(r) { if (ended) return; if (r && r.state === "approved") pay(); else fail(SDK.requestLine(r, "the connection")) },
+                done: function(r) { if (ended) return; if (r && r.state === "approved") pay(true); else fail(SDK.requestLine(r, "the connection")) },
                 failed: function(r) { fail(r && r.error) }
             })
         })
