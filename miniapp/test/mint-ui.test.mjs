@@ -84,3 +84,15 @@ test('0.10.6: an NFT that was sent shows in Collections until its copy does', ()
   assert.equal(m.sentMint, null);
   assert.equal(h.waiting('collections_state'), 0);
 });
+
+test('a claim sent, or maybe sent, before a restart is shown: the newest one', () => {
+  const h = loadMain({ stubMode: '', activeTab: 'collections' });
+  const m = h.main;
+  m.takeHeldCopies({ ok: true, copies: [], sent_prompts: [{ prompt: 'older', sent_ms: 5, maybe: false }, { prompt: 'cut off', sent_ms: 9, maybe: true }] });
+  assert.deepEqual({ ...m.sentMint }, { prompt: 'cut off', sentMs: 9, maybe: true });
+  m.takeHeldCopies({ ok: true, copies: [{ prompt: 'cut off' }], sent_prompts: [{ prompt: 'older', sent_ms: 5, maybe: false }] });
+  assert.equal(m.sentMint.prompt, 'older');
+  m.takeHeldCopies({ ok: true, copies: [{ prompt: 'older' }] });
+  assert.equal(m.sentMint, null);
+  for (const list of [undefined, null, {}, [null], [{}], [{ prompt: 7, sent_ms: 5 }], [{ prompt: 'x' }]]) assert.equal(MintUi.newestSent(list), null);
+});

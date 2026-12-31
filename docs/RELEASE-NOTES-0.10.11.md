@@ -1,4 +1,4 @@
-# Logos Pioneers 0.10.10 with wallet module 0.8.3 (not published)
+# Logos Pioneers 0.10.11 with wallet module 0.8.3 (not published)
 
 - **A claim cut off while it is being sent is remembered.** If Basecamp closed or crashed at that
   moment, asking for the same words again offered Claim as if nothing had happened. Now Logos

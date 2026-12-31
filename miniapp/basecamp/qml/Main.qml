@@ -3837,8 +3837,7 @@ Item {
         colSentClaims = ColUi.sentClaimsFrom(stRes)
         if (sentMint && heldCopies.some(function(c) { return c && c.prompt === sentMint.prompt })) sentMint = null
         // One that was sent, or may have been, before Logos Pioneers was closed (core 0.8.3).
-        var sent = Array.isArray(stRes.sent_prompts) ? stRes.sent_prompts[0] : null
-        if (!sentMint && sent && typeof sent.prompt === "string") sentMint = { prompt: sent.prompt, sentMs: Number(sent.sent_ms) || Date.now(), maybe: sent.maybe === true }
+        if (!sentMint) sentMint = MintUi.newestSent(stRes.sent_prompts)
     }
 
     function lookForSentMint() {

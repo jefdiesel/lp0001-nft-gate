@@ -69,6 +69,16 @@ export function coreArgs(params, again) {
     return JSON.stringify(p)
 }
 
+// The newest claim that collections_state lists as sent, or maybe sent, and not seen yet.
+export function newestSent(list) {
+    var out = null
+    for (var i = 0; Array.isArray(list) && i < list.length; i++) {
+        var c = list[i], ms = c ? Number(c.sent_ms) : 0
+        if (ms > 0 && typeof c.prompt === "string" && (!out || ms > out.sentMs)) out = { prompt: c.prompt, sentMs: ms, maybe: c.maybe === true }
+    }
+    return out
+}
+
 function lez(v) { return formatNumber(String(v)) + " LEZ" }
 
 // The asking app as people know it: Basecamp hands over its module name only.
