@@ -19,7 +19,8 @@ Rectangle {
     readonly property bool live: enabledNow && !working && !(changes && busy)
     signal pressed()
     implicitWidth: actionText.implicitWidth + 28
-    implicitHeight: 38
+    // Made narrower than its words (a small window), it gets a second line.
+    implicitHeight: Math.max(38, actionText.implicitHeight + 14)
     radius: 6
     color: !live ? "transparent" : strong ? (actionArea.containsMouse ? Qt.lighter(look.brass, 1.08) : look.brass) : (actionArea.containsMouse ? look.raised : "transparent")
     border.width: strong && live && !activeFocus ? 0 : 1
@@ -34,6 +35,9 @@ Rectangle {
         textFormat: Text.PlainText
         id: actionText
         anchors.centerIn: parent
+        width: Math.min(implicitWidth, action.width - 28)
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
         text: action.working && action.busyLabel !== "" ? action.busyLabel : action.label
         color: action.strong && action.live ? look.slate : look.ink
         font.family: look.sans

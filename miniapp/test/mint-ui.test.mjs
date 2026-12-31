@@ -16,6 +16,13 @@ test('the faucet: no connection, no answer in time, and its own refusals', () =>
   assert.equal(MintUi.faucetWords({ ok: false, refused: true, error: 'This account already claimed.' }), 'This account already claimed.');
 });
 
+test('Names Wallet without a wallet is said to the person, not to the app', () => {
+  assert.equal(MintUi.namesWords('the Names wallet has no wallet on LEZ 0.4.1 yet; the person creates it in the Names app first, then the app asks again'),
+    'Names Wallet has no wallet yet. Open Names Wallet and create one, then press this again.');
+  assert.equal(MintUi.namesWords(''), "Names Wallet didn't answer. Nothing was sent.");
+  assert.equal(MintUi.namesWords('You said no.'), 'You said no.');
+});
+
 test('step 1 shows those words, never an address or a network error', () => {
   const h = loadMain({ stubMode: '', faucetUrl: 'https://f.example', activePublicAccount: 'Acc' });
   h.main.requestTestLez();

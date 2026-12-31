@@ -1048,7 +1048,7 @@ Item {
     property var namesPayment: null
     function payFromNames(account, amount, tell) {
         var ended = false
-        var fail = function(words) { if (ended) return; ended = true; namesPayment = null; tell(String(words || "Names Wallet didn't answer. Nothing was sent."), "failed") }
+        var fail = function(words) { if (ended) return; ended = true; namesPayment = null; tell(MintUi.namesWords(words), "failed") }
         if (!namesPayer) {
             namesPayer = SDK.create({
                 wallets: Ui.CANDIDATE_WALLETS.filter(function(w) { return w.name === Ui.NAMES_MODULE }),
@@ -5772,9 +5772,14 @@ Item {
                         readonly property bool loading: completion && root.colViewItem !== null && root.colViewListLoadingFor === root.colViewItem.config
                         readonly property var list: root.colViewListHere
 
-                        RowLayout {
+                        // Refresh goes under the title in a narrow window.
+                        GridLayout {
+                            id: colViewHead
+                            readonly property bool narrow: width < 320
                             Layout.fillWidth: true
-                            spacing: 10
+                            columns: narrow ? 3 : 4
+                            columnSpacing: 10
+                            rowSpacing: 10
 
                             Text {
                                 textFormat: Text.PlainText
@@ -5800,6 +5805,7 @@ Item {
                             Action {
                                 look: root.look
                                 visible: colViewCopiesCol.completion
+                                Layout.columnSpan: colViewHead.narrow ? 3 : 1
                                 label: "Refresh"
                                 busyLabel: "Checking…"
                                 working: colViewCopiesCol.loading
@@ -6296,9 +6302,11 @@ Item {
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 }
                         spacing: 12
 
-                        RowLayout {
+                        GridLayout {
                             Layout.fillWidth: true
-                            spacing: 10
+                            columns: width < 380 ? 1 : 2
+                            columnSpacing: 10
+                            rowSpacing: 10
 
                             Text {
                                 textFormat: Text.PlainText
@@ -6347,8 +6355,10 @@ Item {
                                     wrapMode: Text.Wrap
                                 }
 
-                                RowLayout {
-                                    spacing: 10
+                                GridLayout {
+                                    columns: resumeCol.width < 330 ? 1 : 2
+                                    columnSpacing: 10
+                                    rowSpacing: 10
                                     Action {
                                         look: root.look
                                         strong: true
@@ -6602,6 +6612,7 @@ Item {
                                     visible: root.perCopyAvailable
                                     look: root.look
                                     label: "Choose one picture per copy"
+                                    width: Math.min(implicitWidth, parent.width)
                                     busyLabel: "Checking…"
                                     working: root.addPicturesChecking
                                     strong: root.addPictureMode === "files"
@@ -7777,6 +7788,8 @@ Item {
                             look: root.look
                             strong: root.portraits.length > 0
                             label: "Make a collection from these"
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: implicitWidth
                             busyLabel: root.portraitHandoffLine === "Saving the pictures…" ? "Saving…" : "Checking…"
                             working: root.portraitBusy === "handoff"
                             enabledNow: root.portraitBusy === "" && root.portraits.length > 0
@@ -8428,8 +8441,10 @@ Item {
                         onTextChanged: if (text !== root.faucetFieldAddress) root.faucetFieldAddress = text
                     }
 
-                    RowLayout {
-                        spacing: 12
+                    GridLayout {
+                        columns: step1Card.width < 420 ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 10
                         visible: step1Card.isNow && (!root.faucetClaimedNow || root.faucetState === "waiting")
 
                         Action {
@@ -9087,7 +9102,7 @@ Item {
                         visible: !root.roomEntered && !root.roomFull
                         look: root.look
                         Layout.fillWidth: true
-                        hint: "Optional note for the room (0 to 140 bytes)"
+                        hint: "Note for the room (optional)"
                         text: root.roomMessage
                         onTextChanged: if (text !== root.roomMessage) root.roomMessage = text
                     }
@@ -9353,6 +9368,7 @@ Item {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
                             text: "Step 4 · " + root.stepShare.title
+                            wrapMode: Text.WordWrap
                             color: look.ink
                             font.family: look.sans
                             font.pixelSize: look.px(19)

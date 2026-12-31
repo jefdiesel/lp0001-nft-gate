@@ -463,6 +463,7 @@ Rectangle {
                     look: sheet.look
                     strong: sheet.ended
                     label: "Back to " + sheet.appName
+                    width: Math.min(implicitWidth, parent.width)
                     onPressed: sheet.back()
                 }
                 Action {

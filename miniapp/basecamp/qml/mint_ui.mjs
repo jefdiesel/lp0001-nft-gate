@@ -38,6 +38,14 @@ export function faucetWords(res) {
     return said
 }
 
+// Names Wallet's refusal. Without a wallet it answers with words meant for the asking app.
+export function namesWords(words) {
+    var said = cleanText(String(words || ""), 300)
+    if (said === "") return "Names Wallet didn't answer. Nothing was sent."
+    if (/has no wallet/i.test(said)) return "Names Wallet has no wallet yet. Open Names Wallet and create one, then press this again."
+    return said
+}
+
 // The request as plain text values; an app hands over text only.
 export function plain(params) {
     var p = params && typeof params === "object" ? params : {}
