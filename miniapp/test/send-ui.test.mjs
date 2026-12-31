@@ -67,6 +67,16 @@ test('claim: a collection whose copy was sent asks once, and only the second pre
   assert.equal(h.main.colClaimAskConfig, '');
 });
 
+test('send: a copy that has left goes from the page at once', () => {
+  const h = loadMain();
+  h.main.sendCard = { visible: false, close() {} };
+  h.main.takeHeldCopies({ ok: true, copies: [{ holding: 'H1' }, { holding: 'H2' }], sent_copies: [] });
+  h.main.afterSend('H1', false);
+  assert.equal(h.main.heldCopies.length, 2);
+  h.main.afterSend('H1', true);
+  assert.deepEqual(h.main.heldCopies.map((c) => c.holding), ['H2']);
+});
+
 test('claim: Dismiss takes the question back', () => {
   const h = loadMain();
   h.main.startCollectionClaim({ config: 'CfgA', name: 'Orbit' });

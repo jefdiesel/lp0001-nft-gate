@@ -60,7 +60,7 @@ Item {
             var b = find(it, "Send NFT"); if (b) mouseClick(b)
             tryCompare(it, "phase", "ended", 9000); verify(find(it, "Sent. Orbit #3 is in its new account."))
             compare(fake.count("start"), 1); compare(JSON.parse(fake.calls.filter(function(c) { return c[0] === "start" })[0][2]), { holding: "MyHolding", to: "Public/" + to })
-            compare(moved.count, 1); press("Close"); verify(!it.visible)
+            compare(moved.count, 1); compare(moved.signalArguments[0][0], "MyHolding"); compare(moved.signalArguments[0][1], true); press("Close"); verify(!it.visible)
         }
         function test_refused_says_why_and_what_next() {
             fake.replies.nft_send = [{ ok: false, code: "not_ready", message: "That account isn't ready for this collection yet." }, quote(true)]
@@ -68,6 +68,9 @@ Item {
             field().text = "Public/" + to; press("Check account"); tryCompare(it, "tone", "bad"); compare(it.phase, "paste")
             verify(find(it, "That account isn't ready for this collection yet.")); verify(it.next !== "")
             press("Check account"); tryCompare(it, "phase", "confirm"); compare(it.next, ""); press("Back"); compare(it.phase, "paste"); compare(fake.count("start"), 0)
+        }
+        function test_the_link_is_there_at_once() {
+            it.close(); it.nftProgram = "P"; it.open({ name: "Orbit", copy_number: 3, holding: "MyHolding", definition: "Def" }, false); compare(it.link, "nft:P/Def")
         }
         function test_short_of_the_fee() {
             fake.replies.nft_send = [quote(false), quote(true)]; toConfirm(); verify(!find(it, "Send NFT")); it.send(); compare(fake.count("start"), 0)
@@ -77,7 +80,7 @@ Item {
             fake.replies.nft_send = [quote(true)]; fake.replies.start = [{ ok: true, job_id: "j" }]
             fake.replies.job = [{ ok: true, state: "not_seen_yet", words: "Sent, and not in a block yet." }, { ok: true, state: "done", words: "Sent." }]
             toConfirm(); press("Send NFT"); tryCompare(it, "phase", "waiting", 9000); compare(moved.count, 1); verify(!find(it, "Send NFT"))
-            tryCompare(it, "phase", "ended", 9000); compare(it.tone, "good"); compare(moved.count, 2)
+            tryCompare(it, "phase", "ended", 9000); compare(it.tone, "good"); compare(moved.count, 2); compare(moved.signalArguments[0][1], false)
         }
         function test_a_lost_start_is_looked_up_never_repeated() {
             fake.replies.nft_send = [quote(true), { ok: false, code: "gone", message: "This NFT has left your wallet already." }]

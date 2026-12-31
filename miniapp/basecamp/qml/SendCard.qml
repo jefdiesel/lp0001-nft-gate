@@ -13,6 +13,7 @@ Rectangle {
     property Look look: Look {}
     property var host: null
     property string coreModule: ""
+    property string nftProgram: ""
     // Which of the host's Copy links was just pressed.
     property string copiedFor: ""
 
@@ -34,8 +35,8 @@ Rectangle {
     readonly property bool typing: phase === "paste" || phase === "checking"
     readonly property string shortWords: phase === "confirm" ? SendUi.shortLine(quote) : ""
 
-    // It left this wallet, or a send of it may have: the page reads its copies again.
-    signal moved()
+    // `gone`: it left this wallet for good. Else a send of it may be on its way.
+    signal moved(string holding, bool gone)
     signal paid()
 
     objectName: "sendCard"
@@ -52,7 +53,7 @@ Rectangle {
         copy = held
         ownPicture = hasOwnPicture === true
         phase = "paste"
-        link = ""
+        link = SendUi.link(nftProgram, held)
         quote = null
         next = ""
         jobId = ""
@@ -139,7 +140,7 @@ Rectangle {
         jobId = ""
         say(words, how)
         paid()
-        moved()
+        moved(copy.holding, how === "good")
     }
 
     function poll() {
@@ -151,7 +152,7 @@ Rectangle {
             if (job.state === "done") card.ended(words, "good")
             else if (job.state === "failed") card.ended(String(job.error || words), "bad")
             else if (job.state === "not_seen_yet") {
-                if (card.phase !== "waiting") { card.phase = "waiting"; card.moved() }
+                if (card.phase !== "waiting") { card.phase = "waiting"; card.moved(card.copy.holding, false) }
                 card.say(words, "pending")
             } else card.say(words !== "" ? words : card.line, "pending")
         }, 15000)

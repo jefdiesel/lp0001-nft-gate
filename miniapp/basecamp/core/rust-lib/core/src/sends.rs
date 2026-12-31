@@ -602,7 +602,10 @@ pub(crate) fn send(
         Some(s.clone())
     })
     .map_err(|e| ("unread".to_owned(), e))?;
-    say("sending", "Sending your NFT…");
+    say(
+        "sending",
+        "Sending your NFT. This takes a minute or two, sometimes longer…",
+    );
     let limits: StepLimits = store.step_limits();
     let out = wallet::nft_send(
         &dir,

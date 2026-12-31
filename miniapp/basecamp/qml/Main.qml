@@ -3585,14 +3585,17 @@ Item {
         }, 100)
     }
 
-    // The copies are read again; once it has left, its view closes and the result stays in sight.
-    function afterSend() {
-        var holding = copyViewHolding
-        refreshCollections(function() {
-            if (holding === "" || copyViewHolding !== holding || copyViewItem !== null) return
-            leaveCopyView()
-            showSendCard()
-        })
+    // Once it has left, its view closes and the result stays in sight; the lists are read again.
+    function afterSend(holding, gone) {
+        if (gone) {
+            var bare = ColUi.stripPrefix(holding)
+            heldCopies = heldCopies.filter(function(c) { return !c || ColUi.stripPrefix(c.holding) !== bare })
+            if (copyViewHolding === bare) {
+                leaveCopyView()
+                showSendCard()
+            }
+        }
+        refreshCollections(null)
     }
 
     function closeCopyView() {
@@ -5699,7 +5702,8 @@ Item {
                     host: root
                     coreModule: Ui.CORE_MODULE
                     copiedFor: root.copyFeedbackFor
-                    onMoved: root.afterSend()
+                    nftProgram: root.nftProgram
+                    onMoved: (holding, gone) => root.afterSend(holding, gone)
                     onPaid: root.refreshActiveWalletBalances()
                 }
 

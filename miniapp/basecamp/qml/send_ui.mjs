@@ -9,7 +9,7 @@ export var INTRO = "Send it to another wallet, such as Names Wallet or Wallez. T
 export var IN_NAMES = "In Names Wallet: Collectibles → Receive an NFT, paste the link, press Get an account ready, and copy the account."
 export var HINT = "Public/…"
 export var CHECKING = "Checking the account on chain…"
-export var STARTING = "Sending your NFT…"
+export var STARTING = "Sending your NFT. This takes a minute or two, sometimes longer…"
 export var FOR_GOOD = "This can't be undone. Only the owner of that account could send it back."
 export var EARLIER = "An earlier send of this NFT was never seen in a block. If that one still lands, this one won't: only one of the two can."
 export var UPDATE = "Sending needs a newer Logos Pioneers. Update it in Basecamp's package manager, then close and open it again."
@@ -19,6 +19,12 @@ export var PASTE_FIRST = "Paste the account the other person sent you."
 
 // Whether the wallet module can send: 0.9.0 and later list the NFTs that were sent.
 export function coreCanSend(state) { return !!state && Array.isArray(state.sent_copies) }
+
+// What the receiver opens in their wallet; "" when the copy's collection isn't known.
+export function link(program, copy) {
+    var def = copy ? stripPrefix(copy.definition) : ""
+    return program && def ? "nft:" + program + "/" + def : ""
+}
 
 // The core takes text.
 export function args(holding, to) { return JSON.stringify({ holding: String(holding), to: String(to || "").trim() }) }
