@@ -107,7 +107,7 @@ export function randomPicture(quote, said) {
 
 // What the claim `said` got: [{label, value}], from its picture once that is read.
 export function gotRows(said, pixels) {
-    return said && said.state === "landed" && pixels ? pieceRows(pixels.piece) : []
+    return said && said.state === "landed" && typeof said.row === "number" && pixels ? pieceRows(pixels.piece) : []
 }
 
 // `model` is sheet()'s, null until the core has answered.

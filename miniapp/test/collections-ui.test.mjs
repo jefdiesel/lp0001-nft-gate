@@ -583,6 +583,7 @@ test('0.12.0: a copy of a random collection shows its own piece and traits once 
     assert.equal(ColUi.heldCopyPicture(waiting), 'cid://abc');
     assert.equal(ColUi.completionShortLine(waiting), 'Being drawn…');
     assert.equal(ColUi.copyView(waiting, null).drawing, true);
+    assert.deepEqual(ColUi.copyView(waiting, pixels).values, [], 'never a piece that isn\'t known');
     assert.equal(ColUi.copyWaitsForBlock(waiting), true);
   }
   assert.equal(ColUi.heldCopyPicture({ ...copy, row: 0 }), 'cid://abc#row=0');

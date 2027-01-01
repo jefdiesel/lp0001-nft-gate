@@ -2494,6 +2494,7 @@ export function createStubBridge(mode) {
             var pxRow = /^(.*)#row=(\d+)$/.exec(pxRef)
             if (pxRow) {
                 var pc = stubCopyArtPixels(String(a[1] || "160"), Number(pxRow[2]) % 90 + 1)
+                if (pc.ok === true) pc = JSON.parse(JSON.stringify(pc))
                 if (pc.ok === true) pc.value.piece = { row: Number(pxRow[2]), of: 1111, name: "Skulls #" + (Number(pxRow[2]) + 1), own_name: false, traits: [
                     { name: "Background", value: "Dusk", share: "139 of 1,111" }, { name: "Bone", value: "Ivory", share: "402 of 1,111" }, { name: "Eyes", value: "Ember", share: "88 of 1,111" }, { name: "Crown", value: "Gold", share: "12 of 1,111" }] }
                 return JSON.stringify({ ok: pc.ok === true, success: pc.ok === true, value: pc.value || null, error: pc.ok === true ? null : pc.error })

@@ -828,7 +828,7 @@ export function copyView(copy, pixels) {
             { label: "Lives lost", value: formatNumber(lost) }
         ])
     } else if (copy.random === true) {
-        values = pieceRows(pixels ? pixels.piece : null)
+        values = pieceRows(pixels && !waitsForDraw(copy) ? pixels.piece : null)
     } else {
         // A game NFT's labelled rows (0.9.0), in the note's order.
         values = copyRows(copy)

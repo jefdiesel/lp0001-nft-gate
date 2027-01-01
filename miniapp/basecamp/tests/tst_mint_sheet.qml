@@ -72,7 +72,7 @@ Item {
             compare(findChild(it, "mintNotDrawn").visible, d.row === null)
             it.pictureArt = { piece: { row: 903, of: 1111, traits: [{ name: "Bone", value: "Gold", share: "12 of 1,111" }] } }
             compare(find(it, "904 of 1,111") !== null, d.row !== null); compare(find(it, "Gold (12 of 1,111)") !== null, d.row !== null)
-            press("Back to Skulls"); compare(fake.answers.length, 1)
+            it.close(); verify(!it.visible); compare(fake.answers.length, 1)
         }
         function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0); compare(fake.forward, ["zombies_ui"]) }
         function test_taken() { fake.replies = { mint: [{ ok: false, message: "x", answer: reply(false, "taken", "Someone already owns these words. Change them and try again.") }] }; ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "taken"); verify(!find(it, "Claim")); verify(find(it, "Back to Zombies")) }
