@@ -92,7 +92,8 @@ Item {
         // 0.12.1: the piece that comes out after the answer still shows, with its buttons.
         function test_a_late_draw_shows_by_itself() {
             var q = quote(true); q.random = true; q.collection = { name: "Skulls", uri: "cid://cover", minted: 6, copies: 1111 }
-            fake.replies = { mint: [q], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: { ok: true, state: "landed", message: "Your mint is on chain. Yours is still being drawn.", config: "Cfg", number: 7, row: null, piece: null } } }], draw_row: [{ ok: true, row: null }, { ok: true, row: 0 }], piece_save: [{ ok: false, state: "busy", error: "One moment, then press it again." }, { ok: true, file: "Skulls-1.png" }], share_x: [{ ok: true }], piece_png: [{ ok: true, png: "AAAA" }] }
+            function now(row) { return { ok: true, answer: { ok: true, state: "landed", number: 7, row: row, piece: row === null ? null : "Skulls #1" } } }
+            fake.replies = { mint: [q, now(null), now(0)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: { ok: true, state: "landed", message: "Your mint is on chain. Yours is still being drawn.", config: "Cfg", number: 7, row: null, piece: null } } }], piece_save: [{ ok: false, state: "busy", error: "One moment, then press it again." }, { ok: true, file: "Skulls-1.png" }], share_x: [{ ok: true }], piece_png: [{ ok: true, png: "AAAA" }] }
             it.open("r1", { version: "1", config: "Cfg" }, "skulls"); tryCompare(it, "phase", "ask"); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(!find(it, "Download"))
             tryCompare(it, "pictureUri", "cid://cover#row=0", 15000); verify(findChild(it, "mintMystery"))
             it.pictureArt = { piece: { row: 0, of: 1111, name: "Skulls #1", traits: [] } }
@@ -100,11 +101,45 @@ Item {
             press("Download"); tryVerify(function() { return find(it, "One moment, then press it again.") !== null }); press("Download"); tryVerify(function() { return find(it, "Saved in your Downloads folder as Skulls-1.png.") !== null })
             press("Share on X"); tryVerify(function() { return find(it, "X opened in your browser. Nothing is posted until you post it there.") !== null })
             press("Share on Somewhere"); tryVerify(function() { return find(it, "Update Somewhere to share there.") !== null })
-            fake.somewhere = { ok: true }; press("Share on Somewhere"); tryVerify(function() { return find(it, "Opened in Somewhere.") !== null })
+            fake.somewhere = { ok: true }; press("Share on Somewhere"); tryVerify(function() { return find(it, "Somewhere is open. If you had already started a post there, finish it and share again.") !== null })
             compare(fake.told, { version: "1", text: "I got Skulls #1 of 1,111, on Logos.", picture: ["AAAA"] })
             compare(fake.calls.filter(function(c) { return c[0] === "share_x" })[0][1], "I got Skulls #1 of 1,111, on Logos.")
             for (var c of fake.calls) for (var a of c) compare(typeof a, "string")
             press("Back to Skulls"); compare(fake.answers.length, 1)
+        }
+        // 0.12.2: the testnet replaced the claim's block after its piece was told.
+        function test_a_replaced_block_shows_the_new_piece() {
+            var q = quote(true); q.random = true; q.collection = { name: "Skulls", uri: "cid://cover", minted: 2, copies: 1111 }
+            function claim(row) { return { ok: true, state: "landed", message: "You got it.", config: "Cfg", holding: "H", number: 3, row: row, piece: row === null ? null : "Skulls #" + (row + 1) } }
+            function now(row, settled) { return { ok: true, answer: claim(row), settled: settled === true } }
+            fake.replies = { mint: [q, now(958), now(null), now(48), now(48, true)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: claim(958) } }] }
+            it.watchEveryMs = 1500; it.open("r1", { version: "1", config: "Cfg" }, "skulls"); tryCompare(it, "phase", "ask"); press("Claim"); tryCompare(it, "pictureUri", "cid://cover#row=958", 9000)
+            it.pictureArt = { piece: { row: 958, of: 1111, name: "Skulls #959", traits: [] } }; verify(find(it, "Download"))
+            tryVerify(function() { return find(it, "The testnet replaced the block with your claim, so yours is being drawn again. It shows here by itself.") !== null }, 9000)
+            compare(it.pictureUri, ""); it.pictureArt = null; wait(50); verify(findChild(it, "mintMystery")); verify(!find(it, "Download"))
+            tryCompare(it, "pictureUri", "cid://cover#row=48", 9000); verify(find(it, "The testnet replaced the block with your claim, so yours was drawn again. You got Skulls #49."))
+            it.pictureArt = { piece: { row: 48, of: 1111, name: "Skulls #49", traits: [] } }; verify(find(it, "The testnet replaced the block with your claim, so yours was drawn again. You got Skulls #49."))
+            compare(it.mine.row, "48"); compare(JSON.parse(fake.calls.filter(function(c) { return c[1] === "claimed" })[0][2]), { config: "Cfg", holding: "H" })
+            tryCompare(it, "watching", false, 9000); var asked = fake.count("mint"); wait(2000); compare(fake.count("mint"), asked)
+            // Another replacement, just before a press: nothing opens, and the sheet switches.
+            fake.replies = { mint: [{ ok: true, answer: claim(48), rereading: true }, now(5)], share_x: [{ ok: true }], piece_save: [{ ok: true, file: "x.png" }] }
+            press("Share on X"); tryVerify(function() { return find(it, "Reading the chain…") !== null }); tryCompare(it, "pictureUri", "cid://cover#row=5", 6000)
+            compare(fake.count("share_x"), 0); verify(find(it, "The testnet replaced the block with your claim, so yours was drawn again. You got Skulls #6."))
+            it.pictureArt = { piece: { row: 5, of: 1111, name: "Skulls #6", traits: [] } }; verify(find(it, "Your claim was drawn again, so this one is yours now. Nothing was opened or saved."))
+            press("Share on X"); tryVerify(function() { return fake.count("share_x") === 1 }); compare(fake.calls.filter(function(c) { return c[0] === "share_x" })[0][1], "I got Skulls #6 of 1,111, on Logos.")
+            fake.replies = { mint: [now(7)] }; press("Download"); tryCompare(it, "pictureUri", "cid://cover#row=7", 6000); compare(fake.count("piece_save"), 0)
+            press("Back to Skulls"); verify(!it.watching); compare(fake.answers.length, 1); compare(fake.answers[0][1].row, 958)
+        }
+        // 0.12.2: the buttons are there from the start, and can't be pressed while the chain is read.
+        Component { id: shareComp; PieceShare { host: fake; coreModule: "core" } }
+        function test_buttons_wait_for_the_chain() {
+            var share = createTemporaryObject(shareComp, stage, { waiting: "Reading the chain…" })
+            verify(share.visible); verify(find(share, "Reading the chain…"))
+            for (var b of ["Download", "Share on X", "Share on Somewhere"]) { var hit = find(share, b); verify(hit, b); compare(hit.enabledNow, false); mouseClick(hit) }
+            compare(fake.calls.length, 0)
+            share.piece = { config: "Cfg", row: "0", name: "Skulls #1", n: 1, copies: 1111, picture: true }; share.waiting = ""
+            verify(find(share, "Download").enabledNow); verify(!find(share, "Reading the chain…"))
+            share.piece = null; verify(!share.visible)
         }
         function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0); compare(fake.forward, ["zombies_ui"]) }
         function test_taken() { fake.replies = { mint: [{ ok: false, message: "x", answer: reply(false, "taken", "Someone already owns these words. Change them and try again.") }] }; ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "taken"); verify(!find(it, "Claim")); verify(find(it, "Back to Zombies")) }

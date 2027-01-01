@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::collections;
 use crate::config::{parse_account_b58, write_private_atomic, NetworkConfig};
-use crate::draws;
+use crate::draws::{self, Place};
 use crate::jobs::{self, now_ms, JobStore};
 use crate::mints::{
     nonce_of, FAILED, LANDED, MAYBE_SENT, NO_CHAIN, NO_WALLET, ON_ITS_WAY, REFUSED,
@@ -34,6 +34,8 @@ const CLAIM_BYTES_LIMIT: u128 = 1_500;
 const CLAIM_BYTES: u128 = 1_350;
 /// How long a landed claim waits for its draw before it is answered without.
 const DRAW_WITHIN: Duration = Duration::from_secs(90);
+/// A claim the chain no longer has is shown as being drawn for this long.
+const GONE_FOR_MS: u64 = 12 * 3_600_000;
 
 /// A claim that landed, while its draw isn't out.
 pub const DRAWING: &str = "Your mint is on chain. Drawing yours…";
@@ -76,6 +78,9 @@ pub struct DrawnMint {
     /// The name of its piece, and the row that name is for ("": not read yet).
     pub piece: String,
     pub piece_row: Option<u32>,
+    /// When the chain was first seen without this landed claim: its block was replaced, and the
+    /// claim isn't in another one yet (0: it is there).
+    pub gone_ms: u64,
 }
 
 impl DrawnMint {
@@ -181,6 +186,93 @@ fn name_piece(
         let _ = save(data_dir, m);
     }
     Some(m.piece.clone())
+}
+
+/// How a landed claim stands on the chain as it is now, `m` corrected with it: a block that isn't
+/// final can be replaced, and then the claim is in another one, drawn again, maybe with another
+/// number. The flag: the chain doesn't have the claim just now.
+fn current<F>(data_dir: &Path, cfg: &NetworkConfig, m: &mut DrawnMint, view: F) -> (Place, bool)
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let before = m.clone();
+    let mut at = draws::place(data_dir, cfg, &m.config, m.number);
+    let mut gone = false;
+    if !at.settled {
+        match number_on_chain(m, view) {
+            Ok(Some(n)) => {
+                m.gone_ms = 0;
+                if n != m.number {
+                    m.number = n;
+                    at = draws::place(data_dir, cfg, &m.config, n);
+                }
+            }
+            Ok(None) => {
+                gone = true;
+                if m.gone_ms == 0 {
+                    m.gone_ms = now_ms();
+                }
+                at = Place {
+                    row: None,
+                    state: "drawing",
+                    block: 0,
+                    ..at
+                };
+            }
+            Err(_) => {}
+        }
+    }
+    if at.block > 0 && !at.reading {
+        m.block = at.block;
+    }
+    if at.row.is_none() && at.state == "drawing" && !at.reading {
+        // Drawn again: what it was is no longer true.
+        m.piece.clear();
+        m.piece_row = None;
+    }
+    if *m != before {
+        let _ = save(data_dir, m);
+    }
+    (at, gone)
+}
+
+/// `current` and the piece's name for the claim into `holding`, before it is sent.
+pub(crate) fn correct<F>(data_dir: &Path, cfg: &NetworkConfig, holding: &str, view: F)
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let mut mine = load(data_dir).into_iter();
+    if let Some(mut m) = mine.find(|m| m.landed && m.holding == holding) {
+        let (at, _) = current(data_dir, cfg, &mut m, view);
+        name_piece(data_dir, cfg, &mut m, at.row);
+    }
+}
+
+/// Starts reading the collections this wallet has claims of.
+pub fn warm(data_dir: &Path, cfg: &NetworkConfig) {
+    let mine = load(data_dir).into_iter().filter(|m| m.landed);
+    let configs: std::collections::BTreeSet<String> = mine.map(|m| m.config).collect();
+    for config in configs {
+        draws::warm(data_dir, cfg, &config);
+    }
+}
+
+/// `mint("claimed", {config, holding})`: a landed claim as it stands now, for the sheet that
+/// shows it or shares it. `settled`: it can't change any more; `rereading`: a read under way may
+/// change it.
+pub fn claimed(data_dir: &Path, cfg: &NetworkConfig, args: &Value) -> Value {
+    let (config, holding) = (args["config"].as_str(), args["holding"].as_str());
+    let mine = load(data_dir).into_iter().find(|m| {
+        m.landed && Some(m.holding.as_str()) == holding && Some(m.config.as_str()) == config
+    });
+    let Some(mut m) = mine else {
+        return json!({ "ok": false, "error": "This wallet has no such claim." });
+    };
+    let view = |a: &str, p: &str| collections::read_actor_state(&cfg.rpc, a, p);
+    let (at, _) = current(data_dir, cfg, &mut m, view);
+    let (_, answer) = told(data_dir, cfg, m, at.row);
+    json!({ "ok": true, "answer": answer, "draw": at.state, "settled": at.settled,
+        "rereading": at.reading && !at.settled })
 }
 
 /// How a landed claim is told: (its words, the answer).
@@ -520,7 +612,8 @@ pub fn on_their_way(data_dir: &Path, now: u64) -> Vec<Value> {
 }
 
 /// This wallet's copies for "Your copies", each read on chain again, with its `row` and
-/// `piece` (its name; both null while it is being drawn) and `draw` ("drawn", or why not).
+/// `piece` (its name; both null while it is being drawn), `draw` ("drawn", or why not), and
+/// whether its row is `settled` or being read again (`rereading`).
 pub fn copies_with<F>(data_dir: &Path, cfg: &NetworkConfig, view: F) -> Vec<Value>
 where
     F: Fn(&str, &str) -> Result<Option<Vec<u8>>, String> + Sync,
@@ -535,15 +628,33 @@ where
         if !m.landed {
             return Vec::new();
         }
-        let mut shown =
-            collections::verify_held_copies_with(cfg.nft_program.trim(), &[m.held_copy()], &view);
+        let held = |m: &DrawnMint| {
+            let copy = [m.held_copy()];
+            collections::verify_held_copies_with(cfg.nft_program.trim(), &copy, &view)
+        };
+        let mut shown = held(&m);
+        if shown.is_empty() && m.gone_ms == 0 && !matches!(number_on_chain(&m, &view), Ok(None)) {
+            // Sent to somebody else.
+            return shown;
+        }
+        let (at, gone) = current(data_dir, cfg, &mut m, &view);
+        if shown.is_empty() {
+            if !gone {
+                // It is back, or it was sent.
+                shown = held(&m);
+            } else if now_ms().saturating_sub(m.gone_ms) < GONE_FOR_MS {
+                shown.push(collections::held_view(&m.held_copy(), false, false));
+            }
+        }
         for s in &mut shown {
-            let drawn = draws::one(data_dir, cfg, &m.config, &m.number.to_string());
+            s["copy_number"] = json!(m.number);
+            s["block"] = json!(m.block);
             s["random"] = json!(true);
-            s["row"] = drawn["row"].clone();
-            s["draw"] = drawn["state"].clone();
-            let row = drawn["row"].as_u64().and_then(|r| u32::try_from(r).ok());
-            s["piece"] = json!(name_piece(data_dir, cfg, &mut m, row));
+            s["row"] = json!(at.row);
+            s["draw"] = json!(at.state);
+            s["settled"] = json!(at.settled);
+            s["rereading"] = json!(at.reading && !at.settled);
+            s["piece"] = json!(name_piece(data_dir, cfg, &mut m, at.row));
         }
         shown
     })

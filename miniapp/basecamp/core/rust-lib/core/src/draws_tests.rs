@@ -401,3 +401,69 @@ fn a_piece_counts_only_once_its_row_is_drawn() {
         Piece::Later("reading", _)
     ));
 }
+
+#[test]
+fn a_claims_place_follows_the_chain() {
+    let v = vectors();
+    let chain = Chain::of(&v["cases"][0]);
+    let d = dir("place");
+    let entry = Entry::default();
+    chain.last_final.store(101, Ordering::Relaxed);
+    let claims = [101, 102, 102, 102, 102, 105, 105];
+    chain.read(&entry, &d);
+    let at = |n: u64, reading: bool| place_in(&lock(&entry.view), reading, n);
+    let first = chain.expected(7, &claims);
+    assert_eq!(
+        (at(6, false).row, at(6, false).block),
+        (Some(first[5]), 105)
+    );
+    assert!(at(1, false).settled && !at(6, false).settled);
+    // The newest block is replaced: claims 6 and 7 are drawn again, the others stay.
+    chain.blocks.lock().unwrap().get_mut(&105).unwrap().0[0] ^= 1;
+    assert!(at(6, true).reading);
+    chain.read(&entry, &d);
+    let second = chain.expected(7, &claims);
+    assert_eq!(first[..5], second[..5]);
+    assert_eq!(at(6, false).row, Some(second[5]));
+    // Gone: still being drawn.
+    let gone = chain.blocks.lock().unwrap().remove(&105).unwrap();
+    chain.read(&entry, &d);
+    assert_eq!((at(6, false).row, at(6, false).state), (None, "drawing"));
+    assert_eq!(at(5, false).row, Some(second[4]));
+    // Gone from the count too, then back.
+    chain.claims(7, &claims[..5]);
+    chain.read(&entry, &d);
+    assert_eq!((at(6, false).row, at(6, false).state), (None, "drawing"));
+    assert_eq!(at(6, true).state, "reading");
+    chain.blocks.lock().unwrap().insert(105, gone);
+    chain.claims(7, &claims);
+    chain.read(&entry, &d);
+    assert_eq!(at(6, false).row, Some(second[5]));
+}
+
+#[test]
+fn nobody_has_it_is_said_only_from_a_finished_read() {
+    let v = vectors();
+    let chain = Chain::of(&v["cases"][0]);
+    let d = dir("stale");
+    let entry = Entry::default();
+    chain.last_final.store(101, Ordering::Relaxed);
+    // Six of seven are claimed, so one row is free.
+    let claims = [101, 102, 102, 102, 102, 105];
+    chain.claims(7, &claims);
+    chain.read(&entry, &d);
+    let rows = chain.expected(7, &claims);
+    let free = (0..7).find(|r| !rows.contains(r)).unwrap();
+    let said = |row: u32, reading: bool| piece_in(&lock(&entry.view), reading, row);
+    assert_eq!(said(free, false), Piece::Unclaimed);
+    // A read is under way: neither "nobody has it" nor a row that may change.
+    assert!(matches!(said(free, true), Piece::Later("reading", _)));
+    assert!(matches!(said(rows[5], true), Piece::Later("reading", _)));
+    assert!(matches!(said(rows[0], true), Piece::Claimed { .. }));
+    assert!(matches!(said(rows[5], false), Piece::Claimed { .. }));
+    // The read failed: what was known stays, and nothing new is said.
+    *chain.down.lock().unwrap() = true;
+    chain.read(&entry, &d);
+    assert!(matches!(said(free, false), Piece::Later("unreachable", _)));
+    assert!(matches!(said(rows[5], false), Piece::Claimed { .. }));
+}

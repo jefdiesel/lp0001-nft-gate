@@ -2398,7 +2398,7 @@ test('0.9: Collections opening starts it only while a copy waits, and an item vi
   assert.equal(m.copyViewModel.blockLine, 'Printed in block 31,637');
   // The timer runs only while it is asked for, in the real app (not a stub screen).
   const timer = MAIN_QML.slice(MAIN_QML.indexOf('id: blockPollTimer'), MAIN_QML.indexOf('id: progressTickTimer'));
-  assert.match(timer, /interval: ColUi\.BLOCK_POLL_MS\s+repeat: true\s+running: root\.stubMode === "" && root\.blockPollSinceMs > 0\s+onTriggered: root\.pollHeldBlocks\(\)/);
+  assert.match(timer, /interval: ColUi\.blockPollEvery\(root\.heldCopies\)\s+repeat: true\s+running: root\.stubMode === "" && root\.blockPollSinceMs > 0\s+onTriggered: root\.pollHeldBlocks\(\)/);
 });
 
 // 0.10.7: the first payment from Names Wallet. Right after sharing an account Names goes back to

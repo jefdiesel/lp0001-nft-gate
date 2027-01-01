@@ -677,7 +677,18 @@ export function waitsForDraw(copy) {
     return c.random === true && (c.row === null || c.row === undefined)
 }
 
+// The chain's answer about which piece it is isn't there yet, or didn't come (0.12.2): it may be
+// drawn long since.
+export var READING_LINE = "Reading the chain…"
+export var UNREACHABLE_LINE = "The network can't be reached just now. Your NFT is safe."
+function drawState(copy) { return waitsForDraw(copy) ? String(copy.draw || "") : "" }
 export var DRAWING_LINE = "Your mint is on chain. Drawing yours… It shows here by itself, usually within a minute."
+export function waitLine(copy) {
+    if (!waitsForDraw(copy)) return ""
+    var s = drawState(copy)
+    return s === "reading" ? READING_LINE : s === "unreachable" ? UNREACHABLE_LINE : DRAWING_LINE
+}
+
 
 // The one name of a random collection's piece, as the collection's own app says it: its own name,
 // else "Skulls #128" (its place in the collection). Until it is drawn, the collection's name.
@@ -757,7 +768,7 @@ export function completionLine(copy) {
 // The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note); a game NFT's
 // rows (0.9.0): "Game 501 · Score 501 to 156 · Darts 9".
 export function completionShortLine(copy) {
-    if (waitsForDraw(copy)) return "Drawing yours…"
+    if (waitsForDraw(copy)) return drawState(copy) === "reading" ? READING_LINE : "Drawing yours…"
     if (copy && copy.random === true) return "Minted " + mintedOrder(copy.copy_number)
     var made = copyRows(copy)
     if (made.length === 1 && made[0].label === "Prompt") return "“" + made[0].value + "”"
@@ -865,7 +876,8 @@ export function copyView(copy, pixels) {
         replay: note ? note.replay : "",
         blockLine: block > 0 ? "Printed in block " + formatNumber(block) : "",
         unchecked: copy.unchecked === true,
-        drawing: waitsForDraw(copy)
+        drawing: waitsForDraw(copy),
+        waitLine: waitLine(copy)
     }
 }
 
@@ -875,6 +887,8 @@ export function copyView(copy, pixels) {
 // A copy that isn't drawn yet waits the same way.
 export function copyWaitsForBlock(copy) {
     if (waitsForDraw(copy)) return true
+    // A block that isn't final can still be replaced, and its pieces are drawn again then (0.12.2).
+    if (copy && copy.random === true && copy.settled === false) return true
     return !!copy && typeof copy === "object" && copy.block_pending === true && Math.floor(Number(copy.block) || 0) <= 0
 }
 
@@ -888,6 +902,13 @@ export function anyCopyWaitsForBlock(copies) {
 // at most this long after the full list (a landing's, Collections opening, Refresh) that last
 // showed one waiting.
 export var BLOCK_POLL_MS = 15000
+// While the core is reading which piece a copy is, it is asked again soon (0.12.2).
+export var READING_POLL_MS = 2000
+export function blockPollEvery(copies) {
+    var list = Array.isArray(copies) ? copies : []
+    for (var i = 0; i < list.length; i++) if (list[i] && (list[i].rereading === true || drawState(list[i]) === "reading")) return READING_POLL_MS
+    return BLOCK_POLL_MS
+}
 export var BLOCK_POLL_FOR_MS = 3 * 60 * 1000
 
 // Whether a held-copies read is due on this tick: asked since `sinceMs` (0: not asked), within

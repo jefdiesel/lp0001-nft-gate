@@ -456,6 +456,7 @@ where
 {
     let dir = store.data_dir();
     let holding = args["holding"].as_str().unwrap_or_default().trim();
+    crate::drawn::correct(dir, cfg, holding, &mut view);
     let Some((copy, prompt)) = copy_in(dir, holding) else {
         return Err(refusal("not_yours", NOT_YOURS));
     };

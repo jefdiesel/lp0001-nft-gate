@@ -2488,6 +2488,10 @@ export function createStubBridge(mode) {
             return JSON.stringify({ ok: true })
         }
         // A piece's file (0.12.1): one small PNG, and a save that always works.
+        if (method === "mint" && a[0] === "claimed") {
+            var mine = (state.heldCopies || []).filter(function(c) { return c && c.holding === JSON.parse(a[1]).holding })[0] || {}
+            return JSON.stringify({ ok: true, answer: { ok: true, state: "landed", number: mine.copy_number, row: mine.row, piece: mine.piece }, draw: "drawn", settled: true })
+        }
         if (method === "piece_png") return JSON.stringify({ ok: true, name: "Skulls #" + (Number(a[1]) + 1), bytes: 68, png: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" })
         if (method === "piece_save") return JSON.stringify({ ok: true, file: "Skulls-" + (Number(a[1]) + 1) + ".png", path: "/stub/Downloads/Skulls-" + (Number(a[1]) + 1) + ".png" })
         if (method === "share_x") return JSON.stringify({ ok: true })

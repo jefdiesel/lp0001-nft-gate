@@ -20,8 +20,8 @@ test('0.12.1: what is said about a piece', () => {
 });
 
 test('0.12.1: which copies have a picture file', () => {
-  const c = { config: 'Cfg', name: 'Skulls', random: true, row: 939, copy_number: 2 };
-  assert.deepEqual(ShareUi.shareOf(c, 'Skulls #940', 1111), { config: 'Cfg', row: '939', name: 'Skulls #940', n: 940, copies: 1111, picture: true });
+  const c = { config: 'Cfg', name: 'Skulls', random: true, row: 939, copy_number: 2, holding: 'Public/H' };
+  assert.deepEqual(ShareUi.shareOf(c, 'Skulls #940', 1111), { config: 'Cfg', row: '939', name: 'Skulls #940', n: 940, copies: 1111, picture: true, holding: 'H' });
   assert.equal(ShareUi.shareOf({ ...c, row: 0 }, 'Skulls #1', 1111).row, '0');
   assert.equal(ShareUi.shareOf({ ...c, row: null }, 'Skulls', 1111), null);
   assert.equal(ShareUi.shareOf(null, '', 0), null);
@@ -42,7 +42,7 @@ test('0.12.1: a picture goes to Somewhere in parts Basecamp passes on', () => {
 });
 
 test('0.12.1: ok from Somewhere never reads as posted', () => {
-  assert.equal(ShareUi.somewhereWords({ ok: true }).words, 'Opened in Somewhere.');
+  assert.equal(ShareUi.somewhereWords({ ok: true }).words, 'Somewhere is open. If you had already started a post there, finish it and share again.');
   for (const r of [{ ok: false, error: 'unavailable' }, { ok: false, error: 'not_declared' }, null, 'x', '{']) assert.equal(ShareUi.somewhereWords(r).words, 'Update Somewhere to share there.');
   assert.match(ShareUi.somewhereWords({ ok: false, error: 'cancelled' }).words, /Nothing was shared/);
   assert.match(ShareUi.somewhereWords({ ok: false, error: 'failed' }).words, /couldn't take it/);

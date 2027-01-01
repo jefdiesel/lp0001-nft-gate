@@ -32,6 +32,8 @@ pub const NO_DRAND: &str =
 
 /// The most a call waits for a read that is under way.
 const ANSWER_WITHIN: Duration = Duration::from_millis(1_500);
+/// The same for a button somebody pressed.
+const PRESS_WITHIN: Duration = Duration::from_secs(6);
 /// A finished read is good for this long.
 const FRESH_MS: u64 = 4_000;
 const READ_TIMEOUT: Duration = Duration::from_secs(6);
@@ -234,6 +236,8 @@ struct Known {
 struct View {
     config: Option<v6::Config>,
     rows: Vec<u32>,
+    /// The block of each claim.
+    claims: Vec<u64>,
     /// The first rows that can't change any more.
     settled: usize,
     /// Why the rows stop before the last claim ("" when they don't).
@@ -438,6 +442,7 @@ fn read_rest(
         if let Ok((rows, settled)) = deal(config, copies, &claims, known) {
             let mut view = lock(&entry.view);
             view.rows = rows;
+            view.claims = claims.clone();
             view.settled = settled;
         }
     };
@@ -703,13 +708,22 @@ fn piece_in(view: &View, reading: bool, row: u32) -> Piece {
     };
     if u64::from(row) >= c.copies() {
         Piece::None
-    } else if view.rows.contains(&row) {
+    } else if let Some(at) = view.rows.iter().position(|r| *r == row) {
+        if reading && at >= view.settled {
+            // Its block may have been replaced: the read under way tells.
+            return Piece::Later("reading", READING.to_owned());
+        }
         Piece::Claimed {
             name: c.name.clone(),
             uri: c.uri.clone(),
         }
     } else {
         match standing(view, reading) {
+            // What is known is older than the read under way, or than one that failed.
+            ("complete", ..) if reading => Piece::Later("reading", READING.to_owned()),
+            ("complete", ..) if view.state == "unreachable" => {
+                Piece::Later("unreachable", NO_CHAIN.to_owned())
+            }
             ("complete", ..) => Piece::Unclaimed,
             (state, words, _) => Piece::Later(state, words),
         }
@@ -723,7 +737,59 @@ pub fn piece_state(
     config: &str,
     row: u32,
 ) -> Result<Piece, String> {
-    look(data_dir, cfg, config, ANSWER_WITHIN).map(|(view, reading)| piece_in(&view, reading, row))
+    look(data_dir, cfg, config, PRESS_WITHIN).map(|(view, reading)| piece_in(&view, reading, row))
+}
+
+/// How a claim of this wallet stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub row: Option<u32>,
+    /// "drawn", "drawing", "reading" or "unreachable".
+    pub state: &'static str,
+    /// The row can't change any more.
+    pub settled: bool,
+    /// A read is under way, so this may be about to change.
+    pub reading: bool,
+    /// The claim's block (0: not known).
+    pub block: u64,
+}
+
+fn place_in(view: &View, reading: bool, number: u64) -> Place {
+    let at = number.checked_sub(1).and_then(|n| usize::try_from(n).ok());
+    let row = at.and_then(|i| view.rows.get(i)).copied();
+    let state = match standing(view, reading).0 {
+        _ if row.is_some() => "drawn",
+        // The chain counts fewer claims just now: this one's block was replaced.
+        "complete" if reading => "reading",
+        "complete" => "drawing",
+        other => other,
+    };
+    Place {
+        row,
+        state,
+        settled: row.is_some() && at.is_some_and(|i| i < view.settled),
+        reading,
+        block: at.and_then(|i| view.claims.get(i)).copied().unwrap_or(0),
+    }
+}
+
+/// Where claim `number` stands.
+pub fn place(data_dir: &Path, cfg: &NetworkConfig, config: &str, number: u64) -> Place {
+    look(data_dir, cfg, config, ANSWER_WITHIN).map_or(
+        Place {
+            row: None,
+            state: "unreachable",
+            settled: false,
+            reading: false,
+            block: 0,
+        },
+        |(view, reading)| place_in(&view, reading, number),
+    )
+}
+
+/// Starts reading a collection that is about to be shown.
+pub fn warm(data_dir: &Path, cfg: &NetworkConfig, config: &str) {
+    let _ = look(data_dir, cfg, config, Duration::ZERO);
 }
 
 /// The row of a claim that just landed, waiting for its draw until `within`. None: not drawn by

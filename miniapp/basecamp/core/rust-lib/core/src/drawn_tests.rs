@@ -98,11 +98,20 @@ impl World {
                 "getFeeState" => json!({ "height": 1, "base_fee_exec": 8, "base_fee_stor": 8 }),
                 "getAccount" => Value::Null,
                 "getLastBlockId" => json!(102),
+                "getBlock"
+                    if std::fs::read_to_string(at.join("block")).is_ok_and(|b| b == "none") =>
+                {
+                    Value::Null
+                }
                 "getBlock" => {
                     use base64::Engine as _;
+                    let hash = std::fs::read_to_string(at.join("block"))
+                        .ok()
+                        .and_then(|b| b.parse::<u8>().ok())
+                        .unwrap_or(0x5a);
                     let mut b = req["params"][0].as_u64().unwrap().to_le_bytes().to_vec();
                     b.extend([0; 32]);
-                    b.extend([0x5a; 32]);
+                    b.extend([hash; 32]);
                     b.extend(BLOCK_MS.to_le_bytes());
                     b.extend([0; 300]);
                     json!(base64::engine::general_purpose::STANDARD.encode(b))
@@ -382,4 +391,110 @@ fn options_this_version_cant_claim_are_refused_before_anything_is_sent() {
     let w = World::new("drawn-none", 28, 0, false, 0);
     w.chain.lock().unwrap().clear();
     assert_eq!(w.quote(&mut w.core())["message"], draws::NOT_FOUND);
+}
+
+/// The testnet, 2027-01-01: the block with a claim was replaced after its piece had been told.
+#[test]
+fn a_piece_follows_its_replaced_block() {
+    let w = World::new("drawn-replaced", 29, 0, false, 0);
+    let mut core = w.core();
+    let signature: Value = serde_json::from_str(ROUND).unwrap();
+    let signature: [u8; 48] = hex::decode(signature["signature"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let deal = |hash: u8, n: usize| {
+        let mut d = v6::Deal::new(&w.config(), 7).unwrap();
+        let rows: Vec<u32> = (0..n)
+            .map(|_| d.row(&[hash; 32], &signature).unwrap())
+            .collect();
+        rows[n - 1]
+    };
+    let block = |b: &str| {
+        std::fs::write(w.dir.join("block"), b).unwrap();
+        // A finished read is good for 4 seconds.
+        std::thread::sleep(Duration::from_millis(4_100));
+    };
+    let state = |core: &mut PioneersCore| -> Value {
+        serde_json::from_str(&core.collections_state()).unwrap()
+    };
+    let ask = json!({ "config": w.config(), "holding": holding(0) }).to_string();
+    let claimed = |core: &mut PioneersCore| -> Value {
+        serde_json::from_str(&core.mint(&Caller::Host, "claimed", &ask)).unwrap()
+    };
+    let job = w.claim(&mut core, false);
+    let first = deal(0x5a, 1);
+    assert_eq!(job["result"]["answer"]["row"], first, "{job}");
+    assert_eq!(claimed(&mut core)["answer"]["row"], first);
+    assert_eq!(claimed(&mut core)["settled"], false);
+
+    // Replaced: the sheet, the list, the file and a send all say the new one.
+    let other = (1..90).find(|h| deal(*h, 1) != first).unwrap();
+    let (row, name) = (deal(other, 1), format!("Skulls #{}", deal(other, 1) + 1));
+    block(&other.to_string());
+    let now = claimed(&mut core);
+    assert_eq!(
+        (&now["answer"]["row"], &now["answer"]["piece"]),
+        (&json!(row), &json!(name)),
+        "{now}"
+    );
+    assert_eq!(now["answer"]["message"], format!("You got {name}."));
+    let saved = load(&w.dir)[0].clone();
+    assert_eq!(saved.piece, name);
+    assert_eq!(saved.copy_to_send().name, name);
+    let c = &state(&mut core)["copies"][0];
+    assert_eq!((&c["row"], &c["piece"]), (&json!(row), &json!(name)), "{c}");
+    let old: Value =
+        serde_json::from_str(&core.piece_png(&w.config(), &first.to_string())).unwrap();
+    assert_eq!(old["state"], "unclaimed", "{old}");
+
+    // The block and the claim in it are gone for now: it is being drawn, not lost.
+    let (record, copy) = {
+        let mut c = w.chain.lock().unwrap();
+        let account = collections::copy_pda(MINT, &w.config(), &holding(0)).unwrap();
+        put_collection(&mut c, &w.salt, &[], 0, false, 0);
+        (
+            c.remove(&(account, MINT.to_owned())).unwrap(),
+            c.remove(&(holding(0), NFT.to_owned())).unwrap(),
+        )
+    };
+    block("none");
+    let s = state(&mut core);
+    let c = &s["copies"][0];
+    assert_eq!(
+        (&c["row"], &c["draw"], &c["piece"]),
+        (&Value::Null, &json!("drawing"), &Value::Null),
+        "{s}"
+    );
+    assert_eq!(load(&w.dir)[0].piece, "");
+    assert_eq!(claimed(&mut core)["answer"]["row"], Value::Null);
+
+    // Back in another block, as the second claim.
+    {
+        let mut c = w.chain.lock().unwrap();
+        let account = collections::copy_pda(MINT, &w.config(), &holding(0)).unwrap();
+        put_collection(&mut c, &w.salt, &[101, 102], 0, false, 0);
+        let mut record = record;
+        record[65..73].copy_from_slice(&2u64.to_le_bytes());
+        c.insert((account, MINT.to_owned()), record);
+        c.insert((holding(0), NFT.to_owned()), copy);
+    }
+    block("90");
+    let s = state(&mut core);
+    let c = &s["copies"][0];
+    assert_eq!(
+        (&c["copy_number"], &c["row"], &c["block"]),
+        (&json!(2), &json!(deal(90, 2)), &json!(102)),
+        "{s}"
+    );
+    let m = load(&w.dir)[0].clone();
+    let name = format!("Skulls #{}", deal(90, 2) + 1);
+    assert_eq!((m.number, &m.piece, m.gone_ms), (2, &name, 0));
+
+    // Sent to somebody: its record stays on chain, and it isn't listed.
+    w.chain
+        .lock()
+        .unwrap()
+        .remove(&(holding(0), NFT.to_owned()));
+    assert_eq!(state(&mut core)["copies"], json!([]));
 }

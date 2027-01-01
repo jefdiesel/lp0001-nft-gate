@@ -592,5 +592,19 @@ test('0.12.0: a copy of a random collection shows its own piece and traits once 
     assert.deepEqual(ColUi.copyView(waiting, pixels).values, [], 'never a piece that isn\'t known');
     assert.equal(ColUi.copyWaitsForBlock(waiting), true);
   }
+  // 0.12.2: read, not drawn: said as such, and asked again soon.
+  const reading = { ...copy, row: null, piece: null, draw: 'reading' };
+  assert.equal(ColUi.copyView(reading, null).waitLine, 'Reading the chain…');
+  assert.equal(ColUi.completionShortLine(reading), 'Reading the chain…');
+  assert.equal(ColUi.blockPollEvery([copy, reading]), 2000);
+  assert.equal(ColUi.blockPollEvery([{ ...copy, rereading: true }]), 2000);
+  assert.equal(ColUi.blockPollEvery([copy, { ...reading, draw: 'drawing' }]), ColUi.BLOCK_POLL_MS);
+  assert.equal(ColUi.blockPollEvery(undefined), ColUi.BLOCK_POLL_MS);
+  assert.equal(ColUi.copyView({ ...reading, draw: 'drawing' }, null).waitLine, ColUi.DRAWING_LINE);
+  assert.match(ColUi.copyView({ ...reading, draw: 'unreachable' }, null).waitLine, /Your NFT is safe/);
+  assert.equal(ColUi.copyView(copy, null).waitLine, '');
+  // A block that can still be replaced is looked at again.
+  assert.equal(ColUi.copyWaitsForBlock({ ...copy, settled: false }), true);
+  assert.equal(ColUi.copyWaitsForBlock({ ...copy, settled: true }), false);
   assert.equal(ColUi.heldCopyPicture({ ...copy, row: 0 }), 'cid://abc#row=0');
 });

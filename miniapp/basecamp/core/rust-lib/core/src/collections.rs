@@ -1683,6 +1683,26 @@ impl CollectionsLocalState {
     }
 }
 
+/// A copy as the app lists it.
+pub(crate) fn held_view(rec: &HeldCopyRecord, held: bool, unchecked: bool) -> Value {
+    json!({
+        "config": rec.config,
+        "definition": rec.definition,
+        "name": rec.name,
+        "uri": rec.uri,
+        "holding": rec.holding,
+        "copy_number": rec.copy_number,
+        "tx": rec.tx,
+        "block": rec.block,
+        "records_copies": rec.records_copies,
+        // A Completion copy's note (0.8.1): its character, picture, score, time and
+        // lives lost; null when it has none or it fails a check.
+        "completion": rec.completion_note().map(|n| n.view()),
+        "verified_on_chain": held,
+        "unchecked": unchecked
+    })
+}
+
 /// Re-checks every locally recorded copy on chain via `getAccountView(holding, nft_program)`,
 /// leaving out copies the chain says are not held. A copy whose read failed stays, marked
 /// `"unchecked": true`, since nothing says it is gone.
@@ -1705,22 +1725,7 @@ where
                 .is_some_and(|c| c.owned && c.definition_id == rec.definition)
         });
         if held || unchecked {
-            out.push(json!({
-                "config": rec.config,
-                "definition": rec.definition,
-                "name": rec.name,
-                "uri": rec.uri,
-                "holding": rec.holding,
-                "copy_number": rec.copy_number,
-                "tx": rec.tx,
-                "block": rec.block,
-                "records_copies": rec.records_copies,
-                // A Completion copy's note (0.8.1): its character, picture, score, time and
-                // lives lost; null when it has none or it fails a check.
-                "completion": rec.completion_note().map(|n| n.view()),
-                "verified_on_chain": held,
-                "unchecked": unchecked
-            }));
+            out.push(held_view(rec, held, unchecked));
             // A game NFT's labelled rows (note v2, 0.9.0): only on a copy that has some.
             let rows = rec.note_rows();
             if !rows.is_empty() {

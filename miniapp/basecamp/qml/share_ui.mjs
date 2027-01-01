@@ -14,8 +14,16 @@ export var PART_CHARS = 60000
 export var SAVING = "Saving…"
 export var OPENING = "Opening…"
 export var OPENED_X = "X opened in your browser. Nothing is posted until you post it there."
-export var OPENED_SOMEWHERE = "Opened in Somewhere."
+export var OPENED_SOMEWHERE = "Somewhere is open. If you had already started a post there, finish it and share again."
+// The core is still reading whose piece it is: asked again this often, this many times.
+export var READ_AGAIN_MS = 1500
+export var READ_TRIES = 8
+// A claim's block was replaced between what the page shows and the press.
+export var CHANGED = "The testnet replaced the block with your claim. Looking at which one is yours now…"
+export var MOVED = "Your claim was drawn again, so this one is yours now. Nothing was opened or saved."
+export var CHECKING = "Checking that it is still yours…"
 export var UPDATE_SOMEWHERE = "Update Somewhere to share there."
+export var NOT_READ = "The chain is slow to answer, so it isn't sure that this one is still yours. Try again in a minute."
 export var TOO_BIG = "This picture is too big for Somewhere. Download it and add it there yourself."
 export var NO_ANSWER = "Logos Pioneers didn't answer. Try again in a minute."
 
@@ -48,7 +56,7 @@ export function shareOf(copy, title, copies) {
     if (c === null) return null
     if (c.random === true) {
         if (c.row === null || c.row === undefined) return null
-        return { config: stripPrefix(c.config), row: String(c.row), name: title, n: Number(c.row) + 1, copies: copies, picture: true }
+        return { config: stripPrefix(c.config), row: String(c.row), name: title, n: Number(c.row) + 1, copies: copies, picture: true, holding: stripPrefix(c.holding) }
     }
     var n = Math.floor(Number(c.copy_number) || 0)
     var own = !!c.prompt || !!c.completion

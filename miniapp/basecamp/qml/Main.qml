@@ -813,7 +813,7 @@ Item {
     // While a held copy waits for its print block: one quiet held-copies read a tick (0.9.0).
     Timer {
         id: blockPollTimer
-        interval: ColUi.BLOCK_POLL_MS
+        interval: ColUi.blockPollEvery(root.heldCopies)
         repeat: true
         running: root.stubMode === "" && root.blockPollSinceMs > 0
         onTriggered: root.pollHeldBlocks()
@@ -3583,7 +3583,10 @@ Item {
         ensureCidBig(viewBigUri)
         ensureDrawn(viewBigUri)
         // Its "Printed in block N" still on its way: asked once now (0.9.0).
-        if (ColUi.copyWaitsForBlock(copy)) refreshHeldCopies()
+        if (ColUi.copyWaitsForBlock(copy)) {
+            if (copy.random === true) blockPollSinceMs = Date.now()
+            refreshHeldCopies()
+        }
         scrollToViewTop()
     }
 
@@ -5631,9 +5634,9 @@ Item {
                         // A copy of a random collection that isn't drawn yet (0.12.0).
                         Text {
                             textFormat: Text.PlainText
-                            visible: copyViewCol.view !== null && copyViewCol.view.drawing
+                            visible: copyViewCol.view !== null && copyViewCol.view.drawing && text !== ColUi.READING_LINE
                             Layout.fillWidth: true
-                            text: ColUi.DRAWING_LINE
+                            text: copyViewCol.view ? copyViewCol.view.waitLine : ""
                             color: look.brass
                             font.family: look.sans
                             font.pixelSize: look.px(14)
@@ -5714,6 +5717,8 @@ Item {
                             coreModule: Ui.CORE_MODULE
                             piece: copyViewCol.view === null || copyViewCol.view.unchecked ? null
                                 : ShareUi.shareOf(root.copyViewItem, copyViewCol.view.title, root.copyViewCopies)
+                            waiting: copyViewCol.view !== null && !copyViewCol.view.unchecked && copyViewCol.view.waitLine === ColUi.READING_LINE ? ColUi.READING_LINE : ""
+                            onOutdated: { root.blockPollSinceMs = Date.now(); root.refreshHeldCopies() }
                             Layout.fillWidth: true
                         }
 

@@ -815,6 +815,8 @@ impl PioneersCore {
     /// on chain (MintState, PDAs, NftState::Definition, creator room ActorMarker), dropping any
     /// that fail and capping at 200 entries.
     pub fn collections_list(&mut self) -> String {
+        // The app asks for the copies next, and which pieces they are takes some seconds to read.
+        drawn::warm(&self.data_dir, &self.cfg);
         let active_faucet = self.active_faucet_url();
         // Whether the add form may offer one picture per copy (mint v2 set + helper 0.3.0).
         let helper_ready = !self.cfg.mint_program_v2.trim().is_empty()
@@ -943,7 +945,8 @@ impl PioneersCore {
     ///
     /// NFTs made from a prompt (0.10.0), owner only. `op` `quote` (args `{config, prompt}`): checks
     /// the prompt, the collection and whether its words are free, and says what claiming costs;
-    /// nothing is paid. The claim itself is the background job `start("prompt_claim", …)`. Every
+    /// nothing is paid. `claimed` (args `{config, holding}`): a random collection's landed claim as
+    /// it stands now. The claim itself is the background job `start("prompt_claim", …)`. Every
     /// reply that ends the request carries `answer` for the app that asked.
     pub fn mint(&mut self, caller: &Caller, op: &str, args_json: &str) -> String {
         if let Some(refused) = refuse_unless_owner(caller) {
@@ -963,6 +966,7 @@ impl PioneersCore {
                 self.helper_override.as_deref(),
                 &args,
             ),
+            "claimed" => drawn::claimed(&self.data_dir, &self.cfg, &args),
             other => json!({ "ok": false, "error": format!("Unknown mint operation '{other}'.") }),
         }
         .to_string()

@@ -55,7 +55,7 @@ Rectangle {
     readonly property bool mystery: random && pictureArt === null
     // The claimed piece, to download or share, or null.
     readonly property var mine: random && phase === "ended" && said !== null && said.state === "landed" && typeof said.row === "number" && pictureArt !== null && pictureArt.piece
-        ? { config: request.params.config, row: String(said.row), name: String(pictureArt.piece.name || ""), n: said.row + 1, copies: pictureArt.piece.of, picture: true } : null
+        ? { config: request.params.config, row: String(said.row), name: String(pictureArt.piece.name || ""), n: said.row + 1, copies: pictureArt.piece.of, picture: true, holding: String(said.holding || "") } : null
     // When the claim was first seen waiting for its block (ms; 0: it isn't).
     property double sentSinceMs: 0
     property int slowAfterMs: MintUi.SLOW_AFTER_MS
@@ -66,9 +66,14 @@ Rectangle {
     onGotChanged: {
         if (got.length > 0 && pieceLate.running) { pieceLate.stop(); landed() }
     }
-    onMineChanged: if (mine !== null && drawnLate) { drawnLate = false; line = "You got " + mine.name + "." }
+    onMineChanged: if (mine !== null) gotLate()
     // The piece came out after the claim had been answered without it.
     property bool drawnLate: false
+    // The row that was last said (-1: none), and whether it can still change.
+    property int toldRow: -1
+    property bool watching: false
+    property bool looking: false
+    property int watchEveryMs: MintUi.WATCH_EVERY_MS
     // Draws `pictureUri` at `side` pixels (Main's own picture box).
     property Component picture: null
     readonly property bool narrow: width < 560
@@ -126,6 +131,9 @@ Rectangle {
         canRepeat = false
         again = false
         drawnLate = false
+        toldRow = -1
+        watching = false
+        looking = false
         waited(false)
         faucetBusy = false
         namesBusy = false
@@ -150,19 +158,51 @@ Rectangle {
         slow = now && Date.now() - sentSinceMs >= slowAfterMs
     }
 
-    // The claim is answered, and its piece wasn't drawn then.
-    function askDraw() {
+    // How the claim stands now: its piece came out after the answer, or its block was replaced and
+    // it is drawn again (0.12.2). The app that asked has its one answer already.
+    function lookAgain() {
+        if (looking || !request || !said) return
         var asked = request.id
-        host.callModule(coreModule, "draw_row", [request.params.config, String(said.number)], function(raw) {
+        looking = true
+        host.callModule(coreModule, "mint", ["claimed", JSON.stringify({ config: request.params.config, holding: String(said.holding || "") })], function(raw) {
+            sheet.looking = false
             var res = host.parseJson(raw)
-            if (!res || res.ok !== true || typeof res.row !== "number" || !sheet.request || sheet.request.id !== asked || !sheet.undrawn) return
-            var now = {}
-            for (var k in sheet.said) now[k] = sheet.said[k]
-            now.row = res.row
-            sheet.drawnLate = true
-            pieceLate.restart()
-            sheet.said = now
+            if (!res || res.ok !== true || !res.answer || !sheet.request || sheet.request.id !== asked || sheet.phase !== "ended") return
+            sheet.changed(res.answer)
+            if (res.settled === true) sheet.watching = false
         }, 15000)
+    }
+    function changed(now) {
+        var row = typeof now.row === "number" ? now.row : -1
+        var was = typeof said.row === "number" ? said.row : -1
+        if (row === was && now.number === said.number) return
+        drawnLate = false
+        if (row < 0) {
+            said = now
+            line = MintUi.REDRAWING
+            tone = "pending"
+        } else if (toldRow >= 0 && row !== toldRow) {
+            said = now
+            line = MintUi.redrawnWords(now.piece)
+            tone = "good"
+            landed()
+        } else {
+            drawnLate = true
+            pieceLate.restart()
+            said = now
+            if (mine !== null) gotLate()
+        }
+        if (row < 0) return
+        toldRow = row
+        // Fresh again.
+        watching = true
+        watchEnd.restart()
+    }
+    function gotLate() {
+        if (!drawnLate) return
+        drawnLate = false
+        line = "You got " + mine.name + "."
+        tone = "good"
     }
 
     function end(data) {
@@ -172,6 +212,8 @@ Rectangle {
         line = String(data.message || "")
         tone = data.state === "landed" ? "good" : (data.ok === true ? "pending" : "bad")
         respond(data)
+        watching = random && data.state === "landed"
+        toldRow = watching && typeof data.row === "number" ? data.row : -1
         // The page's reads wait behind the piece's picture: the core answers one call at a time.
         if (data.state === "landed" && random && typeof data.row === "number" && got.length === 0) pieceLate.restart()
         else if (data.state === "landed") landed()
@@ -191,6 +233,7 @@ Rectangle {
             paid()
         }
         waited(false)
+        watching = false
         var from = request.requester
         if (pieceLate.running) { pieceLate.stop(); landed() }
         if (namesBusy) { namesBusy = false; host.stopNamesPayment() }
@@ -330,7 +373,9 @@ Rectangle {
     }
 
     readonly property bool undrawn: random && phase === "ended" && said !== null && said.state === "landed" && typeof said.row !== "number"
-    Timer { interval: 5000; repeat: true; running: sheet.undrawn; onTriggered: sheet.askDraw() }
+    Timer { interval: 5000; repeat: true; running: sheet.undrawn; onTriggered: sheet.lookAgain() }
+    Timer { interval: sheet.watchEveryMs; repeat: true; running: sheet.watching && !sheet.undrawn; onTriggered: sheet.lookAgain() }
+    Timer { id: watchEnd; interval: MintUi.WATCH_FOR_MS; running: sheet.watching; onTriggered: sheet.watching = false }
     Timer { id: pieceLate; interval: 20000; onTriggered: sheet.landed() }
     Timer { id: checkLater; property int tries: 0; interval: 5000; onTriggered: if (sheet.request && sheet.phase === "checking") sheet.check(tries) }
     Timer { interval: 2000; repeat: true; running: sheet.jobId !== ""; onTriggered: sheet.poll() }
@@ -455,6 +500,7 @@ Rectangle {
                         host: sheet.host
                         coreModule: sheet.coreModule
                         piece: sheet.mine
+                        onOutdated: sheet.lookAgain()
                         Layout.fillWidth: true
                     }
                     Repeater {

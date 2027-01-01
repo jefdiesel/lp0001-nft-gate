@@ -64,4 +64,8 @@ Ask with `{"version": "1", "config": "…"}` and no `prompt`. Logos Pioneers sho
 
 `piece` is the one name of what the person got: the collection's own name for that row, else `<collection> #<row + 1>`. Show that name, never the claim's `number` with a `#`.
 
-The sheet waits about a minute for the draw. If it isn't there by then, `row` and `piece` are missing and the claim is still landed: ask `draw_row` later. Other states: `working` (sent, not in a block yet), `cancelled`, `refused`. None of them has a `row`. (Logos Pioneers 0.12.0 sent `null` there, and Basecamp dropped such an answer whole.)
+The sheet waits about a minute for the draw. If it isn't there by then, `row` and `piece` are missing and the claim is still landed: ask `draw_row` later.
+
+A block that isn't final (about ten hours on the testnet) can still be replaced. Its claims are then drawn again, so a piece you were told can change, and so can the claim's `number` in rare cases. `settled` in `draws` counts the rows that can't change any more. Ask `draws` again for a few minutes after a claim, and show the new row when it differs. While a read is under way, `piece_png` and `piece_save` answer `reading` for a row that could change: ask again after a second or two.
+
+ Other states: `working` (sent, not in a block yet), `cancelled`, `refused`. None of them has a `row`. (Logos Pioneers 0.12.0 sent `null` there, and Basecamp dropped such an answer whole.)
