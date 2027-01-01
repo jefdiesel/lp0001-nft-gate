@@ -55,6 +55,7 @@ Rectangle {
     // How the claim ended (the answer), or null.
     property var said: null
     readonly property var got: random ? MintUi.gotRows(said, pictureArt) : []
+    onGotChanged: if (got.length > 0 && pieceLate.running) { pieceLate.stop(); landed() }
     // Draws `pictureUri` at `side` pixels (Main's own picture box).
     property Component picture: null
     readonly property bool narrow: width < 560
@@ -134,7 +135,9 @@ Rectangle {
         line = String(data.message || "")
         tone = data.state === "landed" ? "good" : (data.ok === true ? "pending" : "bad")
         respond(data)
-        if (data.state === "landed") landed()
+        // The page's reads wait behind the piece's picture: the core answers one call at a time.
+        if (data.state === "landed" && random && typeof data.row === "number" && got.length === 0) pieceLate.restart()
+        else if (data.state === "landed") landed()
         else if (data.state === "working") onItsWay(random && model ? model.name : String(data.prompt || ""), random)
         if (quote) paid()
     }
@@ -144,6 +147,7 @@ Rectangle {
     function close() {
         if (phase === "claiming" || !request) return
         var from = request.requester
+        if (pieceLate.running) { pieceLate.stop(); landed() }
         if (namesBusy) { namesBusy = false; host.stopNamesPayment() }
         namesAsk += 1
         respond(MintUi.answer(false, "cancelled", MintUi.CANCELLED, request.params))
@@ -192,6 +196,8 @@ Rectangle {
         line = MintUi.STARTING
         tone = "pending"
         startJob(false)
+        // The parts of a random collection are read meanwhile, so its piece shows at once.
+        if (random && pictureUri !== "") host.callModule(coreModule, "cid_pixels", [pictureUri + "#row=0", "160"], function() {}, 60000)
     }
 
     function startJob(second) {
@@ -274,6 +280,7 @@ Rectangle {
         })
     }
 
+    Timer { id: pieceLate; interval: 20000; onTriggered: sheet.landed() }
     Timer { id: checkLater; property int tries: 0; interval: 5000; onTriggered: if (sheet.request && sheet.phase === "checking") sheet.check(tries) }
     Timer { interval: 2000; repeat: true; running: sheet.jobId !== ""; onTriggered: sheet.poll() }
     Timer { interval: MintUi.CHECK_AGAIN_MS; repeat: true; running: sheet.phase === "ask" && sheet.quote !== null && sheet.quote.enough !== true; onTriggered: { sheet.stopWaiting(); sheet.check(0) } }
@@ -369,9 +376,9 @@ Rectangle {
                     Text {
                         objectName: "mintNotDrawn"
                         textFormat: Text.PlainText
-                        visible: sheet.random && sheet.said !== null && sheet.said.state === "landed" && typeof sheet.said.row !== "number"
+                        visible: sheet.random && sheet.said !== null && sheet.said.state === "landed" && sheet.got.length === 0
                         Layout.fillWidth: true
-                        text: MintUi.NOT_DRAWN_YET
+                        text: sheet.said !== null && typeof sheet.said.row === "number" ? MintUi.READING_PIECE : MintUi.NOT_DRAWN_YET
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(14)

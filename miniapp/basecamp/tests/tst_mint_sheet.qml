@@ -58,6 +58,7 @@ Item {
             press("Back to Zombies"); verify(!it.visible); compare(fake.answers.length, 1); compare(fake.forward, ["zombies_ui"])
             for (var c of fake.calls) for (var a of c) compare(typeof a, "string")
         }
+        SignalSpy { id: landings; signalName: "landed" }
         // 0.12.0: a random collection: no words asked, its cover, then the piece that came out.
         function test_random_data() { return [{ tag: "drawn", row: 903 }, { tag: "not yet", row: null }] }
         function test_random(d) {
@@ -67,11 +68,12 @@ Item {
             verify(find(it, "Claim this Skulls NFT?")); verify(find(it, "6 of 1,111")); verify(!find(it, "What you typed is public and stays on the NFT.")); compare(it.pictureUri, "cid://cover")
             verify(find(it, "Which one you get is random. It shows about half a minute after your claim is in."))
             compare(JSON.parse(fake.calls[0][2]), { version: "1", config: "Cfg" })
-            press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(find(it, "You own Skulls #7.")); compare(fake.answers[0][1].row, d.row)
+            landings.target = it; landings.clear(); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(find(it, "You own Skulls #7.")); compare(fake.answers[0][1].row, d.row)
             compare(it.pictureUri, d.row === null ? "cid://cover" : "cid://cover#row=903")
-            compare(findChild(it, "mintNotDrawn").visible, d.row === null)
+            verify(findChild(it, "mintNotDrawn").visible); compare(landings.count, d.row === null ? 1 : 0)
+            compare(fake.calls.filter(function(c) { return c[0] === "cid_pixels" })[0][1], "cid://cover#row=0")
             it.pictureArt = { piece: { row: 903, of: 1111, traits: [{ name: "Bone", value: "Gold", share: "12 of 1,111" }] } }
-            compare(find(it, "904 of 1,111") !== null, d.row !== null); compare(find(it, "Gold (12 of 1,111)") !== null, d.row !== null)
+            compare(landings.count, 1); compare(findChild(it, "mintNotDrawn").visible, d.row === null); compare(find(it, "904 of 1,111") !== null, d.row !== null); compare(find(it, "Gold (12 of 1,111)") !== null, d.row !== null)
             it.close(); verify(!it.visible); compare(fake.answers.length, 1)
         }
         function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0); compare(fake.forward, ["zombies_ui"]) }

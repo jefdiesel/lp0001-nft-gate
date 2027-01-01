@@ -10263,7 +10263,9 @@ Item {
                 edge: true
                 crisp: !mintSheet.random
                 fallbackLabel: ""
+                // The cover stays until the piece that was claimed is read.
                 pixels: (mintSheet.random && root.cidBigCache[mintSheet.pictureUri]) || mintSheet.pictureArt
+                    || (mintSheet.random && mintSheet.quote && root.cidArtCache[mintSheet.quote.collection.uri]) || null
             }
         }
     }
