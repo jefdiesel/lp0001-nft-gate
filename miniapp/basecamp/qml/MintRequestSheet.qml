@@ -47,7 +47,14 @@ Rectangle {
     readonly property bool busy: request !== null && phase !== "ended"
     readonly property string appName: request ? MintUi.appLabel(request.requester) : ""
     // The picture of what is claimed, drawn from the prompt; "" when no module draws it.
-    readonly property string pictureUri: request ? MintUi.pictureUri(request.params) : ""
+    // A random collection (0.12.0) shows its cover, then the piece that was claimed.
+    readonly property bool random: request !== null && request.params.prompt === ""
+    readonly property string pictureUri: !request ? "" : random ? MintUi.randomPicture(quote, said) : MintUi.pictureUri(request.params)
+    // That picture as it was read, or null (from Main).
+    property var pictureArt: null
+    // How the claim ended (the answer), or null.
+    property var said: null
+    readonly property var got: random ? MintUi.gotRows(said, pictureArt) : []
     // Draws `pictureUri` at `side` pixels (Main's own picture box).
     property Component picture: null
     readonly property bool narrow: width < 560
@@ -76,7 +83,7 @@ Rectangle {
 
     signal landed()
     // Sent, and no block showed it while the sheet waited.
-    signal onItsWay(string prompt)
+    signal onItsWay(string prompt, bool random)
     // LEZ may have been spent: the page reads its balances again.
     signal paid()
 
@@ -99,6 +106,7 @@ Rectangle {
         }
         request = { id: requestId, params: p, requester: String(requester || ""), received: Date.now() }
         quote = null
+        said = null
         jobId = ""
         answered = false
         canRepeat = false
@@ -122,11 +130,12 @@ Rectangle {
 
     function end(data) {
         phase = "ended"
+        said = data
         line = String(data.message || "")
         tone = data.state === "landed" ? "good" : (data.ok === true ? "pending" : "bad")
         respond(data)
         if (data.state === "landed") landed()
-        else if (data.state === "working") onItsWay(String(data.prompt || ""))
+        else if (data.state === "working") onItsWay(random && model ? model.name : String(data.prompt || ""), random)
         if (quote) paid()
     }
 
@@ -150,13 +159,14 @@ Rectangle {
         canRepeat = false
         again = true
         quote = null
+        said = null
         check(0)
     }
 
     // `tries`: just after Logos Pioneers opens, its helper may still be being set up.
     function check(tries) {
         var asked = request.id
-        if (!quote) { phase = "checking"; line = MintUi.CHECKING; tone = "pending" }
+        if (!quote) { phase = "checking"; line = random ? MintUi.CHECKING_RANDOM : MintUi.CHECKING; tone = "pending" }
         host.callModule(coreModule, "mint", ["quote", MintUi.coreArgs(request.params, again)], function(raw) {
             if (!sheet.request || sheet.request.id !== asked || sheet.phase === "claiming" || sheet.phase === "ended") return
             var res = host.parseJson(raw)
@@ -350,14 +360,25 @@ Rectangle {
                         textFormat: Text.PlainText
                         visible: sheet.phase !== "ended"
                         Layout.fillWidth: true
-                        text: MintUi.PUBLIC_NOTE
+                        text: sheet.random ? MintUi.RANDOM_NOTE : MintUi.PUBLIC_NOTE
+                        color: look.dim
+                        font.family: look.sans
+                        font.pixelSize: look.px(14)
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        objectName: "mintNotDrawn"
+                        textFormat: Text.PlainText
+                        visible: sheet.random && sheet.said !== null && sheet.said.state === "landed" && typeof sheet.said.row !== "number"
+                        Layout.fillWidth: true
+                        text: MintUi.NOT_DRAWN_YET
                         color: look.dim
                         font.family: look.sans
                         font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
                     }
                     Repeater {
-                        model: sheet.model !== null && sheet.phase !== "ended" ? sheet.model.rows : []
+                        model: sheet.phase === "ended" ? sheet.got : sheet.model !== null ? sheet.model.rows : []
                         delegate: ColumnLayout {
                             id: fact
                             required property var modelData

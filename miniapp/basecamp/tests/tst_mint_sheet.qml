@@ -58,6 +58,22 @@ Item {
             press("Back to Zombies"); verify(!it.visible); compare(fake.answers.length, 1); compare(fake.forward, ["zombies_ui"])
             for (var c of fake.calls) for (var a of c) compare(typeof a, "string")
         }
+        // 0.12.0: a random collection: no words asked, its cover, then the piece that came out.
+        function test_random_data() { return [{ tag: "drawn", row: 903 }, { tag: "not yet", row: null }] }
+        function test_random(d) {
+            var q = quote(true); q.random = true; q.collection = { name: "Skulls", uri: "cid://cover", minted: 6, copies: 1111 }
+            fake.replies = { mint: [q], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: { ok: true, state: "landed", message: "You own Skulls #7.", config: "Cfg", number: 7, row: d.row, holding: "H", tx: "t" } } }] }
+            it.open("r1", { version: "1", config: "Cfg" }, "skulls_ui"); verify(find(it, "Checking the collection…")); tryCompare(it, "phase", "ask")
+            verify(find(it, "Claim this Skulls NFT?")); verify(find(it, "6 of 1,111")); verify(!find(it, "What you typed is public and stays on the NFT.")); compare(it.pictureUri, "cid://cover")
+            verify(find(it, "Which one you get is random. It shows about half a minute after your claim is in."))
+            compare(JSON.parse(fake.calls[0][2]), { version: "1", config: "Cfg" })
+            press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(find(it, "You own Skulls #7.")); compare(fake.answers[0][1].row, d.row)
+            compare(it.pictureUri, d.row === null ? "cid://cover" : "cid://cover#row=903")
+            compare(findChild(it, "mintNotDrawn").visible, d.row === null)
+            it.pictureArt = { piece: { row: 903, of: 1111, traits: [{ name: "Bone", value: "Gold", share: "12 of 1,111" }] } }
+            compare(find(it, "904 of 1,111") !== null, d.row !== null); compare(find(it, "Gold (12 of 1,111)") !== null, d.row !== null)
+            press("Back to Skulls"); compare(fake.answers.length, 1)
+        }
         function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0); compare(fake.forward, ["zombies_ui"]) }
         function test_taken() { fake.replies = { mint: [{ ok: false, message: "x", answer: reply(false, "taken", "Someone already owns these words. Change them and try again.") }] }; ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "taken"); verify(!find(it, "Claim")); verify(find(it, "Back to Zombies")) }
         function test_short() {

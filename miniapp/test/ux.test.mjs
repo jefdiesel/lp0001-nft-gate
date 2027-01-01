@@ -711,12 +711,12 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
   const meta = JSON.parse(metaRaw);
   assert.equal(meta.name, 'logos_pioneers');
   assert.equal(meta.display_name, 'Logos Pioneers');
-  assert.equal(meta.version, '0.11.1');
+  assert.equal(meta.version, '0.12.0');
   assert.equal(meta.author, 'lns:nameswallet');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
   assert.equal(meta.icon, 'src/icons/icon.png');
-  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.9.1' }]);
+  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.10.0' }]);
   assert.deepEqual(meta.optional_dependencies, ['names', 'zombies_core']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
   // 0.7.2: Pioneers serves `lez.game.finish` for LNS Browser (string params only: Basecamp
@@ -726,7 +726,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
   const mint = meta.provides[1];
   assert.equal(mint.intent, 'lez.nft.mint');
   assert.equal(mint.handoff, true);
-  assert.deepEqual(mint.params, ['version', 'config', 'prompt'].map((name) => ({ name, type: 'string', required: true })));
+  assert.deepEqual(mint.params, ['version', 'config', 'prompt'].map((name) => ({ name, type: 'string', required: name !== 'prompt' })));
   const finish = meta.provides[0];
   assert.equal(finish.intent, 'lez.game.finish');
   assert.equal(finish.handoff, true);
@@ -742,7 +742,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
 
   const coreMeta = JSON.parse(coreMetaRaw);
   assert.equal(coreMeta.name, 'logos_pioneers_core');
-  assert.equal(coreMeta.version, '0.9.1');
+  assert.equal(coreMeta.version, '0.10.0');
   assert.equal(coreMeta.author, 'lns:nameswallet');
   assert.equal(coreMeta.type, 'core');
   assert.equal(coreMeta.category, 'wallet');

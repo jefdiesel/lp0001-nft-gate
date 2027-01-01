@@ -424,7 +424,7 @@ Item {
     readonly property bool copyViewShown: copyViewItem !== null
     readonly property bool colViewShown: !copyViewShown && colViewItem !== null
     readonly property bool colListShown: !copyViewShown && !colViewShown
-    readonly property var copyViewModel: ColUi.copyView(copyViewItem)
+    readonly property var copyViewModel: ColUi.copyView(copyViewItem, copyViewItem !== null ? (cidArtCache[ColUi.heldCopyPicture(copyViewItem)] || null) : null)
     // The listed collection of the copy in the item view (its game, whether it has a picture each).
     readonly property var copyViewCollection: copyViewItem !== null ? ColUi.findCollection(mergedCollections, copyViewItem.config) : null
     readonly property bool copyViewOwnPicture: copyViewItem !== null && Number(copyViewItem.copy_number || 0) > 0 && !copyViewModel.notePicture && !!cidArtCache[copyViewModel.picture] && cidArtCache[copyViewModel.picture].isList === true
@@ -3465,7 +3465,7 @@ Item {
         // isList: the picture came from a one-picture-per-copy list (cid_pixels says so), of
         // listCount pictures (0.8.1: the collection view shows each).
         // anim (0.8.2): an animated picture's frames, checked (else null: the still shows).
-        next[uri] = { width: w, height: h, bytes: bytes, isList: !!val.list,
+        next[uri] = { width: w, height: h, bytes: bytes, isList: !!val.list, piece: val.piece || null,
                       listCount: val.list ? Math.max(0, Math.floor(Number(val.list.count) || 0)) : 0,
                       anim: PicAnim.animFrom(val, uri + "@thumb") }
         cidArtCache = next
@@ -3901,7 +3901,7 @@ Item {
         colSentClaims = ColUi.sentClaimsFrom(stRes)
         coreCanSend = SendUi.coreCanSend(stRes)
         sentCopies = SendUi.sentLines(stRes.sent_copies)
-        if (sentMint && heldCopies.some(function(c) { return c && c.prompt === sentMint.prompt })) sentMint = null
+        if (sentMint && (sentMint.random === true || heldCopies.some(function(c) { return c && c.prompt === sentMint.prompt }))) sentMint = null
         // One that was sent, or may have been, before Logos Pioneers was closed (core 0.8.3).
         if (!sentMint) sentMint = MintUi.newestSent(stRes.sent_prompts)
     }
@@ -5606,6 +5606,18 @@ Item {
                                     value: modelData.value
                                 }
                             }
+                        }
+
+                        // A copy of a random collection that isn't drawn yet (0.12.0).
+                        Text {
+                            textFormat: Text.PlainText
+                            visible: copyViewCol.view !== null && copyViewCol.view.drawing
+                            Layout.fillWidth: true
+                            text: ColUi.DRAWING_LINE
+                            color: look.brass
+                            font.family: look.sans
+                            font.pixelSize: look.px(14)
+                            wrapMode: Text.Wrap
                         }
 
                         // A game NFT's rows (0.9.0) are followed by the block it was printed in.
@@ -10237,17 +10249,21 @@ Item {
         coreModule: Ui.CORE_MODULE
         faucetUrl: root.faucetUrl
         namesWallet: root.namesWalletAvailable
-        onPictureUriChanged: root.ensureCidThumb(pictureUri)
+        onPictureUriChanged: {
+            root.ensureCidThumb(pictureUri)
+            if (random) root.ensureCidBig(pictureUri)
+        }
         onLanded: root.refreshCollections(null)
-        onOnItsWay: prompt => root.sentMint = { prompt: prompt, sentMs: Date.now() }
+        pictureArt: root.cidArtCache[pictureUri] || null
+        onOnItsWay: (prompt, random) => root.sentMint = { prompt: prompt, sentMs: Date.now(), random: random }
         onPaid: root.refreshActiveWalletBalances()
         picture: Component {
             ColThumbCanvas {
                 side: mintSheet.side
                 edge: true
-                crisp: true
+                crisp: !mintSheet.random
                 fallbackLabel: ""
-                pixels: root.cidArtCache[mintSheet.pictureUri] || null
+                pixels: (mintSheet.random && root.cidBigCache[mintSheet.pictureUri]) || mintSheet.pictureArt
             }
         }
     }

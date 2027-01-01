@@ -95,6 +95,7 @@ var VIEW_MODES = ["copies-grid", "copy-view", "copy-view-finisher", "collection-
     "collection-view-percopy", "collection-view-nolist", "collection-view-other",
     "copies-grid-anim", "copy-view-anim", "collection-view-anim",
     "copies-grid-rows", "copy-view-rows", "collection-view-rows",
+    "copies-random", "copy-view-random", "copy-view-drawing",
     "copy-send", "copy-send-refused", "copy-send-confirm", "copy-send-short", "copy-sending", "copy-sent"]
 // A game NFT with labelled rows (0.9.0): Parallel Shelf Darts' Finisher collection under mint v4
 // (its copies keep the referee's note v2), its earlier mint v3 collection (shown as earlier: a
@@ -184,10 +185,19 @@ var STUB_SEND_TO = "AxZMcyHoFGtgzJg4a3PMR27XcNminaMe8iPWr6NT5wa9"
 var STUB_SEND_LINK = "nft:DCRRy1brERFcJyHeUXHi84MLrwBB2gxM53kuT9Wxmw6w/" + STUB_CMP_DEF
 var STUB_SEND_WAITS = "Sent, and not in a block yet. Don't send it again: this page shows when it has arrived."
 
+// A copy of a random collection, as the core lists it (0.12.0; core 0.10.0).
+function stubRandomCopy(holding, number, row, draw) {
+    return { config: STUB_COL_CFG_2, definition: STUB_COL_DEF_2, name: "Skulls", uri: STUB_ART_CID, holding: holding, copy_number: number,
+        tx: STUB_TX, block: 52114, records_copies: true, completion: null, random: true, row: row, draw: draw, verified_on_chain: true, unchecked: false }
+}
+
 // The held copy a view stub screen opens ("" for none).
 export function stubViewHolding(mode) {
     var m = String(mode || "")
     if (m === "copy-view" || m === "copy-view-anim") return STUB_VIEW_HOLD_CMP
+    // Random collections (0.12.0): a copy that is drawn, and one that isn't yet.
+    if (m === "copy-view-random") return STUB_HOLDING_1
+    if (m === "copy-view-drawing") return STUB_HOLDING_3
     if (m === "copy-view-finisher") return STUB_VIEW_HOLD_FIN
     if (m === "copy-view-rows") return STUB_DARTS_HOLD_1
     // Sending a copy (0.11.0): the first step, a refused account, the confirm, a balance short of
@@ -1467,6 +1477,17 @@ export function createStubBridge(mode) {
             completion: null, verified_on_chain: true, unchecked: false
         }]
     }
+    if (m === "copy-view-random" || m === "copy-view-drawing" || m === "copies-random") {
+        initialCopies = [
+            stubRandomCopy(STUB_HOLDING_1, 7, 903, "drawn"),
+            stubRandomCopy(STUB_VIEW_HOLD_CMP, 12, 41, "drawn"),
+            stubRandomCopy(STUB_VIEW_HOLD_FIN, 13, 0, "drawn"),
+            stubRandomCopy(STUB_HOLDING_3, 14, null, "drawing")
+        ]
+        initialCollections[2] = { config: STUB_COL_CFG_2, definition: STUB_COL_DEF_2, master: STUB_COL_DEF_2, creator: STUB_PUB,
+            name: "Skulls", uri: STUB_ART_CID, copies: 1111, supply: "1112", minted: 14, sold_out: false,
+            listed_at: "2027-01-01T10:00:00Z", description: "1,111 skulls, drawn at random." }
+    }
     if (m === "completion-copy") {
         initialCopies = [{
             config: STUB_CMP_CFG, definition: STUB_CMP_DEF, name: "Santa Run Completion", uri: STUB_ART_CID,
@@ -2469,6 +2490,14 @@ export function createStubBridge(mode) {
         if (method === "cid_pixels") {
             // cid://LIST#N: copy N's own picture on a per-copy collection.
             var pxRef = String(a[0] || "")
+            // cid://FILE#row=N: a random collection's piece, with its traits.
+            var pxRow = /^(.*)#row=(\d+)$/.exec(pxRef)
+            if (pxRow) {
+                var pc = stubCopyArtPixels(String(a[1] || "160"), Number(pxRow[2]) % 90 + 1)
+                if (pc.ok === true) pc.value.piece = { row: Number(pxRow[2]), of: 1111, name: "Skulls #" + (Number(pxRow[2]) + 1), own_name: false, traits: [
+                    { name: "Background", value: "Dusk", share: "139 of 1,111" }, { name: "Bone", value: "Ivory", share: "402 of 1,111" }, { name: "Eyes", value: "Ember", share: "88 of 1,111" }, { name: "Crown", value: "Gold", share: "12 of 1,111" }] }
+                return JSON.stringify({ ok: pc.ok === true, success: pc.ok === true, value: pc.value || null, error: pc.ok === true ? null : pc.error })
+            }
             var hashAt = pxRef.lastIndexOf("#")
             var pxBase = hashAt > 0 ? pxRef.slice(0, hashAt) : pxRef
             var pxCopy = hashAt > 0 ? parseInt(pxRef.slice(hashAt + 1), 10) : 0

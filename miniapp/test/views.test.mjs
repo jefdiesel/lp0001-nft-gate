@@ -389,7 +389,7 @@ test('views: the screens in Main.qml', () => {
   assert.ok(thumb.includes('var step = scale >= 1 ? Math.floor(scale) : 1 / Math.ceil(1 / scale)'));
   const crispUses = MAIN_QML.match(/^\s+crisp: .*$/gm) || [];
   assert.equal(crispUses.length, 2);
-  assert.match(crispUses[1], /crisp: true/, 'the claim sheet draws pixel art (0.10.2)');
+  assert.match(crispUses[1], /crisp: !mintSheet\.random/, 'the claim sheet draws pixel art (0.10.2), and a random collection\'s picture as it is (0.12.0)');
   assert.match(MAIN_QML, /ColThumbCanvas \{\s+side: mintSheet\.side\n/, 'drawn at the size the claim sheet gives it (0.10.3)');
   assert.match(crispUses[0], /crisp: copyViewCol\.view !== null && copyViewCol\.view\.notePicture && copyViewCol\.big !== null/);
   assert.ok(MAIN_QML.includes('? ColUi.notePictureSide(width - 4) + 4'), 'the box adds its 2 px margin a side');

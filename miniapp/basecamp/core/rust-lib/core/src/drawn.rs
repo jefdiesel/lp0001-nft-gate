@@ -474,7 +474,7 @@ pub fn on_their_way(data_dir: &Path, now: u64) -> Vec<Value> {
         .iter()
         .filter(|m| !m.landed && m.sent_ms > 0)
         .filter(|m| now.saturating_sub(m.sent_ms) < RESEND_AFTER_MS)
-        .map(|m| json!({ "prompt": m.name, "sent_ms": m.sent_ms, "maybe": m.unsure }))
+        .map(|m| json!({ "prompt": m.name, "random": true, "sent_ms": m.sent_ms, "maybe": m.unsure }))
         .collect()
 }
 

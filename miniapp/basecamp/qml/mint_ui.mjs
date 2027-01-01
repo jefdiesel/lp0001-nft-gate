@@ -3,7 +3,7 @@
 // over a collection and what the person typed; Logos Pioneers shows one sheet and claims the
 // copy. Pure Qt 6.9.2 / 6.11 V4 JavaScript (no ?., ??, BigInt, generators, async/await, class).
 
-import { appTitle, cleanText, drawnPicture, formatNumber, shortAccount } from "./collections_ui.mjs"
+import { appTitle, cleanText, drawnPicture, formatNumber, pieceRows, pieceUri, shortAccount } from "./collections_ui.mjs"
 
 export var INTENT = "lez.nft.mint"
 // Basecamp gives a provider 10 minutes to answer: answer by 9.
@@ -11,6 +11,10 @@ export var ANSWER_BY_MS = 9 * 60 * 1000
 export var CHECK_AGAIN_MS = 12000
 
 export var CHECKING = "Checking that this one is free…"
+// A random collection (0.12.0): the request has no prompt, and which one it is comes out after.
+export var CHECKING_RANDOM = "Checking the collection…"
+export var RANDOM_NOTE = "Which one you get is random. It shows about half a minute after your claim is in."
+export var NOT_DRAWN_YET = "Which one it is isn't out yet. It shows in Logos Pioneers → Collections once it is."
 export var STARTING = "Starting your claim…"
 export var NO_CORE = "Logos Pioneers didn't answer. Nothing was sent. Try again in a minute."
 export var CANCELLED = "You cancelled in Logos Pioneers. Nothing was sent or paid."
@@ -59,12 +63,14 @@ export function plain(params) {
 }
 
 export function answer(ok, state, message, p) {
+    if (p.prompt === "") return { ok: ok, state: state, message: message, config: p.config, holding: "", number: 0, row: null, tx: "" }
     return { ok: ok, state: state, message: message, config: p.config, prompt: p.prompt, words: "", holding: "", number: 0, tx: "" }
 }
 
 // What the core is told: the request, and the person's second yes if they gave one.
 export function coreArgs(params, again) {
-    var p = { version: params.version, config: params.config, prompt: params.prompt }
+    var p = { version: params.version, config: params.config }
+    if (params.prompt !== "") p.prompt = params.prompt
     if (again) p.again = true
     return JSON.stringify(p)
 }
@@ -74,7 +80,10 @@ export function newestSent(list) {
     var out = null
     for (var i = 0; Array.isArray(list) && i < list.length; i++) {
         var c = list[i], ms = c ? Number(c.sent_ms) : 0
-        if (ms > 0 && typeof c.prompt === "string" && (!out || ms > out.sentMs)) out = { prompt: c.prompt, sentMs: ms, maybe: c.maybe === true }
+        if (ms > 0 && typeof c.prompt === "string" && (!out || ms > out.sentMs)) {
+            out = { prompt: c.prompt, sentMs: ms, maybe: c.maybe === true }
+            if (c.random === true) out.random = true
+        }
     }
     return out
 }
@@ -86,6 +95,20 @@ export function appLabel(requester) { return cleanText(appTitle(requester), 64) 
 
 // "draw://<module>/<prompt>" for a collection whose copies are drawn from their prompt, else "".
 export function pictureUri(p) { return drawnPicture(p) }
+
+// The picture of a random collection: its cover, and once the claim `said` landed and is drawn,
+// the piece it got.
+export function randomPicture(quote, said) {
+    var c = quote && quote.random === true ? quote.collection : null
+    var uri = c ? String(c.uri || "") : ""
+    if (uri.indexOf("cid://") !== 0) return ""
+    return said && said.state === "landed" ? pieceUri(uri, said.row) : uri
+}
+
+// What the claim `said` got: [{label, value}], from its picture once that is read.
+export function gotRows(said, pixels) {
+    return said && said.state === "landed" && pixels ? pieceRows(pixels.piece) : []
+}
 
 // `model` is sheet()'s, null until the core has answered.
 export function title(model, phase, app) {

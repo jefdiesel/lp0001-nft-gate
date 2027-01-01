@@ -664,6 +664,38 @@ export function drawnFrom(uri) {
     return m ? { module: m[1], prompt: m[2] } : null
 }
 
+// A copy of a random collection (0.12.0; core 0.10.0): its piece's picture once it is drawn, and
+// the collection's until then.
+export function pieceUri(uri, row) {
+    var n = row === null || row === undefined || row === "" ? -1 : Number(row)
+    return n >= 0 && n === Math.floor(n) ? String(uri) + "#row=" + n : String(uri)
+}
+
+// Whether a copy of a random collection isn't drawn yet.
+export function waitsForDraw(copy) {
+    var c = copy || {}
+    return c.random === true && (c.row === null || c.row === undefined)
+}
+
+export var DRAWING_LINE = "Which one it is isn't out yet. It shows here by itself, usually within a minute."
+
+// What a piece is, from the `piece` its picture came with: its number in the collection, its own
+// name and its traits, with how many have each.
+export function pieceRows(piece) {
+    var p = piece && typeof piece === "object" ? piece : {}
+    var rows = []
+    if (p.own_name === true) rows.push({ label: "Name", value: cleanText(p.name, 120) })
+    var n = Number(p.row), of = Number(p.of)
+    if (n >= 0 && of > 1) rows.push({ label: "Piece", value: formatNumber(n + 1) + " of " + formatNumber(of) })
+    var traits = Array.isArray(p.traits) ? p.traits : []
+    for (var i = 0; i < traits.length && i < 64; i++) {
+        var t = traits[i] || {}
+        var share = cleanText(t.share, 40)
+        rows.push({ label: cleanText(t.name, 120), value: cleanText(t.value, 120) + (share !== "" ? " (" + share + ")" : "") })
+    }
+    return rows
+}
+
 // What a drawing module answered, as recordCidArt takes a picture, or null.
 export function drawnPixels(res) {
     var v = res && res.success === true ? res.value : null
@@ -679,6 +711,7 @@ export function heldCopyPicture(copy) {
     var c = copy || {}
     var drawn = drawnPicture(c)
     if (drawn !== "") return drawn
+    if (c.random === true) return pieceUri(c.uri, c.row)
     var note = completionNote(c)
     if (note && CID_RE.test(note.picture)) return note.picture
     return heldCopyUri(c.uri, c.copy_number, c.records_copies)
@@ -705,6 +738,8 @@ export function completionLine(copy) {
 // The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note); a game NFT's
 // rows (0.9.0): "Game 501 · Score 501 to 156 · Darts 9".
 export function completionShortLine(copy) {
+    if (waitsForDraw(copy)) return "Being drawn…"
+    if (copy && copy.random === true) return "Piece " + formatNumber(Number(copy.row) + 1)
     var made = copyRows(copy)
     if (made.length === 1 && made[0].label === "Prompt") return "“" + made[0].value + "”"
     var note = completionNote(copy)
@@ -777,7 +812,8 @@ export var UNCHECKED_LINE = "Could not be checked just now. Press Refresh to try
 
 // One held copy as the item view shows it: its title, its picture (and whether it is the note's
 // pixel art), its run's labelled values, the Details fold's ids and "Printed in block N".
-export function copyView(copy) {
+// `pixels` is its picture as it was read: a random collection's piece comes with its traits.
+export function copyView(copy, pixels) {
     if (!copy || typeof copy !== "object") return null
     var note = completionNote(copy)
     var values = []
@@ -791,6 +827,8 @@ export function copyView(copy) {
             { label: "Time", value: note.time },
             { label: "Lives lost", value: formatNumber(lost) }
         ])
+    } else if (copy.random === true) {
+        values = pieceRows(pixels ? pixels.piece : null)
     } else {
         // A game NFT's labelled rows (0.9.0), in the note's order.
         values = copyRows(copy)
@@ -806,14 +844,17 @@ export function copyView(copy) {
         definition: isValidBase58Id(copy.definition) ? stripPrefix(copy.definition) : "",
         replay: note ? note.replay : "",
         blockLine: block > 0 ? "Printed in block " + formatNumber(block) : "",
-        unchecked: copy.unchecked === true
+        unchecked: copy.unchecked === true,
+        drawing: waitsForDraw(copy)
     }
 }
 
 // A held copy whose "Printed in block N" is still on its way (0.9.0): the referee printed it, it
 // has no block yet, and the core is still looking for one on chain in the background
 // (block_pending, from the core's held-copies view).
+// A copy that isn't drawn yet waits the same way.
 export function copyWaitsForBlock(copy) {
+    if (waitsForDraw(copy)) return true
     return !!copy && typeof copy === "object" && copy.block_pending === true && Math.floor(Number(copy.block) || 0) <= 0
 }
 
@@ -1112,6 +1153,7 @@ export var VIEW_STUB_MODES = ["copies-grid", "copy-view", "copy-view-finisher", 
     "collection-view-percopy", "collection-view-nolist", "collection-view-other",
     "copies-grid-anim", "copy-view-anim", "collection-view-anim",
     "copies-grid-rows", "copy-view-rows", "collection-view-rows",
+    "copies-random", "copy-view-random", "copy-view-drawing",
     "copy-send", "copy-send-refused", "copy-send-confirm", "copy-send-short", "copy-sending", "copy-sent"]
 
 export function isViewStubMode(mode) {

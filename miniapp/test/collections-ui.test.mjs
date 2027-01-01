@@ -565,3 +565,26 @@ test('a picture of the wrong size is refused in plain words (0.10.8)', () => {
   assert.equal(says('Image dimensions (0x5) are outside allowed bounds (1..=2048).'), 'That picture is 0 × 5 px. Choose one of at most 2,048 px a side.');
   assert.equal(says('That picture file is empty.'), 'That picture file is empty.');
 });
+
+test('0.12.0: a copy of a random collection shows its own piece and traits once it is drawn', () => {
+  const copy = { name: 'Skulls', copy_number: 7, uri: 'cid://abc', records_copies: true, random: true, row: 903, block: 9 };
+  assert.equal(ColUi.heldCopyPicture(copy), 'cid://abc#row=903');
+  assert.equal(ColUi.completionShortLine(copy), 'Piece 904');
+  const pixels = { piece: { row: 903, of: 1111, name: 'Skulls #904', own_name: false, traits: [{ name: 'Bone', value: 'Gold', share: '12 of 1,111' }] } };
+  const v = ColUi.copyView(copy, pixels);
+  assert.equal(v.title, 'Skulls · #7');
+  assert.deepEqual(v.values, [{ label: 'Piece', value: '904 of 1,111' }, { label: 'Bone', value: 'Gold (12 of 1,111)' }]);
+  assert.equal(v.drawing, false);
+  assert.equal(ColUi.copyWaitsForBlock(copy), false);
+  assert.deepEqual(ColUi.copyView(copy, null).values, []);
+  // Not drawn yet: the cover, in plain words, and it is looked for again.
+  for (const row of [null, undefined]) {
+    const waiting = { ...copy, row };
+    assert.equal(ColUi.heldCopyPicture(waiting), 'cid://abc');
+    assert.equal(ColUi.completionShortLine(waiting), 'Being drawn…');
+    assert.equal(ColUi.copyView(waiting, null).drawing, true);
+    assert.equal(ColUi.copyWaitsForBlock(waiting), true);
+  }
+  assert.equal(ColUi.heldCopyPicture({ ...copy, row: 0 }), 'cid://abc#row=0');
+  assert.deepEqual(ColUi.pieceRows({ row: 0, of: 1, own_name: true, name: 'Goldie' }), [{ label: 'Name', value: 'Goldie' }]);
+});

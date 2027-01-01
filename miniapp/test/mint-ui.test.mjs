@@ -96,3 +96,29 @@ test('a claim sent, or maybe sent, before a restart is shown: the newest one', (
   assert.equal(m.sentMint, null);
   for (const list of [undefined, null, {}, [null], [{}], [{ prompt: 7, sent_ms: 5 }], [{ prompt: 'x' }]]) assert.equal(MintUi.newestSent(list), null);
 });
+
+test('0.12.0: a random collection is asked for without a prompt', () => {
+  const p = MintUi.plain({ version: '1', config: ' Cfg ' });
+  assert.equal(MintUi.coreArgs(p, false), '{"version":"1","config":"Cfg"}');
+  assert.deepEqual(MintUi.answer(false, 'cancelled', 'x', p), { ok: false, state: 'cancelled', message: 'x', config: 'Cfg', holding: '', number: 0, row: null, tx: '' });
+  // With a prompt, all as before.
+  const old = { version: '1', config: 'Cfg', prompt: 'pink' };
+  assert.equal(MintUi.coreArgs(old, true), '{"version":"1","config":"Cfg","prompt":"pink","again":true}');
+  assert.deepEqual(MintUi.answer(false, 'cancelled', 'x', old), { ok: false, state: 'cancelled', message: 'x', config: 'Cfg', prompt: 'pink', words: '', holding: '', number: 0, tx: '' });
+  const q = { random: true, collection: { uri: 'cid://abc' } };
+  assert.equal(MintUi.randomPicture(q, null), 'cid://abc');
+  assert.equal(MintUi.randomPicture(q, { state: 'landed', row: 0 }), 'cid://abc#row=0');
+  assert.equal(MintUi.randomPicture(q, { state: 'landed', row: null }), 'cid://abc');
+  assert.equal(MintUi.randomPicture({ collection: { uri: 'cid://abc' } }, null), '');
+});
+
+test('0.12.0: a random claim on its way is taken off the page by the core alone', () => {
+  const h = loadMain({ stubMode: '', activeTab: 'collections' });
+  const m = h.main;
+  const sent = [{ prompt: 'Skulls', random: true, sent_ms: 5, maybe: false }];
+  m.takeHeldCopies({ ok: true, copies: [], sent_prompts: sent });
+  m.takeHeldCopies({ ok: true, copies: [], sent_prompts: sent });
+  assert.equal(m.sentMint.prompt, 'Skulls');
+  m.takeHeldCopies({ ok: true, copies: [{ random: true, row: null }], sent_prompts: [] });
+  assert.equal(m.sentMint, null);
+});

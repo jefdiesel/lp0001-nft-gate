@@ -206,7 +206,7 @@ impl Kit {
         Ok(out)
     }
 
-    /// What a row is: `{row, name, traits: [{name, value, share}]}`; share is "12 of 1,111".
+    /// What a row is: `{row, of, name, own_name, traits: [{name, value, share}]}`; share is "12 of 1,111".
     pub fn piece(&self, row: u32) -> Result<Value, String> {
         let traits: Vec<Value> = self
             .traits(row)?
@@ -230,7 +230,7 @@ impl Kit {
         let name = own
             .cloned()
             .unwrap_or_else(|| format!("{} #{}", self.collection, u64::from(row) + 1));
-        Ok(json!({ "row": row, "name": name, "own_name": own.is_some(), "traits": traits }))
+        Ok(json!({ "row": row, "name": name, "of": self.rows.len(), "own_name": own.is_some(), "traits": traits }))
     }
 }
 

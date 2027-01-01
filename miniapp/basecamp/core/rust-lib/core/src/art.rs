@@ -1256,7 +1256,13 @@ pub fn load_cid_pixels(
         return Err("No sequencer RPC URL is configured.".to_owned());
     }
     if let Some((base, row)) = crate::parts::split_row_ref(cid_raw) {
-        return load_piece_pixels(cfg, cache, base, row, max_side);
+        return match load_piece_pixels(cfg, cache, base, row, max_side) {
+            // No parts: a list of pictures (row N is its picture N + 1), or one for all copies.
+            Err(e) if e == crate::parts::NOT_PARTS => {
+                load_cid_pixels(cfg, cache, &format!("{base}#{}", u64::from(row) + 1), side_arg)
+            }
+            other => other,
+        };
     }
     let (base, copy) = crate::artlist::split_copy_ref(cid_raw);
     let (_, canonical_cid) = decode_cid(base)?;
