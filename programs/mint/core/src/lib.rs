@@ -633,3 +633,12 @@ pub enum MintInternalV5 {
         words: Vec<u8>,
     } = 2,
 }
+
+// ---------------------------------------------------------------------------------------------
+// Mint v6: random copies, allowlist, limit per wallet, price (format: programs/mint/V6.md)
+// ---------------------------------------------------------------------------------------------
+//
+// In their own files, so no earlier line moves.
+
+pub mod draw;
+pub mod v6;
