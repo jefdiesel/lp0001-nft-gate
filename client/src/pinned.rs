@@ -21,8 +21,8 @@ use fee_core::{assess, market};
 use wallet::{FeeParams, FeeStateQuote};
 
 use crate::network::{
-    FALLBACK_TRANSFER_GAS_LIMIT, GAME_MANIFEST_GAS_LIMIT, GAME_PIECE_GAS_BASE,
-    GAME_PIECE_GAS_PER_KIB, HOLDING_OPEN_GAS_LIMIT, NFT_SEND_GAS_LIMIT, PROMPT_CLAIM_GAS_LIMIT,
+    DRAW_CLAIM_GAS_LIMIT, FALLBACK_TRANSFER_GAS_LIMIT, GAME_MANIFEST_GAS_LIMIT,
+    GAME_PIECE_GAS_BASE, GAME_PIECE_GAS_PER_KIB, HOLDING_OPEN_GAS_LIMIT, NFT_SEND_GAS_LIMIT, PROMPT_CLAIM_GAS_LIMIT,
     PUBLIC_TX_OVERHEAD_BYTES,
 };
 
@@ -81,6 +81,17 @@ impl PinnedSend {
         Self {
             gas_limit: PROMPT_CLAIM_GAS_LIMIT,
             bytes_cap: bytes_cap(instruction_len),
+            debit: 0,
+        }
+    }
+
+    /// A mint v6 claim, whose instruction is `instruction_len` bytes (0.7.0). Its account list is
+    /// longer than any other's (two draws pages and the clock): 32 bytes more for each.
+    #[must_use]
+    pub fn draw_claim(instruction_len: usize) -> Self {
+        Self {
+            gas_limit: DRAW_CLAIM_GAS_LIMIT,
+            bytes_cap: bytes_cap(instruction_len + 192),
             debit: 0,
         }
     }

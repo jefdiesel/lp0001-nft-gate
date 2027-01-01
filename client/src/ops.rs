@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub mod draw;
 pub mod prompt;
 pub mod send;
 
@@ -33,6 +34,7 @@ use mint_core::{
     config_pda, config_seed, copy_pda, copy_seed, definition_pda, definition_seed, master_pda,
     master_seed,
     nft_wire::{MetadataStandard, NftMetadata},
+    v6::MintStateV6,
     CopyRecordV2, MintMessage, MintMessageV3, MintMessageV4, MintState, MintStateV3,
     MAX_DESCRIPTION_LEN, MAX_NOTE_LEN,
 };
@@ -2410,6 +2412,9 @@ pub struct CollectionInitParams {
     pub payer: AccountId,
     /// `Some`: a mint v3 collection (`MintMessageV3::Init`) with this minter and description.
     pub v3: Option<CollectionV3>,
+    /// A mint v6 collection, whose copies are drawn: free, open to all and without a limit. Takes
+    /// the description of `v3`, and no minter.
+    pub random: bool,
 }
 
 /// The mint v3 fields of a new collection.
@@ -3121,6 +3126,9 @@ pub async fn init_collection(
             bail!("The description cannot contain control characters or line breaks.");
         }
     }
+    if params.random && params.v3.as_ref().is_some_and(|v3| v3.minter.is_some()) {
+        bail!("A random collection has no minter.");
+    }
     let uri = params.uri.trim().to_owned();
     if uri.is_empty() || uri.len() > MAX_COLLECTION_URI_BYTES {
         bail!("Collection picture URI must be 1 to {MAX_COLLECTION_URI_BYTES} bytes.");
@@ -3161,6 +3169,14 @@ pub async fn init_collection(
         creators: treasury.to_string(),
     };
     let bytes = match &params.v3 {
+        _ if params.random => borsh::to_vec(&draw::free_init(
+            salt,
+            &params.name,
+            supply,
+            metadata,
+            treasury,
+            params.v3.as_ref().map_or("", |v3| &v3.description),
+        ))?,
         None => borsh::to_vec(&MintMessage::Init {
             salt,
             name: params.name.clone(),
@@ -3245,10 +3261,14 @@ pub async fn init_collection(
     let fee_paid = payer_before.saturating_sub(payer_after);
 
     let cfg_raw = public_actor_state(wallet, cfg, params.mint_program).await?;
-    let stored = MintStateV3::decode_any(&cfg_raw).ok_or_else(|| {
-        anyhow!("Collection init confirmed in block {block} but config PDA {cfg} is empty.")
-    })?;
-    if let Some(v3) = &params.v3 {
+    let empty =
+        || anyhow!("Collection init confirmed in block {block} but config PDA {cfg} is empty.");
+    if params.random {
+        MintStateV6::decode(&cfg_raw).ok_or_else(empty)?;
+    } else if let (stored, Some(v3)) = (
+        MintStateV3::decode_any(&cfg_raw).ok_or_else(empty)?,
+        &params.v3,
+    ) {
         if stored.minter != v3.minter || stored.description != v3.description {
             bail!("Collection init confirmed in block {block} but config {cfg} is not the v3 one sent.");
         }

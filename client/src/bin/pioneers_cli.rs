@@ -279,9 +279,13 @@ enum AppCommand {
         /// v3 program). With `--minter` or `--description` the create is a v3 Init.
         #[arg(long)]
         minter: Option<String>,
-        /// Mint v3 only: plain text about the collection (at most 280 bytes).
+        /// Mint v3 and v6: plain text about the collection (at most 280 bytes).
         #[arg(long, allow_hyphen_values = true)]
         description: Option<String>,
+        /// A mint v6 collection, whose copies are drawn after each claim (`--mint-program` must be
+        /// the v6 program).
+        #[arg(long, conflicts_with = "minter")]
+        random: bool,
     },
     /// Open an empty NFT holding of a collection (`InitializeHolding`) in a public account of
     /// this wallet (a fresh one unless `--holding`), paid by the room account; outputs JSON.
@@ -344,6 +348,26 @@ enum AppCommand {
         /// What the copy is made from, kept as typed in its record.
         #[arg(long)]
         prompt: String,
+        /// Test only: simulate the claim (needs RISC Zero's r0vm), print what it measured and
+        /// send nothing.
+        #[arg(long, hide = true)]
+        measure: bool,
+    },
+    /// Claim a copy of a random (mint v6) collection, with a pinned fee; outputs JSON. Which piece
+    /// it is comes out after its block.
+    DrawClaim {
+        #[arg(long, env = "LEE_WALLET_HOME_DIR")]
+        wallet_dir: std::path::PathBuf,
+        #[arg(long)]
+        mint_program: String,
+        #[arg(long)]
+        nft_program: String,
+        #[arg(long)]
+        mint_config: String,
+        /// The account of this wallet that will hold the copy; a new one without it. Asked again
+        /// with the same one, a claim that landed is told and not made twice.
+        #[arg(long)]
+        holding: Option<String>,
         /// Test only: simulate the claim (needs RISC Zero's r0vm), print what it measured and
         /// send nothing.
         #[arg(long, hide = true)]
@@ -1175,6 +1199,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
             salt,
             minter,
             description,
+            random,
         } => {
             let minter_id = minter
                 .as_deref()
@@ -1223,6 +1248,7 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                     treasury: Some(pub_id),
                     payer: pub_id,
                     v3,
+                    random,
                 },
             )
             .await?;
@@ -1258,6 +1284,34 @@ async fn handle_app(sequencer: &str, profile: &NetworkProfile, cmd: AppCommand) 
                 measure,
             };
             let res = ops::prompt::claim_prompt_copy(&mut wallet, &client, params).await?;
+            println!("{}", serde_json::to_string(&res)?);
+            Ok(())
+        }
+        AppCommand::DrawClaim {
+            wallet_dir,
+            mint_program,
+            nft_program,
+            mint_config,
+            holding,
+            measure,
+        } => {
+            let id = |what: &str, s: &str| {
+                s.trim()
+                    .parse::<AccountId>()
+                    .map_err(|e| anyhow!("{what}: {e}"))
+            };
+            let (mut wallet, client, _) =
+                ops::open_guarded_wallet(sequencer, &wallet_dir, &password, false)?;
+            let (payer, _) = ops::resolve_app_accounts(&wallet)?;
+            let params = ops::draw::DrawClaimParams {
+                mint_program: id("mint_program", &mint_program)?,
+                nft_program: id("nft_program", &nft_program)?,
+                mint_config: id("mint_config", &mint_config)?,
+                holding: holding.as_deref().map(|h| id("holding", h)).transpose()?,
+                payer,
+                measure,
+            };
+            let res = ops::draw::claim_drawn_copy(&mut wallet, &client, params).await?;
             println!("{}", serde_json::to_string(&res)?);
             Ok(())
         }
@@ -2901,6 +2955,31 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_random_collection_commands() {
+        let p = "11111111111111111111111111111111";
+        let init = [
+            "pioneers-cli", "app", "collection-init", "--wallet-dir", "/w", "--mint-program", p,
+            "--nft-program", p, "--name", "Skulls", "--copies", "7", "--uri", "cid://x", "--random",
+        ];
+        let cli = Cli::try_parse_from(init).unwrap();
+        let Command::App {
+            cmd: AppCommand::CollectionInit { random, .. },
+            ..
+        } = cli.command
+        else {
+            panic!("not app collection-init");
+        };
+        assert!(random);
+        // A random collection has no minter.
+        assert!(Cli::try_parse_from(init.into_iter().chain(["--minter", p])).is_err());
+        let claim = [
+            "pioneers-cli", "app", "draw-claim", "--wallet-dir", "/w", "--mint-program", p,
+            "--nft-program", p, "--mint-config", p,
+        ];
+        assert!(Cli::try_parse_from(claim).is_ok());
+    }
+
+    #[test]
     fn parses_nft_send() {
         let args = |extra: &[&str]| {
             let mut a = vec!["pioneers-cli", "app", "nft-send", "--wallet-dir", "/tmp/w"];
@@ -2923,6 +3002,6 @@ mod tests {
             .err()
             .expect("--version should exit with DisplayVersion");
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(err.to_string(), "pioneers-cli 0.6.0\n");
+        assert_eq!(err.to_string(), "pioneers-cli 0.7.0\n");
     }
 }

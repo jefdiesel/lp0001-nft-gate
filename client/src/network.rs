@@ -68,6 +68,9 @@ pub const HOLDING_OPEN_GAS_LIMIT: u64 = 62_500;
 /// A mint v5 claim with a prompt of up to 120 bytes: 1.5 times the heaviest measured (181,647
 /// cycles, a prompt of 120 threes, each read as the word "three"; "king" measured 139,082).
 pub const PROMPT_CLAIM_GAS_LIMIT: u64 = 273_000;
+/// A mint v6 claim of a free collection open to all (helper 0.7.0), from the program's tests
+/// (programs/mint, v6). A claim with a price, an allowlist or a limit needs up to 428,000.
+pub const DRAW_CLAIM_GAS_LIMIT: u64 = 306_000;
 /// A copy sent to another public account (`Transfer`, helper 0.6.0): 1.5 times the most measured
 /// for one (Names Wallet: 28,000 to 37,000). Two sends on the official testnet, 2026-12-31, were
 /// each charged 27,276 cycles and bytes together.
