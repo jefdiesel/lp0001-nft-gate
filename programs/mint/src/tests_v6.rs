@@ -8,7 +8,7 @@ use clock_core::{ClockAccountData, Message as ClockTick, Reply, CLOCK_PROGRAM_AC
 use lee_core::{
     account::{AccountId, Actor, ActorState},
     execution_state::Authority,
-    program::{ReceiveInput, Response, SyncMessage},
+    program::{ReceiveInput, Response, SyncMessage, Transition},
 };
 use mint_core::{
     config_pda, copy_pda, definition_pda,
@@ -59,6 +59,79 @@ pub(crate) fn clock_program(input: &ReceiveInput) -> Response {
         ClockTick::ReadTimestamp { granularity } => send_back(Reply::Timestamp(
             clock.timestamp - clock.timestamp % granularity,
         )),
+    }
+}
+
+/// With `MINT_MEASURE_DIR` set, keeps what each program was given and answered in the measured
+/// claims, so the built programs can be run on the same input (their cycles are a claim's gas).
+pub(crate) fn save_for_measuring(transition: &Transition) {
+    let Some(name) = MEASURING.with_borrow(|name| name.clone()) else {
+        return;
+    };
+    let Ok(dir) = std::env::var("MINT_MEASURE_DIR") else {
+        return;
+    };
+    let program = transition.input.receiver.program_account_id;
+    let program = match program {
+        MINT_PROGRAM => "mint",
+        NFT_PROGRAM => "nft",
+        _ => "clock",
+    };
+    let step = std::fs::read_dir(&dir).unwrap().count();
+    let bytes = borsh::to_vec(&(
+        borsh::to_vec(&transition.input).unwrap(),
+        borsh::to_vec(transition).unwrap(),
+    ))
+    .unwrap();
+    std::fs::write(format!("{dir}/{name}.{step:03}.{program}"), bytes).unwrap();
+}
+
+thread_local! {
+    static MEASURING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn measured(name: &str, run: impl FnOnce() -> Result<(), String>) {
+    MEASURING.set(Some(name.to_owned()));
+    run().unwrap();
+    MEASURING.set(None);
+}
+
+/// The claims a gas limit has to cover: the plainest, and the heaviest there can be.
+#[test]
+fn v6_the_lightest_and_heaviest_claims_work() {
+    let mut chain = started(&open(10));
+    let first = Claim::new(&chain, BUYER, BUYER);
+    measured("lightest", || first.send(&mut chain));
+
+    let skull_size = |mut init: InitV6| {
+        init.name = "n".repeat(64);
+        init.metadata.uri = "u".repeat(256);
+        init.metadata.creators = "c".repeat(256);
+        init.description = "d".repeat(280);
+        init
+    };
+    for (name, listed) in [("open-full-page", false), ("heaviest", true)] {
+        let mut init = skull_size(open(300));
+        let proof: Vec<[u8; 32]> = (0..32).map(|n| [n * 7 + 1; 32]).collect();
+        if listed {
+            init.price = 1;
+            init.allowlist = Some(allow_root(&BUYER, 999, &proof));
+            init.wallet_limit = 998;
+        }
+        let mut chain = started(&init);
+        chain.fund(BUYER, 1_000);
+        for n in 1..=128 {
+            let mut claim = Claim::new(&chain, BUYER, person(n));
+            if listed {
+                (claim.allowance, claim.proof) = (999, proof.clone());
+            }
+            if n == 128 {
+                measured(name, || claim.send(&mut chain));
+            } else {
+                claim.send(&mut chain).unwrap();
+            }
+        }
+        assert_eq!(page(&chain, 0).unwrap().blocks.len(), 128);
     }
 }
 

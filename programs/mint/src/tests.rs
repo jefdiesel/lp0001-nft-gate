@@ -152,7 +152,11 @@ impl TestChain {
                     }
                 }));
                 match res {
-                    Ok(response) => Ok(response.into_transition(input.clone())),
+                    Ok(response) => {
+                        let transition = response.into_transition(input.clone());
+                        crate::tests_v6::save_for_measuring(&transition);
+                        Ok(transition)
+                    }
                     Err(payload) => {
                         let msg = if let Some(s) = payload.downcast_ref::<&str>() {
                             (*s).to_owned()
