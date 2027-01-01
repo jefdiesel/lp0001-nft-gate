@@ -1881,7 +1881,13 @@ print "{\"tx\":\"aabb\",\"block\":40}\n";
         std::fs::create_dir_all(&wdir).unwrap();
         std::fs::write(wdir.join("hold"), "1").unwrap();
         let child = Command::new(helper)
-            .args(["--network", "lez-testnet", "--sequencer", "http://127.0.0.1:9", "app"])
+            .args([
+                "--network",
+                "lez-testnet",
+                "--sequencer",
+                "http://127.0.0.1:9",
+                "app",
+            ])
             .args(cmd)
             .arg("--wallet-dir")
             .arg(&wdir)
@@ -1904,7 +1910,14 @@ print "{\"tx\":\"aabb\",\"block\":40}\n";
     fn step(dir: &Path, helper: &Path) -> StepOutcome {
         let args = ["app", "nft-send"].map(str::to_owned);
         let limit = Duration::from_secs(30);
-        run_wallet_step(dir, &NetworkConfig::default(), Some(helper), &args, limit, limit)
+        run_wallet_step(
+            dir,
+            &NetworkConfig::default(),
+            Some(helper),
+            &args,
+            limit,
+            limit,
+        )
     }
 
     /// A status read the module before an update left behind no longer holds the wallet.
