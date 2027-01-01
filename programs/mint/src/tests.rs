@@ -56,7 +56,12 @@ impl TestChain {
         Self::with_handler(crate::mint_v5::handle_message)
     }
 
-    fn with_handler(mint_handler: fn(&ReceiveInput) -> Response) -> Self {
+    /// A chain whose `MINT_PROGRAM` runs the mint v6 handler.
+    pub(crate) fn new_v6() -> Self {
+        Self::with_handler(crate::mint_v6::handle_message)
+    }
+
+    pub(crate) fn with_handler(mint_handler: fn(&ReceiveInput) -> Response) -> Self {
         let mut admitted = BTreeSet::new();
         for acct in [STAGING, ATTACKER, TREASURY, BUYER] {
             admitted.insert(acct);
@@ -140,6 +145,8 @@ impl TestChain {
                         (self.mint_handler)(input)
                     } else if p == mint::NFT_PROGRAM {
                         nft_program::handle_message(input)
+                    } else if p == clock_core::clock_account_id() {
+                        crate::tests_v6::clock_program(input)
                     } else {
                         panic!("unknown test program {p}");
                     }

@@ -32,6 +32,12 @@ path = "src/bin/mint_v4.rs"
 name = "lp0001-mint-v5"
 path = "src/bin/mint_v5.rs"
 
+# Mint v6 (random copies, allowlist, limit per wallet, price): a separate program with its own
+# image id.
+[[bin]]
+name = "lp0001-mint-v6"
+path = "src/bin/mint_v6.rs"
+
 [dependencies]
 lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
