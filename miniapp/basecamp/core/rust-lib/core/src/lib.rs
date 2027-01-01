@@ -13,6 +13,7 @@ pub mod art;
 pub mod artlist;
 pub mod collections;
 pub mod config;
+pub mod draws;
 pub mod faucet;
 pub mod finisher;
 pub mod jobs;
@@ -24,6 +25,7 @@ pub mod rpc;
 pub mod sdk;
 pub mod sends;
 pub mod sync;
+pub mod v6;
 pub mod wallet;
 
 #[cfg(test)]
@@ -511,6 +513,7 @@ impl PioneersCore {
                 "mint_program_v3": self.cfg.mint_program_v3,
                 "mint_program_v4": self.cfg.mint_program_v4,
                 "mint_program_v5": self.cfg.mint_program_v5,
+                "mint_program_v6": self.cfg.mint_program_v6,
                 "mint_salt": self.cfg.mint_salt,
                 "mint_staging": self.cfg.mint_staging,
                 "mint_config": self.cfg.mint_config,
@@ -950,6 +953,16 @@ impl PioneersCore {
             other => json!({ "ok": false, "error": format!("Unknown mint operation '{other}'.") }),
         }
         .to_string()
+    }
+
+    /// Which rows of a mint v6 collection have been drawn (docs/DRAW-READ.md), for any app.
+    pub fn draws(&mut self, config: &str) -> String {
+        draws::all(&self.data_dir, &self.cfg, config).to_string()
+    }
+
+    /// The row of one claim of a mint v6 collection (docs/DRAW-READ.md), for any app.
+    pub fn draw_row(&mut self, config: &str, number: &str) -> String {
+        draws::one(&self.data_dir, &self.cfg, config, number).to_string()
     }
 
     /// Sending an NFT to someone else's account (0.9.0), owner only. `op` `quote` (args

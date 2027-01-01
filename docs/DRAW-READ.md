@@ -9,12 +9,13 @@ A mint v6 collection numbers its claims 1, 2, 3… Which piece a claim gets is d
 `config` is the collection's config account (base58 text).
 
 ```json
-{"ok": true, "config": "…", "copies": 1111, "minted": 42, "drawn": 40,
+{"ok": true, "config": "…", "copies": 1111, "minted": 42, "drawn": 40, "settled": 12,
  "rows": [17, 903, 0], "state": "drawing", "message": "2 pieces are still being drawn.", "again_ms": 5000}
 ```
 
 - `rows[i]` is the row of number `i + 1`. Its length is `drawn`, and no row is there twice. (The example is cut short.)
-- `minted` is how many are claimed. When `drawn` is smaller, the last ones are still being drawn. The list only grows at its end: a row that was given doesn't change.
+- `minted` is how many are claimed. When `drawn` is smaller, the last ones are still being drawn. The list grows at its end.
+- `settled` is how many of the first rows are fixed for good. LEZ can still replace a block for some hours after it came out. That is rare, and then the claims in it are drawn again. Show such a piece as drawn, but don't save it as final.
 - `state`:
   - `complete`: every claimed piece is drawn.
   - `reading`: the chain is being read. Ask again.

@@ -285,6 +285,7 @@ pub(crate) fn test_cfg(rpc_url: &str, faucet_url: &str) -> NetworkConfig {
         // Mint v4 likewise (0.8.1 Completion collections).
         mint_program_v4: String::new(),
         mint_program_v5: String::new(),
+        mint_program_v6: String::new(),
         mint_salt: "01".repeat(32),
         mint_staging: TEST_PUB.to_owned(),
         room_program: TEST_ROOM.to_owned(),

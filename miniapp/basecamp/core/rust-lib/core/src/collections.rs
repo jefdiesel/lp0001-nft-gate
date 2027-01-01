@@ -71,7 +71,7 @@ fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     h.finalize().into()
 }
 
-fn derive_pda(program: &[u8; 32], seed: &[u8; 32]) -> String {
+pub(crate) fn derive_pda(program: &[u8; 32], seed: &[u8; 32]) -> String {
     let raw = sha256_parts(&[LEE_PDA_PREFIX, program, seed]);
     bs58::encode(raw).into_string()
 }
@@ -482,7 +482,7 @@ pub struct NftCopyDecoded {
     pub owned: bool,
 }
 
-fn read_exact<'a>(
+pub(crate) fn read_exact<'a>(
     bytes: &'a [u8],
     pos: &mut usize,
     n: usize,
@@ -498,7 +498,7 @@ fn read_exact<'a>(
     Ok(slice)
 }
 
-fn read_str(bytes: &[u8], pos: &mut usize, max_len: usize, label: &str) -> Result<String, String> {
+pub(crate) fn read_str(bytes: &[u8], pos: &mut usize, max_len: usize, label: &str) -> Result<String, String> {
     let len_b: [u8; 4] = read_exact(bytes, pos, 4, label)?
         .try_into()
         .expect("4 bytes");
@@ -645,6 +645,18 @@ pub fn read_actor_state(
 ) -> Result<Option<Vec<u8>>, String> {
     let params = actor_state_params(account_id, program_id);
     let account = rpc::raw_rpc_call(rpc_url, "getAccountView", params)?;
+    Ok(actor_state_in(&account, program_id))
+}
+
+/// [`read_actor_state`] that gives up after `within`.
+pub fn read_actor_state_within(
+    rpc_url: &str,
+    account_id: &str,
+    program_id: &str,
+    within: Duration,
+) -> Result<Option<Vec<u8>>, String> {
+    let params = actor_state_params(account_id, program_id);
+    let account = rpc::raw_rpc_call_within(rpc_url, "getAccountView", params, within)?;
     Ok(actor_state_in(&account, program_id))
 }
 

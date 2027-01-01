@@ -68,6 +68,9 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     fn finisher(&mut self, op: String, args_json: String) -> String;
     fn mint(&mut self, op: String, args_json: String) -> String;
     fn nft_send(&mut self, op: String, args_json: String) -> String;
+    // Any app (0.10.0, docs/DRAW-READ.md)
+    fn draws(&mut self, config: String) -> String;
+    fn draw_row(&mut self, config: String, number: String) -> String;
     fn clear_pending_create(&mut self) -> String;
     fn cid_pixels(&mut self, cid: String, side: String) -> String;
     fn prepare_picture(&mut self, path: String) -> String;
@@ -356,6 +359,14 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
     fn mint(&mut self, op: String, args_json: String) -> String {
         let caller = current_app_caller();
         self.safe_call(|m| m.mint(&caller, &op, &args_json))
+    }
+
+    fn draws(&mut self, config: String) -> String {
+        self.safe_call(|m| m.draws(&config))
+    }
+
+    fn draw_row(&mut self, config: String, number: String) -> String {
+        self.safe_call(|m| m.draw_row(&config, &number))
     }
 
     fn nft_send(&mut self, op: String, args_json: String) -> String {

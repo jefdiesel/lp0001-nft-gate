@@ -179,6 +179,9 @@ pub struct NetworkConfig {
     /// app asks (`lez.nft.mint`). Empty: no app can ask.
     #[serde(default)]
     pub mint_program_v5: String,
+    /// Mint v6 (each copy's piece is drawn after its claim). Empty: not on this network yet.
+    #[serde(default)]
+    pub mint_program_v6: String,
     #[serde(default)]
     pub mint_salt: String,
     #[serde(default)]
@@ -285,6 +288,8 @@ impl Default for NetworkConfig {
             mint_program_v4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9".to_owned(),
             // Mint v5 (a copy for each prompt), deployed on the official 0.4.1 testnet 2026-12-29.
             mint_program_v5: "A87cJcWrp5w4t5ttMogoz6b43TKdTnFGgcBfnAeUAjj2".to_owned(),
+            // Mint v6 (random copies): filled in once it is deployed.
+            mint_program_v6: String::new(),
             mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591"
                 .to_owned(),
             mint_staging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r".to_owned(),
