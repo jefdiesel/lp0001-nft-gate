@@ -42,6 +42,18 @@ A mint v6 collection numbers its claims 1, 2, 3… Which piece a claim gets is d
 
 Both answer within about 2 seconds and go on reading in the background, so ask again after `again_ms` instead of waiting. Blocks and rounds are kept on disk, and each is fetched once.
 
+## A claimed piece as a file, and sharing it (core 0.10.1)
+
+Three more that any app may call, each from a button the person pressed. All arguments are text. A refusal is `{"ok": false, "state": "…", "error": "…"}`, with `error` in words to show.
+
+- `piece_png(config, row)` answers `{"ok": true, "name": "Skulls #904", "bytes": 9120, "png": "…"}`: base64 of a PNG of about 1024 a side, each pixel of the art made the same whole number of pixels. A larger picture is made smaller. Only a claimed piece has one. Other states: `unclaimed`, `reading`, `drawing`, `unreachable`, `unsupported`, `bad_request`, `failed`.
+- `piece_save(config, row)` writes the same PNG into the person's Downloads folder and answers `{"ok": true, "file": "Skulls-904.png", "path": "…"}`. It never replaces a file: another picture with that name becomes `Skulls-904-2.png`. Also `refused` (the system doesn't let Basecamp write there) and `busy` (one a second).
+- `share_x(text)` opens X's page for writing a post, with `text` in it, in the person's browser: `{"ok": true}`. At most 400 characters, no control characters, one in 3 seconds (`busy`). It posts nothing.
+
+Besides random collections, `config` may be one of numbered copies (mint v1 to v3): row 0 is copy 1. NFTs made from a prompt or a game's run are `unsupported`.
+
+Basecamp passes at most 65,536 characters in one string between apps. Cut `png` into parts before handing it to another app in an intent.
+
 ## After a claim: `lez.nft.mint`
 
 Ask with `{"version": "1", "config": "…"}` and no `prompt`. Logos Pioneers shows its sheet and answers:
@@ -52,4 +64,4 @@ Ask with `{"version": "1", "config": "…"}` and no `prompt`. Logos Pioneers sho
 
 `piece` is the one name of what the person got: the collection's own name for that row, else `<collection> #<row + 1>`. Show that name, never the claim's `number` with a `#`.
 
-The sheet waits about a minute for the draw. If it isn't there by then, `row` and `piece` are `null` and the claim is still landed: ask `draw_row` later. Other states: `working` (sent, not in a block yet), `cancelled`, `refused`. In all of them `row` is `null`.
+The sheet waits about a minute for the draw. If it isn't there by then, `row` and `piece` are missing and the claim is still landed: ask `draw_row` later. Other states: `working` (sent, not in a block yet), `cancelled`, `refused`. None of them has a `row`. (Logos Pioneers 0.12.0 sent `null` there, and Basecamp dropped such an answer whole.)

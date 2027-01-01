@@ -45,17 +45,30 @@ Rectangle {
     property int namesAsk: 0
     readonly property var model: MintUi.sheet(quote)
     readonly property bool busy: request !== null && phase !== "ended"
-    readonly property string appName: request ? MintUi.appLabel(request.requester) : ""
+    readonly property string appName: request ? MintUi.appLabel(request.requester, model ? model.name : "") : ""
     // The picture of what is claimed, drawn from the prompt; "" when no module draws it.
-    // A random collection (0.12.0) shows its cover, then the piece that was claimed.
+    // A random collection shows a "?" card, then the piece that was claimed (0.12.1).
     readonly property bool random: request !== null && request.params.prompt === ""
     readonly property string pictureUri: !request ? "" : random ? MintUi.randomPicture(quote, said) : MintUi.pictureUri(request.params)
     // That picture as it was read, or null (from Main).
     property var pictureArt: null
+    readonly property bool mystery: random && pictureArt === null
+    // The claimed piece, to download or share, or null.
+    readonly property var mine: random && phase === "ended" && said !== null && said.state === "landed" && typeof said.row === "number" && pictureArt !== null && pictureArt.piece
+        ? { config: request.params.config, row: String(said.row), name: String(pictureArt.piece.name || ""), n: said.row + 1, copies: pictureArt.piece.of, picture: true } : null
+    // When the claim was first seen waiting for its block (ms; 0: it isn't).
+    property double sentSinceMs: 0
+    property int slowAfterMs: MintUi.SLOW_AFTER_MS
+    property bool slow: false
     // How the claim ended (the answer), or null.
     property var said: null
     readonly property var got: random ? MintUi.gotRows(said, pictureArt, quote ? quote.collection.copies : 0) : []
-    onGotChanged: if (got.length > 0 && pieceLate.running) { pieceLate.stop(); landed() }
+    onGotChanged: {
+        if (got.length > 0 && pieceLate.running) { pieceLate.stop(); landed() }
+    }
+    onMineChanged: if (mine !== null && drawnLate) { drawnLate = false; line = "You got " + mine.name + "." }
+    // The piece came out after the claim had been answered without it.
+    property bool drawnLate: false
     // Draws `pictureUri` at `side` pixels (Main's own picture box).
     property Component picture: null
     readonly property bool narrow: width < 560
@@ -112,6 +125,8 @@ Rectangle {
         answered = false
         canRepeat = false
         again = false
+        drawnLate = false
+        waited(false)
         faucetBusy = false
         namesBusy = false
         namesAsk += 1
@@ -129,8 +144,30 @@ Rectangle {
         host.respondTo(request.id, data)
     }
 
+    // Whether the claim waits for its block now, and whether it does for too long.
+    function waited(now) {
+        sentSinceMs = !now ? 0 : sentSinceMs > 0 ? sentSinceMs : Date.now()
+        slow = now && Date.now() - sentSinceMs >= slowAfterMs
+    }
+
+    // The claim is answered, and its piece wasn't drawn then.
+    function askDraw() {
+        var asked = request.id
+        host.callModule(coreModule, "draw_row", [request.params.config, String(said.number)], function(raw) {
+            var res = host.parseJson(raw)
+            if (!res || res.ok !== true || typeof res.row !== "number" || !sheet.request || sheet.request.id !== asked || !sheet.undrawn) return
+            var now = {}
+            for (var k in sheet.said) now[k] = sheet.said[k]
+            now.row = res.row
+            sheet.drawnLate = true
+            pieceLate.restart()
+            sheet.said = now
+        }, 15000)
+    }
+
     function end(data) {
         phase = "ended"
+        waited(false)
         said = data
         line = String(data.message || "")
         tone = data.state === "landed" ? "good" : (data.ok === true ? "pending" : "bad")
@@ -145,7 +182,15 @@ Rectangle {
     // Cancel, or done: answers, then takes the person back to the app they came from (Basecamp
     // leaves them here: this intent is a hand-off).
     function close() {
-        if (phase === "claiming" || !request) return
+        if (!request || (phase === "claiming" && !slow)) return
+        // It is sent, and the core goes on with it.
+        if (phase === "claiming") {
+            jobId = ""
+            respond(MintUi.answer(true, "working", MintUi.WORKING, request.params))
+            onItsWay(random && model ? model.name : request.params.prompt, random)
+            paid()
+        }
+        waited(false)
         var from = request.requester
         if (pieceLate.running) { pieceLate.stop(); landed() }
         if (namesBusy) { namesBusy = false; host.stopNamesPayment() }
@@ -197,7 +242,7 @@ Rectangle {
         tone = "pending"
         startJob(false)
         // The parts of a random collection are read meanwhile, so its piece shows at once.
-        if (random && pictureUri !== "") host.callModule(coreModule, "cid_pixels", [pictureUri + "#row=0", "160"], function() {}, 60000)
+        if (random) host.callModule(coreModule, "cid_pixels", [String(quote.collection.uri) + "#row=0", "160"], function() {}, 60000)
     }
 
     function startJob(second) {
@@ -213,6 +258,7 @@ Rectangle {
     // A claim that didn't go through stays open for another try, unless the words are gone.
     function failed(words, data) {
         jobId = ""
+        waited(false)
         // After a second yes the app was answered already, and it can still be tried again.
         if ((answered && !again) || (data && data.state === "taken")) {
             end(data || MintUi.answer(false, "refused", words, request.params))
@@ -232,7 +278,10 @@ Rectangle {
             var data = job.result ? job.result.answer : null
             if (job.state === "done" && data) { sheet.jobId = ""; sheet.end(data) }
             else if (job.state === "failed") sheet.failed(String(job.error || job.words || ""), data)
-            else sheet.line = String(job.words || sheet.line)
+            else {
+                sheet.waited(job.step === "claiming")
+                sheet.line = sheet.slow ? MintUi.SLOW : String(job.words || sheet.line)
+            }
         }, 15000)
     }
 
@@ -280,6 +329,8 @@ Rectangle {
         })
     }
 
+    readonly property bool undrawn: random && phase === "ended" && said !== null && said.state === "landed" && typeof said.row !== "number"
+    Timer { interval: 5000; repeat: true; running: sheet.undrawn; onTriggered: sheet.askDraw() }
     Timer { id: pieceLate; interval: 20000; onTriggered: sheet.landed() }
     Timer { id: checkLater; property int tries: 0; interval: 5000; onTriggered: if (sheet.request && sheet.phase === "checking") sheet.check(tries) }
     Timer { interval: 2000; repeat: true; running: sheet.jobId !== ""; onTriggered: sheet.poll() }
@@ -292,6 +343,21 @@ Rectangle {
             if (Date.now() - sheet.request.received < MintUi.ANSWER_BY_MS) return
             if (sheet.phase === "claiming") sheet.respond(MintUi.answer(true, "working", MintUi.WORKING, sheet.request.params))
             else sheet.end(MintUi.answer(false, "cancelled", "Logos Pioneers waited 9 minutes for you to press Claim, so nothing was claimed.", sheet.request.params))
+        }
+    }
+
+    // A piece nobody has seen yet.
+    Component {
+        id: mysteryCard
+        Rectangle {
+            objectName: "mintMystery"
+            color: look.card
+            border.width: 1
+            border.color: look.line
+            radius: 8
+            Accessible.role: Accessible.Graphic
+            Accessible.name: "A piece that isn't drawn yet"
+            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: "?"; color: look.brass; font.family: look.sans; font.pixelSize: Math.round(parent.height * 0.5); font.weight: Font.DemiBold }
         }
     }
 
@@ -336,9 +402,9 @@ Rectangle {
                 Loader {
                     id: pictureBox
                     objectName: "mintPicture"
-                    active: sheet.pictureUri !== "" && sheet.picture !== null
+                    active: sheet.random || (sheet.pictureUri !== "" && sheet.picture !== null)
                     visible: active
-                    sourceComponent: sheet.picture
+                    sourceComponent: sheet.mystery ? mysteryCard : sheet.picture
                     Layout.preferredWidth: sheet.side
                     Layout.preferredHeight: sheet.side
                     Layout.alignment: Qt.AlignTop | Qt.AlignLeft
@@ -383,6 +449,13 @@ Rectangle {
                         font.family: look.sans
                         font.pixelSize: look.px(14)
                         wrapMode: Text.Wrap
+                    }
+                    PieceShare {
+                        look: sheet.look
+                        host: sheet.host
+                        coreModule: sheet.coreModule
+                        piece: sheet.mine
+                        Layout.fillWidth: true
                     }
                     Repeater {
                         model: sheet.phase === "ended" ? sheet.got : sheet.model !== null ? sheet.model.rows : []
@@ -440,10 +513,10 @@ Rectangle {
                 }
                 Action {
                     look: sheet.look
-                    visible: sheet.phase !== "claiming"
+                    visible: sheet.phase !== "claiming" || sheet.slow
                     strong: sheet.phase === "ended"
                     width: Math.min(implicitWidth, parent.width)
-                    label: sheet.phase !== "ended" ? "Cancel" : (sheet.appName !== "" ? "Back to " + sheet.appName : "Close")
+                    label: sheet.phase === "claiming" ? "Close" : sheet.phase !== "ended" ? "Cancel" : (sheet.appName !== "" ? "Back to " + sheet.appName : "Close")
                     onPressed: sheet.close()
                 }
             }

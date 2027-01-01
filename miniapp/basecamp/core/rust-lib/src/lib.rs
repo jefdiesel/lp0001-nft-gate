@@ -71,6 +71,9 @@ pub trait LogosPioneersCoreModule: Send + 'static {
     // Any app (0.10.0, docs/DRAW-READ.md)
     fn draws(&mut self, config: String) -> String;
     fn draw_row(&mut self, config: String, number: String) -> String;
+    fn piece_png(&mut self, config: String, row: String) -> String;
+    fn piece_save(&mut self, config: String, row: String) -> String;
+    fn share_x(&mut self, text: String) -> String;
     fn clear_pending_create(&mut self) -> String;
     fn cid_pixels(&mut self, cid: String, side: String) -> String;
     fn prepare_picture(&mut self, path: String) -> String;
@@ -367,6 +370,18 @@ impl LogosPioneersCoreModule for LogosPioneersPlugin {
 
     fn draw_row(&mut self, config: String, number: String) -> String {
         self.safe_call(|m| m.draw_row(&config, &number))
+    }
+
+    fn piece_png(&mut self, config: String, row: String) -> String {
+        self.safe_call(|m| m.piece_png(&config, &row))
+    }
+
+    fn piece_save(&mut self, config: String, row: String) -> String {
+        self.safe_call(|m| m.piece_save(&config, &row))
+    }
+
+    fn share_x(&mut self, text: String) -> String {
+        self.safe_call(|m| m.share_x(&text))
     }
 
     fn nft_send(&mut self, op: String, args_json: String) -> String {

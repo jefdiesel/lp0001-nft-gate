@@ -369,3 +369,35 @@ fn live_blocks_and_rounds() {
     assert!(got.iter().all(Option::is_some));
     assert_eq!(net.round(v6::round_for(now_ms()) + 1_000).unwrap(), None);
 }
+
+#[test]
+fn a_piece_counts_only_once_its_row_is_drawn() {
+    let (config, raw) = state_bytes(3, 2);
+    let c = v6::decode_config(&raw, PROGRAM, &config).unwrap();
+    let mut view = View {
+        config: Some(c),
+        rows: vec![2],
+        state: "drawing",
+        ..Default::default()
+    };
+    let claimed = Piece::Claimed {
+        name: "Skulls".to_owned(),
+        uri: "cid://x".to_owned(),
+    };
+    assert_eq!(piece_in(&view, false, 2), claimed);
+    assert!(matches!(
+        piece_in(&view, false, 0),
+        Piece::Later("drawing", _)
+    ));
+    assert_eq!(piece_in(&view, false, 3), Piece::None);
+    view.rows = vec![2, 0];
+    assert_eq!(piece_in(&view, false, 0), claimed);
+    assert_eq!(piece_in(&view, false, 1), Piece::Unclaimed);
+    view.config = None;
+    view.state = "";
+    view.rows.clear();
+    assert!(matches!(
+        piece_in(&view, true, 0),
+        Piece::Later("reading", _)
+    ));
+}

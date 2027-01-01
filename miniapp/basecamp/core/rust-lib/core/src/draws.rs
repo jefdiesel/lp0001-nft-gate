@@ -682,6 +682,50 @@ pub fn one(data_dir: &Path, cfg: &NetworkConfig, config: &str, number: &str) -> 
     }
 }
 
+/// How a row of a random collection stands.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Piece {
+    Claimed {
+        name: String,
+        uri: String,
+    },
+    Unclaimed,
+    /// The collection has no such row.
+    None,
+    /// Not known yet: (state, words).
+    Later(&'static str, String),
+}
+
+fn piece_in(view: &View, reading: bool, row: u32) -> Piece {
+    let Some(c) = &view.config else {
+        let (state, words, _) = standing(view, reading);
+        return Piece::Later(state, words);
+    };
+    if u64::from(row) >= c.copies() {
+        Piece::None
+    } else if view.rows.contains(&row) {
+        Piece::Claimed {
+            name: c.name.clone(),
+            uri: c.uri.clone(),
+        }
+    } else {
+        match standing(view, reading) {
+            ("complete", ..) => Piece::Unclaimed,
+            (state, words, _) => Piece::Later(state, words),
+        }
+    }
+}
+
+/// Whether `row` was claimed. Err: not a random collection, or none on this network.
+pub fn piece_state(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    config: &str,
+    row: u32,
+) -> Result<Piece, String> {
+    look(data_dir, cfg, config, ANSWER_WITHIN).map(|(view, reading)| piece_in(&view, reading, row))
+}
+
 /// The row of a claim that just landed, waiting for its draw until `within`. None: not drawn by
 /// then, or not readable.
 pub fn row_soon(

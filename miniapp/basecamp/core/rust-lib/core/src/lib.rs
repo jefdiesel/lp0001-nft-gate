@@ -21,6 +21,7 @@ pub mod jobs;
 pub mod lns;
 pub mod mints;
 pub mod parts;
+pub mod pieces;
 pub mod portraits;
 pub mod prover;
 pub mod rpc;
@@ -975,6 +976,21 @@ impl PioneersCore {
     /// The row of one claim of a mint v6 collection (docs/DRAW-READ.md), for any app.
     pub fn draw_row(&mut self, config: &str, number: &str) -> String {
         draws::one(&self.data_dir, &self.cfg, config, number).to_string()
+    }
+
+    /// The picture of a claimed piece as a PNG (docs/DRAW-READ.md), for any app.
+    pub fn piece_png(&mut self, config: &str, row: &str) -> String {
+        pieces::piece_png(&self.data_dir, &self.cfg, &mut self.art_cache, config, row).to_string()
+    }
+
+    /// The same PNG, written into the person's Downloads folder as a new file, for any app.
+    pub fn piece_save(&mut self, config: &str, row: &str) -> String {
+        pieces::piece_save(&self.data_dir, &self.cfg, &mut self.art_cache, config, row).to_string()
+    }
+
+    /// Opens X's page for writing a post, with `text` in it, in the person's browser, for any app.
+    pub fn share_x(&mut self, text: &str) -> String {
+        pieces::share_x(text).to_string()
     }
 
     /// Sending an NFT to someone else's account (0.9.0), owner only. `op` `quote` (args

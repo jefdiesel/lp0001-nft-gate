@@ -13,9 +13,12 @@ export var CHECK_AGAIN_MS = 12000
 export var CHECKING = "Checking that this one is free…"
 // A random collection (0.12.0): the request has no prompt, and which one it is comes out after.
 export var CHECKING_RANDOM = "Checking the collection…"
-export var RANDOM_NOTE = "Which one you get is random. It shows about half a minute after your claim is in."
+export var RANDOM_NOTE = "Which one you get is random. Your claim goes into a block first, which can take some minutes on the testnet. Your piece shows here about half a minute after that."
 export var NOT_DRAWN_YET = "It shows in Logos Pioneers → Collections once it is drawn."
 export var READING_PIECE = "Getting its picture…"
+// No block for this long: the testnet stalls at times. The claim is sent, so the sheet may close.
+export var SLOW_AFTER_MS = 90000
+export var SLOW = "The testnet is slow right now. Your claim goes in with the next block. You can close this."
 export var STARTING = "Starting your claim…"
 export var NO_CORE = "Logos Pioneers didn't answer. Nothing was sent. Try again in a minute."
 export var CANCELLED = "You cancelled in Logos Pioneers. Nothing was sent or paid."
@@ -68,6 +71,17 @@ export function answer(ok, state, message, p) {
     return { ok: ok, state: state, message: message, config: p.config, prompt: p.prompt, words: "", holding: "", number: 0, tx: "" }
 }
 
+// `v` without what Basecamp doesn't pass on between apps: null, undefined, a number that is none.
+// A field without a value is left out, at any depth.
+export function sendable(v) {
+    if (Array.isArray(v)) return v.filter(hasValue).map(sendable)
+    if (v === null || typeof v !== "object") return v
+    var out = {}
+    Object.keys(v).forEach(function(k) { if (hasValue(v[k])) out[k] = sendable(v[k]) })
+    return out
+}
+function hasValue(v) { return v !== null && v !== undefined && typeof v !== "function" && !(typeof v === "number" && !isFinite(v)) }
+
 // What the core is told: the request, and the person's second yes if they gave one.
 export function coreArgs(params, again) {
     var p = { version: params.version, config: params.config }
@@ -91,19 +105,28 @@ export function newestSent(list) {
 
 function lez(v) { return formatNumber(String(v)) + " LEZ" }
 
-// The asking app as people know it: Basecamp hands over its module name only.
-export function appLabel(requester) { return cleanText(appTitle(requester), 64) }
+// The asking app as people know it. Basecamp hands over its module name only, so an app without a
+// known title goes by the name of the collection it asks for, where that is the same word, else by
+// its module name as words ("skulls" is "Skulls").
+export function appLabel(requester, collection) {
+    var title = cleanText(appTitle(requester), 64)
+    if (title !== String(requester || "")) return title
+    var own = title.replace(/_ui$/, "").replace(/_/g, " ").trim()
+    var name = cleanText(collection, 64)
+    if (name !== "" && name.toLowerCase().replace(/[^a-z0-9]/g, "") === own.toLowerCase().replace(/[^a-z0-9]/g, "")) return name
+    return own.charAt(0).toUpperCase() + own.slice(1)
+}
 
 // "draw://<module>/<prompt>" for a collection whose copies are drawn from their prompt, else "".
 export function pictureUri(p) { return drawnPicture(p) }
 
-// The picture of a random collection: its cover, and once the claim `said` landed and is drawn,
-// the piece it got.
+// The picture of a random collection: the piece that the claim `said` got, once it is drawn. ""
+// before: the cover would show pieces that the person doesn't get (0.12.1).
 export function randomPicture(quote, said) {
     var c = quote && quote.random === true ? quote.collection : null
     var uri = c ? String(c.uri || "") : ""
     if (uri.indexOf("cid://") !== 0) return ""
-    return said && said.state === "landed" ? pieceUri(uri, said.row) : uri
+    return said && said.state === "landed" && typeof said.row === "number" ? pieceUri(uri, said.row) : ""
 }
 
 // What the claim `said` got: [{label, value}], from its picture once that is read.

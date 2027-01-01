@@ -711,12 +711,12 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
   const meta = JSON.parse(metaRaw);
   assert.equal(meta.name, 'logos_pioneers');
   assert.equal(meta.display_name, 'Logos Pioneers');
-  assert.equal(meta.version, '0.12.0');
+  assert.equal(meta.version, '0.12.1');
   assert.equal(meta.author, 'lns:nameswallet');
   assert.equal(meta.type, 'ui_qml');
   assert.equal(meta.view, 'qml/Main.qml');
   assert.equal(meta.icon, 'src/icons/icon.png');
-  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.10.0' }]);
+  assert.deepEqual(meta.dependencies, [{ name: 'logos_pioneers_core', version: '>=0.10.1' }]);
   assert.deepEqual(meta.optional_dependencies, ['names', 'zombies_core']);
   assert.ok(meta.uses.some((u) => u.intent === 'basecamp.apps.launch'));
   // 0.7.2: Pioneers serves `lez.game.finish` for LNS Browser (string params only: Basecamp
@@ -734,7 +734,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
   assert.ok(finish.params.every((p) => p.type === 'string'));
   assert.deepEqual(finish.params.filter((p) => p.required).map((p) => p.name), ['version', 'game_root', 'game_id', 'replay']);
   assert.ok(mainQml.includes('function onIntentRequested(requestId, intent, params, requesterName)'));
-  assert.ok(mainCode.includes('logos.respond(requestId, true, data, "")'));
+  assert.ok(mainCode.includes('logos.respond(requestId, true, MintUi.sendable(data), "")'));
   assert.ok(flakeNix.includes('mkLogosQmlModule'));
   assert.ok(flakeNix.includes('configFile = ./metadata.json'));
   assert.ok(flakeNix.includes('logos_pioneers_core.url = "path:./core"'));
@@ -742,7 +742,7 @@ test('Basecamp QML, UI honesty and packaging rules on Main.qml, ProofRequestShee
 
   const coreMeta = JSON.parse(coreMetaRaw);
   assert.equal(coreMeta.name, 'logos_pioneers_core');
-  assert.equal(coreMeta.version, '0.10.0');
+  assert.equal(coreMeta.version, '0.10.1');
   assert.equal(coreMeta.author, 'lns:nameswallet');
   assert.equal(coreMeta.type, 'core');
   assert.equal(coreMeta.category, 'wallet');

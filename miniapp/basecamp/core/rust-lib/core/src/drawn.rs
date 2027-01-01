@@ -27,10 +27,9 @@ use crate::v6;
 use crate::wallet::{self, CliError};
 
 /// What the claim declares at most (helper 0.7.0, `client/src/network.rs`), and about what it
-/// uses. The cycles come from the program's tests and the bytes from its account list: neither is
-/// measured on the testnet yet.
+/// uses: real claims on the testnet paid 1.31 to 1.33 million LEZ, both base fees being 8.
 const CLAIM_GAS_LIMIT: u128 = 306_000;
-const CLAIM_CYCLES: u128 = 204_000;
+const CLAIM_CYCLES: u128 = 164_000;
 const CLAIM_BYTES_LIMIT: u128 = 1_500;
 const CLAIM_BYTES: u128 = 1_350;
 /// How long a landed claim waits for its draw before it is answered without.

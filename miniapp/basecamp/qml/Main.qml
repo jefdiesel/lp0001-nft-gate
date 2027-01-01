@@ -19,6 +19,7 @@ import "pioneers_ui.mjs" as Ui
 import "collections_ui.mjs" as ColUi
 import "mint_ui.mjs" as MintUi
 import "send_ui.mjs" as SendUi
+import "share_ui.mjs" as ShareUi
 import "finisher_ui.mjs" as FinUi
 import "portraits_ui.mjs" as PortUi
 import "picture_anim.mjs" as PicAnim
@@ -427,6 +428,11 @@ Item {
     readonly property var copyViewModel: ColUi.copyView(copyViewItem, copyViewItem !== null ? (cidArtCache[ColUi.heldCopyPicture(copyViewItem)] || null) : null)
     // The listed collection of the copy in the item view (its game, whether it has a picture each).
     readonly property var copyViewCollection: copyViewItem !== null ? ColUi.findCollection(mergedCollections, copyViewItem.config) : null
+    // How many copies there are (0: not known here).
+    readonly property int copyViewCopies: {
+        var art = copyViewModel !== null ? cidArtCache[copyViewModel.picture] : null
+        return art && art.piece ? Number(art.piece.of) || 0 : copyViewCollection !== null ? Number(copyViewCollection.copies) || 0 : 0
+    }
     readonly property bool copyViewOwnPicture: copyViewItem !== null && Number(copyViewItem.copy_number || 0) > 0 && !copyViewModel.notePicture && !!cidArtCache[copyViewModel.picture] && cidArtCache[copyViewModel.picture].isList === true
     readonly property var colViewArt: colViewItem !== null ? (cidArtCache[colViewItem.uri] || null) : null
     readonly property string colViewKind: ColUi.collectionViewKind(colViewItem, colViewArt !== null && colViewArt.isList === true)
@@ -1049,14 +1055,20 @@ Item {
     function respondIntent(requestId, data) {
         finLastAnswer = data
         console.log("logos_pioneers: " + FinUi.INTENT + " answered ok=" + data.ok + " state=" + data.state + ": " + data.message)
+        answerIntent(requestId, data)
+    }
+
+    // The one way out for an answer to another app. Basecamp drops a whole answer that has a null in
+    // it, and the app that asked would never hear how its request ended (0.12.1).
+    function answerIntent(requestId, data) {
         if (stubMode !== "" || typeof logos === "undefined" || !logos || !logos.respond) return
-        logos.respond(requestId, true, data, "")
+        logos.respond(requestId, true, MintUi.sendable(data), "")
     }
 
     // MintRequestSheet's answer to the app that asked (0.10.0).
     function respondTo(requestId, data) {
         console.log("logos_pioneers: " + MintUi.INTENT + " answered ok=" + data.ok + " state=" + data.state + ": " + data.message)
-        if (stubMode === "" && typeof logos !== "undefined" && logos && logos.respond) logos.respond(requestId, true, data, "")
+        answerIntent(requestId, data)
     }
 
     // Takes the person back to the app that asked (0.10.2). Basecamp's answer is the same whether
@@ -1064,6 +1076,14 @@ Item {
     function bringForward(app) {
         var b = resolveBridge()
         if (b && b.request && app !== Ui.APP_NAME) b.request("basecamp.apps.launch", { app: app }, function() {})
+    }
+
+    // Hands a piece to Somewhere, which shows it to the person to post or not (PieceShare). Basecamp
+    // doesn't tell an app what is installed: without a Somewhere that takes it, it says unavailable.
+    function askSomewhere(params, answered) {
+        var b = resolveBridge()
+        if (b && b.request) b.request(ShareUi.SOMEWHERE, params, answered)
+        else answered({ ok: false, error: "unavailable" })
     }
 
     // The faucet pays an account never used on chain by its initial key: `account`'s, if it is
@@ -5687,6 +5707,16 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
+                        // Its picture as a file, and sharing it (0.12.1).
+                        PieceShare {
+                            look: root.look
+                            host: root
+                            coreModule: Ui.CORE_MODULE
+                            piece: copyViewCol.view === null || copyViewCol.view.unchecked ? null
+                                : ShareUi.shareOf(root.copyViewItem, copyViewCol.view.title, root.copyViewCopies)
+                            Layout.fillWidth: true
+                        }
+
                         Action {
                             look: root.look
                             visible: root.copyViewItem !== null && !root.copyViewItem.sending && !copyViewCol.view.unchecked && !sendCard.opened && !root.sendNeedsUpdate
@@ -10263,9 +10293,7 @@ Item {
                 edge: true
                 crisp: !mintSheet.random
                 fallbackLabel: ""
-                // The cover stays until the piece that was claimed is read.
                 pixels: (mintSheet.random && root.cidBigCache[mintSheet.pictureUri]) || mintSheet.pictureArt
-                    || (mintSheet.random && mintSheet.quote && root.cidArtCache[mintSheet.quote.collection.uri]) || null
             }
         }
     }

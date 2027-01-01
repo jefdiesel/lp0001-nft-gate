@@ -1080,6 +1080,33 @@ where
     Ok(verified_from(cfg, config_id, mint, ms, ""))
 }
 
+/// A collection of numbered copies (mint v1 to v3), or None. Copies of the later programs have
+/// pictures of their own, which the collection's account doesn't name.
+pub(crate) fn edition_with<F>(
+    cfg: &NetworkConfig,
+    config: &str,
+    mut view: F,
+) -> Result<Option<MintStateDecoded>, String>
+where
+    F: FnMut(&str, &str) -> Result<Option<Vec<u8>>, String>,
+{
+    let config = parse_account_b58(config)?;
+    for prog in [
+        &cfg.mint_program,
+        &cfg.mint_program_v2,
+        &cfg.mint_program_v3,
+    ] {
+        let prog = prog.trim();
+        if prog.is_empty() {
+            continue;
+        }
+        if let Some(raw) = view(&config, prog)?.filter(|r| !r.is_empty()) {
+            return check_mint_state(cfg, &config, prog, &raw, &mut view).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 pub fn verify_collection_with<F>(
     cfg: &NetworkConfig,
     config_id_raw: &str,

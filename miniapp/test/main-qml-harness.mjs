@@ -12,6 +12,7 @@ import * as Verify from '../basecamp/qml/verify.mjs';
 import * as Networks from '../basecamp/qml/networks.mjs';
 import * as FinUi from '../basecamp/qml/finisher_ui.mjs';
 import * as MintUi from '../basecamp/qml/mint_ui.mjs';
+import * as ShareUi from '../basecamp/qml/share_ui.mjs';
 import * as SendUi from '../basecamp/qml/send_ui.mjs';
 import * as PortUi from '../basecamp/qml/portraits_ui.mjs';
 import * as PicAnim from '../basecamp/qml/picture_anim.mjs';
@@ -25,7 +26,7 @@ export function loadMain(props = {}) {
     static now() { return clock.now; }
   }
   const ctx = {
-    ColUi, Ui, SDK, Verify, Networks, FinUi, MintUi, SendUi, PortUi, PicAnim, console, Date: FakeDate,
+    ColUi, Ui, SDK, Verify, Networks, FinUi, MintUi, SendUi, ShareUi, PortUi, PicAnim, console, Date: FakeDate,
     Qt: { callLater: (fn) => fn(), resolvedUrl: (u) => u },
     oneShotTimer: {
       createObject: (parent, o) => ({ thenFn: null, start() { timers.push({ ms: o.interval, fire: () => this.thenFn() }); } }),

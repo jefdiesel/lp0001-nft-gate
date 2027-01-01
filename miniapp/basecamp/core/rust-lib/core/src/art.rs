@@ -1317,6 +1317,64 @@ pub fn piece_name(cfg: &NetworkConfig, uri: &str, collection: &str, row: u32) ->
     Some(found)
 }
 
+/// The parts of a generative collection, read once while it is among the last two shown.
+fn kit_of(
+    cfg: &NetworkConfig,
+    cache: &mut ArtCache,
+    base: &str,
+    canonical: String,
+) -> Result<std::sync::Arc<(crate::parts::Kit, DecodedArt)>, String> {
+    let held = cache.kits.iter().find(|(c, _)| *c == canonical);
+    if let Some((_, kit)) = held {
+        return Ok(kit.clone());
+    }
+    let file = fetch_chunk_file_with(base, &cfg.chunk_programs, rpc_get_tx(cfg.rpc.trim()))?;
+    let kit = crate::parts::Kit::read(&file.bytes)?;
+    let about = DecodedArt {
+        cid: file.cid,
+        manifest_hash: file.manifest_hash,
+        mime: "image/png".to_owned(),
+        sha256: file.sha256,
+        stored_size: file.stored_size,
+        width: kit.width,
+        height: kit.height,
+        rgba: Vec::new(),
+    };
+    let kit = std::sync::Arc::new((kit, about));
+    // Two at most: each may be some MB of pixels.
+    cache.kits.truncate(1);
+    cache.kits.insert(0, (canonical, kit.clone()));
+    Ok(kit)
+}
+
+/// A piece's whole picture (width, height, RGBA), and its name where the file has parts: row N of
+/// them, else picture N + 1 of a list, else the one picture all copies have.
+pub(crate) fn piece_rgba(
+    cfg: &NetworkConfig,
+    cache: &mut ArtCache,
+    uri: &str,
+    row: u32,
+) -> Result<(u32, u32, Vec<u8>, Option<String>), String> {
+    let (_, canonical) = decode_cid(uri)?;
+    match kit_of(cfg, cache, uri, canonical) {
+        Ok(kit) => {
+            let (kit, _) = &*kit;
+            return Ok((kit.width, kit.height, kit.draw(row)?, Some(kit.name(row))));
+        }
+        Err(e) if e == crate::parts::NOT_PARTS => {}
+        Err(e) => return Err(e),
+    }
+    let mut get_tx = rpc_get_tx(cfg.rpc.trim());
+    let mut file = fetch_chunk_file_with(uri, &cfg.chunk_programs, &mut get_tx)?;
+    if crate::artlist::looks_like_art_list(&file.bytes) {
+        let entries = crate::artlist::parse_art_list(&file.bytes, None)?;
+        let entry = crate::artlist::pick_entry(&entries, Some(u64::from(row) + 1))?;
+        file = fetch_chunk_file_with(entry, &cfg.chunk_programs, &mut get_tx)?;
+    }
+    let (_, width, height, rgba) = decode_image_rgba(&file.bytes)?;
+    Ok((width, height, rgba, None))
+}
+
 /// `cid_pixels` for `cid://FILE#row=N`: one copy of a generative collection (parts.rs), with
 /// `piece`, what it is and its traits.
 fn load_piece_pixels(
@@ -1331,30 +1389,7 @@ fn load_piece_pixels(
     if let Some(encoded) = cache.encoded.get(&(ref_key.clone(), max_side)) {
         return Ok(encoded.clone());
     }
-    let held = cache.kits.iter().find(|(c, _)| *c == canonical);
-    let kit = match held {
-        Some((_, kit)) => kit.clone(),
-        None => {
-            let file =
-                fetch_chunk_file_with(base, &cfg.chunk_programs, rpc_get_tx(cfg.rpc.trim()))?;
-            let kit = crate::parts::Kit::read(&file.bytes)?;
-            let about = DecodedArt {
-                cid: file.cid,
-                manifest_hash: file.manifest_hash,
-                mime: "image/png".to_owned(),
-                sha256: file.sha256,
-                stored_size: file.stored_size,
-                width: kit.width,
-                height: kit.height,
-                rgba: Vec::new(),
-            };
-            let kit = std::sync::Arc::new((kit, about));
-            // Two at most: each may be some MB of pixels.
-            cache.kits.truncate(1);
-            cache.kits.insert(0, (canonical, kit.clone()));
-            kit
-        }
-    };
+    let kit = kit_of(cfg, cache, base, canonical)?;
     let (kit, about) = &*kit;
     let piece = kit.piece(row)?;
     let art = DecodedArt {

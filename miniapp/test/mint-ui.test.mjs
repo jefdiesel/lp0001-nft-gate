@@ -106,9 +106,9 @@ test('0.12.0: a random collection is asked for without a prompt', () => {
   assert.equal(MintUi.coreArgs(old, true), '{"version":"1","config":"Cfg","prompt":"pink","again":true}');
   assert.deepEqual(MintUi.answer(false, 'cancelled', 'x', old), { ok: false, state: 'cancelled', message: 'x', config: 'Cfg', prompt: 'pink', words: '', holding: '', number: 0, tx: '' });
   const q = { random: true, collection: { uri: 'cid://abc' } };
-  assert.equal(MintUi.randomPicture(q, null), 'cid://abc');
+  assert.equal(MintUi.randomPicture(q, null), '');
   assert.equal(MintUi.randomPicture(q, { state: 'landed', row: 0 }), 'cid://abc#row=0');
-  assert.equal(MintUi.randomPicture(q, { state: 'landed', row: null }), 'cid://abc');
+  assert.equal(MintUi.randomPicture(q, { state: 'landed', row: null }), '');
   assert.equal(MintUi.randomPicture({ collection: { uri: 'cid://abc' } }, null), '');
 });
 

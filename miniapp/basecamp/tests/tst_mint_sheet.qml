@@ -28,6 +28,9 @@ Item {
             var r = list.length > 1 ? list.shift() : list[0]
             Qt.callLater(function() { done(r === undefined ? "" : JSON.stringify(r)) })
         }
+        property var somewhere: ({ ok: false, error: "unavailable" })
+        property var told: null
+        function askSomewhere(params, answered) { told = params; var r = somewhere; Qt.callLater(function() { answered(r) }) }
         function count(method) { return calls.filter(function(c) { return c[0] === method }).length }
     }
     Component { id: comp; MintRequestSheet { width: stage.width; height: stage.height; picture: Component { Rectangle { color: "#3a5a40" } } coreModule: "core"; faucetUrl: "http://f"; host: fake } }
@@ -65,16 +68,43 @@ Item {
             var q = quote(true); q.random = true; q.collection = { name: "Skulls", uri: "cid://cover", minted: 6, copies: 1111 }
             fake.replies = { mint: [q], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: { ok: true, state: "landed", message: d.row === null ? "Your mint is on chain. Yours is still being drawn." : "You got Skulls #904.", config: "Cfg", number: 7, row: d.row, holding: "H", tx: "t" } } }] }
             it.open("r1", { version: "1", config: "Cfg" }, "skulls_ui"); verify(find(it, "Checking the collection…")); tryCompare(it, "phase", "ask")
-            verify(find(it, "Claim this Skulls NFT?")); verify(find(it, "6 of 1,111")); verify(!find(it, "What you typed is public and stays on the NFT.")); compare(it.pictureUri, "cid://cover")
-            verify(find(it, "Which one you get is random. It shows about half a minute after your claim is in."))
+            verify(find(it, "Claim this Skulls NFT?")); verify(find(it, "6 of 1,111")); verify(!find(it, "What you typed is public and stays on the NFT.")); compare(it.pictureUri, ""); verify(findChild(it, "mintMystery"))
+            verify(find(it, "Which one you get is random. Your claim goes into a block first, which can take some minutes on the testnet. Your piece shows here about half a minute after that."))
             compare(JSON.parse(fake.calls[0][2]), { version: "1", config: "Cfg" })
             landings.target = it; landings.clear(); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(find(it, d.row === null ? "Your mint is on chain. Yours is still being drawn." : "You got Skulls #904.")); compare(fake.answers[0][1].row, d.row)
-            compare(it.pictureUri, d.row === null ? "cid://cover" : "cid://cover#row=903")
+            compare(it.pictureUri, d.row === null ? "" : "cid://cover#row=903")
             verify(findChild(it, "mintNotDrawn").visible); compare(landings.count, d.row === null ? 1 : 0)
             compare(fake.calls.filter(function(c) { return c[0] === "cid_pixels" })[0][1], "cid://cover#row=0")
             it.pictureArt = { piece: { row: 903, of: 1111, traits: [{ name: "Bone", value: "Gold", share: "12 of 1,111" }] } }
             compare(landings.count, 1); compare(findChild(it, "mintNotDrawn").visible, d.row === null); compare(find(it, "7th of 1,111") !== null, d.row !== null); compare(find(it, "Gold (12 of 1,111)") !== null, d.row !== null)
             it.close(); verify(!it.visible); compare(fake.answers.length, 1)
+        }
+        // 0.12.1: no block for a while: it says so, and the sheet can be closed; the claim goes on.
+        function test_slow_testnet() {
+            var q = quote(true); q.random = true; q.collection = { name: "Skulls", uri: "cid://cover", minted: 6, copies: 1111 }
+            fake.replies = { mint: [q], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "running", step: "checking", words: "Checking the collection…" }, { ok: true, state: "running", step: "claiming", words: "Claiming your NFT…" }] }
+            it.slowAfterMs = 3000; it.open("r1", { version: "1", config: "Cfg" }, "skulls"); tryCompare(it, "phase", "ask"); press("Claim")
+            tryVerify(function() { return find(it, "Claiming your NFT…") !== null }, 6000); verify(!find(it, "Close")); it.close(); verify(it.visible)
+            tryVerify(function() { return find(it, "The testnet is slow right now. Your claim goes in with the next block. You can close this.") !== null }, 9000)
+            press("Close"); verify(!it.visible); compare(fake.answers.length, 1); compare(fake.answers[0][1].state, "working"); compare(fake.forward, ["skulls"]); compare(it.jobId, "")
+            it.open("r2", { version: "1", config: "Cfg" }, "skulls"); verify(!it.slow); tryCompare(it, "phase", "ask")
+        }
+        // 0.12.1: the piece that comes out after the answer still shows, with its buttons.
+        function test_a_late_draw_shows_by_itself() {
+            var q = quote(true); q.random = true; q.collection = { name: "Skulls", uri: "cid://cover", minted: 6, copies: 1111 }
+            fake.replies = { mint: [q], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: { ok: true, state: "landed", message: "Your mint is on chain. Yours is still being drawn.", config: "Cfg", number: 7, row: null, piece: null } } }], draw_row: [{ ok: true, row: null }, { ok: true, row: 0 }], piece_save: [{ ok: false, state: "busy", error: "One moment, then press it again." }, { ok: true, file: "Skulls-1.png" }], share_x: [{ ok: true }], piece_png: [{ ok: true, png: "AAAA" }] }
+            it.open("r1", { version: "1", config: "Cfg" }, "skulls"); tryCompare(it, "phase", "ask"); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(!find(it, "Download"))
+            tryCompare(it, "pictureUri", "cid://cover#row=0", 15000); verify(findChild(it, "mintMystery"))
+            it.pictureArt = { piece: { row: 0, of: 1111, name: "Skulls #1", traits: [] } }
+            verify(find(it, "You got Skulls #1.")); wait(100); verify(!findChild(it, "mintMystery"))
+            press("Download"); tryVerify(function() { return find(it, "One moment, then press it again.") !== null }); press("Download"); tryVerify(function() { return find(it, "Saved in your Downloads folder as Skulls-1.png.") !== null })
+            press("Share on X"); tryVerify(function() { return find(it, "X opened in your browser. Nothing is posted until you post it there.") !== null })
+            press("Share on Somewhere"); tryVerify(function() { return find(it, "Update Somewhere to share there.") !== null })
+            fake.somewhere = { ok: true }; press("Share on Somewhere"); tryVerify(function() { return find(it, "Opened in Somewhere.") !== null })
+            compare(fake.told, { version: "1", text: "I got Skulls #1 of 1,111, on Logos.", picture: ["AAAA"] })
+            compare(fake.calls.filter(function(c) { return c[0] === "share_x" })[0][1], "I got Skulls #1 of 1,111, on Logos.")
+            for (var c of fake.calls) for (var a of c) compare(typeof a, "string")
+            press("Back to Skulls"); compare(fake.answers.length, 1)
         }
         function test_cancel() { fake.replies = { mint: [quote(true)] }; ask(); tryCompare(it, "phase", "ask"); press("Cancel"); compare(fake.answers[0][1].state, "cancelled"); verify(!it.visible); compare(fake.count("start"), 0); compare(fake.forward, ["zombies_ui"]) }
         function test_taken() { fake.replies = { mint: [{ ok: false, message: "x", answer: reply(false, "taken", "Someone already owns these words. Change them and try again.") }] }; ask(); tryCompare(it, "phase", "ended"); compare(fake.answers[0][1].state, "taken"); verify(!find(it, "Claim")); verify(find(it, "Back to Zombies")) }
