@@ -15,12 +15,12 @@ A mint v6 collection numbers its claims 1, 2, 3… Which piece a claim gets is d
 
 - `rows[i]` is the row of number `i + 1`. Its length is `drawn`, and no row is there twice. (The example is cut short.)
 - `minted` is how many are claimed. When `drawn` is smaller, the last ones are still being drawn. The list grows at its end.
-- `settled` is how many of the first rows are fixed for good. LEZ can still replace a block for some hours after it came out. That is rare, and then the claims in it are drawn again. Show such a piece as drawn, but don't save it as final.
+- `settled` is how many of the first rows are fixed for good. LEZ can still replace a block for some hours after it came out. That is rare once it has 3 blocks on top, and then the claims in it are drawn again. Show such a piece as drawn, but don't save it as final.
 - `state`:
   - `complete`: every claimed piece is drawn.
   - `reading`: the chain is being read. Ask again.
-  - `drawing`: a block or a drand round isn't out yet. This takes about half a minute after a claim.
-  - `unreachable`: the network or every drand relay can't be reached now. What was read before is still in `rows`. The claims are safe.
+  - `drawing`: a claim's block doesn't have 3 more blocks on top yet (core 0.10.2), or its drand round isn't out. This takes about 3 minutes after a claim, longer when the testnet stalls. The early row is never told: the testnet often replaces its newest block.
+  - `unreachable`: the network or every drand relay can't be reached now. What was shown before is still in `rows`, also after a restart. A row is taken back only when its block was read and is another one, or is gone. The claims are safe.
 - `message` says the same in plain words, "" when complete. `again_ms` is when asking again is useful.
 - Before anything was read, `copies` and `minted` are 0 and the state is `reading` or `unreachable`. Don't show "0 claimed" then.
 
@@ -64,8 +64,8 @@ Ask with `{"version": "1", "config": "…"}` and no `prompt`. Logos Pioneers sho
 
 `piece` is the one name of what the person got: the collection's own name for that row, else `<collection> #<row + 1>`. Show that name, never the claim's `number` with a `#`.
 
-The sheet waits about a minute for the draw. If it isn't there by then, `row` and `piece` are missing and the claim is still landed: ask `draw_row` later.
+From core 0.10.2 the answer comes as soon as the claim is in a block, so `row` and `piece` are missing for a new claim: it is landed, and its piece is known about 3 minutes later. Ask `draw_row` or `draws` until then, and say that the mint is on chain.
 
-A block that isn't final (about ten hours on the testnet) can still be replaced. Its claims are then drawn again, so a piece you were told can change, and so can the claim's `number` in rare cases. `settled` in `draws` counts the rows that can't change any more. Ask `draws` again for a few minutes after a claim, and show the new row when it differs. While a read is under way, `piece_png` and `piece_save` answer `reading` for a row that could change: ask again after a second or two.
+A block that isn't final (about ten hours on the testnet) can still be replaced. Its claims are then drawn again, so a piece you were told can change in rare cases, and so can the claim's `number`. `settled` in `draws` counts the rows that can't change any more. Ask `draws` again for a few minutes after a piece came out, and show the new row when it differs. While a read is under way, `piece_png` and `piece_save` answer `reading` for a row that could change: ask again after a second or two.
 
  Other states: `working` (sent, not in a block yet), `cancelled`, `refused`. None of them has a `row`. (Logos Pioneers 0.12.0 sent `null` there, and Basecamp dropped such an answer whole.)

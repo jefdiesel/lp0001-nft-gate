@@ -13,7 +13,7 @@ export var CHECK_AGAIN_MS = 12000
 export var CHECKING = "Checking that this one is free…"
 // A random collection (0.12.0): the request has no prompt, and which one it is comes out after.
 export var CHECKING_RANDOM = "Checking the collection…"
-export var RANDOM_NOTE = "Which one you get is random. Your claim goes into a block first, which can take some minutes on the testnet. Your piece shows here about half a minute after that."
+export var RANDOM_NOTE = "Which one you get is random. Your claim goes into a block first, which can take some minutes on the testnet. Your piece shows here about 3 minutes after that, once 3 more blocks are on top."
 export var NOT_DRAWN_YET = "It shows in Logos Pioneers → Collections once it is drawn."
 // A block that isn't final can be replaced, and its claims are drawn again (0.12.2): the sheet
 // looks at a fresh claim this often, for this long.
@@ -23,6 +23,8 @@ export var REDRAWING = "The testnet replaced the block with your claim, so yours
 export function redrawnWords(piece) {
     return "The testnet replaced the block with your claim, so yours was drawn again. You got " + cleanText(piece, 120) + "."
 }
+// It landed, and the sheet goes on by itself. The app that asked has its answer.
+export var SURE = "Your mint is on chain. Making sure it stays there before yours is shown: usually about 3 minutes. You can close this."
 export var READING_PIECE = "Getting its picture…"
 // No block for this long: the testnet stalls at times. The claim is sent, so the sheet may close.
 export var SLOW_AFTER_MS = 90000

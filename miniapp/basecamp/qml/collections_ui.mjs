@@ -682,7 +682,7 @@ export function waitsForDraw(copy) {
 export var READING_LINE = "Reading the chain…"
 export var UNREACHABLE_LINE = "The network can't be reached just now. Your NFT is safe."
 function drawState(copy) { return waitsForDraw(copy) ? String(copy.draw || "") : "" }
-export var DRAWING_LINE = "Your mint is on chain. Drawing yours… It shows here by itself, usually within a minute."
+export var DRAWING_LINE = "Your mint is on chain. Making sure it stays there before yours is shown: usually about 3 minutes. It shows here by itself."
 export function waitLine(copy) {
     if (!waitsForDraw(copy)) return ""
     var s = drawState(copy)
@@ -741,7 +741,8 @@ export function heldCopyPicture(copy) {
     var c = copy || {}
     var drawn = drawnPicture(c)
     if (drawn !== "") return drawn
-    if (c.random === true) return pieceUri(c.uri, c.row)
+    // A "?" card until it is drawn (0.12.2): the cover shows pieces that the person doesn't get.
+    if (c.random === true) return waitsForDraw(c) ? "" : pieceUri(c.uri, c.row)
     var note = completionNote(c)
     if (note && CID_RE.test(note.picture)) return note.picture
     return heldCopyUri(c.uri, c.copy_number, c.records_copies)
@@ -768,7 +769,7 @@ export function completionLine(copy) {
 // The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note); a game NFT's
 // rows (0.9.0): "Game 501 · Score 501 to 156 · Darts 9".
 export function completionShortLine(copy) {
-    if (waitsForDraw(copy)) return drawState(copy) === "reading" ? READING_LINE : "Drawing yours…"
+    if (waitsForDraw(copy)) return drawState(copy) === "reading" ? READING_LINE : "Making sure your mint stays…"
     if (copy && copy.random === true) return "Minted " + mintedOrder(copy.copy_number)
     var made = copyRows(copy)
     if (made.length === 1 && made[0].label === "Prompt") return "“" + made[0].value + "”"
@@ -913,8 +914,11 @@ export var BLOCK_POLL_FOR_MS = 3 * 60 * 1000
 
 // Whether a held-copies read is due on this tick: asked since `sinceMs` (0: not asked), within
 // BLOCK_POLL_FOR_MS of it, and a copy still waits for its block.
+// A claim waits for three more blocks, and the testnet stalls for minutes at times (0.12.2).
+export var DRAW_POLL_FOR_MS = 20 * 60 * 1000
 export function blockPollDue(copies, sinceMs, nowMs) {
     var since = Number(sinceMs) || 0
+    if (since > 0 && Number(nowMs) - since < DRAW_POLL_FOR_MS && Array.isArray(copies) && copies.some(waitsForDraw)) return true
     return since > 0 && Number(nowMs) - since < BLOCK_POLL_FOR_MS && anyCopyWaitsForBlock(copies)
 }
 

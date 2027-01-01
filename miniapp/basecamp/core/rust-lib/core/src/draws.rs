@@ -3,9 +3,11 @@
 //! its draws pages, the block of each claim and the drand round after it, and deals the rows.
 //!
 //! The reading runs on its own thread, one per collection: a call answers with what is known.
-//! Nothing is guessed: the rows stop at the first claim whose block or round isn't there yet.
-//! Blocks and rounds are kept on disk. A block that isn't final can still be replaced, so a
-//! collection's newest one is read again each time, and each once more when it is final.
+//! Nothing is guessed: the rows stop at the first claim whose block or round isn't there yet, or
+//! whose block doesn't have [`ON_TOP`] more on top of it. Blocks and rounds are kept on disk. A
+//! block that isn't final can still be replaced, so a collection's newest one is read again each
+//! time, and each once more when it is final. A row that was shown stays until its block is read
+//! and is another one, or isn't there any more.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read as _;
@@ -37,6 +39,11 @@ const PRESS_WITHIN: Duration = Duration::from_secs(6);
 /// A finished read is good for this long.
 const FRESH_MS: u64 = 4_000;
 const READ_TIMEOUT: Duration = Duration::from_secs(6);
+/// A claim is drawn once this many blocks are on top of its own: the testnet often replaces its
+/// newest one.
+pub const ON_TOP: u64 = 3;
+/// Blocks became final about 600 later (testnet, 2027-01-01).
+const FINAL_AFTER: u64 = 650;
 /// Blocks or rounds read before the rows known so far are shown.
 const STEP: usize = 64;
 /// Collections kept in memory.
@@ -58,8 +65,10 @@ pub trait Source: Sync {
     fn state(&self, account: &str, program: &str) -> Result<Option<Vec<u8>>, String>;
     /// The first [`v6::BLOCK_HEAD`] bytes of a block.
     fn block_head(&self, id: u64) -> Result<Option<Vec<u8>>, String>;
+    /// The newest block's number. Another server may answer with an older one.
+    fn tip(&self) -> Result<u64, String>;
     /// A block that is final, and so are all before it (0: none found).
-    fn final_block(&self) -> Result<u64, String>;
+    fn final_block(&self, tip: u64) -> Result<u64, String>;
     /// A round's signature, checked by the caller.
     fn round(&self, round: u64) -> Result<Option<[u8; 48]>, String>;
     fn now_ms(&self) -> u64;
@@ -150,14 +159,16 @@ impl Source for Network {
         head_of(&mut body)
     }
 
-    fn final_block(&self) -> Result<u64, String> {
+    fn tip(&self) -> Result<u64, String> {
+        raw_rpc_call_within(&self.rpc_url, "getLastBlockId", json!([]), READ_TIMEOUT)?
+            .as_u64()
+            .ok_or_else(|| NO_CHAIN.to_owned())
+    }
+
+    fn final_block(&self, tip: u64) -> Result<u64, String> {
         use base64::Engine as _;
         let ask = |m: &str, p: Value| raw_rpc_call_within(&self.rpc_url, m, p, READ_TIMEOUT);
-        let tip = ask("getLastBlockId", json!([]))?
-            .as_u64()
-            .ok_or_else(|| NO_CHAIN.to_owned())?;
-        // Blocks became final about 600 later (testnet, 2027-01-01).
-        for back in [650, 1_300, 3_000] {
+        for back in [FINAL_AFTER, 1_300, 3_000] {
             let Some(id) = tip.checked_sub(back) else {
                 break;
             };
@@ -219,6 +230,9 @@ struct KnownBlock {
     timestamp_ms: u64,
     /// Read when the block was final.
     settled: bool,
+    /// Read when [`ON_TOP`] blocks were on top of it. Core 0.10.1 and older didn't wait for that.
+    #[serde(default)]
+    ready: bool,
 }
 
 /// Kept on disk for each collection. What doesn't read is fetched again.
@@ -230,6 +244,10 @@ struct Known {
     rounds: BTreeMap<u64, String>,
     /// Full pages whose blocks are all final.
     pages: BTreeMap<u32, Vec<u64>>,
+    /// The collection's account as hex and the block of each claim, as last read: what was shown
+    /// still shows when the network can't be reached.
+    state: String,
+    claims: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -277,7 +295,7 @@ fn load(path: &Path) -> Known {
         .unwrap_or_default();
     known
         .blocks
-        .retain(|_, b| hex::decode(&b.hash).is_ok_and(|h| h.len() == 32));
+        .retain(|_, b| (b.settled || b.ready) && hex::decode(&b.hash).is_ok_and(|h| h.len() == 32));
     known
 }
 
@@ -299,6 +317,7 @@ fn deal(
 ) -> Result<(Vec<u32>, usize), String> {
     let mut dealer = v6::Deal::new(config, copies)?;
     let (mut rows, mut settled) = (Vec::with_capacity(claims.len()), 0);
+    // Every block in `known` had enough on top when it was read.
     for id in claims {
         let Some(block) = known.blocks.get(id) else {
             break;
@@ -338,9 +357,47 @@ fn read_all(
     config: &str,
     source: &dyn Source,
 ) -> Result<(), &'static str> {
+    let mut known = lock(&entry.known).take().unwrap_or_else(|| load(path));
+    let before = known.clone();
+    if lock(&entry.view).config.is_none() {
+        show_known(entry, program, config, &known);
+    }
+    let end = read_chain(entry, program, config, source, &mut known);
+    if known != before {
+        if let Ok(bytes) = serde_json::to_vec(&known) {
+            let _ = write_private_atomic(path, &bytes);
+        }
+    }
+    *lock(&entry.known) = Some(known);
+    end
+}
+
+/// What was shown before a restart.
+fn show_known(entry: &Entry, program: &str, config: &str, known: &Known) {
+    let raw = hex::decode(&known.state).unwrap_or_default();
+    let Ok(state) = v6::decode_config(&raw, program, config) else {
+        return;
+    };
+    if let Ok((rows, settled)) = deal(config, state.copies(), &known.claims, known) {
+        let mut view = lock(&entry.view);
+        view.config = Some(state);
+        view.claims = known.claims.clone();
+        view.rows = rows;
+        view.settled = settled;
+    }
+}
+
+fn read_chain(
+    entry: &Entry,
+    program: &str,
+    config: &str,
+    source: &dyn Source,
+    known: &mut Known,
+) -> Result<(), &'static str> {
     let Ok(raw) = source.state(config, program) else {
         return Err("unreachable");
     };
+    let bytes = raw.as_deref().map(hex::encode).unwrap_or_default();
     let found = match raw.filter(|r| !r.is_empty()) {
         None => Err(NOT_FOUND.to_owned()),
         Some(raw) => v6::decode_config(&raw, program, config),
@@ -352,33 +409,8 @@ fn read_all(
             return Ok(());
         }
     };
+    lock(&entry.view).refused.clear();
     let (copies, minted) = (state.copies(), state.minted);
-    {
-        let mut view = lock(&entry.view);
-        view.refused.clear();
-        view.config = Some(state);
-    }
-    let mut known = lock(&entry.known).take().unwrap_or_else(|| load(path));
-    let before = known.clone();
-    let end = read_rest(entry, program, config, source, copies, minted, &mut known);
-    if known != before {
-        if let Ok(bytes) = serde_json::to_vec(&known) {
-            let _ = write_private_atomic(path, &bytes);
-        }
-    }
-    *lock(&entry.known) = Some(known);
-    end
-}
-
-fn read_rest(
-    entry: &Entry,
-    program: &str,
-    config: &str,
-    source: &dyn Source,
-    copies: u64,
-    minted: u64,
-    known: &mut Known,
-) -> Result<(), &'static str> {
     // Each claim's block.
     let pages: Vec<u32> = (0..minted.div_ceil(v6::PAGE_LEN) as u32).collect();
     let read = in_parallel(&pages, |page| match known.pages.get(page) {
@@ -410,33 +442,81 @@ fn read_rest(
     claims.truncate(minted as usize);
     short |= (claims.len() as u64) < minted;
 
-    // A replaced block replaces all after it, so the newest one stands for the others.
-    let newest = known.blocks.iter().rev().find(|(_, b)| !b.settled);
-    if let Some((id, old)) = newest {
-        let now = block_of(source, *id).map_err(|_| "unreachable")?;
-        if now.map(|b| hex::encode(b.hash)) != Some(old.hash.clone()) {
-            known.blocks.retain(|_, b| b.settled);
-        }
-    }
-    let wanted: BTreeSet<u64> = claims.iter().copied().collect();
-    let unsettled = |known: &Known| {
-        wanted
-            .iter()
+    let open = |known: &Known| {
+        let all = claims.iter().chain(&known.claims);
+        all.into_iter()
             .any(|id| !known.blocks.get(id).is_some_and(|b| b.settled))
     };
-    let last_final = if unsettled(known) {
-        source.final_block().map_err(|_| "unreachable")?
-    } else {
-        u64::MAX
+    // Read before the blocks, so each has at least this many on top when it is read. Final blocks
+    // don't need it.
+    let tip = if open(known) { source.tip().ok() } else { None };
+    let unread = open(known) && tip.is_none();
+    let mut why: Option<&'static str> = unread.then_some("unreachable");
+    // A replaced block replaces all after it: from the newest back to the first that still stands.
+    let shown: Vec<u64> = known
+        .blocks
+        .iter()
+        .rev()
+        .filter(|(_, b)| !b.settled)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in shown {
+        match block_of(source, id) {
+            Ok(Some(now)) if hex::encode(now.hash) == known.blocks[&id].hash => break,
+            Ok(None) if !tip.is_some_and(|t| t > id) => break,
+            Ok(_) => {
+                known.blocks.remove(&id);
+            }
+            Err(_) => {
+                why = Some("unreachable");
+                break;
+            }
+        }
+    }
+    // A server that is behind doesn't know the newest claims. Their blocks stand, so they do too.
+    if known.claims.len() > claims.len() && known.claims.starts_with(&claims) {
+        let more = known.claims[claims.len()..].iter().copied();
+        claims.extend(more.take_while(|id| known.blocks.contains_key(id)));
+    }
+    let seen = claims.len() as u64;
+    if minted >= seen {
+        known.state = bytes;
+        lock(&entry.view).config = Some(state);
+    } else if lock(&entry.view).config.is_none() {
+        lock(&entry.view).config = Some(v6::Config {
+            minted: seen,
+            ..state
+        });
+    }
+    known.claims.clone_from(&claims);
+    if short {
+        why = why.or(Some("drawing"));
+    }
+    let wanted: BTreeSet<u64> = claims.iter().copied().collect();
+    let deep = |id: u64, by: u64| tip.is_some_and(|t| id.saturating_add(by) <= t);
+    let old = wanted
+        .iter()
+        .any(|id| deep(*id, FINAL_AFTER) && !known.blocks.get(id).is_some_and(|b| b.settled));
+    // Not found: looked for again the next time.
+    let last_final = match tip {
+        Some(t) if old => source.final_block(t).unwrap_or(0),
+        _ => 0,
     };
     let ids: Vec<u64> = wanted
         .iter()
         .copied()
         .filter(|id| match known.blocks.get(id) {
-            None => true,
+            None => deep(*id, ON_TOP),
             Some(b) => !b.settled && *id <= last_final,
         })
         .collect();
+    if tip.is_some()
+        && wanted
+            .iter()
+            .any(|id| !known.blocks.contains_key(id) && !deep(*id, ON_TOP))
+    {
+        why = why.or(Some("drawing"));
+    }
 
     let show = |known: &Known| {
         if let Ok((rows, settled)) = deal(config, copies, &claims, known) {
@@ -446,7 +526,6 @@ fn read_rest(
             view.settled = settled;
         }
     };
-    let mut why: Option<&'static str> = short.then_some("drawing");
     // Blocks and their rounds, a few at a time, oldest first.
     let mut steps: Vec<&[u64]> = ids.chunks(STEP).collect();
     steps.push(&[]);
@@ -463,6 +542,7 @@ fn read_rest(
                             hash: hex::encode(b.hash),
                             timestamp_ms: b.timestamp_ms,
                             settled: *id <= last_final,
+                            ready: true,
                         },
                     );
                 }

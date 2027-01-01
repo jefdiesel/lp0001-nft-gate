@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Claiming from a random collection (core 0.10.0): the intent `lez.nft.mint` with no prompt
 //! (`{version, config}`) claims a copy of a mint v6 collection. The copy is the person's when its
-//! block is there; which piece it is comes out about half a minute later (`draws.rs`).
+//! block is there; which piece it is comes out about three minutes later (`draws.rs`).
 //!
 //! A wallet may claim as many as it likes, so each claim is kept by the account it goes into
 //! (`drawn-mints.json`), saved before anything is sent. The helper never claims twice into one
@@ -32,14 +32,16 @@ const CLAIM_GAS_LIMIT: u128 = 306_000;
 const CLAIM_CYCLES: u128 = 164_000;
 const CLAIM_BYTES_LIMIT: u128 = 1_500;
 const CLAIM_BYTES: u128 = 1_350;
-/// How long a landed claim waits for its draw before it is answered without.
-const DRAW_WITHIN: Duration = Duration::from_secs(90);
+/// How long a landed claim waits for its draw before it is answered without: a new one has three
+/// blocks to wait for, and only one that landed long since is there at once.
+const DRAW_WITHIN: Duration = Duration::from_secs(5);
 /// A claim the chain no longer has is shown as being drawn for this long.
 const GONE_FOR_MS: u64 = 12 * 3_600_000;
 
 /// A claim that landed, while its draw isn't out.
-pub const DRAWING: &str = "Your mint is on chain. Drawing yours…";
-const NOT_DRAWN: &str = "Your mint is on chain. Yours is still being drawn.";
+pub const DRAWING: &str = "Your mint is on chain. Making sure it stays there…";
+const NOT_DRAWN: &str =
+    "Your mint is on chain. Making sure it stays there before yours is shown: usually about 3 minutes.";
 pub const HELPER: &str =
     "This needs the helper that comes with Logos Pioneers 0.12.0. Update or reopen Logos Pioneers.";
 pub const HAS_PRICE: &str =
@@ -207,18 +209,15 @@ where
                     at = draws::place(data_dir, cfg, &m.config, n);
                 }
             }
-            Ok(None) => {
+            // A piece that is shown stays: a server that is behind doesn't have the claim yet, and
+            // `draws` takes the piece back when its block is replaced.
+            Ok(None) if at.row.is_none() => {
                 gone = true;
                 if m.gone_ms == 0 {
                     m.gone_ms = now_ms();
                 }
-                at = Place {
-                    row: None,
-                    state: "drawing",
-                    block: 0,
-                    ..at
-                };
             }
+            Ok(None) => {}
             Err(_) => {}
         }
     }
@@ -628,23 +627,16 @@ where
         if !m.landed {
             return Vec::new();
         }
-        let held = |m: &DrawnMint| {
-            let copy = [m.held_copy()];
-            collections::verify_held_copies_with(cfg.nft_program.trim(), &copy, &view)
-        };
-        let mut shown = held(&m);
-        if shown.is_empty() && m.gone_ms == 0 && !matches!(number_on_chain(&m, &view), Ok(None)) {
-            // Sent to somebody else.
+        let copy = [m.held_copy()];
+        let mut shown = collections::verify_held_copies_with(cfg.nft_program.trim(), &copy, &view);
+        let missing = shown.is_empty();
+        if missing && !matches!(number_on_chain(&m, &view), Ok(None)) {
+            // Its record is there: it was sent to somebody else.
             return shown;
         }
         let (at, gone) = current(data_dir, cfg, &mut m, &view);
-        if shown.is_empty() {
-            if !gone {
-                // It is back, or it was sent.
-                shown = held(&m);
-            } else if now_ms().saturating_sub(m.gone_ms) < GONE_FOR_MS {
-                shown.push(collections::held_view(&m.held_copy(), false, false));
-            }
+        if missing && (!gone || now_ms().saturating_sub(m.gone_ms) < GONE_FOR_MS) {
+            shown.push(collections::held_view(&m.held_copy(), false, !gone));
         }
         for s in &mut shown {
             s["copy_number"] = json!(m.number);

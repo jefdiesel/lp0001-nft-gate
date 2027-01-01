@@ -97,7 +97,10 @@ impl World {
             let result = match req["method"].as_str().unwrap_or_default() {
                 "getFeeState" => json!({ "height": 1, "base_fee_exec": 8, "base_fee_stor": 8 }),
                 "getAccount" => Value::Null,
-                "getLastBlockId" => json!(102),
+                "getLastBlockId" => {
+                    let tip = std::fs::read_to_string(at.join("tip")).unwrap_or_default();
+                    json!(tip.trim().parse::<u64>().unwrap_or(200))
+                }
                 "getBlock"
                     if std::fs::read_to_string(at.join("block")).is_ok_and(|b| b == "none") =>
                 {
@@ -458,6 +461,13 @@ fn a_piece_follows_its_replaced_block() {
             c.remove(&(holding(0), NFT.to_owned())).unwrap(),
         )
     };
+    // First only a server that is behind: what was shown stays.
+    std::fs::write(w.dir.join("tip"), "100").unwrap();
+    block(&other.to_string());
+    let c = &state(&mut core)["copies"][0];
+    assert_eq!((&c["row"], &c["piece"]), (&json!(row), &json!(name)), "{c}");
+    assert_eq!(c["unchecked"], true);
+    std::fs::write(w.dir.join("tip"), "200").unwrap();
     block("none");
     let s = state(&mut core);
     let c = &s["copies"][0];

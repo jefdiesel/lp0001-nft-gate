@@ -209,7 +209,7 @@ Rectangle {
         phase = "ended"
         waited(false)
         said = data
-        line = String(data.message || "")
+        line = undrawn ? MintUi.SURE : String(data.message || "")
         tone = data.state === "landed" ? "good" : (data.ok === true ? "pending" : "bad")
         respond(data)
         watching = random && data.state === "landed"
@@ -373,7 +373,7 @@ Rectangle {
     }
 
     readonly property bool undrawn: random && phase === "ended" && said !== null && said.state === "landed" && typeof said.row !== "number"
-    Timer { interval: 5000; repeat: true; running: sheet.undrawn; onTriggered: sheet.lookAgain() }
+    Timer { interval: sheet.watchEveryMs; repeat: true; running: sheet.undrawn; onTriggered: sheet.lookAgain() }
     Timer { interval: sheet.watchEveryMs; repeat: true; running: sheet.watching && !sheet.undrawn; onTriggered: sheet.lookAgain() }
     Timer { id: watchEnd; interval: MintUi.WATCH_FOR_MS; running: sheet.watching; onTriggered: sheet.watching = false }
     Timer { id: pieceLate; interval: 20000; onTriggered: sheet.landed() }

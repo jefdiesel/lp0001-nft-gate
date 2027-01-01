@@ -428,6 +428,9 @@ Item {
     readonly property var copyViewModel: ColUi.copyView(copyViewItem, copyViewItem !== null ? (cidArtCache[ColUi.heldCopyPicture(copyViewItem)] || null) : null)
     // The listed collection of the copy in the item view (its game, whether it has a picture each).
     readonly property var copyViewCollection: copyViewItem !== null ? ColUi.findCollection(mergedCollections, copyViewItem.config) : null
+    // Its piece came out, or is another one now, while its page is open (0.12.2).
+    readonly property string copyViewPicture: copyViewModel !== null ? copyViewModel.picture : ""
+    onCopyViewPictureChanged: if (copyViewPicture !== "" && copyViewPicture !== viewBigUri) { viewBigUri = copyViewPicture; viewBigError = ""; ensureCidBig(viewBigUri) }
     // How many copies there are (0: not known here).
     readonly property int copyViewCopies: {
         var art = copyViewModel !== null ? cidArtCache[copyViewModel.picture] : null
@@ -4687,7 +4690,7 @@ Item {
                 crop: true
                 cornerColor: viewCard.color
                 pixels: viewCard.card ? (root.cidArtCache[viewCard.card.picture] || null) : null
-                fallbackLabel: viewCard.card ? viewCard.card.numberLine : ""
+                fallbackLabel: !viewCard.card ? "" : viewCard.card.picture === "" && viewCard.card.yours === true ? "?" : viewCard.card.numberLine
             }
 
             RowLayout {
@@ -5029,9 +5032,10 @@ Item {
             anchors.centerIn: parent
             width: parent.width - 8
             text: thumbBox.fallbackLabel
-            color: root.look.dim
+            color: text === "?" ? root.look.brass : root.look.dim
             font.family: root.look.sans
-            font.pixelSize: root.look.px(11)
+            font.pixelSize: text === "?" ? Math.round(thumbBox.side * 0.5) : root.look.px(11)
+            font.weight: text === "?" ? Font.DemiBold : Font.Normal
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
         }
@@ -5590,7 +5594,7 @@ Item {
                             // The big picture once it is here (until then the small one, smooth).
                             pixels: copyViewCol.big || (copyViewCol.view ? (root.cidArtCache[copyViewCol.view.picture] || null) : null)
                             crisp: copyViewCol.view !== null && copyViewCol.view.notePicture && copyViewCol.big !== null
-                            fallbackLabel: root.viewBigError !== "" ? "Could not load" : "Loading…"
+                            fallbackLabel: copyViewCol.view !== null && copyViewCol.view.drawing ? "?" : root.viewBigError !== "" ? "Could not load" : "Loading…"
                         }
 
                         Text {
@@ -6407,7 +6411,7 @@ Item {
                                             crop: true
                                             cornerColor: heldCard.color
                                             pixels: root.cidArtCache[heldCard.picUri] || null
-                                            fallbackLabel: modelData.random !== true && Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
+                                            fallbackLabel: ColUi.waitsForDraw(modelData) ? "?" : modelData.random !== true && Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
                                         }
 
                                         Text {

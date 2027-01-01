@@ -69,9 +69,9 @@ Item {
             fake.replies = { mint: [q], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: { ok: true, state: "landed", message: d.row === null ? "Your mint is on chain. Yours is still being drawn." : "You got Skulls #904.", config: "Cfg", number: 7, row: d.row, holding: "H", tx: "t" } } }] }
             it.open("r1", { version: "1", config: "Cfg" }, "skulls_ui"); verify(find(it, "Checking the collection…")); tryCompare(it, "phase", "ask")
             verify(find(it, "Claim this Skulls NFT?")); verify(find(it, "6 of 1,111")); verify(!find(it, "What you typed is public and stays on the NFT.")); compare(it.pictureUri, ""); verify(findChild(it, "mintMystery"))
-            verify(find(it, "Which one you get is random. Your claim goes into a block first, which can take some minutes on the testnet. Your piece shows here about half a minute after that."))
+            verify(find(it, "Which one you get is random. Your claim goes into a block first, which can take some minutes on the testnet. Your piece shows here about 3 minutes after that, once 3 more blocks are on top."))
             compare(JSON.parse(fake.calls[0][2]), { version: "1", config: "Cfg" })
-            landings.target = it; landings.clear(); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(find(it, d.row === null ? "Your mint is on chain. Yours is still being drawn." : "You got Skulls #904.")); compare(fake.answers[0][1].row, d.row)
+            landings.target = it; landings.clear(); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(find(it, d.row === null ? "Your mint is on chain. Making sure it stays there before yours is shown: usually about 3 minutes. You can close this." : "You got Skulls #904.")); compare(fake.answers[0][1].row, d.row)
             compare(it.pictureUri, d.row === null ? "" : "cid://cover#row=903")
             verify(findChild(it, "mintNotDrawn").visible); compare(landings.count, d.row === null ? 1 : 0)
             compare(fake.calls.filter(function(c) { return c[0] === "cid_pixels" })[0][1], "cid://cover#row=0")
@@ -94,7 +94,7 @@ Item {
             var q = quote(true); q.random = true; q.collection = { name: "Skulls", uri: "cid://cover", minted: 6, copies: 1111 }
             function now(row) { return { ok: true, answer: { ok: true, state: "landed", number: 7, row: row, piece: row === null ? null : "Skulls #1" } } }
             fake.replies = { mint: [q, now(null), now(0)], start: [{ ok: true, job_id: "j" }], job: [{ ok: true, state: "done", result: { answer: { ok: true, state: "landed", message: "Your mint is on chain. Yours is still being drawn.", config: "Cfg", number: 7, row: null, piece: null } } }], piece_save: [{ ok: false, state: "busy", error: "One moment, then press it again." }, { ok: true, file: "Skulls-1.png" }], share_x: [{ ok: true }], piece_png: [{ ok: true, png: "AAAA" }] }
-            it.open("r1", { version: "1", config: "Cfg" }, "skulls"); tryCompare(it, "phase", "ask"); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(!find(it, "Download"))
+            it.watchEveryMs = 2000; it.open("r1", { version: "1", config: "Cfg" }, "skulls"); tryCompare(it, "phase", "ask"); press("Claim"); tryCompare(it, "phase", "ended", 9000); verify(!find(it, "Download"))
             tryCompare(it, "pictureUri", "cid://cover#row=0", 15000); verify(findChild(it, "mintMystery"))
             it.pictureArt = { piece: { row: 0, of: 1111, name: "Skulls #1", traits: [] } }
             verify(find(it, "You got Skulls #1.")); wait(100); verify(!findChild(it, "mintMystery"))

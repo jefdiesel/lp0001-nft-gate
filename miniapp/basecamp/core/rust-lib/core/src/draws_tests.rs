@@ -24,6 +24,8 @@ struct Chain {
     blocks: Mutex<BTreeMap<u64, ([u8; 32], u64)>>,
     rounds: Mutex<BTreeMap<u64, [u8; 48]>>,
     last_final: AtomicU64,
+    tip: AtomicU64,
+    tip_down: Mutex<bool>,
     now: AtomicU64,
     down: Mutex<bool>,
     drand_down: Mutex<bool>,
@@ -78,6 +80,7 @@ impl Chain {
         }
         chain.now.store(u64::MAX / 2, Ordering::Relaxed);
         chain.last_final.store(u64::MAX, Ordering::Relaxed);
+        chain.tip.store(u64::MAX, Ordering::Relaxed);
         let mut chain = chain;
         chain.config = state_bytes(1, 0).0;
         chain.claims(case["copies"].as_u64().unwrap(), &claims);
@@ -125,6 +128,9 @@ impl Source for Chain {
         Ok(self.accounts.lock().unwrap().get(account).cloned())
     }
     fn block_head(&self, id: u64) -> Result<Option<Vec<u8>>, String> {
+        if *self.down.lock().unwrap() {
+            return Err("down".into());
+        }
         self.block_reads.lock().unwrap().push(id);
         Ok(self.blocks.lock().unwrap().get(&id).map(|(hash, t)| {
             let mut b = id.to_le_bytes().to_vec();
@@ -134,7 +140,13 @@ impl Source for Chain {
             b
         }))
     }
-    fn final_block(&self) -> Result<u64, String> {
+    fn tip(&self) -> Result<u64, String> {
+        if *self.down.lock().unwrap() || *self.tip_down.lock().unwrap() {
+            return Err("down".into());
+        }
+        Ok(self.tip.load(Ordering::Relaxed))
+    }
+    fn final_block(&self, _: u64) -> Result<u64, String> {
         Ok(self.last_final.load(Ordering::Relaxed))
     }
     fn round(&self, r: u64) -> Result<Option<[u8; 48]>, String> {
@@ -355,7 +367,7 @@ fn live_blocks_and_rounds() {
     let net = Network {
         rpc_url: NetworkConfig::default().rpc,
     };
-    let last = net.final_block().unwrap();
+    let last = net.final_block(net.tip().unwrap()).unwrap();
     assert!(last > 0);
     let ids: Vec<u64> = (last - 199..=last).collect();
     let started = Instant::now();
@@ -466,4 +478,149 @@ fn nobody_has_it_is_said_only_from_a_finished_read() {
     chain.read(&entry, &d);
     assert!(matches!(said(free, false), Piece::Later("unreachable", _)));
     assert!(matches!(said(rows[5], false), Piece::Claimed { .. }));
+}
+
+/// Seven claims; the newest two are in block 105, and nothing after 101 is final.
+struct Shown {
+    chain: Chain,
+    dir: PathBuf,
+    entry: Entry,
+    claims: [u64; 7],
+}
+
+impl Shown {
+    fn new(name: &str, tip: u64) -> Self {
+        let chain = Chain::of(&vectors()["cases"][0]);
+        chain.last_final.store(101, Ordering::Relaxed);
+        chain.tip.store(tip, Ordering::Relaxed);
+        Self {
+            chain,
+            dir: dir(name),
+            entry: Entry::default(),
+            claims: [101, 102, 102, 102, 102, 105, 105],
+        }
+    }
+    fn tip(&self, tip: u64) {
+        self.chain.tip.store(tip, Ordering::Relaxed);
+    }
+    fn replace(&self, id: u64) {
+        self.chain.blocks.lock().unwrap().get_mut(&id).unwrap().0[0] ^= 1;
+    }
+    fn expected(&self) -> Vec<u32> {
+        self.chain.expected(7, &self.claims)
+    }
+    fn rows(&self) -> Vec<u32> {
+        serde_json::from_value(self.chain.read(&self.entry, &self.dir)["rows"].clone()).unwrap()
+    }
+    fn place(&self, n: u64) -> Place {
+        place_in(&lock(&self.entry.view), false, n)
+    }
+}
+
+#[test]
+fn a_piece_shows_with_three_blocks_on_top() {
+    let s = Shown::new("on-top", 107);
+    assert_eq!(s.rows(), s.expected()[..5]);
+    assert_eq!((s.place(6).row, s.place(6).state), (None, "drawing"));
+    assert!(!s.chain.block_reads.lock().unwrap().contains(&105));
+    let early = s.expected()[5];
+    assert!(matches!(
+        piece_in(&lock(&s.entry.view), false, early),
+        Piece::Later("drawing", _)
+    ));
+    s.tip(108);
+    assert_eq!(s.rows(), s.expected());
+    assert_eq!(s.place(6).state, "drawn");
+}
+
+#[test]
+fn a_block_replaced_before_that_never_shows_its_first_draw() {
+    let s = Shown::new("early-replaced", 106);
+    let first = s.expected();
+    assert_eq!(s.rows(), first[..5]);
+    s.replace(105);
+    for tip in [106, 107] {
+        s.tip(tip);
+        assert_eq!(s.rows(), first[..5]);
+    }
+    s.tip(108);
+    assert_eq!(s.rows(), s.expected());
+    assert_ne!(s.expected(), first);
+}
+
+#[test]
+fn a_shown_piece_stays_until_its_block_is_read_as_another() {
+    let s = Shown::new("stays", 108);
+    let first = s.expected();
+    assert_eq!(s.rows(), first);
+    // The newest block's number can't be read.
+    *s.chain.tip_down.lock().unwrap() = true;
+    assert_eq!(s.rows(), first);
+    *s.chain.tip_down.lock().unwrap() = false;
+    // Another server answers: it is 5 behind, and has neither the block nor its claims.
+    s.tip(103);
+    assert_eq!(s.rows(), first);
+    let block = s.chain.blocks.lock().unwrap().remove(&105).unwrap();
+    s.chain.claims(7, &s.claims[..5]);
+    assert_eq!(s.rows(), first);
+    assert_eq!(s.place(6).state, "drawn");
+    // Offline, also after a restart.
+    *s.chain.down.lock().unwrap() = true;
+    assert_eq!(s.rows(), first);
+    let again = Entry::default();
+    let a = s.chain.read(&again, &s.dir);
+    assert_eq!(
+        (&a["rows"], &a["minted"]),
+        (&json!(first), &json!(7)),
+        "{a}"
+    );
+    *s.chain.down.lock().unwrap() = false;
+    // Absent, and the newest is past it: taken back.
+    s.tip(106);
+    assert_eq!(s.rows(), first[..5]);
+    assert_eq!(s.place(6).state, "drawing");
+    s.chain.blocks.lock().unwrap().insert(105, block);
+    s.chain.claims(7, &s.claims);
+    s.tip(108);
+    assert_eq!(s.rows(), first);
+    // Replaced: the new draw, also when the newest number can't be read then.
+    s.replace(105);
+    *s.chain.tip_down.lock().unwrap() = true;
+    assert_eq!(s.rows(), first[..5]);
+    assert_eq!(s.place(6).state, "unreachable");
+    *s.chain.tip_down.lock().unwrap() = false;
+    assert_eq!(s.rows(), s.expected());
+    assert_ne!(s.expected(), first);
+}
+
+#[test]
+fn an_unreadable_tip_never_shows_or_frees_a_new_piece() {
+    let s = Shown::new("no-tip", 108);
+    *s.chain.tip_down.lock().unwrap() = true;
+    assert_eq!(s.rows(), Vec::<u32>::new());
+    assert_eq!((s.place(6).row, s.place(6).state), (None, "unreachable"));
+    assert!(matches!(
+        piece_in(&lock(&s.entry.view), false, 0),
+        Piece::Later("unreachable", _)
+    ));
+}
+
+#[test]
+fn what_an_older_core_read_too_early_is_read_again() {
+    let s = Shown::new("older", 106);
+    let first = s.expected();
+    s.tip(108);
+    assert_eq!(s.rows(), first);
+    // As core 0.10.1 kept it: no word on how many were on top.
+    let path = s.dir.join("k.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for b in kept["blocks"].as_object_mut().unwrap().values_mut() {
+        b.as_object_mut().unwrap().remove("ready");
+    }
+    kept.as_object_mut().unwrap().remove("claims");
+    kept.as_object_mut().unwrap().remove("state");
+    std::fs::write(&path, kept.to_string()).unwrap();
+    s.tip(106);
+    let a = s.chain.read(&Entry::default(), &s.dir);
+    assert_eq!(a["rows"], json!(first[..5]));
 }

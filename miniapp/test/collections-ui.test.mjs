@@ -585,9 +585,9 @@ test('0.12.0: a copy of a random collection shows its own piece and traits once 
   // Not drawn yet: the cover, in plain words without a number, and it is looked for again.
   for (const row of [null, undefined]) {
     const waiting = { ...copy, row, piece: null };
-    assert.equal(ColUi.heldCopyPicture(waiting), 'cid://abc');
+    assert.equal(ColUi.heldCopyPicture(waiting), '', 'never the cover');
     assert.equal(ColUi.copyTitle(waiting), 'Skulls');
-    assert.equal(ColUi.completionShortLine(waiting), 'Drawing yours…');
+    assert.equal(ColUi.completionShortLine(waiting), 'Making sure your mint stays…');
     assert.equal(ColUi.copyView(waiting, null).drawing, true);
     assert.deepEqual(ColUi.copyView(waiting, pixels).values, [], 'never a piece that isn\'t known');
     assert.equal(ColUi.copyWaitsForBlock(waiting), true);
@@ -603,6 +603,8 @@ test('0.12.0: a copy of a random collection shows its own piece and traits once 
   assert.equal(ColUi.copyView({ ...reading, draw: 'drawing' }, null).waitLine, ColUi.DRAWING_LINE);
   assert.match(ColUi.copyView({ ...reading, draw: 'unreachable' }, null).waitLine, /Your NFT is safe/);
   assert.equal(ColUi.copyView(copy, null).waitLine, '');
+  assert.equal(ColUi.blockPollDue([{ ...reading, draw: 'drawing' }], 1, 19 * 60000), true, 'three blocks can take long');
+  assert.equal(ColUi.blockPollDue([{ ...copy, settled: false }], 1, 4 * 60000), false);
   // A block that can still be replaced is looked at again.
   assert.equal(ColUi.copyWaitsForBlock({ ...copy, settled: false }), true);
   assert.equal(ColUi.copyWaitsForBlock({ ...copy, settled: true }), false);
