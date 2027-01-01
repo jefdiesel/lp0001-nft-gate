@@ -288,8 +288,8 @@ impl Default for NetworkConfig {
             mint_program_v4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9".to_owned(),
             // Mint v5 (a copy for each prompt), deployed on the official 0.4.1 testnet 2026-12-29.
             mint_program_v5: "A87cJcWrp5w4t5ttMogoz6b43TKdTnFGgcBfnAeUAjj2".to_owned(),
-            // Mint v6 (random copies): filled in once it is deployed.
-            mint_program_v6: String::new(),
+            // Mint v6 (random copies), deployed on the official 0.4.1 testnet 2027-01-01.
+            mint_program_v6: "Go15JrG42mH6MdKfA82b27XD7sAdCRHF8GzbsKAoa6oL".to_owned(),
             mint_salt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591"
                 .to_owned(),
             mint_staging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r".to_owned(),

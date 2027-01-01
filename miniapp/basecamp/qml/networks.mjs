@@ -35,6 +35,7 @@ export var PIONEERS_TESTNET04 = {
     // Mint v4 (0.8.1): mint v3 plus a note on each copy, written by the minter (Completion NFTs).
     mintProgramV4: "2FrbT6PkM9En9ZkYV8CYxVwNXRRqibEsKvnv1PmXngP9",
     mintProgramV5: "A87cJcWrp5w4t5ttMogoz6b43TKdTnFGgcBfnAeUAjj2",
+    mintProgramV6: "Go15JrG42mH6MdKfA82b27XD7sAdCRHF8GzbsKAoa6oL",
     mintSalt: "2aeb0c3cf066722b0763b65443094ce9be1b5bdb7279637cdd8beef12f38f591",
     mintStaging: "GbG6rN2rRRjUmVP3oA9Z1kBW9SaFj6oBcdWdmjbAwU3r",
     // Completion collections (NFT definitions) whose copies carry a "no" field (0.8.2): each
@@ -87,6 +88,7 @@ export var NETWORKS = {
         mintProgramV3: PIONEERS_TESTNET04.mintProgramV3,
         mintProgramV4: PIONEERS_TESTNET04.mintProgramV4,
         mintProgramV5: PIONEERS_TESTNET04.mintProgramV5,
+        mintProgramV6: PIONEERS_TESTNET04.mintProgramV6,
         mintSalt: PIONEERS_TESTNET04.mintSalt,
         mintStaging: PIONEERS_TESTNET04.mintStaging,
         randomPictureCompletions: PIONEERS_TESTNET04.randomPictureCompletions,
@@ -117,6 +119,7 @@ export var NETWORKS = {
         mintProgramV3: "",
         mintProgramV4: "",
         mintProgramV5: "",
+        mintProgramV6: "",
         mintSalt: "",
         mintStaging: "",
         randomPictureCompletions: [],
@@ -297,6 +300,7 @@ export function resolveConfig(network, overrides) {
     var mintProgramV3 = String(ov.mintProgramV3 !== undefined && String(ov.mintProgramV3).trim() !== "" ? ov.mintProgramV3 : (net.mintProgramV3 || "")).trim()
     var mintProgramV4 = String(ov.mintProgramV4 !== undefined && String(ov.mintProgramV4).trim() !== "" ? ov.mintProgramV4 : (net.mintProgramV4 || "")).trim()
     var mintProgramV5 = String(ov.mintProgramV5 !== undefined && String(ov.mintProgramV5).trim() !== "" ? ov.mintProgramV5 : (net.mintProgramV5 || "")).trim()
+    var mintProgramV6 = String(ov.mintProgramV6 !== undefined && String(ov.mintProgramV6).trim() !== "" ? ov.mintProgramV6 : (net.mintProgramV6 || "")).trim()
     var mintSalt = normalizeHex32(ov.mintSalt !== undefined && String(ov.mintSalt).trim() !== "" ? ov.mintSalt : (net.mintSalt || ""))
     var mintStaging = String(ov.mintStaging !== undefined && String(ov.mintStaging).trim() !== "" ? ov.mintStaging : (net.mintStaging || "")).trim()
     var roomProgram = String(ov.roomProgram !== undefined && String(ov.roomProgram).trim() !== "" ? ov.roomProgram : (net.roomProgram || "")).trim()
@@ -339,6 +343,7 @@ export function resolveConfig(network, overrides) {
         mintProgramV3: isBase58Id(mintProgramV3) ? mintProgramV3 : "",
         mintProgramV4: isBase58Id(mintProgramV4) ? mintProgramV4 : "",
         mintProgramV5: isBase58Id(mintProgramV5) ? mintProgramV5 : "",
+        mintProgramV6: isBase58Id(mintProgramV6) ? mintProgramV6 : "",
         mintSalt: mintSalt,
         mintStaging: mintStaging,
         randomPictureCompletions: randomPictureCompletions,
