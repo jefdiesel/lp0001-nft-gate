@@ -611,3 +611,35 @@ fn a_damaged_file_is_never_written_over() {
         "{half"
     );
 }
+
+/// A random collection's copy is sent by the name everyone sees, never by the claim's number.
+#[test]
+fn a_drawn_copy_is_sent_by_its_pieces_name() {
+    let dir = temp_dir("send-drawn");
+    let mut mint = crate::drawn::DrawnMint {
+        name: "Skulls".into(),
+        config: id(CONFIG),
+        definition: id(DEF),
+        holding: id(MINE),
+        number: 7,
+        landed: true,
+        piece: "Skulls #254".into(),
+        piece_row: Some(253),
+        ..Default::default()
+    };
+    let write = |m: &crate::drawn::DrawnMint| {
+        std::fs::write(
+            dir.join("drawn-mints.json"),
+            serde_json::to_vec(&json!([m])).unwrap(),
+        )
+        .unwrap();
+        copy_in(&dir, &id(MINE)).unwrap().0
+    };
+    let copy = write(&mint);
+    assert_eq!(title(&copy), "Skulls #254");
+    assert_eq!(copy.copy_number, 0);
+    // Not drawn yet: the collection's name alone.
+    mint.piece = String::new();
+    mint.piece_row = None;
+    assert_eq!(title(&write(&mint)), "Skulls");
+}
