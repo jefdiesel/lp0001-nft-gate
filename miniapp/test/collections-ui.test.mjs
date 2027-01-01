@@ -567,25 +567,30 @@ test('a picture of the wrong size is refused in plain words (0.10.8)', () => {
 });
 
 test('0.12.0: a copy of a random collection shows its own piece and traits once it is drawn', () => {
-  const copy = { name: 'Skulls', copy_number: 7, uri: 'cid://abc', records_copies: true, random: true, row: 903, block: 9 };
-  assert.equal(ColUi.heldCopyPicture(copy), 'cid://abc#row=903');
-  assert.equal(ColUi.completionShortLine(copy), 'Piece 904');
-  const pixels = { piece: { row: 903, of: 1111, name: 'Skulls #904', own_name: false, traits: [{ name: 'Bone', value: 'Gold', share: '12 of 1,111' }] } };
+  const copy = { name: 'Skulls', copy_number: 7, uri: 'cid://abc', records_copies: true, random: true, row: 127, piece: 'Skulls #128', block: 9 };
+  assert.equal(ColUi.heldCopyPicture(copy), 'cid://abc#row=127');
+  const pixels = { piece: { row: 127, of: 1111, name: 'Skulls #128', own_name: false, traits: [{ name: 'Bone', value: 'Gold', share: '12 of 1,111' }] } };
+  // One name everywhere, the collection's own app's too; the claim's number never beside a #.
   const v = ColUi.copyView(copy, pixels);
-  assert.equal(v.title, 'Skulls · #7');
-  assert.deepEqual(v.values, [{ label: 'Piece', value: '904 of 1,111' }, { label: 'Bone', value: 'Gold (12 of 1,111)' }]);
+  assert.equal(v.title, 'Skulls #128');
+  assert.equal(ColUi.copyTitle({ ...copy, piece: 'Old Grin' }), 'Old Grin');
+  assert.equal(ColUi.copyTitle({ ...copy, piece: null }), 'Skulls #128');
+  assert.equal(ColUi.completionShortLine(copy), 'Minted 7th');
+  assert.equal(ColUi.holdsLine([copy]), 'You hold Skulls #128');
+  assert.equal(ColUi.ownCopyCards([{ ...copy, config: '8pen1bv4Fbw6rQGmh87iV9hHJmbWWWLJr4qPfZ9iz6yN', holding: '8pen1bv4Fbw6rQGmh87iV9hHJmbWWWLJr4qPfZ9iz6yN' }], '8pen1bv4Fbw6rQGmh87iV9hHJmbWWWLJr4qPfZ9iz6yN')[0].numberLine, 'Skulls #128');
+  assert.deepEqual(v.values, [{ label: 'Minted', value: '7th of 1,111' }, { label: 'Bone', value: 'Gold (12 of 1,111)' }]);
   assert.equal(v.drawing, false);
   assert.equal(ColUi.copyWaitsForBlock(copy), false);
-  assert.deepEqual(ColUi.copyView(copy, null).values, []);
-  // Not drawn yet: the cover, in plain words, and it is looked for again.
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 101, 111, 1002].map(ColUi.mintedOrder), ['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '101st', '111th', '1,002nd']);
+  // Not drawn yet: the cover, in plain words without a number, and it is looked for again.
   for (const row of [null, undefined]) {
-    const waiting = { ...copy, row };
+    const waiting = { ...copy, row, piece: null };
     assert.equal(ColUi.heldCopyPicture(waiting), 'cid://abc');
-    assert.equal(ColUi.completionShortLine(waiting), 'Being drawn…');
+    assert.equal(ColUi.copyTitle(waiting), 'Skulls');
+    assert.equal(ColUi.completionShortLine(waiting), 'Drawing yours…');
     assert.equal(ColUi.copyView(waiting, null).drawing, true);
     assert.deepEqual(ColUi.copyView(waiting, pixels).values, [], 'never a piece that isn\'t known');
     assert.equal(ColUi.copyWaitsForBlock(waiting), true);
   }
   assert.equal(ColUi.heldCopyPicture({ ...copy, row: 0 }), 'cid://abc#row=0');
-  assert.deepEqual(ColUi.pieceRows({ row: 0, of: 1, own_name: true, name: 'Goldie' }), [{ label: 'Name', value: 'Goldie' }]);
 });

@@ -387,7 +387,7 @@ fn copy_in(data_dir: &Path, holding: &str) -> Option<(HeldCopyRecord, String)> {
         crate::drawn::load(data_dir)
             .into_iter()
             .find(|m| m.landed && m.holding == holding)
-            .map(|m| (m.held_copy(), String::new()))
+            .map(|m| (m.copy_to_send(), String::new()))
     };
     listed
         .or_else(prompted)

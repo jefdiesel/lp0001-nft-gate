@@ -1290,6 +1290,33 @@ pub fn load_cid_pixels(
     ))
 }
 
+/// The name of a collection's row: from its parts, or its number where the file has none. None:
+/// the file can't be read now. A file's parts are read once for as long as the app is open.
+pub fn piece_name(cfg: &NetworkConfig, uri: &str, collection: &str, row: u32) -> Option<String> {
+    type Known = Vec<(String, Option<std::sync::Arc<crate::parts::Kit>>)>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Vec::new());
+    let (_, canonical) = decode_cid(uri).ok()?;
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let name = |kit: &Option<std::sync::Arc<crate::parts::Kit>>| match kit {
+        Some(kit) => kit.name(row),
+        None => crate::parts::numbered(collection, row),
+    };
+    if let Some((_, kit)) = known().iter().find(|(c, _)| *c == canonical) {
+        return Some(name(kit));
+    }
+    let file = fetch_chunk_file_with(uri, &cfg.chunk_programs, rpc_get_tx(cfg.rpc.trim())).ok()?;
+    let kit = match crate::parts::Kit::read(&file.bytes) {
+        Ok(kit) => Some(std::sync::Arc::new(kit)),
+        Err(e) if e == crate::parts::NOT_PARTS => None,
+        Err(_) => return None,
+    };
+    let found = name(&kit);
+    let mut known = known();
+    known.truncate(3);
+    known.insert(0, (canonical, kit));
+    Some(found)
+}
+
 /// `cid_pixels` for `cid://FILE#row=N`: one copy of a generative collection (parts.rs), with
 /// `piece`, what it is and its traits.
 fn load_piece_pixels(

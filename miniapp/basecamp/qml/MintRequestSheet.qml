@@ -54,7 +54,7 @@ Rectangle {
     property var pictureArt: null
     // How the claim ended (the answer), or null.
     property var said: null
-    readonly property var got: random ? MintUi.gotRows(said, pictureArt) : []
+    readonly property var got: random ? MintUi.gotRows(said, pictureArt, quote ? quote.collection.copies : 0) : []
     onGotChanged: if (got.length > 0 && pieceLate.running) { pieceLate.stop(); landed() }
     // Draws `pictureUri` at `side` pixels (Main's own picture box).
     property Component picture: null

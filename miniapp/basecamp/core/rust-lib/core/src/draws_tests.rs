@@ -322,7 +322,11 @@ fn other_accounts_are_refused() {
     v5[0] = 3;
     assert!(v6::decode_config(&v5, PROGRAM, &chain.config).is_err());
     let d = dir("refused");
-    let cfg = NetworkConfig::default();
+    // A network without the program is refused before anything is read.
+    let cfg = NetworkConfig {
+        mint_program_v6: String::new(),
+        ..NetworkConfig::default()
+    };
     assert_eq!(all(&d, &cfg, &chain.config)["error"], OFF);
     chain.accounts.lock().unwrap().clear();
     let entry = Entry::default();

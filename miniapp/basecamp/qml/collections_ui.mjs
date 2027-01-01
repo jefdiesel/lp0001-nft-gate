@@ -677,16 +677,35 @@ export function waitsForDraw(copy) {
     return c.random === true && (c.row === null || c.row === undefined)
 }
 
-export var DRAWING_LINE = "Which one it is isn't out yet. It shows here by itself, usually within a minute."
+export var DRAWING_LINE = "Your mint is on chain. Drawing yours… It shows here by itself, usually within a minute."
 
-// What a piece is, from the `piece` its picture came with: its number in the collection, its own
-// name and its traits, with how many have each.
+// The one name of a random collection's piece, as the collection's own app says it: its own name,
+// else "Skulls #128" (its place in the collection). Until it is drawn, the collection's name.
+// The claim's number never stands beside it.
+export function pieceTitle(copy) {
+    var c = copy || {}
+    if (waitsForDraw(c)) return cleanText(c.name, MAX_NAME_BYTES)
+    var name = cleanText(c.piece, 120)
+    return name !== "" ? name : cleanText(c.name, MAX_NAME_BYTES) + " #" + String(Number(c.row) + 1)
+}
+
+// "Minted 7th" ("" without a number).
+export function mintedOrder(number) {
+    var n = Math.floor(Number(number) || 0)
+    if (n < 1) return ""
+    var two = n % 100, one = n % 10
+    return formatNumber(n) + (two >= 11 && two <= 13 ? "th" : one === 1 ? "st" : one === 2 ? "nd" : one === 3 ? "rd" : "th")
+}
+
+export function mintedRow(number, of) {
+    var order = mintedOrder(number)
+    return order === "" ? [] : [{ label: "Minted", value: order + (Number(of) > 1 ? " of " + formatNumber(of) : "") }]
+}
+
+// A piece's traits, from the `piece` its picture came with, with how many have each.
 export function pieceRows(piece) {
     var p = piece && typeof piece === "object" ? piece : {}
     var rows = []
-    if (p.own_name === true) rows.push({ label: "Name", value: cleanText(p.name, 120) })
-    var n = Number(p.row), of = Number(p.of)
-    if (n >= 0 && of > 1) rows.push({ label: "Piece", value: formatNumber(n + 1) + " of " + formatNumber(of) })
     var traits = Array.isArray(p.traits) ? p.traits : []
     for (var i = 0; i < traits.length && i < 64; i++) {
         var t = traits[i] || {}
@@ -738,8 +757,8 @@ export function completionLine(copy) {
 // The run on a card: "Score 9,840 · 8:41.62" ("" when it has no readable note); a game NFT's
 // rows (0.9.0): "Game 501 · Score 501 to 156 · Darts 9".
 export function completionShortLine(copy) {
-    if (waitsForDraw(copy)) return "Being drawn…"
-    if (copy && copy.random === true) return "Piece " + formatNumber(Number(copy.row) + 1)
+    if (waitsForDraw(copy)) return "Drawing yours…"
+    if (copy && copy.random === true) return "Minted " + mintedOrder(copy.copy_number)
     var made = copyRows(copy)
     if (made.length === 1 && made[0].label === "Prompt") return "“" + made[0].value + "”"
     var note = completionNote(copy)
@@ -761,6 +780,7 @@ function runShortLine(score, time) {
 // "Santa Run Completion · #1" ("· #N" only once its number is known).
 export function copyTitle(copy) {
     var c = copy || {}
+    if (c.random === true) return pieceTitle(c)
     var n = Math.floor(Number(c.copy_number) || 0)
     return cleanText(c.name, MAX_NAME_BYTES) + (n > 0 ? " · #" + n : "")
 }
@@ -828,7 +848,7 @@ export function copyView(copy, pixels) {
             { label: "Lives lost", value: formatNumber(lost) }
         ])
     } else if (copy.random === true) {
-        values = pieceRows(pixels && !waitsForDraw(copy) ? pixels.piece : null)
+        if (!waitsForDraw(copy)) values = mintedRow(copy.copy_number, pixels && pixels.piece ? pixels.piece.of : 0).concat(pieceRows(pixels ? pixels.piece : null))
     } else {
         // A game NFT's labelled rows (0.9.0), in the note's order.
         values = copyRows(copy)
@@ -890,6 +910,10 @@ export function collectionViewKind(item, isList) {
 export function holdsLine(held) {
     var list = Array.isArray(held) ? held : []
     if (list.length === 0) return "You hold no copy of this collection yet."
+    if (list[0] && list[0].random === true) {
+        var drawn = list.filter(function(c) { return !waitsForDraw(c) }).slice(0, 6).map(pieceTitle)
+        return "You hold " + (drawn.length === list.length ? drawn.join(", ") : formatNumber(list.length) + (list.length === 1 ? " copy" : " copies"))
+    }
     var nums = []
     for (var i = 0; i < list.length; i++) {
         var n = Math.floor(Number(list[i] && list[i].copy_number) || 0)
@@ -1098,9 +1122,9 @@ export function ownCopyCards(heldCopies, config) {
         var c = held[i]
         var n = Math.floor(Number(c.copy_number) || 0)
         var note = completionNote(c)
-        out.push({ key: "h" + stripPrefix(c.holding), number: n, numberLine: n > 0 ? "#" + n : "Your copy",
+        out.push({ key: "h" + stripPrefix(c.holding), number: n, numberLine: c.random === true ? pieceTitle(c) : n > 0 ? "#" + n : "Your copy",
             character: note ? note.character : "", traitLine: note ? traitCardLine(note.traits) : "",
-            runLine: note ? runShortLine(note.score, note.time) : rowsLine(copyRows(c)),
+            runLine: c.random === true ? completionShortLine(c) : note ? runShortLine(note.score, note.time) : rowsLine(copyRows(c)),
             printedTo: "", account: "", picture: heldCopyPicture(c), yours: true, holding: stripPrefix(c.holding),
             status: c.unchecked === true ? UNCHECKED_LINE : "", printed: true })
     }
@@ -1316,7 +1340,7 @@ export function mergeCollectionsList(rawList, heldCopies, ownActor) {
             isYours: isYours,
             heldCopy: held,
             // 0 = not known (a claim that landed after the app stopped waiting).
-            heldCopyNumber: held ? Math.max(0, Math.floor(Number(held.copy_number || held.copyNumber || 0))) : 0,
+            heldCopyNumber: held && held.random !== true ? Math.max(0, Math.floor(Number(held.copy_number || held.copyNumber || 0))) : 0,
             // Mint v2: copies have numbers on chain and may each have their own picture.
             recordsCopies: item.records_copies === true,
             copiesLine: minter !== "" ? printedLine(minted) : copiesCountLine(minted, copies),

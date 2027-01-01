@@ -6358,7 +6358,7 @@ Item {
                                     border.color: heldCardArea.containsMouse || activeFocus ? look.brass : look.line
                                     activeFocusOnTab: true
                                     Accessible.role: Accessible.Button
-                                    Accessible.name: String(modelData.name || "NFT") + " #" + String(modelData.copy_number || "")
+                                    Accessible.name: modelData.random === true ? ColUi.copyTitle(modelData) : String(modelData.name || "NFT") + " #" + String(modelData.copy_number || "")
                                     Keys.onReturnPressed: root.openCopyView(heldCard.modelData.holding, "copies")
                                     Keys.onSpacePressed: root.openCopyView(heldCard.modelData.holding, "copies")
 
@@ -6372,7 +6372,7 @@ Item {
                                             crop: true
                                             cornerColor: heldCard.color
                                             pixels: root.cidArtCache[heldCard.picUri] || null
-                                            fallbackLabel: Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
+                                            fallbackLabel: modelData.random !== true && Number(modelData.copy_number || 0) > 0 ? "#" + String(modelData.copy_number) : "NFT"
                                         }
 
                                         Text {

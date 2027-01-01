@@ -100,7 +100,7 @@ test('a claim sent, or maybe sent, before a restart is shown: the newest one', (
 test('0.12.0: a random collection is asked for without a prompt', () => {
   const p = MintUi.plain({ version: '1', config: ' Cfg ' });
   assert.equal(MintUi.coreArgs(p, false), '{"version":"1","config":"Cfg"}');
-  assert.deepEqual(MintUi.answer(false, 'cancelled', 'x', p), { ok: false, state: 'cancelled', message: 'x', config: 'Cfg', holding: '', number: 0, row: null, tx: '' });
+  assert.deepEqual(MintUi.answer(false, 'cancelled', 'x', p), { ok: false, state: 'cancelled', message: 'x', config: 'Cfg', holding: '', number: 0, row: null, piece: null, tx: '' });
   // With a prompt, all as before.
   const old = { version: '1', config: 'Cfg', prompt: 'pink' };
   assert.equal(MintUi.coreArgs(old, true), '{"version":"1","config":"Cfg","prompt":"pink","again":true}');

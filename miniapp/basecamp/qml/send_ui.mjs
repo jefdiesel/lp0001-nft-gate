@@ -36,8 +36,8 @@ function lez(v) { return formatNumber(String(v)) + " LEZ" }
 export function staysLine(copy, ownPicture) {
     var c = copy || {}
     var parts = []
-    if (Number(c.copy_number || 0) > 0) parts.push("number")
-    if (ownPicture) parts.push("own picture")
+    if (c.random !== true && Number(c.copy_number || 0) > 0) parts.push("number")
+    if (ownPicture || c.random === true) parts.push("own picture")
     if (c.prompt) parts.push("words")
     if (c.completion) parts.push("game details")
     if (parts.length === 0) return ""

@@ -36,6 +36,9 @@ const CLAIM_BYTES: u128 = 1_350;
 /// How long a landed claim waits for its draw before it is answered without.
 const DRAW_WITHIN: Duration = Duration::from_secs(90);
 
+/// A claim that landed, while its draw isn't out.
+pub const DRAWING: &str = "Your mint is on chain. Drawing yours…";
+const NOT_DRAWN: &str = "Your mint is on chain. Yours is still being drawn.";
 pub const HELPER: &str =
     "This needs the helper that comes with Logos Pioneers 0.12.0. Update or reopen Logos Pioneers.";
 pub const HAS_PRICE: &str =
@@ -71,9 +74,23 @@ pub struct DrawnMint {
     /// The holding's nonce before that send: past it, the claim can't land any more.
     pub holding_nonce: Option<u64>,
     pub landed: bool,
+    /// The name of its piece, and the row that name is for ("": not read yet).
+    pub piece: String,
+    pub piece_row: Option<u32>,
 }
 
 impl DrawnMint {
+    /// This copy as it is sent: by the name of its piece, which everyone sees, never by the
+    /// claim's number.
+    pub(crate) fn copy_to_send(&self) -> collections::HeldCopyRecord {
+        let mut copy = self.held_copy();
+        copy.copy_number = 0;
+        if !self.piece.is_empty() {
+            copy.name = self.piece.clone();
+        }
+        copy
+    }
+
     /// This landed claim as "Your copies" keeps a copy.
     pub(crate) fn held_copy(&self) -> collections::HeldCopyRecord {
         let m = self.clone();
@@ -149,8 +166,39 @@ fn land(data_dir: &Path, m: &DrawnMint, number: u64) -> DrawnMint {
     m
 }
 
-fn landed_words(m: &DrawnMint) -> String {
-    format!("You own {} #{}.", m.name, m.number)
+/// The name of the piece a claim got, saved once it is read. None: not drawn yet.
+fn name_piece(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    m: &mut DrawnMint,
+    row: Option<u32>,
+) -> Option<String> {
+    let row = row?;
+    if m.piece.is_empty() || m.piece_row != Some(row) {
+        let read = crate::art::piece_name(cfg, &m.uri, &m.name, row);
+        m.piece_row = read.is_some().then_some(row);
+        m.piece = read.unwrap_or_else(|| crate::parts::numbered(&m.name, row));
+        // Not saved: read again next time.
+        let _ = save(data_dir, m);
+    }
+    Some(m.piece.clone())
+}
+
+/// How a landed claim is told: (its words, the answer).
+fn told(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    mut m: DrawnMint,
+    row: Option<u32>,
+) -> (String, Value) {
+    let piece = name_piece(data_dir, cfg, &mut m, row);
+    let words = match &piece {
+        Some(name) => format!("You got {name}."),
+        None => NOT_DRAWN.to_owned(),
+    };
+    let mut a = answer(true, LANDED, &words, &m, row);
+    a["piece"] = json!(piece);
+    (words, a)
 }
 
 /// The answer the asking app gets. `row` is null until it is drawn.
@@ -163,6 +211,7 @@ fn answer(ok: bool, state: &str, message: &str, m: &DrawnMint, row: Option<u32>)
         "holding": m.holding,
         "number": m.number,
         "row": row,
+        "piece": Value::Null,
         "tx": m.tx
     })
 }
@@ -301,9 +350,9 @@ pub fn quote(
         Checked::Refused(r) => return r,
         Checked::Landed(m) => {
             let row = draws::row_soon(data_dir, cfg, &m.config, m.number, Duration::ZERO);
+            let (words, answer) = told(data_dir, cfg, m, row);
             return json!({ "ok": true, "already": true, "state": LANDED,
-                "message": landed_words(&m),
-                "answer": answer(true, LANDED, &landed_words(&m), &m, row) });
+                "message": words, "answer": answer });
         }
         Checked::Waiting(m) => {
             let words = waiting_words(&m);
@@ -366,16 +415,9 @@ pub(crate) fn claim(
         (false, words.to_owned(), a, m)
     };
     let landed = |m: DrawnMint| {
-        say(
-            "drawing",
-            &format!(
-                "It's yours: number {}. Which one it is shows in about half a minute…",
-                m.number
-            ),
-        );
+        say("drawing", DRAWING);
         let row = draws::row_soon(&dir, cfg, &m.config, m.number, DRAW_WITHIN);
-        let words = landed_words(&m);
-        let a = answer(true, LANDED, &words, &m, row);
+        let (words, a) = told(&dir, cfg, m.clone(), row);
         (true, words, a, m)
     };
     let waiting = |m: DrawnMint| {
@@ -478,8 +520,8 @@ pub fn on_their_way(data_dir: &Path, now: u64) -> Vec<Value> {
         .collect()
 }
 
-/// This wallet's copies for "Your copies", each read on chain again, with its `row` (null while
-/// it is being drawn) and `draw` ("drawn", or why not).
+/// This wallet's copies for "Your copies", each read on chain again, with its `row` and
+/// `piece` (its name; both null while it is being drawn) and `draw` ("drawn", or why not).
 pub fn copies_with<F>(data_dir: &Path, cfg: &NetworkConfig, view: F) -> Vec<Value>
 where
     F: Fn(&str, &str) -> Result<Option<Vec<u8>>, String> + Sync,
@@ -501,6 +543,8 @@ where
             s["random"] = json!(true);
             s["row"] = drawn["row"].clone();
             s["draw"] = drawn["state"].clone();
+            let row = drawn["row"].as_u64().and_then(|r| u32::try_from(r).ok());
+            s["piece"] = json!(name_piece(data_dir, cfg, &mut m, row));
         }
         shown
     })

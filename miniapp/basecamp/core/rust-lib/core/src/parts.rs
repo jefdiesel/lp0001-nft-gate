@@ -164,6 +164,14 @@ impl Kit {
         })
     }
 
+    /// What every app calls a row: its own name, or "<collection> #<row + 1>".
+    #[must_use]
+    pub fn name(&self, row: u32) -> String {
+        let own = self.names.get(row as usize).filter(|n| !n.is_empty());
+        own.cloned()
+            .unwrap_or_else(|| numbered(&self.collection, row))
+    }
+
     /// (layer, value) of each trait a row has.
     fn traits(&self, row: u32) -> Result<Vec<(&str, &str)>, String> {
         let row = self
@@ -228,13 +236,17 @@ impl Kit {
             })
             .collect();
         let own = self.names.get(row as usize).filter(|n| !n.is_empty());
-        let name = own
-            .cloned()
-            .unwrap_or_else(|| format!("{} #{}", self.collection, u64::from(row) + 1));
+        let name = self.name(row);
         Ok(
             json!({ "row": row, "name": name, "of": self.rows.len(), "own_name": own.is_some(), "traits": traits }),
         )
     }
+}
+
+/// A piece without a name of its own: "Skulls #128" for row 127.
+#[must_use]
+pub fn numbered(collection: &str, row: u32) -> String {
+    format!("{collection} #{}", u64::from(row) + 1)
 }
 
 /// 1234567 as "1,234,567".

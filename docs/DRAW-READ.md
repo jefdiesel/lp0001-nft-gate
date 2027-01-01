@@ -47,7 +47,9 @@ Both answer within about 2 seconds and go on reading in the background, so ask a
 Ask with `{"version": "1", "config": "…"}` and no `prompt`. Logos Pioneers shows its sheet and answers:
 
 ```json
-{"ok": true, "state": "landed", "message": "You own Skulls #7.", "config": "…", "number": 7, "row": 903, "holding": "…", "tx": "…"}
+{"ok": true, "state": "landed", "message": "You got Skulls #904.", "config": "…", "number": 7, "row": 903, "piece": "Skulls #904", "holding": "…", "tx": "…"}
 ```
 
-The sheet waits about a minute for the draw. If it isn't there by then, `row` is `null` and the claim is still landed: ask `draw_row` later. Other states: `working` (sent, not in a block yet), `cancelled`, `refused`. In all of them `row` is `null`.
+`piece` is the one name of what the person got: the collection's own name for that row, else `<collection> #<row + 1>`. Show that name, never the claim's `number` with a `#`.
+
+The sheet waits about a minute for the draw. If it isn't there by then, `row` and `piece` are `null` and the claim is still landed: ask `draw_row` later. Other states: `working` (sent, not in a block yet), `cancelled`, `refused`. In all of them `row` is `null`.

@@ -3,7 +3,7 @@
 // over a collection and what the person typed; Logos Pioneers shows one sheet and claims the
 // copy. Pure Qt 6.9.2 / 6.11 V4 JavaScript (no ?., ??, BigInt, generators, async/await, class).
 
-import { appTitle, cleanText, drawnPicture, formatNumber, pieceRows, pieceUri, shortAccount } from "./collections_ui.mjs"
+import { appTitle, cleanText, drawnPicture, formatNumber, mintedRow, pieceRows, pieceUri, shortAccount } from "./collections_ui.mjs"
 
 export var INTENT = "lez.nft.mint"
 // Basecamp gives a provider 10 minutes to answer: answer by 9.
@@ -14,7 +14,7 @@ export var CHECKING = "Checking that this one is free…"
 // A random collection (0.12.0): the request has no prompt, and which one it is comes out after.
 export var CHECKING_RANDOM = "Checking the collection…"
 export var RANDOM_NOTE = "Which one you get is random. It shows about half a minute after your claim is in."
-export var NOT_DRAWN_YET = "Which one it is isn't out yet. It shows in Logos Pioneers → Collections once it is."
+export var NOT_DRAWN_YET = "It shows in Logos Pioneers → Collections once it is drawn."
 export var READING_PIECE = "Getting its picture…"
 export var STARTING = "Starting your claim…"
 export var NO_CORE = "Logos Pioneers didn't answer. Nothing was sent. Try again in a minute."
@@ -64,7 +64,7 @@ export function plain(params) {
 }
 
 export function answer(ok, state, message, p) {
-    if (p.prompt === "") return { ok: ok, state: state, message: message, config: p.config, holding: "", number: 0, row: null, tx: "" }
+    if (p.prompt === "") return { ok: ok, state: state, message: message, config: p.config, holding: "", number: 0, row: null, piece: null, tx: "" }
     return { ok: ok, state: state, message: message, config: p.config, prompt: p.prompt, words: "", holding: "", number: 0, tx: "" }
 }
 
@@ -107,8 +107,8 @@ export function randomPicture(quote, said) {
 }
 
 // What the claim `said` got: [{label, value}], from its picture once that is read.
-export function gotRows(said, pixels) {
-    return said && said.state === "landed" && typeof said.row === "number" && pixels ? pieceRows(pixels.piece) : []
+export function gotRows(said, pixels, of) {
+    return said && said.state === "landed" && typeof said.row === "number" && pixels ? mintedRow(said.number, of).concat(pieceRows(pixels.piece)) : []
 }
 
 // `model` is sheet()'s, null until the core has answered.

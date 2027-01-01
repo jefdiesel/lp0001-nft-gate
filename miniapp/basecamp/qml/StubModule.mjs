@@ -188,7 +188,7 @@ var STUB_SEND_WAITS = "Sent, and not in a block yet. Don't send it again: this p
 // A copy of a random collection, as the core lists it (0.12.0; core 0.10.0).
 function stubRandomCopy(holding, number, row, draw) {
     return { config: STUB_COL_CFG_2, definition: STUB_COL_DEF_2, name: "Skulls", uri: STUB_ART_CID, holding: holding, copy_number: number,
-        tx: STUB_TX, block: 52114, records_copies: true, completion: null, random: true, row: row, draw: draw, verified_on_chain: true, unchecked: false }
+        tx: STUB_TX, block: 52114, records_copies: true, completion: null, random: true, row: row, piece: row === null ? null : "Skulls #" + (row + 1), draw: draw, verified_on_chain: true, unchecked: false }
 }
 
 // The held copy a view stub screen opens ("" for none).

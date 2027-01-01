@@ -284,10 +284,15 @@ fn a_claim_lands_and_is_drawn() {
         .unwrap();
     assert_eq!(a["state"], LANDED, "{job}");
     assert_eq!((&a["number"], &a["row"]), (&json!(1), &json!(row)), "{a}");
-    assert_eq!(a["message"], "You own Skulls #1.");
+    let name = format!("Skulls #{}", row + 1);
+    assert_eq!(a["piece"], name);
+    assert_eq!(a["message"], format!("You got {name}."));
+    let sent = load(&w.dir)[0].copy_to_send();
+    assert_eq!((sent.name, sent.copy_number), (name.clone(), 0));
     let state: Value = serde_json::from_str(&core.collections_state()).unwrap();
     assert_eq!(state["copies"][0]["row"], row, "{state}");
     assert_eq!(state["copies"][0]["draw"], "drawn");
+    assert_eq!(state["copies"][0]["piece"], name);
     let one: Value = serde_json::from_str(&core.draw_row(&w.config(), "1")).unwrap();
     assert_eq!((&one["row"], &one["state"]), (&json!(row), &json!("drawn")));
     let all: Value = serde_json::from_str(&core.draws(&w.config())).unwrap();
