@@ -9,7 +9,10 @@ fn vectors() -> Value {
 }
 
 fn bytes<const N: usize>(v: &Value) -> [u8; N] {
-    hex::decode(v.as_str().unwrap()).unwrap().try_into().unwrap()
+    hex::decode(v.as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap()
 }
 
 /// A chain with one collection on it.
@@ -60,9 +63,17 @@ impl Chain {
         for b in case["blocks"].as_array().unwrap() {
             let id = b["id"].as_u64().unwrap();
             let t = b["timestamp_ms"].as_u64().unwrap();
-            chain.blocks.lock().unwrap().insert(id, (bytes(&b["hash"]), t));
+            chain
+                .blocks
+                .lock()
+                .unwrap()
+                .insert(id, (bytes(&b["hash"]), t));
             let round = b["round"].as_u64().unwrap();
-            chain.rounds.lock().unwrap().insert(round, bytes(&b["signature"]));
+            chain
+                .rounds
+                .lock()
+                .unwrap()
+                .insert(round, bytes(&b["signature"]));
             claims.extend(vec![id; b["claims"].as_u64().unwrap() as usize]);
         }
         chain.now.store(u64::MAX / 2, Ordering::Relaxed);
@@ -186,7 +197,10 @@ fn a_whole_collection_is_read_once() {
     let a = chain.read(&entry, &d);
     println!("1,111 claims read and dealt in {:?}", started.elapsed());
     assert_eq!(a["state"], "complete");
-    assert_eq!((a["drawn"].as_u64(), a["settled"].as_u64()), (Some(1111), Some(1111)));
+    assert_eq!(
+        (a["drawn"].as_u64(), a["settled"].as_u64()),
+        (Some(1111), Some(1111))
+    );
     let mut rows: Vec<u64> = serde_json::from_value(a["rows"].clone()).unwrap();
     rows.sort_unstable();
     assert_eq!(rows, (0..1111).collect::<Vec<u64>>());
@@ -211,13 +225,19 @@ fn nothing_is_guessed_before_its_round_is_out() {
     let out = v6::round_out_ms(case["blocks"][0]["round"].as_u64().unwrap());
     chain.now.store(out, Ordering::Relaxed);
     let a = chain.read(&entry, &d);
-    assert_eq!((a["state"].as_str(), a["drawn"].as_u64()), (Some("drawing"), Some(1)));
+    assert_eq!(
+        (a["state"].as_str(), a["drawn"].as_u64()),
+        (Some("drawing"), Some(1))
+    );
     assert_eq!(a["message"], "6 pieces are still being drawn.");
     assert_eq!(chain.round_reads.lock().unwrap().len(), 1);
     let view = lock(&entry.view).clone();
     assert_eq!(row_answer("c", 1, &view, false)["state"], "drawn");
     let two = row_answer("c", 2, &view, false);
-    assert_eq!((two["state"].as_str(), &two["row"]), (Some("drawing"), &Value::Null));
+    assert_eq!(
+        (two["state"].as_str(), &two["row"]),
+        (Some("drawing"), &Value::Null)
+    );
     assert_eq!(row_answer("c", 8, &view, false)["ok"], false);
     // All out.
     chain.now.store(out + 60_000, Ordering::Relaxed);
@@ -234,12 +254,21 @@ fn servers_that_fail_or_lie_give_no_row() {
     let entry = Entry::default();
     *chain.down.lock().unwrap() = true;
     let a = chain.read(&entry, &d);
-    assert_eq!((a["state"].as_str(), a["message"].as_str()), (Some("unreachable"), Some(NO_CHAIN)));
+    assert_eq!(
+        (a["state"].as_str(), a["message"].as_str()),
+        (Some("unreachable"), Some(NO_CHAIN))
+    );
     *chain.down.lock().unwrap() = false;
     *chain.drand_down.lock().unwrap() = true;
     let a = chain.read(&entry, &d);
-    assert_eq!((a["minted"].as_u64(), a["drawn"].as_u64()), (Some(7), Some(0)));
-    assert_eq!((a["state"].as_str(), a["message"].as_str()), (Some("unreachable"), Some(NO_DRAND)));
+    assert_eq!(
+        (a["minted"].as_u64(), a["drawn"].as_u64()),
+        (Some(7), Some(0))
+    );
+    assert_eq!(
+        (a["state"].as_str(), a["message"].as_str()),
+        (Some("unreachable"), Some(NO_DRAND))
+    );
     *chain.drand_down.lock().unwrap() = false;
     // A signature of another round is no round.
     let good = chain.rounds.lock().unwrap().clone();
@@ -261,7 +290,10 @@ fn a_replaced_block_is_drawn_again() {
     let entry = Entry::default();
     chain.last_final.store(101, Ordering::Relaxed);
     let a = chain.read(&entry, &d);
-    assert_eq!((a["state"].as_str(), a["settled"].as_u64()), (Some("complete"), Some(1)));
+    assert_eq!(
+        (a["state"].as_str(), a["settled"].as_u64()),
+        (Some("complete"), Some(1))
+    );
     let claims = [101, 102, 102, 102, 102, 105, 105];
     assert_eq!(a["rows"], json!(chain.expected(7, &claims)));
     // 102 and all after it are replaced.
@@ -326,7 +358,9 @@ fn live_blocks_and_rounds() {
     let blocks = in_parallel(&ids, |id| block_of(&net, *id).unwrap().unwrap());
     println!("200 blocks in {:?}", started.elapsed());
     let started = Instant::now();
-    let got = in_parallel(&blocks, |b| net.round(v6::round_for(b.timestamp_ms)).unwrap());
+    let got = in_parallel(&blocks, |b| {
+        net.round(v6::round_for(b.timestamp_ms)).unwrap()
+    });
     println!("200 rounds in {:?}", started.elapsed());
     assert!(got.iter().all(Option::is_some));
     assert_eq!(net.round(v6::round_for(now_ms()) + 1_000).unwrap(), None);

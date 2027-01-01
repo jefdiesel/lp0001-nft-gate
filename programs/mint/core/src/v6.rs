@@ -238,9 +238,7 @@ pub fn allowlist_root(list: &[(AccountId, u32)]) -> Option<[u8; 32]> {
 pub fn allowlist_proof(list: &[(AccountId, u32)], index: usize) -> Option<Vec<[u8; 32]>> {
     let (wallet, allowance) = list.get(index)?;
     let mut level = sorted_leaves(list);
-    let mut at = level
-        .binary_search(&allow_leaf(wallet, *allowance))
-        .ok()?;
+    let mut at = level.binary_search(&allow_leaf(wallet, *allowance)).ok()?;
     let mut proof = Vec::new();
     while level.len() > 1 {
         if let Some(side) = level.get(at ^ 1) {

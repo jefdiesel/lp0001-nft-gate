@@ -112,9 +112,10 @@ impl Kit {
             && raw.rows.len() <= MAX_ROWS;
         let rows = raw.rows.iter().all(|row| {
             row.len() == raw.layers.len()
-                && row.iter().zip(&raw.layers).all(|(v, l)| {
-                    *v == -1 || usize::try_from(*v).is_ok_and(|v| v < l.values.len())
-                })
+                && row
+                    .iter()
+                    .zip(&raw.layers)
+                    .all(|(v, l)| *v == -1 || usize::try_from(*v).is_ok_and(|v| v < l.values.len()))
         });
         let texts = short(&raw.collection)
             && raw.names.iter().all(|n| short(n))
@@ -230,7 +231,9 @@ impl Kit {
         let name = own
             .cloned()
             .unwrap_or_else(|| format!("{} #{}", self.collection, u64::from(row) + 1));
-        Ok(json!({ "row": row, "name": name, "of": self.rows.len(), "own_name": own.is_some(), "traits": traits }))
+        Ok(
+            json!({ "row": row, "name": name, "of": self.rows.len(), "own_name": own.is_some(), "traits": traits }),
+        )
     }
 }
 
@@ -283,7 +286,10 @@ mod tests {
             let got = kit.draw(n as u32).unwrap();
             assert_eq!(hex::encode(Sha256::digest(&got)), w["sha256"], "row {n}");
             let piece = kit.piece(n as u32).unwrap();
-            assert_eq!((&piece["name"], &piece["traits"]), (&w["name"], &w["traits"]));
+            assert_eq!(
+                (&piece["name"], &piece["traits"]),
+                (&w["name"], &w["traits"])
+            );
         }
         assert_eq!(wanted.len(), 5);
         assert!(kit.draw(5).is_err() && kit.piece(5).is_err());

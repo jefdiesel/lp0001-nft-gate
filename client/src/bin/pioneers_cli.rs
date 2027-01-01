@@ -2958,8 +2958,22 @@ mod tests {
     fn parses_the_random_collection_commands() {
         let p = "11111111111111111111111111111111";
         let init = [
-            "pioneers-cli", "app", "collection-init", "--wallet-dir", "/w", "--mint-program", p,
-            "--nft-program", p, "--name", "Skulls", "--copies", "7", "--uri", "cid://x", "--random",
+            "pioneers-cli",
+            "app",
+            "collection-init",
+            "--wallet-dir",
+            "/w",
+            "--mint-program",
+            p,
+            "--nft-program",
+            p,
+            "--name",
+            "Skulls",
+            "--copies",
+            "7",
+            "--uri",
+            "cid://x",
+            "--random",
         ];
         let cli = Cli::try_parse_from(init).unwrap();
         let Command::App {
@@ -2973,8 +2987,17 @@ mod tests {
         // A random collection has no minter.
         assert!(Cli::try_parse_from(init.into_iter().chain(["--minter", p])).is_err());
         let claim = [
-            "pioneers-cli", "app", "draw-claim", "--wallet-dir", "/w", "--mint-program", p,
-            "--nft-program", p, "--mint-config", p,
+            "pioneers-cli",
+            "app",
+            "draw-claim",
+            "--wallet-dir",
+            "/w",
+            "--mint-program",
+            p,
+            "--nft-program",
+            p,
+            "--mint-config",
+            p,
         ];
         assert!(Cli::try_parse_from(claim).is_ok());
     }

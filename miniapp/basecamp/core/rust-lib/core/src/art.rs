@@ -1258,9 +1258,12 @@ pub fn load_cid_pixels(
     if let Some((base, row)) = crate::parts::split_row_ref(cid_raw) {
         return match load_piece_pixels(cfg, cache, base, row, max_side) {
             // No parts: a list of pictures (row N is its picture N + 1), or one for all copies.
-            Err(e) if e == crate::parts::NOT_PARTS => {
-                load_cid_pixels(cfg, cache, &format!("{base}#{}", u64::from(row) + 1), side_arg)
-            }
+            Err(e) if e == crate::parts::NOT_PARTS => load_cid_pixels(
+                cfg,
+                cache,
+                &format!("{base}#{}", u64::from(row) + 1),
+                side_arg,
+            ),
             other => other,
         };
     }

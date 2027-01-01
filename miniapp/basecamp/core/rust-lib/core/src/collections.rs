@@ -498,7 +498,12 @@ pub(crate) fn read_exact<'a>(
     Ok(slice)
 }
 
-pub(crate) fn read_str(bytes: &[u8], pos: &mut usize, max_len: usize, label: &str) -> Result<String, String> {
+pub(crate) fn read_str(
+    bytes: &[u8],
+    pos: &mut usize,
+    max_len: usize,
+    label: &str,
+) -> Result<String, String> {
     let len_b: [u8; 4] = read_exact(bytes, pos, 4, label)?
         .try_into()
         .expect("4 bytes");

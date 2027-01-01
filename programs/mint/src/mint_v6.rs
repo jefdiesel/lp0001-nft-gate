@@ -74,7 +74,10 @@ fn init_root(input: &ReceiveInput, init: InitV6) -> Response {
     let lent = input.grants.get(&Actor::new(staging, NFT_PROGRAM)).copied();
     Response::keep_state().send(
         SyncMessage::new(
-            Actor::new(config_pda(&mint_program, &init.salt, &staging), mint_program),
+            Actor::new(
+                config_pda(&mint_program, &init.salt, &staging),
+                mint_program,
+            ),
             &MintInternalV6::InitConfig {
                 staging,
                 init: init.clone(),

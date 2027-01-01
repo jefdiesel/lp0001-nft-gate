@@ -103,7 +103,8 @@ pub fn pages(minted: u64) -> Result<[u32; 2]> {
     let page = u32::try_from(minted / DRAWS_PER_PAGE)?;
     Ok([
         page,
-        page.checked_add(1).ok_or_else(|| anyhow!("page overflow"))?,
+        page.checked_add(1)
+            .ok_or_else(|| anyhow!("page overflow"))?,
     ])
 }
 

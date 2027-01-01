@@ -263,9 +263,7 @@ fn file(data_dir: &Path, cfg: &NetworkConfig, config: &str) -> PathBuf {
         .filter(char::is_ascii_alphanumeric)
         .take(16)
         .collect();
-    data_dir
-        .join("draws")
-        .join(format!("{zone}-{config}.json"))
+    data_dir.join("draws").join(format!("{zone}-{config}.json"))
 }
 
 fn load(path: &Path) -> Known {
@@ -517,7 +515,11 @@ fn read_rest(
     for (page, list) in read.into_iter().enumerate() {
         if let Ok(Some(list)) = list {
             let full = list.len() as u64 == v6::PAGE_LEN;
-            if full && list.iter().all(|id| known.blocks.get(id).is_some_and(|b| b.settled)) {
+            if full
+                && list
+                    .iter()
+                    .all(|id| known.blocks.get(id).is_some_and(|b| b.settled))
+            {
                 known.pages.insert(page as u32, list);
             }
         }
@@ -649,7 +651,11 @@ fn row_answer(config: &str, number: u64, view: &View, reading: bool) -> Value {
             ("unclaimed", "Nobody has this one yet.".to_owned(), 15_000)
         }
         _ => match standing(view, reading) {
-            ("drawing", _, again) => ("drawing", "This piece is still being drawn.".to_owned(), again),
+            ("drawing", _, again) => (
+                "drawing",
+                "This piece is still being drawn.".to_owned(),
+                again,
+            ),
             other => other,
         },
     };

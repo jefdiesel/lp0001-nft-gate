@@ -19,8 +19,8 @@ use wallet::{
 };
 
 use super::{
-    ensure_fresh_public_account, holding_state, holds_public_key, measured,
-    nothing_sent_words, pinned::PinnedSend, public_actor_state, read_balance, wait_landed, GuardedClient,
+    ensure_fresh_public_account, holding_state, holds_public_key, measured, nothing_sent_words,
+    pinned::PinnedSend, public_actor_state, read_balance, wait_landed, GuardedClient,
     GuardedWallet, HoldingState, MeasuredSend, PinnedPlan,
 };
 
@@ -208,9 +208,7 @@ pub async fn claim_prompt_copy(
         }
     })?;
     let finished = match wait_landed(wallet, client, hash).await {
-        Ok((block, true)) => Err(anyhow!(
-            "{hash} included in block {block} but REVERTED"
-        )),
+        Ok((block, true)) => Err(anyhow!("{hash} included in block {block} but REVERTED")),
         Ok((block, false)) => Ok(block),
         Err(e) => Err(e),
     };

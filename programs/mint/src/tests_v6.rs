@@ -53,9 +53,9 @@ pub(crate) fn clock_program(input: &ReceiveInput) -> Response {
                 .to_bytes(),
             )
         }
-        ClockTick::ReadBlockId { granularity } => {
-            send_back(Reply::BlockId(clock.block_id - clock.block_id % granularity))
-        }
+        ClockTick::ReadBlockId { granularity } => send_back(Reply::BlockId(
+            clock.block_id - clock.block_id % granularity,
+        )),
         ClockTick::ReadTimestamp { granularity } => send_back(Reply::Timestamp(
             clock.timestamp - clock.timestamp % granularity,
         )),
@@ -392,7 +392,10 @@ fn v6_init_keeps_every_field_and_refuses_bad_ones() {
     assert_eq!((s.price, s.treasury), (7, TREASURY));
     assert_eq!((s.allowlist, s.wallet_limit), (Some([9; 32]), 3));
     assert_eq!((s.definition, s.master), (def(), mstr()));
-    assert_eq!((s.uri, s.description), (init.metadata.uri.clone(), init.description.clone()));
+    assert_eq!(
+        (s.uri, s.description),
+        (init.metadata.uri.clone(), init.description.clone())
+    );
     // Earlier versions' readers don't take it for one of theirs.
     let bytes = chain.actor_state(cfg(), MINT_PROGRAM);
     assert_eq!(bytes[0], 6);
@@ -407,7 +410,12 @@ fn v6_init_keeps_every_field_and_refuses_bad_ones() {
     assert!(err.contains("must be authorized"), "{err}");
 
     for (copies, fine) in [(0, false), (1, true), (1_000_000, true), (1_000_001, false)] {
-        let result = init_with(&mut new_chain(), &open(copies), Authority::Signer, vec![STAGING]);
+        let result = init_with(
+            &mut new_chain(),
+            &open(copies),
+            Authority::Signer,
+            vec![STAGING],
+        );
         assert_eq!(result.is_ok(), fine, "{copies} copies: {result:?}");
         assert!(fine || result.unwrap_err().contains("1 to 1000000 copies"));
     }
@@ -446,7 +454,9 @@ fn v6_the_price_is_paid_by_a_payer_who_signs() {
     init.price = 400;
     let mut chain = started(&init);
     chain.fund(BUYER, 1_000);
-    Claim::new(&chain, BUYER, person(1)).send(&mut chain).unwrap();
+    Claim::new(&chain, BUYER, person(1))
+        .send(&mut chain)
+        .unwrap();
     assert_eq!((chain.balance(BUYER), chain.balance(TREASURY)), (600, 400));
     assert_eq!(claimed(&chain, BUYER), 0);
 
@@ -702,9 +712,7 @@ fn v6_all_1111_rows_come_out_once() {
     let late = Claim::new(&chain, person(n + 1), person(n + 1));
     refused(&mut chain, &late, "sold out");
 
-    let hash = |tag: &str, id: u64| {
-        mint_core::sha256_parts(&[tag.as_bytes(), &id.to_le_bytes()])
-    };
+    let hash = |tag: &str, id: u64| mint_core::sha256_parts(&[tag.as_bytes(), &id.to_le_bytes()]);
     let claims: Vec<_> = (1..=COPIES)
         .map(|n| {
             assert_eq!(record(&chain, person(n)).unwrap().number, n);
@@ -886,7 +894,10 @@ fn v6_internal_messages_go_only_where_they_belong() {
     });
     let staging = Some(mint_actor(STAGING));
     assert!(call(cfg(), staging, vec![], init.clone()).is_ok());
-    call_refused(call(cfg(), other, vec![], init.clone()), "from staging actor");
+    call_refused(
+        call(cfg(), other, vec![], init.clone()),
+        "from staging actor",
+    );
     call_refused(call(person(2), staging, vec![], init), "config PDA");
 }
 

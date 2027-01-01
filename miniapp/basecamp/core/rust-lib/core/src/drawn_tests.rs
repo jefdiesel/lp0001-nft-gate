@@ -67,11 +67,14 @@ impl World {
             collections::definition_pda(MINT, &salt, &STAGING).unwrap(),
         );
         put_collection(&mut chain.lock().unwrap(), &salt, &[], price, list, limit);
-        chain.lock().unwrap().insert((PAYER.to_owned(), NATIVE.to_owned()), {
-            let mut b = 50_000_000u128.to_le_bytes().to_vec();
-            b.extend([0; 16]);
-            b
-        });
+        chain
+            .lock()
+            .unwrap()
+            .insert((PAYER.to_owned(), NATIVE.to_owned()), {
+                let mut b = 50_000_000u128.to_le_bytes().to_vec();
+                b.extend([0; 16]);
+                b
+            });
         let rpc = spawn_http_server(move |_, body| {
             let req: Value = serde_json::from_str(body).unwrap_or_default();
             if let Ok(who) = std::fs::read_to_string(at.join("claimed")) {
@@ -249,7 +252,10 @@ fn put_collection(
         p.extend(0u32.to_le_bytes());
         p.extend((blocks.len() as u32).to_le_bytes());
         blocks.iter().for_each(|id| p.extend(id.to_le_bytes()));
-        c.insert((v6::draws_pda(MINT, &config, 0).unwrap(), MINT.to_owned()), p);
+        c.insert(
+            (v6::draws_pda(MINT, &config, 0).unwrap(), MINT.to_owned()),
+            p,
+        );
     }
 }
 
@@ -258,7 +264,11 @@ fn a_claim_lands_and_is_drawn() {
     let w = World::new("drawn-land", 21, 0, false, 0);
     let mut core = w.core();
     let q = w.quote(&mut core);
-    assert_eq!((&q["ok"], &q["random"], &q["enough"]), (&json!(true), &json!(true), &json!(true)), "{q}");
+    assert_eq!(
+        (&q["ok"], &q["random"], &q["enough"]),
+        (&json!(true), &json!(true), &json!(true)),
+        "{q}"
+    );
     assert_eq!(q["collection"]["copies"], 7);
     let job = w.claim(&mut core, false);
     let a = &job["result"]["answer"];
@@ -281,9 +291,16 @@ fn a_claim_lands_and_is_drawn() {
     let one: Value = serde_json::from_str(&core.draw_row(&w.config(), "1")).unwrap();
     assert_eq!((&one["row"], &one["state"]), (&json!(row), &json!("drawn")));
     let all: Value = serde_json::from_str(&core.draws(&w.config())).unwrap();
-    assert_eq!((&all["rows"], &all["state"]), (&json!([row]), &json!("complete")), "{all}");
+    assert_eq!(
+        (&all["rows"], &all["state"]),
+        (&json!([row]), &json!("complete")),
+        "{all}"
+    );
     let two: Value = serde_json::from_str(&core.draw_row(&w.config(), "2")).unwrap();
-    assert_eq!((&two["row"], &two["state"]), (&Value::Null, &json!("unclaimed")));
+    assert_eq!(
+        (&two["row"], &two["state"]),
+        (&Value::Null, &json!("unclaimed"))
+    );
     // The next ask is for another one, into an account of its own.
     assert_eq!(w.quote(&mut core)["already"], Value::Null);
 }
@@ -335,7 +352,10 @@ fn a_claim_that_fails_can_be_tried_again() {
         assert_eq!(w.quote(&mut core)["maybe_sent"], false);
     }
     w.mode("");
-    assert_eq!(w.claim(&mut core, false)["result"]["answer"]["state"], LANDED);
+    assert_eq!(
+        w.claim(&mut core, false)["result"]["answer"]["state"],
+        LANDED
+    );
 }
 
 #[test]

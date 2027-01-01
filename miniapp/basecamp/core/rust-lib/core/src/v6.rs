@@ -80,8 +80,11 @@ pub fn decode_config(bytes: &[u8], program: &str, config: &str) -> Result<Config
         }
         _ => return Err("The collection's allowlist doesn't read.".to_owned()),
     };
-    let wallet_limit =
-        u32::from_le_bytes(read_exact(bytes, p, 4, "wallet limit")?.try_into().expect("4"));
+    let wallet_limit = u32::from_le_bytes(
+        read_exact(bytes, p, 4, "wallet limit")?
+            .try_into()
+            .expect("4"),
+    );
     if *p != bytes.len() {
         return Err("The collection's config has bytes left over.".to_owned());
     }
