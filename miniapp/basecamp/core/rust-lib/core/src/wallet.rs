@@ -35,9 +35,10 @@ pub const EXIT_NOT_SEEN_YET: i32 = 3;
 /// finishing. Its stderr line starts with [`WALLET_BUSY_MARK`].
 pub const EXIT_WALLET_BUSY: i32 = 4;
 pub const WALLET_BUSY_MARK: &str = "WALLET_BUSY";
-/// What the app says while an earlier helper run still has the wallet (0.7.1).
+/// What the app says while an earlier helper run still has the wallet (0.7.1). Since 0.9.1 a
+/// run that only reads is ended first ([`end_left_reads`]), so what is left may be sending.
 pub const HELPER_BUSY_WORDS: &str =
-    "The last step is still finishing in the background. Wait a minute, then try again.";
+    "An earlier step of this wallet is still finishing, and it may be sending something, so it isn't stopped. Nothing new was sent. Most steps end within 5 minutes, a private proof within 15. Then try again.";
 /// What a step says when Logos Pioneers stopped it for taking too long (0.7.2).
 pub const STEP_STOPPED_WORDS: &str =
     "The network didn't answer in time, so Logos Pioneers stopped this step.";
@@ -315,6 +316,67 @@ type OnSend<'a> = &'a (dyn Fn(&str) + Sync);
 /// Told each line the helper writes on stderr, as it is written.
 type OnLine<'a> = &'a (dyn Fn(&str) + Sync);
 
+/// How long a run waits for a left read to end once it was told to.
+const LEFT_READ_WAIT: Duration = Duration::from_secs(5);
+
+/// The process ids, in `ps -o pid=,args=` lines, of helper runs that only read the status of the
+/// wallet in `wdir` (`app status`, which has no code that sends). Every other command, another
+/// wallet's run and anything that isn't a helper named `helper` is left out.
+fn left_reads(ps: &str, helper: &str, wdir: &str) -> Vec<u32> {
+    let read = format!(" app status --wallet-dir {wdir}");
+    ps.lines()
+        .filter_map(|line| {
+            let (pid, args) = line.trim_start().split_once(' ')?;
+            let (program, rest) = args.split_once(" --network ")?;
+            let (named, after) = rest.split_once(read.as_str())?;
+            // `named` is the network and the sequencer, nothing else.
+            let plain = named.split_whitespace().count() == 3 && named.contains(" --sequencer ");
+            let whole = after.is_empty() || after.starts_with(" --");
+            let ours = program.rsplit('/').next() == Some(helper);
+            (plain && whole && ours).then(|| pid.parse().ok()).flatten()
+        })
+        .collect()
+}
+
+/// Ends status reads of this wallet that an earlier run of the app left behind (0.9.1). After an
+/// update the old module's read can go on for half an hour and holds the wallet all that time.
+/// The caller holds [`wallet_lock`], so such a read is never one of this module's own. Ending it
+/// loses nothing: it sends nothing, and the wallet's file is replaced whole. A run that sends,
+/// or may be sending, is never ended: the helper then waits for it, and says it is busy.
+fn end_left_reads(helper: &Path, wdir: &Path) {
+    // Free (or never used): nothing was left, and no process list is read.
+    let lock = wdir.join(".pioneers-helper.lock");
+    match std::fs::File::open(&lock).map(|f| f.try_lock()) {
+        Ok(Err(std::fs::TryLockError::WouldBlock)) => {}
+        _ => return,
+    }
+    let Some(name) = helper.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let dir = wdir.display().to_string();
+    let left = || {
+        let out = Command::new("ps")
+            .args(["-axww", "-o", "pid=,args="])
+            .stdin(Stdio::null())
+            .output();
+        let text = out.map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+        left_reads(&text.unwrap_or_default(), name, &dir)
+    };
+    let found = left();
+    for pid in &found {
+        let _ = Command::new("kill")
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let until = Instant::now() + LEFT_READ_WAIT;
+    while !found.is_empty() && Instant::now() < until && !left().is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn spawn_helper(
     data_dir: &Path,
     cfg: &NetworkConfig,
@@ -331,6 +393,7 @@ fn spawn_helper(
     let wdir = wallet_dir(data_dir);
     ensure_private_dir(&wdir).map_err(CliError::Failed)?;
     let password = load_or_create_password(data_dir).map_err(CliError::Failed)?;
+    end_left_reads(&helper, &wdir);
 
     let mut cmd = Command::new(&helper);
     cmd.arg("--network")
@@ -1778,5 +1841,118 @@ mod step_limit_tests {
             .unwrap_err()
             .message()
             .contains("helper"));
+    }
+
+    #[cfg(unix)]
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pio-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A stand-in helper that takes the wallet's lock as the real one does. With `hold` in the
+    /// wallet folder it keeps it; a second run that finds it held says so and exits with 4.
+    #[cfg(unix)]
+    fn locking_helper(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let helper = dir.join("pioneers");
+        std::fs::write(
+            &helper,
+            r#"#!/usr/bin/perl
+if (($ARGV[0] // "") eq "--version") { print "pioneers-cli 99.0.0\n"; exit 0 }
+my $d = $ENV{LEE_WALLET_HOME_DIR};
+print STDERR "SENDS_MARKED 1\n";
+open(my $f, ">>", "$d/.pioneers-helper.lock") or die;
+flock($f, 6) or do { print STDERR "WALLET_BUSY: another run has it\n"; exit 4 };
+if (-e "$d/hold") { open(my $h, ">", "$d/held"); close $h; sleep 60; exit 1 }
+print "{\"tx\":\"aabb\",\"block\":40}\n";
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        helper
+    }
+
+    /// Starts `helper` as an app that was updated or closed left it, holding the wallet.
+    #[cfg(unix)]
+    fn left_run(dir: &Path, helper: &Path, cmd: &[&str]) -> std::process::Child {
+        let wdir = wallet_dir(dir);
+        std::fs::create_dir_all(&wdir).unwrap();
+        std::fs::write(wdir.join("hold"), "1").unwrap();
+        let child = Command::new(helper)
+            .args(["--network", "lez-testnet", "--sequencer", "http://127.0.0.1:9", "app"])
+            .args(cmd)
+            .arg("--wallet-dir")
+            .arg(&wdir)
+            .args(["--nft-program", "x"])
+            .env("LEE_WALLET_HOME_DIR", &wdir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let t0 = Instant::now();
+        while !wdir.join("held").exists() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "it never held");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_file(wdir.join("hold")).unwrap();
+        child
+    }
+
+    #[cfg(unix)]
+    fn step(dir: &Path, helper: &Path) -> StepOutcome {
+        let args = ["app", "nft-send"].map(str::to_owned);
+        let limit = Duration::from_secs(30);
+        run_wallet_step(dir, &NetworkConfig::default(), Some(helper), &args, limit, limit)
+    }
+
+    /// A status read the module before an update left behind no longer holds the wallet.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_left_by_an_earlier_version_is_ended_and_the_step_goes_on() {
+        let dir = temp_dir("left-read");
+        let helper = locking_helper(&dir);
+        let mut left = left_run(&dir, &helper, &["status"]);
+        let t0 = Instant::now();
+        let out = step(&dir, &helper);
+        assert_eq!(out.result.unwrap()["tx"], "aabb");
+        assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+        assert!(!left.wait().unwrap().success());
+    }
+
+    /// A run that sends is never ended, whether or not it has sent yet; once it is gone, killed
+    /// halfway included, the next step has the wallet.
+    #[cfg(unix)]
+    #[test]
+    fn a_left_run_that_may_be_sending_is_never_ended() {
+        let dir = temp_dir("left-send");
+        let helper = locking_helper(&dir);
+        let mut left = left_run(&dir, &helper, &["nft-send"]);
+        let out = step(&dir, &helper);
+        assert_eq!(out.result.unwrap_err().message(), HELPER_BUSY_WORDS);
+        assert!(!out.sent && out.marks_sends);
+        assert!(left.try_wait().unwrap().is_none(), "the send was ended");
+        left.kill().unwrap();
+        left.wait().unwrap();
+        assert_eq!(step(&dir, &helper).result.unwrap()["tx"], "aabb");
+    }
+
+    #[test]
+    fn only_a_status_read_of_this_wallet_counts_as_left() {
+        let pre = "/u/bin/pioneers --network lez-testnet --sequencer https://s.example app";
+        let w = "/u/my data/wallet";
+        let ps = format!(
+            "  11 {pre} status --wallet-dir {w} --nft-program x\n\
+             12 /bin/sh {pre} status --wallet-dir {w}\n\
+             13 {pre} nft-send --wallet-dir {w} --from a --to b\n\
+             14 {pre} status --wallet-dir {w}2 --nft-program x\n\
+             15 {pre} status --wallet-dir /other/wallet\n\
+             16 {pre} claim --note app status --wallet-dir {w}\n\
+             17 grep {w} app status --wallet-dir {w}\n\
+             18 /u/bin/other --network n --sequencer s app status --wallet-dir {w}\n\
+             nonsense\n"
+        );
+        assert_eq!(left_reads(&ps, "pioneers", w), [11, 12]);
     }
 }
