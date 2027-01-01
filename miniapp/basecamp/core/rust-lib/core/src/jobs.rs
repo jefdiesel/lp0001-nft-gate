@@ -980,10 +980,12 @@ impl JobStore {
                         json!({ "ok": false, "busy_job": running.id, "error": crate::mints::BUSY })
                     };
                 }
-                if !crate::prover::helper_supports_prompts(
-                    &self.data_dir,
-                    helper_override.as_deref(),
-                ) {
+                let random = crate::drawn::is_asked(&cfg, &args);
+                let helper = helper_override.as_deref();
+                if random && !crate::prover::helper_supports_draws(&self.data_dir, helper) {
+                    return json!({ "ok": false, "error": crate::drawn::HELPER });
+                }
+                if !random && !crate::prover::helper_supports_prompts(&self.data_dir, helper) {
                     return json!({ "ok": false, "error": crate::mints::HELPER });
                 }
                 let id = new_job_id("mint");
@@ -993,7 +995,11 @@ impl JobStore {
                     op: "prompt_claim".to_owned(),
                     state: "running".to_owned(),
                     step: "checking".to_owned(),
-                    words: "Checking that these words are free…".to_owned(),
+                    words: if random {
+                        "Checking the collection…".to_owned()
+                    } else {
+                        "Checking that these words are free…".to_owned()
+                    },
                     tx: None,
                     block: None,
                     result: json!({ "asked": args }),
@@ -1005,6 +1011,23 @@ impl JobStore {
                     let say = |step: &str, words: &str| set_step(store, id, step, words);
                     let helper = helper_override.as_deref();
                     let _first = wallet::ClaimFirst::new(&store.data_dir);
+                    if random {
+                        let (ok, words, answer, m) =
+                            crate::drawn::claim(store, &cfg, helper, &args, say);
+                        if !ok {
+                            fail_job(store, id, words, json!({ "asked": args, "answer": answer }));
+                            return;
+                        }
+                        store.update(id, |j| {
+                            j.state = "done".to_owned();
+                            j.step = "done".to_owned();
+                            j.words = words;
+                            j.tx = (!m.tx.is_empty()).then(|| m.tx.clone());
+                            j.block = (m.block > 0).then_some(m.block);
+                            j.result["answer"] = answer;
+                        });
+                        return;
+                    }
                     match crate::mints::claim(store, &cfg, helper, &args, say) {
                         Ok((m, state)) => store.update(id, |j| {
                             j.state = "done".to_owned();

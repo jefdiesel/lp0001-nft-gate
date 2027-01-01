@@ -1307,6 +1307,33 @@ pub fn prompt_claim(
     run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
 }
 
+/// Claims a copy of the random collection of `m` into its saved holding with helper 0.7.0.
+pub fn draw_claim(
+    data_dir: &Path,
+    cfg: &NetworkConfig,
+    helper_override: Option<&Path>,
+    m: &crate::drawn::DrawnMint,
+    limit: Duration,
+    tx_wait: Duration,
+) -> StepOutcome {
+    let args = [
+        "app",
+        "draw-claim",
+        "--wallet-dir",
+        &wallet_dir(data_dir).display().to_string(),
+        "--mint-program",
+        &m.mint_program,
+        "--nft-program",
+        cfg.nft_program.trim(),
+        "--mint-config",
+        &m.config,
+        "--holding",
+        &m.holding,
+    ]
+    .map(str::to_owned);
+    run_wallet_step(data_dir, cfg, helper_override, &args, limit, tx_wait)
+}
+
 /// Sends the NFT of `s` from its account to `s.to` with helper 0.6.0.
 pub fn nft_send(
     data_dir: &Path,

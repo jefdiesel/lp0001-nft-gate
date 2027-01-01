@@ -383,8 +383,15 @@ fn copy_in(data_dir: &Path, holding: &str) -> Option<(HeldCopyRecord, String)> {
             .find(|m| m.landed && m.holding == holding)
             .map(|m| (m.held_copy(), m.prompt))
     };
+    let drawn = || {
+        crate::drawn::load(data_dir)
+            .into_iter()
+            .find(|m| m.landed && m.holding == holding)
+            .map(|m| (m.held_copy(), String::new()))
+    };
     listed
         .or_else(prompted)
+        .or_else(drawn)
         .or_else(|| saved(data_dir, holding).map(|s| (s.copy, s.prompt)))
 }
 
@@ -403,6 +410,7 @@ fn own_accounts(store: &JobStore) -> std::collections::BTreeSet<String> {
             .map(|c| c.holding),
     );
     own.extend(mints::load(dir).into_iter().map(|m| m.holding));
+    own.extend(crate::drawn::load(dir).into_iter().map(|m| m.holding));
     own.extend(load(dir).into_iter().map(|s| s.copy.holding));
     let claims = crate::finisher::FinisherLocalState::load(dir).claims;
     own.extend(claims.into_iter().map(|c| c.holding));

@@ -13,6 +13,7 @@ pub mod art;
 pub mod artlist;
 pub mod collections;
 pub mod config;
+pub mod drawn;
 pub mod draws;
 pub mod faucet;
 pub mod finisher;
@@ -870,7 +871,9 @@ impl PioneersCore {
         ));
         state["copies"] = Value::Array(copies);
         // Prompt claims cut off around their send are told after a restart too (0.8.3).
-        state["sent_prompts"] = Value::Array(mints::on_their_way(&self.data_dir, jobs::now_ms()));
+        let mut sent = mints::on_their_way(&self.data_dir, jobs::now_ms());
+        sent.extend(drawn::on_their_way(&self.data_dir, jobs::now_ms()));
+        state["sent_prompts"] = Value::Array(sent);
         state.to_string()
     }
 
@@ -934,6 +937,8 @@ impl PioneersCore {
         .to_string()
     }
 
+    /// Without a prompt the collection is a random one (`drawn.rs`).
+    ///
     /// NFTs made from a prompt (0.10.0), owner only. `op` `quote` (args `{config, prompt}`): checks
     /// the prompt, the collection and whether its words are free, and says what claiming costs;
     /// nothing is paid. The claim itself is the background job `start("prompt_claim", …)`. Every
@@ -944,6 +949,12 @@ impl PioneersCore {
         }
         let args: Value = serde_json::from_str(args_json).unwrap_or(Value::Null);
         match op.trim() {
+            "quote" if drawn::is_asked(&self.cfg, &args) => drawn::quote(
+                &self.data_dir,
+                &self.cfg,
+                self.helper_override.as_deref(),
+                &args,
+            ),
             "quote" => mints::quote(
                 &self.data_dir,
                 &self.cfg,

@@ -45,6 +45,8 @@ pub const FINISHER_HELPER_MESSAGE: &str =
 pub const PINNED_HELPER_VERSION: &str = "0.3.3";
 pub const PINNED_HELPER_MESSAGE: &str =
     "This claim needs Logos Pioneers 0.8.2. Update or reopen Logos Pioneers, then try again.";
+/// Helper version that claims from a random collection (`app draw-claim`, Logos Pioneers 0.12.0).
+pub const DRAW_HELPER_VERSION: &str = "0.7.0";
 /// Helper version that claims a copy made from a prompt (`app prompt-claim`, Logos Pioneers 0.10.0).
 pub const PROMPT_HELPER_VERSION: &str = "0.5.0";
 /// Helper version that sends an NFT to another account (`app nft-send`, Logos Pioneers 0.11.0).
@@ -876,6 +878,18 @@ pub fn helper_supports_prompts(data_dir: &Path, helper_override: Option<&Path>) 
         Some((path, false)) => helper_version_cached(&path)
             .as_deref()
             .is_some_and(|v| is_version_at_least(v, PROMPT_HELPER_VERSION)),
+    }
+}
+
+/// True when the helper claims from random collections ([`DRAW_HELPER_VERSION`]).
+/// Explicit `helper_override` and `PIONEERS_HELPER_BIN` dev/test paths always can.
+pub fn helper_supports_draws(data_dir: &Path, helper_override: Option<&Path>) -> bool {
+    match find_helper_with_source(data_dir, helper_override) {
+        None => false,
+        Some((_, true)) => true,
+        Some((path, false)) => helper_version_cached(&path)
+            .as_deref()
+            .is_some_and(|v| is_version_at_least(v, DRAW_HELPER_VERSION)),
     }
 }
 

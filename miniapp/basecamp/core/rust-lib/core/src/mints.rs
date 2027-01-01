@@ -31,10 +31,10 @@ pub const CLAIM_BYTES_LIMIT: u128 = 1_500;
 pub const CLAIM_BYTES: u128 = 1_210;
 /// After a send nobody saw land, a second one waits this long: the words' account then says
 /// whether the first did.
-const RESEND_AFTER_MS: u64 = 10 * 60 * 1000;
+pub(crate) const RESEND_AFTER_MS: u64 = 10 * 60 * 1000;
 /// The chain's own sign that a send can't land any more (its holding's nonce is used, the words
 /// are free) counts from this long after the send: a node that is behind may show only half.
-const SETTLES_AFTER_MS: u64 = 60 * 1000;
+pub(crate) const SETTLES_AFTER_MS: u64 = 60 * 1000;
 
 pub const OFF: &str = "NFTs from a prompt aren't on this network yet.";
 pub const PROMPT_WORDS: &str =

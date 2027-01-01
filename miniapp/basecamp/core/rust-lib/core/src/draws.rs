@@ -41,6 +41,7 @@ const STEP: usize = 64;
 const MAX_KNOWN: usize = 64;
 /// A relay that has no answer this long after a round came out is not just early.
 const ROUND_LATE_MS: u64 = 30_000;
+/// Any relay will do: each signature is checked.
 const RELAYS: [&str; 4] = [
     "https://api.drand.sh",
     "https://drand.cloudflare.com",
@@ -64,6 +65,14 @@ pub trait Source: Sync {
 
 pub struct Network {
     pub rpc_url: String,
+}
+
+/// The public relays, or those a test names in `PIONEERS_DRAND_RELAYS` (split by commas).
+fn relays() -> Vec<String> {
+    match std::env::var("PIONEERS_DRAND_RELAYS") {
+        Ok(s) if !s.trim().is_empty() => s.split(',').map(|r| r.trim().to_owned()).collect(),
+        _ => RELAYS.map(str::to_owned).to_vec(),
+    }
 }
 
 /// The relay that answered last.
@@ -164,10 +173,11 @@ impl Source for Network {
 
     fn round(&self, round: u64) -> Result<Option<[u8; 48]>, String> {
         let first = RELAY.load(Ordering::Relaxed);
+        let relays = relays();
         let mut early = false;
-        for k in 0..RELAYS.len() {
-            let at = (first + k) % RELAYS.len();
-            let url = format!("{}/{}/public/{round}", RELAYS[at], v6::DRAND_CHAIN);
+        for k in 0..relays.len() {
+            let at = (first + k) % relays.len();
+            let url = format!("{}/{}/public/{round}", relays[at], v6::DRAND_CHAIN);
             let said: Value = match agent().get(&url).call() {
                 Ok(r) => r.into_json().unwrap_or(Value::Null),
                 // A round that isn't out: 404 or 425.

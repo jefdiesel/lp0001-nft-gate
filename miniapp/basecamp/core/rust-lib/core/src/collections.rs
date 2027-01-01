@@ -2113,6 +2113,7 @@ pub fn load_verified_local_state_within(
     // Copies made from a prompt (0.10.0): their own file, as a wallet may hold many of one
     // collection.
     copies.extend(crate::mints::copies_with(data_dir, cfg, read));
+    copies.extend(crate::drawn::copies_with(data_dir, cfg, read));
     json!({
         "ok": true,
         "copies": copies,
