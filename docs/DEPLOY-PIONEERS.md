@@ -49,6 +49,23 @@ export GUEST_FLAGS="-C${US}passes=lower-atomic${US}-C${US}link-arg=-Ttext=0x0020
 
 ---
 
+## Mint v6 (random copies), deployed 2027-01-01
+
+Which piece a claim gets is drawn after the claim, by readers, from its block and a drand round. Allowlist, limit per
+wallet and price are options fixed at `Init`, each off by default. Format: `programs/mint/V6.md`.
+
+| What | Value (official LEZ v0.4.1 testnet) |
+|---|---|
+| Program | `Go15JrG42mH6MdKfA82b27XD7sAdCRHF8GzbsKAoa6oL` (immutable) |
+| ImageID | `38bb628ef969625498aad95ca44deac8a56539afbeeeb98dc9c090b50a3c695e` |
+| Packaged binary sha256 | `b88ed4ecbbf8653cf3ad1fd1377615d6c9a29c963deaf8d8743190fb7350e7a9` |
+| Built from | commit `267b1061c79e60d9462681cdffeaf4920ab6c531` (private tree) |
+
+- Gas: 428,000 for any claim, 306,000 for a free, open one.
+- Test collection "Random test" (7 copies, all claimed, an 8th refused): config
+  `B5opkC4eJnTuZdXRFXvWUaHNvWVgWLrJM9eR3P5MAc6u`, rows 6, 1, 2, 3, 4, 5, 0 for claims 1 to 7.
+- The path of the build folder ends up in the binary, so another folder gives another sha256.
+
 ## Step 1 — Build and deploy the Mint program (`--immutable`)
 
 The Mint program pins only `LP0001_NFT_PROGRAM` (no clock or room dependency).
