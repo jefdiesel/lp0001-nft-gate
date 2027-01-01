@@ -1,0 +1,97 @@
+[
+ {
+  "name": "Test skulls #1",
+  "traits": [
+   {
+    "name": "Background",
+    "value": "Dusk",
+    "share": "2 of 5"
+   },
+   {
+    "name": "Bone",
+    "value": "Ivory",
+    "share": "2 of 5"
+   },
+   {
+    "name": "Jaw",
+    "value": "No jaw",
+    "share": "2 of 5"
+   }
+  ],
+  "sha256": "0a732790398b5c6c5a053a98459e4dabf44ddf37b39101d97e7e318d5f35dc55"
+ },
+ {
+  "name": "Goldie",
+  "traits": [
+   {
+    "name": "Background",
+    "value": "Ink",
+    "share": "3 of 5"
+   },
+   {
+    "name": "Bone",
+    "value": "Ivory",
+    "share": "2 of 5"
+   },
+   {
+    "name": "Jaw",
+    "value": "Wide",
+    "share": "2 of 5"
+   }
+  ],
+  "sha256": "fc9a0581ec069a50c75b6eac2f3b691d384a8a3684c1bb52cc47ab5eb4c38830"
+ },
+ {
+  "name": "Test skulls #3",
+  "traits": [
+   {
+    "name": "Background",
+    "value": "Ink",
+    "share": "3 of 5"
+   },
+   {
+    "name": "Bone",
+    "value": "Gold",
+    "share": "2 of 5"
+   }
+  ],
+  "sha256": "09717ca4ec48e951433f9f88b903e5e5f5dd9cc4c59b66c3f1a2ad190956e187"
+ },
+ {
+  "name": "Test skulls #4",
+  "traits": [
+   {
+    "name": "Background",
+    "value": "Dusk",
+    "share": "2 of 5"
+   },
+   {
+    "name": "Bone",
+    "value": "Gold",
+    "share": "2 of 5"
+   },
+   {
+    "name": "Jaw",
+    "value": "Wide",
+    "share": "2 of 5"
+   }
+  ],
+  "sha256": "f3dac7778a5d40d200182c4dada2001793d16abf7d3224d8584785ad484ecf75"
+ },
+ {
+  "name": "Test skulls #5",
+  "traits": [
+   {
+    "name": "Background",
+    "value": "Ink",
+    "share": "3 of 5"
+   },
+   {
+    "name": "Jaw",
+    "value": "No jaw",
+    "share": "2 of 5"
+   }
+  ],
+  "sha256": "7aa245a54a54425eeb5256fadf0d1c55c31e5b5796d9220676b466d65dd167ae"
+ }
+]

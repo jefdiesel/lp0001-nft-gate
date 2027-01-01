@@ -631,6 +631,7 @@ dependencies = [
  "base64",
  "bs58",
  "drand-verify",
+ "flate2",
  "getrandom",
  "gif",
  "hex",

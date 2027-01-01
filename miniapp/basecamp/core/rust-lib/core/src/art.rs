@@ -97,6 +97,8 @@ pub struct ArtCache {
     /// The verified bytes of GIF pictures small enough to animate (anim.rs), by canonical CID:
     /// kept and dropped with `collection`, so at most 48 files of 256 KiB (12 MiB).
     gif_sources: HashMap<String, std::sync::Arc<Vec<u8>>>,
+    /// The parts of the generative collections shown last (parts.rs), by canonical CID.
+    kits: Vec<(String, std::sync::Arc<(crate::parts::Kit, DecodedArt)>)>,
 }
 
 impl ArtCache {
@@ -107,6 +109,7 @@ impl ArtCache {
         self.collection.clear();
         self.lists.clear();
         self.gif_sources.clear();
+        self.kits.clear();
     }
 
     /// Keeps a verified GIF file's bytes for animating (only files within the animation cap).
@@ -1252,6 +1255,9 @@ pub fn load_cid_pixels(
     if rpc_url.is_empty() {
         return Err("No sequencer RPC URL is configured.".to_owned());
     }
+    if let Some((base, row)) = crate::parts::split_row_ref(cid_raw) {
+        return load_piece_pixels(cfg, cache, base, row, max_side);
+    }
     let (base, copy) = crate::artlist::split_copy_ref(cid_raw);
     let (_, canonical_cid) = decode_cid(base)?;
     let ref_key = match copy {
@@ -1273,6 +1279,59 @@ pub fn load_cid_pixels(
         (source_width, source_height),
         pick,
     ))
+}
+
+/// `cid_pixels` for `cid://FILE#row=N`: one copy of a generative collection (parts.rs), with
+/// `piece`, what it is and its traits.
+fn load_piece_pixels(
+    cfg: &NetworkConfig,
+    cache: &mut ArtCache,
+    base: &str,
+    row: u32,
+    max_side: u32,
+) -> Result<Value, String> {
+    let (_, canonical) = decode_cid(base)?;
+    let ref_key = format!("{canonical}#row={row}");
+    if let Some(encoded) = cache.encoded.get(&(ref_key.clone(), max_side)) {
+        return Ok(encoded.clone());
+    }
+    let held = cache.kits.iter().find(|(c, _)| *c == canonical);
+    let kit = match held {
+        Some((_, kit)) => kit.clone(),
+        None => {
+            let file =
+                fetch_chunk_file_with(base, &cfg.chunk_programs, rpc_get_tx(cfg.rpc.trim()))?;
+            let kit = crate::parts::Kit::read(&file.bytes)?;
+            let about = DecodedArt {
+                cid: file.cid,
+                manifest_hash: file.manifest_hash,
+                mime: "image/png".to_owned(),
+                sha256: file.sha256,
+                stored_size: file.stored_size,
+                width: kit.width,
+                height: kit.height,
+                rgba: Vec::new(),
+            };
+            let kit = std::sync::Arc::new((kit, about));
+            // Two at most: each may be some MB of pixels.
+            cache.kits.truncate(1);
+            cache.kits.insert(0, (canonical, kit.clone()));
+            kit
+        }
+    };
+    let (kit, about) = &*kit;
+    let piece = kit.piece(row)?;
+    let art = DecodedArt {
+        rgba: kit.draw(row)?,
+        ..about.clone()
+    };
+    let size = (kit.width, kit.height);
+    let mut value = cid_pixels_value(cache, ref_key.clone(), max_side, &art, size, None);
+    value["piece"] = piece;
+    if let Some(kept) = cache.encoded.get_mut(&(ref_key, max_side)) {
+        *kept = value.clone();
+    }
+    Ok(value)
 }
 
 /// Builds (and, for thumbnail sides, keeps) the `cid_pixels` reply of a decoded collection

@@ -20,6 +20,7 @@ pub mod finisher;
 pub mod jobs;
 pub mod lns;
 pub mod mints;
+pub mod parts;
 pub mod portraits;
 pub mod prover;
 pub mod rpc;
